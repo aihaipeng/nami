@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ActivityTracker } from '../shared/ActivityBeam';
-import type { MessageKey, Translate } from '../shared/i18n';
+import type { Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
+import { useSettingsToast } from './SettingsToast';
 import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState';
 
 interface BackupSummary {
@@ -27,8 +28,14 @@ interface BackupImportReport {
   restoredImages: number;
 }
 
+function backupErrorCode(error: unknown) {
+  if (typeof error === 'string') return error;
+  if (error instanceof Error) return error.message;
+  return '';
+}
+
 function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImportFailed') {
-  const code = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+  const code = backupErrorCode(error);
   if (code === 'backup_wrong_password') return 'backupWrongPassword';
   if (code === 'backup_password_required') return 'backupPasswordRequired';
   if (code === 'backup_invalid') return 'backupInvalid';
@@ -37,19 +44,20 @@ function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImport
   return fallback;
 }
 
-export function BackupSettings({ t, available, storageUnavailable = false, activity, onImported }: {
+export function BackupSettings({ t, locale = 'en', available, storageUnavailable = false, activity, onImported }: {
   t: Translate;
+  locale?: string;
   available: boolean;
   storageUnavailable?: boolean;
   activity?: ActivityTracker;
   onImported?: () => void;
 }) {
+  const toast = useSettingsToast();
   const id = useId();
   const storageTasks = useStorageTaskStore();
   const taskState = useStorageTaskSnapshot(storageTasks);
   const busy = taskState.backupBusy;
-  const status = taskState.backupStatus;
-  const error = taskState.backupError;
+  const heavyBusy = storageTasks.hasHeavyTask();
   const importButton = useRef<HTMLButtonElement>(null);
   const exportConfirmRef = useRef<HTMLInputElement>(null);
   const unlockPasswordRef = useRef<HTMLInputElement>(null);
@@ -58,18 +66,45 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   const [exportOpen, setExportOpen] = useState(false);
   const [exportPassword, setExportPassword] = useState('');
   const [exportConfirm, setExportConfirm] = useState('');
-  const [exportError, setExportError] = useState<MessageKey | null>(null);
+  const [exportInvalid, setExportInvalid] = useState(false);
   const [preview, setPreview] = useState<BackupImportPreview | null>(null);
+  const [replaceConfirming, setReplaceConfirming] = useState(false);
   const [importPassword, setImportPassword] = useState('');
-  const [unlockError, setUnlockError] = useState<MessageKey | null>(null);
+  const [unlockInvalid, setUnlockInvalid] = useState(false);
+  const number = new Intl.NumberFormat(locale);
 
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
-  function formatCounts(clipboard: number, images: number) {
-    return `${clipboard} ${t('backupClipboard')} · ${images} ${t('backupImages')}`;
+  function formatCounts(clipboard: number, images: number, skipped = 0) {
+    const itemsText = clipboard === 1
+      ? t('backupItemCountOne')
+      : t('backupItemCount').replace('{count}', number.format(clipboard));
+    const imagesText = images === 1
+      ? t('backupImageCountOne')
+      : t('backupImageCount').replace('{count}', number.format(images));
+    const parts = [itemsText, imagesText];
+    if (skipped > 0) {
+      parts.push(
+        skipped === 1
+          ? t('backupSkippedCountOne')
+          : t('backupSkippedCount').replace('{count}', number.format(skipped)),
+      );
+    }
+    return parts.join(' · ');
+  }
+
+  function formatExportedAt(iso: string): string | null {
+    const timestamp = Date.parse(iso);
+    if (!Number.isFinite(timestamp)) return null;
+    try {
+      const formatted = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(timestamp));
+      return t('backupExportedAt').replace('{time}', formatted);
+    } catch {
+      return null;
+    }
   }
 
   function closeExportDialog() {
@@ -77,51 +112,52 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
     setExportOpen(false);
     setExportPassword('');
     setExportConfirm('');
-    setExportError(null);
+    setExportInvalid(false);
+  }
+
+  function resetImportDialog(restoreFocus = true) {
+    setPreview(null);
+    setReplaceConfirming(false);
+    setImportPassword('');
+    setUnlockInvalid(false);
+    if (restoreFocus) {
+      requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+    }
   }
 
   function closeImportDialog() {
     if (busy === 'unlock' || importing) return;
-    setPreview(null);
-    setImportPassword('');
-    setUnlockError(null);
-    requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+    resetImportDialog(true);
   }
 
   async function handleExportSubmit() {
-    if (!available || storageTasks.getSnapshot().backupBusy !== null) return;
+    if (!available || storageTasks.hasHeavyTask()) return;
     if (exportPassword && exportPassword !== exportConfirm) {
-      setExportError('backupPasswordMismatch');
+      setExportInvalid(true);
+      toast.error(t('backupPasswordMismatch'));
       exportConfirmRef.current?.focus({ preventScroll: true });
       exportConfirmRef.current?.select();
       return;
     }
     const password = exportPassword || undefined;
     storageTasks.setBackupBusy('export');
-    setExportError(null);
-    storageTasks.setBackupError(null);
-    storageTasks.setBackupStatus(null);
+    setExportInvalid(false);
     activity?.(1);
     try {
       const summary = await invoke<BackupSummary | null>(
         'backup_export',
         password ? { password } : undefined,
       );
-      if (mounted.current) {
-        setExportOpen(false);
-        setExportPassword('');
-        setExportConfirm('');
-      }
       if (summary) {
-        storageTasks.setBackupStatus({ kind: 'exported', encrypted: Boolean(password), clipboard: summary.clipboardCount, images: summary.imageCount });
+        if (mounted.current) {
+          setExportOpen(false);
+          setExportPassword('');
+          setExportConfirm('');
+        }
+        toast.success(`${t('backupExported')}${password ? ` (${t('backupEncryptedBadge')})` : ''} · ${formatCounts(summary.clipboardCount, summary.imageCount)}`);
       }
     } catch (cause) {
-      if (mounted.current) {
-        setExportOpen(false);
-        setExportPassword('');
-        setExportConfirm('');
-      }
-      storageTasks.setBackupError(errorKey(cause, 'backupExportFailed'));
+      toast.error(t(errorKey(cause, 'backupExportFailed')));
     } finally {
       activity?.(-1);
       storageTasks.setBackupBusy(null);
@@ -129,17 +165,16 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   }
 
   async function handleImportPick() {
-    if (!available || storageTasks.getSnapshot().backupBusy !== null) return;
+    if (!available || storageTasks.hasHeavyTask()) return;
     storageTasks.setBackupBusy('pick');
-    storageTasks.setBackupError(null);
-    storageTasks.setBackupStatus(null);
-    setUnlockError(null);
+    setUnlockInvalid(false);
+    setReplaceConfirming(false);
     setImportPassword('');
     try {
       const picked = await invoke<BackupImportPreview | null>('backup_import_pick');
       if (mounted.current && picked) setPreview(picked);
     } catch (cause) {
-      storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
+      if (mounted.current) toast.error(t(errorKey(cause, 'backupImportFailed')));
     } finally {
       storageTasks.setBackupBusy(null);
     }
@@ -148,13 +183,14 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
   async function handleImportUnlock() {
     if (!preview || storageTasks.getSnapshot().backupBusy !== null) return;
     if (!importPassword) {
-      setUnlockError('backupPasswordRequired');
+      setUnlockInvalid(true);
+      toast.error(t('backupPasswordRequired'));
       unlockPasswordRef.current?.focus({ preventScroll: true });
       return;
     }
     const token = preview.token;
     storageTasks.setBackupBusy('unlock');
-    setUnlockError(null);
+    setUnlockInvalid(false);
     activity?.(1);
     let refocusUnlock = false;
     try {
@@ -163,15 +199,15 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
         setPreview((current) => current && current.token === token ? { ...current, summary } : current);
       }
     } catch (cause) {
-      const code = typeof cause === 'string' ? cause : cause instanceof Error ? cause.message : '';
+      const code = backupErrorCode(cause);
       if (code === 'backup_changed' || code === 'backup_token_expired') {
         if (mounted.current) {
-          setPreview(null);
-          setImportPassword('');
+          resetImportDialog(false);
+          toast.error(t(errorKey(cause, 'backupImportFailed')));
         }
-        storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
       } else if (mounted.current) {
-        setUnlockError(errorKey(cause, 'backupImportFailed'));
+        setUnlockInvalid(true);
+        toast.error(t(errorKey(cause, 'backupImportFailed')));
         refocusUnlock = true;
       }
     } finally {
@@ -189,7 +225,6 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
     const token = preview.token;
     const password = preview.encrypted ? importPassword : undefined;
     storageTasks.setBackupBusy(mode === 'replace' ? 'import-replace' : 'import-merge');
-    storageTasks.setBackupError(null);
     activity?.(1);
     try {
       const report = await invoke<BackupImportReport>('backup_import_apply', {
@@ -197,21 +232,20 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
         mode,
         ...(password ? { password } : {}),
       });
-      storageTasks.setBackupStatus({ kind: 'imported', clipboard: report.importedClipboard, images: report.restoredImages });
+      toast.success(`${t('backupImported')} · ${formatCounts(report.importedClipboard, report.restoredImages, mode === 'merge' ? report.skippedClipboard : 0)}`);
       if (mounted.current) {
-        setPreview(null);
-        setImportPassword('');
-        setUnlockError(null);
         onImported?.();
-        requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+        resetImportDialog(true);
       }
     } catch (cause) {
-      storageTasks.setBackupError(errorKey(cause, 'backupImportFailed'));
+      const code = backupErrorCode(cause);
+      toast.error(t(errorKey(cause, 'backupImportFailed')));
       if (mounted.current) {
-        setPreview(null);
-        setImportPassword('');
-        setUnlockError(null);
-        requestAnimationFrame(() => { importButton.current?.focus({ preventScroll: true }); });
+        if (code === 'backup_changed' || code === 'backup_token_expired') {
+          resetImportDialog(true);
+        } else {
+          setReplaceConfirming(false);
+        }
       }
     } finally {
       activity?.(-1);
@@ -219,36 +253,40 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
     }
   }
 
-  const statusText = status
-    ? status.kind === 'exported'
-      ? `${t('backupExported')}${status.encrypted ? ` (${t('backupEncryptedBadge')})` : ''} · ${formatCounts(status.clipboard, status.images)}`
-      : `${t('backupImported')} · ${formatCounts(status.clipboard, status.images)}`
-    : null;
+  const previewExportedLabel = preview?.summary ? formatExportedAt(preview.summary.exportedAt) : null;
+  const previewDescription = preview
+    ? [
+        preview.fileName,
+        preview.encrypted ? t('backupEncryptedBadge') : null,
+        previewExportedLabel,
+      ].filter(Boolean).join(' · ')
+    : undefined;
 
   return <section aria-labelledby="settings-backup">
     <div className="settings-section-heading">
       <h2 id="settings-backup">{t('backupAndMigration')}</h2>
+      {!available && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
     </div>
-    {available ? <div className="settings-group">
-      <SettingsField label={t('backupLocalLabel')} subtitle={t('backupLocalDescription')} t={t}>
-        <div className="settings-field-actions">
-          <button type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => {
-            if (busy !== null) return;
-            setExportPassword('');
-            setExportConfirm('');
-            setExportError(null);
-            setExportOpen(true);
-          }}>
-            {busy === 'export' ? t('backupExporting') : t('backupExport')}
-          </button>
-          <button ref={importButton} type="button" className="settings-action" aria-disabled={busy !== null || undefined} onClick={() => void handleImportPick()}>
-            {importing ? t('backupImporting') : t('backupImport')}
-          </button>
-        </div>
-      </SettingsField>
-      {statusText && <p className="settings-field-note settings-backup-status" role="status">{statusText}</p>}
-      {error && <p className="settings-field-note" role="alert">{t(error)}</p>}
-    </div> : <p className="settings-callout">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</p>}
+    <div className="settings-group">
+      <div className="settings-search-row" data-setting-key="storage.backup">
+        <SettingsField label={t('backupLocalLabel')} subtitle={t('backupLocalDescription')} dimmed={!available}>
+          <div className="settings-field-actions">
+            <button type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => {
+              if (!available || storageTasks.hasHeavyTask()) return;
+              setExportPassword('');
+              setExportConfirm('');
+              setExportInvalid(false);
+              setExportOpen(true);
+            }}>
+              {busy === 'export' ? t('backupExporting') : t('backupExport')}
+            </button>
+            <button ref={importButton} type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => void handleImportPick()}>
+              {importing ? t('backupImporting') : t('backupImport')}
+            </button>
+          </div>
+        </SettingsField>
+      </div>
+    </div>
 
     {exportOpen && <SettingsDialog
       title={t('backupExportHeading')}
@@ -270,7 +308,19 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
             placeholder={t('backupPasswordOptionalPlaceholder')}
             value={exportPassword}
             readOnly={busy === 'export'}
-            onChange={(event) => { setExportPassword(event.target.value); setExportError(null); }}
+            onChange={(event) => {
+              const next = event.target.value;
+              setExportPassword(next);
+              if (!next) setExportConfirm('');
+              setExportInvalid(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && exportPassword.length > 0 && exportConfirm.length === 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                exportConfirmRef.current?.focus({ preventScroll: true });
+              }
+            }}
           />
         </label>
         {exportPassword.length > 0 && <label className="settings-backup-field" htmlFor={`${id}-export-confirm`}>
@@ -284,14 +334,16 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
             placeholder={t('backupPasswordConfirmPlaceholder')}
             value={exportConfirm}
             readOnly={busy === 'export'}
-            onChange={(event) => { setExportConfirm(event.target.value); setExportError(null); }}
+            aria-invalid={exportInvalid || undefined}
+            onChange={(event) => { setExportConfirm(event.target.value); setExportInvalid(false); }}
           />
         </label>}
-        {exportError && <p className="settings-field-note" role="alert">{t(exportError)}</p>}
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'export'} onClick={closeExportDialog}>{t('clipboardCancel')}</button>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'export'} onClick={closeExportDialog}>
+            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          </button>
           <button type="submit" className="settings-action" aria-keyshortcuts="Enter" disabled={busy === 'export'}>
-            {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}
+            {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
           </button>
         </div>
       </form>
@@ -319,22 +371,24 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
             placeholder={t('backupPasswordEnterPlaceholder')}
             value={importPassword}
             readOnly={busy === 'unlock'}
-            onChange={(event) => { setImportPassword(event.target.value); setUnlockError(null); }}
+            aria-invalid={unlockInvalid || undefined}
+            onChange={(event) => { setImportPassword(event.target.value); setUnlockInvalid(false); }}
           />
         </label>
-        {unlockError && <p className="settings-field-note" role="alert">{t(unlockError)}</p>}
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'unlock'} onClick={closeImportDialog}>{t('clipboardCancel')}</button>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'unlock'} onClick={closeImportDialog}>
+            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          </button>
           <button type="submit" className="settings-action" aria-keyshortcuts="Enter" disabled={busy === 'unlock'}>
-            {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}
+            {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
           </button>
         </div>
       </form>
     </SettingsDialog>}
 
-    {preview && preview.summary && <SettingsDialog
+    {preview && preview.summary && !replaceConfirming && <SettingsDialog
       title={t('backupImportHeading')}
-      description={preview.encrypted ? `${preview.fileName} · ${t('backupEncryptedBadge')}` : preview.fileName}
+      description={previewDescription}
       onClose={closeImportDialog}
       onConfirm={() => void handleImportApply('merge')}
       className="settings-backup-dialog"
@@ -346,9 +400,39 @@ export function BackupSettings({ t, available, storageUnavailable = false, activ
       </p>
       <p className="settings-field-note">{t('backupImportReplaceHint')}</p>
       <div className="settings-dialog-actions">
-        <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={closeImportDialog}>{t('clipboardCancel')}</button>
-        <button type="button" data-dialog-action="custom" className="settings-action clipboard-confirm-action" disabled={importing} onClick={() => void handleImportApply('replace')}>{busy === 'import-replace' ? t('backupImporting') : t('backupImportReplace')}</button>
-        <button type="button" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" disabled={importing} onClick={() => void handleImportApply('merge')}>{busy === 'import-merge' ? t('backupImporting') : t('backupImportMerge')}</button>
+        <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={closeImportDialog}>
+          {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+        </button>
+        <button type="button" data-dialog-action="custom" className="settings-action clipboard-confirm-action" disabled={importing} onClick={() => setReplaceConfirming(true)}>
+          {t('backupImportReplace')}
+        </button>
+        <button type="button" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" disabled={importing} onClick={() => void handleImportApply('merge')}>
+          {busy === 'import-merge' ? t('backupImporting') : t('backupImportMerge')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+        </button>
+      </div>
+    </SettingsDialog>}
+
+    {preview && preview.summary && replaceConfirming && <SettingsDialog
+      role="alertdialog"
+      destructive
+      title={t('backupImportReplaceConfirmHeading')}
+      description={t('backupImportReplaceHint')}
+      onClose={() => { if (!importing) setReplaceConfirming(false); }}
+      onConfirm={() => void handleImportApply('replace')}
+      className="settings-backup-dialog"
+      loading={importing}
+      loadingLabel={t('working')}
+    >
+      <p className="settings-backup-summary">
+        {formatCounts(preview.summary.clipboardCount, preview.summary.imageCount)}
+      </p>
+      <div className="settings-dialog-actions">
+        <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={() => setReplaceConfirming(false)}>
+          {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+        </button>
+        <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={importing} onClick={() => void handleImportApply('replace')}>
+          {busy === 'import-replace' ? t('backupImporting') : t('backupImportReplaceConfirmAction')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+        </button>
       </div>
     </SettingsDialog>}
   </section>;

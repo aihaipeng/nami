@@ -1,27 +1,45 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ClipboardList, Contrast, Globe, HardDrive, Keyboard, Languages, Moon, Search, Settings2, ShieldCheck, Sun, X } from 'lucide-react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import {
+  AlertTriangle,
+  Ban,
+  ClipboardList,
+  Contrast,
+  HardDrive,
+  Keyboard,
+  Languages,
+  Moon,
+  Search,
+  Settings2,
+  Sun,
+  X,
+} from 'lucide-react';
 import type { ViewProps } from '../App';
 import type { AppearanceMode, Locale, ThemeId } from '../shared/contracts';
 import { resolveLanguage } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import { ClipboardOptionsCacheContext, type ClipboardOptionsCache } from './ClipboardOptions';
 import { ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { HotKeySettings } from './HotKeySettings';
-import { NetworkSettings } from './NetworkSettings';
-import { PrivacySettings } from './PrivacySettings';
+import { IgnoreSettings } from './IgnoreSettings';
+import { ProxySettingsSection } from './ProxySettingsSection';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
+import { SettingsToastHost, SettingsToastProvider, useSettingsToast } from './SettingsToast';
+import { SystemPermissionsSection } from './SystemPermissionsSection';
 import { TranslationSettings } from './TranslationSettings';
 import {
   flushSettingsBeforeClose,
   registerSettingsFlush,
 } from './autoSave';
 import {
-  searchSettingsIndex,
+  searchSettingsGrouped,
   SETTINGS_SEARCH_ENTRIES,
   settingsPageTitleKey,
   type SettingsPageId,
@@ -29,21 +47,34 @@ import {
 } from './settingsSearchIndex';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
+const FALLBACK_APP_VERSION = '0.1.0';
+const PROJECT_GITHUB_URL = 'https://github.com/aihaipeng/nami';
+const SEARCH_HIGHLIGHT_MS = 2000;
+const HEADER_TITLE_SCROLL_THRESHOLD = 18;
+const PERMISSION_POLL_INTERVAL_MS = 2000;
+
 const pages = [
   { value: 'general', icon: Settings2 },
   { value: 'clipboard', icon: ClipboardList },
   { value: 'translation', icon: Languages },
   { value: 'shortcuts', icon: Keyboard },
-  { value: 'privacy', icon: ShieldCheck },
-  { value: 'network', icon: Globe },
+  { value: 'ignore', icon: Ban },
   { value: 'storage', icon: HardDrive },
 ] as const;
 
 type SettingsPage = SettingsPageId;
 
+const PAGE_ICON_MAP = Object.fromEntries(pages.map(({ value, icon }) => [value, icon])) as Record<SettingsPage, (typeof pages)[number]['icon']>;
+
+type FlatSearchItem =
+  | { kind: 'page'; key: string; page: SettingsPage; title: string }
+  | { kind: 'item'; key: string; page: SettingsPage; result: SettingsSearchResult };
+
 function resolveSettingsPage(candidate?: string): SettingsPage {
   if (candidate === 'translationPage') return 'translation';
   if (candidate === 'hotkey' || candidate === 'hotKey') return 'shortcuts';
+  if (candidate === 'privacy') return 'ignore';
+  if (candidate === 'network') return 'general';
   return pages.some(({ value }) => value === candidate) ? (candidate as SettingsPage) : 'general';
 }
 
@@ -62,6 +93,24 @@ function nextThemeSwatchIndex(key: string, index: number, count: number): number
     default:
       return null;
   }
+}
+
+function isBlockingOverlayOpen(): boolean {
+  return Boolean(
+    document.querySelector('dialog[open]')
+    || document.querySelector('.floating-panel')
+    || document.querySelector('[data-recording]'),
+  );
+}
+
+function isNonSearchEditableFocused(target: EventTarget | null, searchInput: HTMLInputElement | null): boolean {
+  if (!(target instanceof HTMLElement) || target === searchInput) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement) {
+    return target.type !== 'checkbox' && target.type !== 'radio' && target.type !== 'button' && target.type !== 'submit';
+  }
+  return false;
 }
 
 function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
@@ -101,19 +150,34 @@ function ThemeSwatches({ activeTheme, locale, label, onSelect }: {
   </div>;
 }
 
-export function Settings({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
+export function Settings(props: ViewProps) {
+  return <SettingsToastProvider>
+    <SettingsInner {...props} />
+  </SettingsToastProvider>;
+}
+
+function SettingsInner({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
+  const toast = useSettingsToast();
   const searchListId = useId();
   const [page, setPage] = useState<SettingsPage>(() => resolveSettingsPage(snapshot.initialSettingsPage));
+
+  const [appVersion, setAppVersion] = useState(FALLBACK_APP_VERSION);
+  const [windowFocused, setWindowFocused] = useState(() => (typeof document === 'undefined' ? true : document.hasFocus()));
+  const [headerTitleVisible, setHeaderTitleVisible] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
-  const [launchError, setLaunchError] = useState(false);
   const [savingMenuBar, setSavingMenuBar] = useState(false);
-  const [menuBarError, setMenuBarError] = useState(false);
+  const [savingClearOnQuit, setSavingClearOnQuit] = useState(false);
+  const [openingGithub, setOpeningGithub] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeResultIndex, setActiveResultIndex] = useState(0);
   const switchingPage = useRef(false);
+  const lastSearchPointer = useRef<{ x: number; y: number } | null>(null);
+  const permissionRefreshInFlight = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const contentRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchResultsRef = useRef<HTMLDivElement>(null);
   const pendingHeadingFocus = useRef(false);
   const pendingSearchTarget = useRef<string | null>(null);
   const highlightTimer = useRef<number | null>(null);
@@ -121,12 +185,100 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   const storageTasksRef = useRef<StorageTaskStore | null>(null);
   if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
   const storageTasks = storageTasksRef.current;
+  const clipboardOptionsCacheRef = useRef<ClipboardOptionsCache>({});
   const pageRef = useRef(page);
   pageRef.current = page;
   const canManageRecords = native && !snapshot.storageError;
   const activeTheme = normalizeThemeId(snapshot.theme);
   const isMac = snapshot.capabilities.platform === 'macos';
-  const searchResults = useMemo(() => searchSettingsIndex(searchQuery, t), [searchQuery, t]);
+  const hasShortcutErrors = snapshot.shortcutErrors.length > 0;
+  const canAccessibility = snapshot.capabilities.accessibilityPermission;
+  const canScreenRecording = snapshot.capabilities.screenRecordingPermission;
+  const anyPermissionAvailable = canAccessibility || canScreenRecording;
+  const hasUngrantedPermission = (canAccessibility && !snapshot.accessibility)
+    || (canScreenRecording && !snapshot.screenRecording);
+
+  const groupedSearch = useMemo(() => {
+    const groups = searchSettingsGrouped(searchQuery, t);
+    if (isMac) return groups;
+    return groups
+      .map((group) => ({
+        ...group,
+        sections: group.sections
+          .map((section) => ({
+            ...section,
+            items: section.items.filter((item) => item.key !== 'shortcuts.quickPaste'),
+          }))
+          .filter((section) => section.items.length > 0),
+      }))
+      .filter((group) => group.pageMatched || group.sections.length > 0);
+  }, [searchQuery, t, isMac]);
+  const flatSearchItems = useMemo<FlatSearchItem[]>(() => {
+    const items: FlatSearchItem[] = [];
+    for (const group of groupedSearch) {
+      items.push({ kind: 'page', key: group.key, page: group.page, title: group.pageTitle });
+      for (const section of group.sections) {
+        for (const item of section.items) {
+          items.push({ kind: 'item', key: item.key, page: item.page, result: item });
+        }
+      }
+    }
+    return items;
+  }, [groupedSearch]);
+
+  const defaultSearchIndex = useMemo(() => {
+    const first = groupedSearch[0];
+    if (!first) return 0;
+    return !first.pageMatched && first.sections.length > 0 ? 1 : 0;
+  }, [groupedSearch]);
+
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const hasSearchResults = hasSearchQuery && flatSearchItems.length > 0;
+  const clampedActiveResult = flatSearchItems.length > 0 ? Math.min(activeResultIndex, flatSearchItems.length - 1) : 0;
+
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    void getVersion().then((value) => {
+      if (active && value) setAppVersion(value);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [native]);
+
+  useEffect(() => {
+    if (!native || !anyPermissionAvailable || (page !== 'general' && page !== 'translation')) return;
+    const refreshPermissions = () => {
+      if (document.hidden || permissionRefreshInFlight.current) return;
+      permissionRefreshInFlight.current = true;
+      void Promise.resolve(command('app_snapshot', { silent: true })).finally(() => {
+        permissionRefreshInFlight.current = false;
+      });
+    };
+    const onVisibilityChange = () => {
+      if (!document.hidden) refreshPermissions();
+    };
+    window.addEventListener('focus', refreshPermissions);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timer = hasUngrantedPermission
+      ? window.setInterval(refreshPermissions, PERMISSION_POLL_INTERVAL_MS)
+      : null;
+    return () => {
+      window.removeEventListener('focus', refreshPermissions);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (timer !== null) window.clearInterval(timer);
+    };
+  }, [native, anyPermissionAvailable, hasUngrantedPermission, page, command]);
+
+  useEffect(() => {
+    const onFocus = () => setWindowFocused(true);
+    const onBlur = () => setWindowFocused(false);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   function clearSearchHighlight() {
     if (highlightTimer.current !== null) {
@@ -153,33 +305,33 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     const control = target.querySelector<HTMLElement>(
       'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
     );
-    control?.focus({ preventScroll: true });
+    if (control) {
+      control.focus({ preventScroll: true });
+    } else {
+      const hadTabIndex = target.hasAttribute('tabindex');
+      if (!hadTabIndex) target.setAttribute('tabindex', '-1');
+      target.focus({ preventScroll: true });
+      if (!hadTabIndex) {
+        target.addEventListener('blur', () => { target.removeAttribute('tabindex'); }, { once: true });
+      }
+    }
     target.dataset.searchHighlight = 'true';
     highlightedNode.current = target;
-    highlightTimer.current = window.setTimeout(clearSearchHighlight, 1800);
+    highlightTimer.current = window.setTimeout(clearSearchHighlight, SEARCH_HIGHLIGHT_MS);
   }
 
   useEffect(() => () => clearSearchHighlight(), []);
 
   useEffect(() => {
-    setActiveResultIndex(0);
-  }, [searchQuery]);
+    setActiveResultIndex(defaultSearchIndex);
+  }, [searchQuery, defaultSearchIndex]);
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (event.altKey || event.shiftKey) return;
-      const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (!primary) return;
-      if (event.code !== 'KeyF' && event.key.toLowerCase() !== 'f') return;
-      if (document.querySelector('dialog[open]') || document.querySelector('[data-recording]')) return;
-      event.preventDefault();
-      searchInputRef.current?.focus({ preventScroll: true });
-      searchInputRef.current?.select();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isMac]);
+    if (!hasSearchResults) return;
+    searchResultsRef.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [clampedActiveResult, hasSearchResults]);
 
   function selectTheme(next: ThemeId) {
     if (next === activeTheme) return;
@@ -193,9 +345,14 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     return 'ok';
   }), [storageTasks]);
 
-  function switchPage(next: SettingsPage, focusHeading = false, searchTargetKey: string | null = null) {
+  function switchPage(next: SettingsPage, focusHeading = false, searchTargetKey: string | null = null, fromSearch = false) {
     if (next === pageRef.current) {
-      if (searchTargetKey) revealSettingKey(searchTargetKey);
+      if (searchTargetKey) {
+        revealSettingKey(searchTargetKey);
+      } else if (fromSearch) {
+        if (contentRef.current) contentRef.current.scrollTop = 0;
+        headingRef.current?.focus({ preventScroll: true });
+      }
       return;
     }
     if (switchingPage.current) return;
@@ -220,10 +377,57 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     });
   }
 
+  function selectFlatSearchItem(entry: FlatSearchItem) {
+    if (entry.kind === 'page') {
+      switchPage(entry.page, true, null, true);
+    } else {
+      switchPage(entry.page, false, entry.result.key, true);
+    }
+  }
+
   const switchPageRef = useRef(switchPage);
   switchPageRef.current = switchPage;
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+
+  function requestWindowClose() {
+    if (!native) return;
+    void getCurrentWindow().close().catch(() => {});
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const primary = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+
+      // Cmd/Ctrl+F focuses and selects sidebar search.
+      if (primary && !event.altKey && !event.shiftKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')) {
+        if (document.querySelector('dialog[open]') || document.querySelector('[data-recording]')) return;
+        event.preventDefault();
+        searchInputRef.current?.focus({ preventScroll: true });
+        searchInputRef.current?.select();
+        return;
+      }
+
+      // Escape: clear search query if present, otherwise close settings window when no overlay/editor is active.
+      if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (isBlockingOverlayOpen() || isNonSearchEditableFocused(event.target, searchInputRef.current)) return;
+        event.preventDefault();
+        if (searchQueryRef.current.length > 0) {
+          setSearchQuery('');
+        } else {
+          requestWindowClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac, native]);
 
   useLayoutEffect(() => {
+    toast.clear();
+    setHeaderTitleVisible(false);
+    if (contentRef.current) contentRef.current.scrollTop = 0;
     const targetKey = pendingSearchTarget.current;
     if (targetKey) {
       pendingSearchTarget.current = null;
@@ -234,13 +438,11 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     if (!pendingHeadingFocus.current) return;
     pendingHeadingFocus.current = false;
     headingRef.current?.focus({ preventScroll: true });
-  }, [page]);
+  }, [page, toast]);
 
-  function selectSearchResult(item: SettingsSearchResult) {
-    switchPage(item.page, false, item.key);
-  }
-
-  useEffect(() => { setOpenDropdown(null); setLaunchError(false); setMenuBarError(false); }, [page, snapshot.locale]);
+  useEffect(() => {
+    setOpenDropdown(null);
+  }, [page, snapshot.locale]);
 
   useEffect(() => {
     if (!native) return;
@@ -262,19 +464,38 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
   async function saveLaunchAtLogin(enabled: boolean) {
     if (!native || !snapshot.capabilities.launchAtLogin || savingLaunch) return;
     setSavingLaunch(true);
-    setLaunchError(false);
     try { await invoke('launch_at_login_set', { enabled }); }
-    catch { setLaunchError(true); }
+    catch { toast.error(t('launchAtLoginFailed')); }
     finally { setSavingLaunch(false); }
   }
 
   async function saveShowInMenuBar(visible: boolean) {
     if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
     setSavingMenuBar(true);
-    setMenuBarError(false);
     try { await invoke('show_in_menu_bar_set', { visible }); }
-    catch { setMenuBarError(true); }
+    catch { toast.error(t('showInMenuBarFailed')); }
     finally { setSavingMenuBar(false); }
+  }
+
+  async function saveClearOnQuit(enabled: boolean) {
+    if (!canManageRecords || savingClearOnQuit) return;
+    setSavingClearOnQuit(true);
+    try { await invoke('clipboard_behavior_set', { clearOnQuit: enabled }); }
+    catch { toast.error(t('clipboardSettingsSaveFailed')); }
+    finally { setSavingClearOnQuit(false); }
+  }
+
+  async function openGithub() {
+    if (openingGithub) return;
+    if (!native) {
+      window.open(PROJECT_GITHUB_URL, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!snapshot.capabilities.clipboardOpenTarget) return;
+    setOpeningGithub(true);
+    try { await invoke('settings_open_github'); }
+    catch { toast.error(t('settingsOpenGithubFailed')); }
+    finally { setOpeningGithub(false); }
   }
 
   function renderShowInMenuBarControl() {
@@ -295,160 +516,311 @@ export function Settings({ t, snapshot, command, native, activity, suppressActiv
     />;
   }
 
-  const hasSearchQuery = searchQuery.trim().length > 0;
-  const hasSearchResults = hasSearchQuery && searchResults.length > 0;
-  const clampedActiveResult = searchResults.length > 0 ? Math.min(activeResultIndex, searchResults.length - 1) : 0;
   const searchShortcut = isMac ? '⌘F' : 'Ctrl+F';
   const searchLabel = t('settingsSearchShortcutHint').replace('{shortcut}', searchShortcut);
+  const pageTitle = t(settingsPageTitleKey(page));
 
-  return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><div className="settings-shell">
-    <aside className="settings-sidebar">
-      <div className="settings-brand" data-tauri-drag-region>{t('settings')}</div>
-      <div className="settings-search-box">
-        <Search className="settings-search-icon" aria-hidden="true" />
-        <input
-          ref={searchInputRef}
-          type="search"
-          className="settings-search-input"
-          value={searchQuery}
-          placeholder={t('settingsSearchPlaceholder')}
-          aria-label={searchLabel}
-          aria-controls={hasSearchResults ? searchListId : undefined}
-          aria-activedescendant={hasSearchResults ? `${searchListId}-${clampedActiveResult}` : undefined}
-          spellCheck={false}
-          autoComplete="off"
-          onChange={(event) => setSearchQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            if (event.key === 'Escape' && searchQuery) {
-              event.preventDefault();
-              event.stopPropagation();
-              setSearchQuery('');
-              return;
-            }
-            if (searchResults.length === 0) return;
-            if (event.key === 'ArrowDown') {
-              event.preventDefault();
-              setActiveResultIndex((prev) => (prev + 1) % searchResults.length);
-            } else if (event.key === 'ArrowUp') {
-              event.preventDefault();
-              setActiveResultIndex((prev) => (prev - 1 + searchResults.length) % searchResults.length);
-            } else if (event.key === 'Enter') {
-              event.preventDefault();
-              selectSearchResult(searchResults[clampedActiveResult] ?? searchResults[0]);
-            }
-          }}
-        />
-        {searchQuery && <button
-          type="button"
-          className="settings-search-clear"
-          aria-label={t('clearSearch')}
-          onClick={() => {
-            setSearchQuery('');
-            searchInputRef.current?.focus({ preventScroll: true });
-          }}
-        >
-          <X aria-hidden="true" />
-        </button>}
-      </div>
-      {hasSearchQuery && (hasSearchResults
-        ? <div id={searchListId} className="settings-search-results" role="listbox" aria-label={t('settingsSearchResults')}>
-            {searchResults.map((item, index) => <button
-              key={item.key}
-              id={`${searchListId}-${index}`}
-              type="button"
-              role="option"
-              className="settings-search-result"
-              aria-selected={index === clampedActiveResult}
-              onMouseEnter={() => setActiveResultIndex(index)}
-              onClick={() => selectSearchResult(item)}
-            >
-              <span className="settings-search-result-title">{item.title}</span>
-              <span className="settings-search-result-meta">{item.pageTitle} · {item.sectionTitle}</span>
-            </button>)}
-          </div>
-        : <p className="settings-search-empty" role="status">{t('settingsSearchEmpty')}</p>)}
-      <nav aria-label={t('settings')}>
+  let runningIndex = 0;
+
+  const handleSearchPointerMove = (event: React.PointerEvent<HTMLButtonElement>, index: number) => {
+    const prev = lastSearchPointer.current;
+    if (prev && prev.x === event.clientX && prev.y === event.clientY) return;
+    lastSearchPointer.current = { x: event.clientX, y: event.clientY };
+    setActiveResultIndex(index);
+  };
+
+  const renderSidebarBody = () => {
+    if (!hasSearchQuery) {
+      return <nav aria-label={t('settings')}>
         {pages.map(({ value, icon: Icon }) => {
           const label = t(settingsPageTitleKey(value));
+          const showWarning = value === 'shortcuts' && hasShortcutErrors;
           return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}>
-            <Icon aria-hidden="true" />
-            <span>{label}</span>
+            <span className="settings-nav-icon" aria-hidden="true"><Icon /></span>
+            <span className="settings-nav-label">{label}</span>
+            {showWarning && <span className="settings-nav-warning" title={t('shortcutFailed')} aria-label={t('shortcutFailed')}>
+              <AlertTriangle aria-hidden="true" />
+            </span>}
           </button>;
         })}
-      </nav>
-      <footer className="settings-sidebar-footer">Nami 0.1.0</footer>
-    </aside>
-    <section key={page} className="settings-content" aria-labelledby="settings-page-title">
-      <div className="settings-page">
-        <h1 id="settings-page-title" ref={headingRef} tabIndex={-1} className="sr-only">{t(settingsPageTitleKey(page))}</h1>
-
-        {page === 'general' && <div className="settings-sections">
-          <section aria-labelledby="settings-app-heading">
-            <div className="settings-section-heading">
-              <h2 id="settings-app-heading">{t('settingsAppHeading')}</h2>
+      </nav>;
+    }
+    if (!hasSearchResults) {
+      return <p className="settings-search-empty" role="status">{t('settingsSearchEmpty')}</p>;
+    }
+    return <div ref={searchResultsRef} id={searchListId} className="settings-search-results" role="listbox" aria-label={t('settingsSearchResults')}>
+      {groupedSearch.map((group) => {
+        const pageIdx = runningIndex++;
+        const PageIcon = PAGE_ICON_MAP[group.page];
+        return <div key={group.key} className="settings-search-group">
+          <button
+            id={`${searchListId}-${pageIdx}`}
+            type="button"
+            role="option"
+            tabIndex={-1}
+            className="settings-search-result settings-search-result-page"
+            aria-selected={pageIdx === clampedActiveResult}
+            onPointerMove={(event) => handleSearchPointerMove(event, pageIdx)}
+            onClick={() => selectFlatSearchItem(flatSearchItems[pageIdx])}
+          >
+            <span className="settings-search-result-icon" aria-hidden="true"><PageIcon /></span>
+            <span className="settings-search-result-title">{group.pageTitle}</span>
+          </button>
+          {group.sections.map((section) => (
+            <div key={`${group.key}.${section.sectionTitle}`} className="settings-search-section">
+              <div className="settings-search-section-title" role="presentation">{section.sectionTitle}</div>
+              {section.items.map((item) => {
+                const itemIdx = runningIndex++;
+                return <button
+                  key={item.key}
+                  id={`${searchListId}-${itemIdx}`}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  className="settings-search-result settings-search-result-item"
+                  aria-selected={itemIdx === clampedActiveResult}
+                  onPointerMove={(event) => handleSearchPointerMove(event, itemIdx)}
+                  onClick={() => selectFlatSearchItem(flatSearchItems[itemIdx])}
+                >
+                  <span className="settings-search-result-title">{item.title}</span>
+                </button>;
+              })}
             </div>
-            <div className="settings-group">
-              <div className="settings-search-row" data-setting-key="general.locale">
-                <SettingsField htmlFor="interface-language" label={t('interfaceLanguage')} t={t}>
-                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                    <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
-                      label={t('interfaceLanguage')} items={[{ code: 'en', name: 'English' }, { code: 'zh-CN', name: '简体中文' }]}
-                      open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
-                </SettingsField>
-              </div>
-              <div className="settings-search-row" data-setting-key="general.launchAtLogin">
-                <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label" t={t}>
-                  {native && snapshot.capabilities.launchAtLogin
-                    ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
-                    : <span className="settings-badge">{t('platformUnavailable')}</span>}
-                </SettingsField>
-              </div>
-              {launchError && <p className="settings-field-note" role="alert">{t('launchAtLoginFailed')}</p>}
-              <div className="settings-search-row" data-setting-key="general.showInMenuBar">
-                <SettingsField label={t('showInMenuBar')} labelId="show-in-menu-bar-label" t={t}>
-                  {renderShowInMenuBarControl()}
-                </SettingsField>
-              </div>
-              {menuBarError && <p className="settings-field-note" role="alert">{t('showInMenuBarFailed')}</p>}
-            </div>
-          </section>
+          ))}
+        </div>;
+      })}
+    </div>;
+  };
 
-          <section aria-labelledby="settings-appearance-heading">
-            <div className="settings-section-heading">
-              <h2 id="settings-appearance-heading">{t('appearance')}</h2>
-            </div>
-            <div className="settings-group">
-              <div className="settings-search-row" data-setting-key="general.theme">
-                <SettingsField htmlFor="interface-appearance" label={t('theme')} t={t}>
-                  {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                    <div className="settings-theme-controls">
-                      <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
-                      <span className="settings-theme-divider" aria-hidden="true" />
-                      <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
-                        onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                        label={t('appearance')} items={[
-                          { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
-                          { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
-                          { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
-                        ]}
-                        open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
-                    </div>}
-                </SettingsField>
-              </div>
-            </div>
-          </section>
-        </div>}
+  return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'} data-header-visible={headerTitleVisible ? 'true' : 'false'}>
+    <aside className="settings-sidebar">
+      <div className="settings-sidebar-drag" data-tauri-drag-region aria-hidden="true" />
+      <div className="settings-sidebar-body">
+        <div className="settings-search-box">
+          <Search className="settings-search-icon" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            role="combobox"
+            className="settings-search-input"
+            value={searchQuery}
+            placeholder={t('settingsSearchPlaceholder')}
+            aria-label={searchLabel}
+            aria-autocomplete="list"
+            aria-expanded={hasSearchResults}
+            aria-controls={hasSearchResults ? searchListId : undefined}
+            aria-activedescendant={hasSearchResults ? `${searchListId}-${clampedActiveResult}` : undefined}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                if (searchQuery) {
+                  setSearchQuery('');
+                } else if (!isBlockingOverlayOpen()) {
+                  requestWindowClose();
+                }
+                return;
+              }
+              if (flatSearchItems.length === 0) return;
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setActiveResultIndex((prev) => (prev + 1) % flatSearchItems.length);
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setActiveResultIndex((prev) => (prev - 1 + flatSearchItems.length) % flatSearchItems.length);
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                selectFlatSearchItem(flatSearchItems[clampedActiveResult] ?? flatSearchItems[0]);
+              }
+            }}
+          />
+          {searchQuery && <button
+            type="button"
+            className="settings-search-clear"
+            aria-label={t('clearSearch')}
+            onClick={() => {
+              setSearchQuery('');
+              searchInputRef.current?.focus({ preventScroll: true });
+            }}
+          >
+            <X aria-hidden="true" />
+          </button>}
+        </div>
 
-        {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
-        {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
-        {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
-        {page === 'privacy' && <PrivacySettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
-        {page === 'network' && <NetworkSettings t={t} preferences={snapshot.translationPreferences} native={native} command={command} storageUnavailable={native && Boolean(snapshot.storageError)} />}
-        {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} native={native} canClearSystemClipboard={canManageRecords && snapshot.capabilities.clipboardWrite} clipboardControls={snapshot.clipboardControls} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
+        {renderSidebarBody()}
 
-        {page === 'shortcuts' && snapshot.shortcutErrors.length > 0 && <p className="settings-callout settings-error" role="alert">{t('shortcutFailed')}</p>}
+        <footer className="settings-sidebar-footer">Nami {appVersion}</footer>
       </div>
-    </section>
-  </div></StorageTaskContext.Provider></SettingsModalBeamContext.Provider>;
+    </aside>
+    <div className="settings-content-pane">
+      <header className="settings-header">
+        <div className="settings-content-drag" data-tauri-drag-region aria-hidden="true" />
+        <span
+          className="settings-header-title"
+          data-visible={headerTitleVisible ? 'true' : 'false'}
+          aria-hidden={!headerTitleVisible || undefined}
+        >
+          {pageTitle}
+        </span>
+      </header>
+      <section
+        key={page}
+        ref={contentRef}
+        className="settings-content"
+        aria-labelledby="settings-page-title"
+        onScroll={(event) => {
+          const nextVisible = event.currentTarget.scrollTop > HEADER_TITLE_SCROLL_THRESHOLD;
+          setHeaderTitleVisible((prev) => (prev === nextVisible ? prev : nextVisible));
+        }}
+      >
+        <div className="settings-page">
+          <h1 id="settings-page-title" ref={headingRef} tabIndex={-1} className="sr-only">{pageTitle}</h1>
+
+          {page === 'general' && <div className="settings-sections">
+            <section aria-labelledby="settings-app-heading">
+              <div className="settings-section-heading">
+                <h2 id="settings-app-heading">{t('settingsAppHeading')}</h2>
+              </div>
+              <div className="settings-group">
+                <div className="settings-search-row" data-setting-key="general.locale">
+                  <SettingsField htmlFor={native && snapshot.storageError ? undefined : 'interface-language'} label={t('interfaceLanguage')}>
+                    {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                      <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
+                        label={t('interfaceLanguage')} items={[{ code: 'en', name: 'English' }, { code: 'zh-CN', name: '简体中文' }]}
+                        open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
+                  </SettingsField>
+                </div>
+                <div className="settings-search-row" data-setting-key="general.launchAtLogin">
+                  <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label">
+                    {native && snapshot.capabilities.launchAtLogin
+                      ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
+                      : <span className="settings-badge">{t('platformUnavailable')}</span>}
+                  </SettingsField>
+                </div>
+                <div className="settings-search-row" data-setting-key="general.showInMenuBar">
+                  <SettingsField label={t('showInMenuBar')} labelId="show-in-menu-bar-label">
+                    {renderShowInMenuBarControl()}
+                  </SettingsField>
+                </div>
+                <div className="settings-search-row" data-setting-key="general.clearOnQuit">
+                  <SettingsField
+                    label={t('clipboardClearOnQuit')}
+                    subtitle={t('clipboardClearOnQuitSubtitle')}
+                    labelId="clear-on-quit-label"
+                  >
+                    {canManageRecords
+                      ? <input
+                          id="clear-on-quit"
+                          type="checkbox"
+                          className="settings-checkbox"
+                          aria-labelledby="clear-on-quit-label"
+                          aria-description={t('clipboardClearOnQuitSubtitle')}
+                          checked={Boolean(snapshot.clipboardControls?.clearOnQuit)}
+                          aria-disabled={savingClearOnQuit || undefined}
+                          onChange={(event) => void saveClearOnQuit(event.target.checked)}
+                        />
+                      : <span className="settings-badge">{t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable')}</span>}
+                  </SettingsField>
+                </div>
+              </div>
+            </section>
+
+            <section aria-labelledby="settings-appearance-heading">
+              <div className="settings-section-heading">
+                <h2 id="settings-appearance-heading">{t('appearance')}</h2>
+              </div>
+              <div className="settings-group">
+                <div className="settings-search-row" data-setting-key="general.theme">
+                  <SettingsField label={t('theme')} labelId="interface-theme-label">
+                    {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+                      <div className="settings-theme-controls">
+                        <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                        <span className="settings-theme-divider" aria-hidden="true" />
+                        <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
+                          onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                          label={t('appearance')} items={[
+                            { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
+                            { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
+                            { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
+                          ]}
+                          open={openDropdown === 'appearance'} onOpenChange={(open) => setOpenDropdown(open ? 'appearance' : null)} t={t} side="bottom" searchable={false} settings />
+                      </div>}
+                  </SettingsField>
+                </div>
+              </div>
+            </section>
+
+            <SystemPermissionsSection t={t} snapshot={snapshot} command={command} native={native} />
+
+            <ProxySettingsSection
+              t={t}
+              preferences={snapshot.translationPreferences}
+              native={native}
+              command={command}
+              storageUnavailable={native && Boolean(snapshot.storageError)}
+            />
+
+            <section aria-labelledby="settings-updates-heading">
+              <div className="settings-section-heading">
+                <h2 id="settings-updates-heading">{t('settingsUpdatesHeading')}</h2>
+              </div>
+              <div className="settings-group">
+                <div className="settings-search-row" data-setting-key="general.checkUpdates">
+                  <SettingsField
+                    label={t('settingsCheckForUpdates')}
+                    subtitle={t('settingsCurrentVersion').replace('{version}', appVersion)}
+                  >
+                    <button type="button" className="settings-action" disabled title={t('settingsUpdatesComingSoon')}>
+                      {t('settingsCheckForUpdatesAction')}
+                    </button>
+                  </SettingsField>
+                </div>
+                <div className="settings-search-row" data-setting-key="general.autoUpdates">
+                  <SettingsField label={t('settingsAutoUpdates')} labelId="auto-updates-label">
+                    <input
+                      id="auto-updates"
+                      type="checkbox"
+                      className="settings-checkbox"
+                      aria-labelledby="auto-updates-label"
+                      checked={false}
+                      disabled
+                      title={t('settingsUpdatesComingSoon')}
+                      onChange={() => {}}
+                    />
+                  </SettingsField>
+                </div>
+                <div className="settings-search-row" data-setting-key="general.github">
+                  <SettingsField
+                    label={t('settingsGithub')}
+                    subtitle={PROJECT_GITHUB_URL}
+                  >
+                    <button
+                      type="button"
+                      className="settings-action"
+                      disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                      aria-disabled={openingGithub || undefined}
+                      onClick={() => void openGithub()}
+                    >
+                      {t('settingsOpenAction')}
+                    </button>
+                  </SettingsField>
+                </div>
+              </div>
+            </section>
+          </div>}
+
+          {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} />}
+          {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
+          {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} />}
+          {page === 'ignore' && <IgnoreSettings t={t} snapshot={snapshot} native={native} activity={activity} />}
+          {page === 'storage' && <HistoryStorageSettings t={t} available={canManageRecords} storageUnavailable={Boolean(snapshot.storageError)} locationsAvailable={native && snapshot.capabilities.storageLocations} locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations} backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup} locale={resolveLanguage(snapshot.locale)} activity={activity} />}
+        </div>
+      </section>
+    </div>
+    <SettingsToastHost />
+  </div></ClipboardOptionsCacheContext.Provider></StorageTaskContext.Provider></SettingsModalBeamContext.Provider>;
 }

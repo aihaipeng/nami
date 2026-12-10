@@ -8,18 +8,15 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
-import type { ClipboardControls } from '../shared/clipboardShortcuts';
 import type { MessageKey, Translate } from '../shared/i18n';
 import {
-  RESTORED_NOTICE_MS,
   SETTINGS_AUTO_SAVE_DELAY_MS,
-  formatNumberRangeNote,
   parseNumberInRange,
   registerSettingsFlush,
 } from './autoSave';
 import { BackupSettings } from './BackupSettings';
 import { SettingsDialog } from './SettingsDialog';
-import { SettingsField } from './SettingsField';
+import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
 import {
   type CleanupBusyKind,
@@ -67,12 +64,17 @@ function formatManualCleanupMessage(
   number: Intl.NumberFormat,
   t: Translate,
 ): string | null {
-  const reclaimed = storageSize(result.reclaimedBytes ?? 0, locale);
+  const bytes = result.reclaimedBytes ?? 0;
+  const reclaimed = storageSize(bytes, locale);
   if (result.removed > 0 && result.cacheCleared) {
     const key = result.removed === 1 ? 'storageManualCleanedOneWithCache' : 'storageManualCleanedWithCache';
     return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
   }
   if (result.removed > 0) {
+    if (bytes <= 0) {
+      const key = result.removed === 1 ? 'storageManualCleanedOneNoBytes' : 'storageManualCleanedNoBytes';
+      return t(key).replace('{count}', number.format(result.removed));
+    }
     const key = result.removed === 1 ? 'storageManualCleanedOne' : 'storageManualCleaned';
     return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
   }
@@ -88,21 +90,17 @@ const breakdownKinds = [
   { key: 'image', label: 'clipboardImages' },
   { key: 'files', label: 'clipboardFiles' },
 ] as const;
-const CLEANUP_NOTICE_MS = 5000;
 const CLEANUP_DONE_MS = 1800;
 const MAX_STORAGE_MB = 100_000;
 const DEFAULT_HISTORY_POLICY: Policy = { limit: 500, autoCleanupIntervalHours: 1 };
-type PolicyField = 'age' | 'limit' | 'storageLimit' | 'interval';
 
 function PolicyNumberField({
   settingKey,
   inputId,
-  noteId,
   label,
   help,
   unit,
   maxLength,
-  max,
   available,
   busy,
   current,
@@ -110,11 +108,7 @@ function PolicyNumberField({
   valid,
   invalid,
   parsed,
-  restored,
-  number,
-  t,
   onSubmit,
-  onFocus,
   onChange,
   onRestore,
   onClear,
@@ -122,12 +116,10 @@ function PolicyNumberField({
 }: {
   settingKey: string;
   inputId: string;
-  noteId: string;
   label: string;
   help: string;
   unit: string;
   maxLength: number;
-  max: number;
   available: boolean;
   busy: boolean;
   current: number;
@@ -135,11 +127,7 @@ function PolicyNumberField({
   valid: boolean;
   invalid: boolean;
   parsed: number;
-  restored: boolean;
-  number: Intl.NumberFormat;
-  t: Translate;
   onSubmit: () => void;
-  onFocus: () => void;
   onChange: (value: string) => void;
   onRestore: () => void;
   onClear: () => void;
@@ -154,9 +142,7 @@ function PolicyNumberField({
       {available ? <div className="settings-history-limit">
         <input id={inputId} type="text" inputMode="numeric" pattern="[0-9]+" maxLength={maxLength} className="settings-text-input"
           value={draft ?? String(current)} readOnly={busy} aria-invalid={invalid || undefined}
-          aria-describedby={invalid || restored ? noteId : undefined}
           aria-description={help}
-          onFocus={onFocus}
           onChange={(event) => onChange(event.target.value)}
           onBlur={() => {
             if (draft === null) return;
@@ -167,9 +153,6 @@ function PolicyNumberField({
         <span className="settings-input-unit">{unit}</span>
       </div> : <span className="settings-badge">—</span>}
     </form>
-    {(invalid || restored) && <p id={noteId} className="settings-field-note" role={invalid ? 'alert' : 'status'}>
-      {formatNumberRangeNote(t, invalid ? 'settingsNumberRangeError' : 'settingsNumberRestored', 0, max, number)}
-    </p>}
   </div>;
 }
 
@@ -200,9 +183,6 @@ export type HistoryStorageSettingsProps = {
   locationsAvailable: boolean;
   locationsWritable?: boolean;
   backupAvailable: boolean;
-  native?: boolean;
-  canClearSystemClipboard?: boolean;
-  clipboardControls?: Pick<ClipboardControls, 'clearOnQuit' | 'clearSystemClipboardOnHistoryClear'>;
   locale: string;
   activity?: ActivityTracker;
 };
@@ -214,24 +194,20 @@ export function HistoryStorageSettings({
   locationsAvailable,
   locationsWritable = locationsAvailable,
   backupAvailable,
-  native = true,
-  canClearSystemClipboard,
-  clipboardControls,
   locale,
   activity,
 }: HistoryStorageSettingsProps) {
+  const toast = useSettingsToast();
   const id = useId();
   const storageTasks = useStorageTaskStore();
   const taskState = useStorageTaskSnapshot(storageTasks);
   const locationBusy = taskState.locationBusy;
-  const locationFeedback = taskState.locationFeedback;
   const busy = taskState.cleanupBusy !== null;
-  const feedback = taskState.cleanupFeedback;
+  const heavyBusy = storageTasks.hasHeavyTask();
   const [storage, setStorage] = useState<Storage>();
   const [storageError, setStorageError] = useState(false);
   const [location, setLocation] = useState<StorageLocationInfo>();
   const [locationError, setLocationError] = useState(false);
-  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null);
   const [cleanupDone, setCleanupDone] = useState(false);
   const [storageVersion, setStorageVersion] = useState(0);
   const [locationVersion, setLocationVersion] = useState(0);
@@ -240,13 +216,10 @@ export function HistoryStorageSettings({
   const [storageLimitDraft, setStorageLimitDraft] = useState<string | null>(null);
   const [intervalDraft, setIntervalDraft] = useState<string | null>(null);
   const [draftRevision, setDraftRevision] = useState(0);
-  const [restoredField, setRestoredField] = useState<PolicyField | null>(null);
-  const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null })>();
+  const [cleanup, setCleanup] = useState<(Preview & { policy: Policy | null; resetSection?: 'storageRetention' })>();
+  const [resetDirConfirmOpen, setResetDirConfirmOpen] = useState(false);
   const [mask, setMask] = useState(0);
   const [clearCache, setClearCache] = useState(false);
-  const [savingQuitField, setSavingQuitField] = useState<'clearOnQuit' | 'clearSystemClipboard' | null>(null);
-  const [quitFieldError, setQuitFieldError] = useState(false);
-  const quitFieldPending = useRef(false);
   const pending = useRef(false);
   const mounted = useRef(false);
   const storageRequestSeq = useRef(0);
@@ -254,7 +227,6 @@ export function HistoryStorageSettings({
   const latestStorageEventSeq = useRef(0);
   const latestStorageEvent = useRef<StorageUpdate | null>(null);
   const policyAutoSaveTimer = useRef<number | null>(null);
-  const restoreTimer = useRef<number | null>(null);
   const manualCleanupButton = useRef<HTMLButtonElement>(null);
   const clickingManualCleanup = useRef(false);
   const resetRetentionButton = useRef<HTMLButtonElement>(null);
@@ -267,9 +239,6 @@ export function HistoryStorageSettings({
   const currentAge = storage?.maxAgeDays ?? 0;
   const currentStorageMb = storage?.maxStorageMb ?? 0;
   const currentInterval = storage?.autoCleanupIntervalHours ?? 1;
-  const clearOnQuit = Boolean(clipboardControls?.clearOnQuit);
-  const clearSystemClipboardOnHistoryClear = Boolean(clipboardControls?.clearSystemClipboardOnHistoryClear);
-  const clearSystemClipboardAvailable = canClearSystemClipboard ?? (available && native);
 
   const { parsed: parsedLimit, valid: limitValid, invalid: limitInvalid } = parseNumberInRange(limitDraft, 0, 1_000_000);
   const canSaveLimit = limitValid && parsedLimit !== currentLimit;
@@ -285,14 +254,11 @@ export function HistoryStorageSettings({
 
   const hasInvalidDraft = limitInvalid || ageInvalid || storageMbInvalid || intervalInvalid;
   const hasValidPolicyChange = canSaveLimit || canSaveAge || canSaveStorageMb || canSaveInterval;
-  const isDefaultRetention = currentLimit === DEFAULT_HISTORY_POLICY.limit
+  const savedRetentionIsDefault = currentLimit === DEFAULT_HISTORY_POLICY.limit
     && currentAge === 0
     && currentStorageMb === 0
-    && currentInterval === DEFAULT_HISTORY_POLICY.autoCleanupIntervalHours
-    && !clearOnQuit
-    && (!clearSystemClipboardAvailable || !clearSystemClipboardOnHistoryClear)
-    && !hasInvalidDraft
-    && !hasValidPolicyChange;
+    && currentInterval === DEFAULT_HISTORY_POLICY.autoCleanupIntervalHours;
+  const isDefaultRetention = savedRetentionIsDefault && !hasInvalidDraft && !hasValidPolicyChange;
 
   function clearPolicyAutoSave() {
     if (policyAutoSaveTimer.current !== null) {
@@ -301,42 +267,19 @@ export function HistoryStorageSettings({
     }
   }
 
-  function clearRestoredField(field?: PolicyField) {
-    if (field && restoredField !== field) return;
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
-    setRestoredField(null);
-  }
-
-  function showRestoredField(field: PolicyField) {
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-    }
-    setRestoredField(field);
-    restoreTimer.current = window.setTimeout(() => {
-      restoreTimer.current = null;
-      setRestoredField(null);
-    }, RESTORED_NOTICE_MS);
-  }
-
   const number = new Intl.NumberFormat(locale);
   const storageHelp = t('clipboardStorageUsedHelp');
   const breakdown = storage?.breakdown;
   const cacheBytes = storage?.cacheBytes ?? 0;
   const breakdownTotal = breakdown ? breakdown.text.bytes + breakdown.image.bytes + breakdown.files.bytes + cacheBytes : 0;
+  const breakdownCountTotal = breakdown ? breakdown.text.count + breakdown.image.count + breakdown.files.count : 0;
+  const nothingToClean = Boolean(storage && storage.bytes === 0 && breakdownTotal === 0 && breakdownCountTotal === 0 && cacheBytes === 0);
+  const restoredFieldOnBlur = useRef<'age' | 'limit' | 'storage' | 'interval' | null>(null);
 
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-
-  useEffect(() => {
-    if (!cleanupNotice) return;
-    const timer = window.setTimeout(() => { setCleanupNotice(null); }, CLEANUP_NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [cleanupNotice]);
 
   useEffect(() => {
     if (!cleanupDone) return;
@@ -418,17 +361,19 @@ export function HistoryStorageSettings({
     };
   }
 
-  async function perform(kind: CleanupBusyKind, action: () => Promise<void>) {
-    if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return;
+  async function perform(kind: CleanupBusyKind, action: () => Promise<void>, rollbackDraftsOnError = false) {
+    if (pending.current || storageTasks.hasHeavyTask()) return;
     pending.current = true;
     storageTasks.setCleanupBusy(kind);
-    storageTasks.setCleanupFeedback(undefined);
     const endActivity = beginActivity(activityRef.current);
     try { await action(); }
     catch (error) {
       const stale = errorCode(error) === 'clipboard_cleanup_changed';
-      storageTasks.setCleanupFeedback({ message: stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed', error: true });
-      if (mounted.current && stale) reload();
+      toast.error(t(stale ? 'clipboardCleanupChanged' : 'clipboardCleanupFailed'));
+      if (mounted.current) {
+        if (rollbackDraftsOnError) clearPolicyDrafts();
+        if (stale) reload();
+      }
     } finally {
       endActivity();
       pending.current = false;
@@ -441,7 +386,6 @@ export function HistoryStorageSettings({
     setAgeDraft(null);
     setStorageLimitDraft(null);
     setIntervalDraft(null);
-    clearRestoredField();
   }
 
   function applyPolicyToStorage(policy: Policy) {
@@ -454,7 +398,23 @@ export function HistoryStorageSettings({
     clearPolicyDrafts();
   }
 
-  async function apply({ policy, token }: Preview & { policy: Policy | null }, selected?: number, shouldClearCache = false) {
+  async function apply(
+    { policy, token, resetSection }: Preview & { policy: Policy | null; resetSection?: 'storageRetention' },
+    selected?: number,
+    shouldClearCache = false,
+  ) {
+    if (resetSection === 'storageRetention') {
+      await invoke('settings_section_reset', {
+        section: 'storageRetention',
+        cleanupToken: token,
+      });
+      toast.success(t('clipboardRetentionUpdated'));
+      if (!mounted.current) return;
+      clearPolicyAutoSave();
+      applyPolicyToStorage(DEFAULT_HISTORY_POLICY);
+      reload();
+      return;
+    }
     const result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
       policy,
       token,
@@ -462,39 +422,55 @@ export function HistoryStorageSettings({
       ...(shouldClearCache ? { clearCache: true } : {}),
     });
     if (result?.mediaCleanupFailed) {
-      storageTasks.setCleanupFeedback({ message: 'clipboardCleanupMediaFailed', error: true });
+      toast.error(t('clipboardCleanupMediaFailed'));
+    }
+    if (result) {
+      if (!policy) {
+        const noticeText = formatManualCleanupMessage(result, locale, number, t);
+        if (noticeText) {
+          toast.success(noticeText);
+          if (mounted.current) setCleanupDone(true);
+        }
+      } else if (result.removed > 0) {
+        const noticeText = formatManualCleanupMessage(result, locale, number, t);
+        toast.success(noticeText ?? t('clipboardRetentionUpdated'));
+      }
     }
     if (!mounted.current) return;
     if (policy) {
       applyPolicyToStorage(policy);
-    } else if (result) {
-      const noticeText = formatManualCleanupMessage(result, locale, number, t);
-      if (noticeText) {
-        setCleanupNotice(noticeText);
-        setCleanupDone(true);
-      }
     }
     reload();
   }
 
-  function buildMergedPolicy(): Policy | null {
-    if (!available || !storage || cleanup || busy || hasInvalidDraft || !hasValidPolicyChange) return null;
+  function buildMergedPolicy(ignoreInvalidField?: 'age' | 'limit' | 'storage' | 'interval' | null): Policy | null {
+    if (!available || !storage || cleanup || busy) return null;
+    const effectiveAgeInvalid = ignoreInvalidField !== 'age' && ageInvalid;
+    const effectiveLimitInvalid = ignoreInvalidField !== 'limit' && limitInvalid;
+    const effectiveStorageInvalid = ignoreInvalidField !== 'storage' && storageMbInvalid;
+    const effectiveIntervalInvalid = ignoreInvalidField !== 'interval' && intervalInvalid;
+    if (effectiveAgeInvalid || effectiveLimitInvalid || effectiveStorageInvalid || effectiveIntervalInvalid) return null;
+    const effectiveCanSaveLimit = ignoreInvalidField !== 'limit' && canSaveLimit;
+    const effectiveCanSaveAge = ignoreInvalidField !== 'age' && canSaveAge;
+    const effectiveCanSaveStorage = ignoreInvalidField !== 'storage' && canSaveStorageMb;
+    const effectiveCanSaveInterval = ignoreInvalidField !== 'interval' && canSaveInterval;
+    if (!effectiveCanSaveLimit && !effectiveCanSaveAge && !effectiveCanSaveStorage && !effectiveCanSaveInterval) return null;
     return buildPolicy({
-      ...(canSaveLimit ? { limit: parsedLimit } : {}),
-      ...(canSaveAge ? { maxAgeDays: parsedAge } : {}),
-      ...(canSaveStorageMb ? { maxStorageMb: parsedStorageMb } : {}),
-      ...(canSaveInterval ? { autoCleanupIntervalHours: parsedInterval } : {}),
+      ...(effectiveCanSaveLimit ? { limit: parsedLimit } : {}),
+      ...(effectiveCanSaveAge ? { maxAgeDays: parsedAge } : {}),
+      ...(effectiveCanSaveStorage ? { maxStorageMb: parsedStorageMb } : {}),
+      ...(effectiveCanSaveInterval ? { autoCleanupIntervalHours: parsedInterval } : {}),
     });
   }
 
   function preview(policy: Policy | null): Promise<'ok' | 'blocked'> {
     clearPolicyAutoSave();
     if (!available || cleanup) return Promise.resolve('ok');
-    if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return inFlightPolicy.current ?? Promise.resolve('ok');
+    if (pending.current || storageTasks.hasHeavyTask()) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
     if (!policy) {
-      setCleanupNotice(null);
       setCleanupDone(false);
+      clearPolicyDrafts();
     }
     const task = perform(policy ? 'preview-policy' : 'preview-manual', async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
@@ -508,7 +484,7 @@ export function HistoryStorageSettings({
         setCleanup(candidate);
         if (policy) outcome = 'blocked';
       }
-    }).then(() => outcome);
+    }, Boolean(policy)).then(() => outcome);
     if (policy) {
       inFlightPolicy.current = task;
       void task.finally(() => {
@@ -520,23 +496,23 @@ export function HistoryStorageSettings({
 
   async function handleResetRetentionClick() {
     if (!available || !storage || cleanup || busy) return;
-    if (pending.current || storageTasks.getSnapshot().cleanupBusy !== null) return;
+    if (pending.current || storageTasks.hasHeavyTask()) return;
     clearPolicyAutoSave();
-    setQuitFieldError(false);
-    const policyIsDefault = currentLimit === DEFAULT_HISTORY_POLICY.limit
-      && currentAge === 0
-      && currentStorageMb === 0
-      && currentInterval === DEFAULT_HISTORY_POLICY.autoCleanupIntervalHours;
-    await perform('apply', async () => {
-      let cleanupToken: string | undefined;
-      if (!policyIsDefault) {
-        const result = await invoke<Preview>('records_cleanup_preview', { policy: DEFAULT_HISTORY_POLICY });
-        if (result.count > 0) cleanupToken = result.token;
+    clearPolicyDrafts();
+    if (savedRetentionIsDefault) return;
+    await perform('preview-policy', async () => {
+      const result = await invoke<Preview>('records_cleanup_preview', { policy: DEFAULT_HISTORY_POLICY });
+      if (result.count > 0) {
+        if (mounted.current) {
+          setMask(0);
+          setClearCache(false);
+          setCleanup({ ...result, policy: DEFAULT_HISTORY_POLICY, resetSection: 'storageRetention' });
+        }
+        return;
       }
-      await invoke('settings_section_reset', {
-        section: 'storageRetention',
-        ...(cleanupToken ? { cleanupToken } : {}),
-      });
+      storageTasks.setCleanupBusy('apply');
+      await invoke('settings_section_reset', { section: 'storageRetention' });
+      toast.success(t('clipboardRetentionUpdated'));
       if (!mounted.current) return;
       clearPolicyAutoSave();
       applyPolicyToStorage(DEFAULT_HISTORY_POLICY);
@@ -565,10 +541,6 @@ export function HistoryStorageSettings({
 
   useEffect(() => () => {
     clearPolicyAutoSave();
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
   }, []);
 
   const policyFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
@@ -584,56 +556,46 @@ export function HistoryStorageSettings({
   function close() {
     if (pending.current) return;
     clearPolicyAutoSave();
-    const hadPolicy = Boolean(cleanup?.policy);
-    if (hadPolicy) {
+    if (cleanup?.policy) {
       clearPolicyDrafts();
     }
     setClearCache(false);
     setCleanup(undefined);
-    if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
-      setDraftRevision((v) => v + 1);
-    }
   }
 
   function confirm() {
     if (!cleanup || (!cleanup.policy && !mask && !clearCache)) return;
-    const hadPolicy = Boolean(cleanup.policy);
     void perform('apply', async () => {
       try { await apply(cleanup, cleanup.policy ? undefined : mask, cleanup.policy ? false : clearCache); }
       finally {
         if (mounted.current) {
           setClearCache(false);
           setCleanup(undefined);
-          if (!hadPolicy && hasValidPolicyChange && !hasInvalidDraft) {
-            setDraftRevision((v) => v + 1);
-          }
         }
       }
-    });
+    }, Boolean(cleanup.policy));
   }
 
-  async function handleOpenDataDir() {
+  async function openDirectory(busyKind: 'openData' | 'openLog', commandName: 'storage_open_data_dir' | 'storage_open_log_dir') {
     if (!locationsAvailable || storageTasks.getSnapshot().locationBusy !== null) return;
-    storageTasks.setLocationBusy('openData');
-    storageTasks.setLocationFeedback(undefined);
+    storageTasks.setLocationBusy(busyKind);
     try {
-      await invoke('storage_open_data_dir');
+      await invoke(commandName);
     } catch {
-      storageTasks.setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
+      if (mounted.current) toast.error(t('storageOpenDirFailed'));
     } finally {
       storageTasks.setLocationBusy(null);
     }
   }
 
   async function handleChangeDataDir() {
-    if (!locationsWritable || storageTasks.getSnapshot().locationBusy !== null) return;
+    if (!locationsWritable || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
     storageTasks.setLocationBusy('changeData');
-    storageTasks.setLocationFeedback(undefined);
     activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo | null>('storage_data_dir_pick');
       if (updated) {
-        storageTasks.setLocationFeedback({ key: 'storageDirMigrated' });
+        toast.success(t('storageDirMigrated'));
         if (mounted.current) {
           setLocation(updated);
           setLocationError(false);
@@ -641,50 +603,42 @@ export function HistoryStorageSettings({
         }
       }
     } catch (error) {
-      storageTasks.setLocationFeedback({ key: migrationErrorKey(error), error: true });
+      toast.error(t(migrationErrorKey(error)));
     } finally {
       activity?.(-1);
       storageTasks.setLocationBusy(null);
     }
   }
 
-  async function handleResetDataDir() {
-    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null) return;
+  function handleResetDataDir() {
+    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
+    setResetDirConfirmOpen(true);
+  }
+
+  async function executeResetDataDir() {
+    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
     storageTasks.setLocationBusy('resetData');
-    storageTasks.setLocationFeedback(undefined);
     activity?.(1);
     try {
       const updated = await invoke<StorageLocationInfo>('storage_data_dir_reset');
-      storageTasks.setLocationFeedback({ key: 'storageDirResetDone' });
+      toast.success(t('storageDirResetDone'));
       if (mounted.current) {
+        setResetDirConfirmOpen(false);
         setLocation(updated);
         setLocationError(false);
         reload();
       }
     } catch (error) {
-      storageTasks.setLocationFeedback({ key: migrationErrorKey(error), error: true });
+      toast.error(t(migrationErrorKey(error)));
+      if (mounted.current) setResetDirConfirmOpen(false);
     } finally {
       activity?.(-1);
-      storageTasks.setLocationBusy(null);
-    }
-  }
-
-  async function handleOpenLogDir() {
-    if (!locationsAvailable || storageTasks.getSnapshot().locationBusy !== null) return;
-    storageTasks.setLocationBusy('openLog');
-    storageTasks.setLocationFeedback(undefined);
-    try {
-      await invoke('storage_open_log_dir');
-    } catch {
-      storageTasks.setLocationFeedback({ key: 'storageOpenDirFailed', error: true });
-    } finally {
       storageTasks.setLocationBusy(null);
     }
   }
 
   function stepPolicyInput(
     event: KeyboardEvent<HTMLInputElement>,
-    field: PolicyField,
     valid: boolean,
     parsed: number,
     current: number,
@@ -694,7 +648,6 @@ export function HistoryStorageSettings({
     if (event.key === 'Escape' && !busy) {
       clearPolicyAutoSave();
       setDraft(null);
-      clearRestoredField(field);
       setDraftRevision((v) => v + 1);
       return;
     }
@@ -710,7 +663,6 @@ export function HistoryStorageSettings({
       const base = valid ? parsed : current;
       const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? 1 : -1)));
       setDraft(String(next));
-      clearRestoredField(field);
       setDraftRevision((v) => v + 1);
     }
   }
@@ -725,33 +677,8 @@ export function HistoryStorageSettings({
     if (next) preview(next);
   }
 
-  async function changeQuitBehavior(
-    field: 'clearOnQuit' | 'clearSystemClipboard',
-    enabled: boolean,
-  ) {
-    if (quitFieldPending.current) return;
-    if (field === 'clearOnQuit' && (!available || enabled === clearOnQuit)) return;
-    if (field === 'clearSystemClipboard' && (!clearSystemClipboardAvailable || enabled === clearSystemClipboardOnHistoryClear)) return;
-    quitFieldPending.current = true;
-    setSavingQuitField(field);
-    setQuitFieldError(false);
-    try {
-      await invoke(
-        'clipboard_behavior_set',
-        field === 'clearOnQuit'
-          ? { clearOnQuit: enabled }
-          : { clearSystemClipboardOnHistoryClear: enabled },
-      );
-    } catch {
-      if (mounted.current) setQuitFieldError(true);
-    } finally {
-      quitFieldPending.current = false;
-      if (mounted.current) setSavingQuitField(null);
-    }
-  }
-
   function makePolicyProps(
-    field: PolicyField,
+    fieldKey: 'age' | 'limit' | 'storage' | 'interval',
     max: number,
     draft: string | null,
     setDraft: (value: string | null) => void,
@@ -761,68 +688,47 @@ export function HistoryStorageSettings({
     current: number,
   ) {
     return {
-      max,
       available: available && Boolean(storage),
-      busy,
+      busy: busy || heavyBusy,
       current,
       draft,
       valid,
       invalid,
       parsed,
-      restored: restoredField === field,
-      number,
-      t,
       onSubmit: submitPolicyForm,
-      onFocus: () => clearRestoredField(field),
-      onChange: (value: string) => { setDraft(value); clearRestoredField(field); setDraftRevision((v) => v + 1); },
-      onRestore: () => { setDraft(null); setDraftRevision((v) => v + 1); showRestoredField(field); },
+      onChange: (value: string) => { setDraft(value); setDraftRevision((v) => v + 1); },
+      onRestore: () => {
+        restoredFieldOnBlur.current = fieldKey;
+        setDraft(null);
+        setDraftRevision((v) => v + 1);
+      },
       onClear: () => { setDraft(null); setDraftRevision((v) => v + 1); },
-      onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, field, valid, parsed, current, max, setDraft),
+      onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, valid, parsed, current, max, setDraft),
     };
   }
-
-  const renderRetentionCheckbox = (
-    settingKey: string,
-    slug: string,
-    label: string,
-    field: 'clearOnQuit' | 'clearSystemClipboard',
-    checked: boolean,
-    fieldAvailable: boolean,
-  ) => (
-    <div className="settings-search-row" data-setting-key={settingKey}>
-      <SettingsField
-        label={label}
-        labelId={`${id}-${slug}-label`}
-        t={t}
-      >
-        {fieldAvailable
-          ? <input
-              id={`${id}-${slug}`}
-              type="checkbox"
-              className="settings-checkbox clipboard-behavior-checkbox"
-              aria-labelledby={`${id}-${slug}-label`}
-              checked={checked}
-              aria-disabled={savingQuitField === field || undefined}
-              onChange={(event) => { if (!quitFieldPending.current) void changeQuitBehavior(field, event.target.checked); }}
-            />
-          : <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
-      </SettingsField>
-    </div>
-  );
 
   let cleanupDialogTitle = '';
   let cleanupDialogDescription: string | undefined;
   let cleanupConfirmLabel = '';
+  const manualCleanupEmpty = Boolean(
+    cleanup
+    && !cleanup.policy
+    && (!cleanup.categories || cleanup.categories.every((count) => count === 0))
+    && !(cleanup.cacheBytes ?? 0),
+  );
   if (cleanup) {
     const countText = number.format(cleanup.count);
     if (cleanup.policy) {
-      cleanupDialogTitle = t('clipboardHistoryPolicyHeading');
+      cleanupDialogTitle = cleanup.resetSection === 'storageRetention'
+        ? t('storageResetRetentionHeading')
+        : t('clipboardHistoryPolicyHeading');
       cleanupDialogDescription = t(
         cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage',
       ).replace('{count}', countText);
       cleanupConfirmLabel = t('clipboardCleanupApply');
     } else {
       cleanupDialogTitle = t('clipboardManualCleanup');
+      cleanupDialogDescription = manualCleanupEmpty ? t('clipboardManualCleanupEmpty') : t('clipboardManualCleanupDescription');
       cleanupConfirmLabel = t('clipboardCleanupClear');
     }
   }
@@ -831,7 +737,7 @@ export function HistoryStorageSettings({
     <section aria-labelledby="clipboard-storage-usage-heading">
       <div className="settings-section-heading clipboard-section-heading">
         <h2 id="clipboard-storage-usage-heading">{t('storageUsageHeading')}</h2>
-        <button ref={manualCleanupButton} type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available} aria-disabled={busy || undefined}
+        <button ref={manualCleanupButton} type="button" className="settings-action clipboard-clear-records" aria-haspopup="dialog" disabled={!available || nothingToClean || heavyBusy} aria-disabled={(busy || heavyBusy) || undefined}
           onMouseDown={() => {
             clickingManualCleanup.current = true;
             requestAnimationFrame(() => { clickingManualCleanup.current = false; });
@@ -842,7 +748,8 @@ export function HistoryStorageSettings({
         </button>
       </div>
       <div className="settings-group">
-        <div className="storage-usage-overview" data-setting-key="storage.usage">
+        <div className="settings-search-row" data-setting-key="storage.usage">
+          <div className="storage-usage-overview">
           <div className="storage-usage-header">
             <div className="settings-field-main">
               <span className="settings-field-content">{t('clipboardStorageUsed')}</span>
@@ -857,6 +764,7 @@ export function HistoryStorageSettings({
               return <span key={key} className="storage-usage-segment" data-kind={key} style={{ width: `${(bytes / breakdownTotal) * 100}%` }} />;
             })}
             {breakdownTotal > 0 && cacheBytes > 0 && <span key="cache" className="storage-usage-segment" data-kind="cache" style={{ width: `${(cacheBytes / breakdownTotal) * 100}%` }} />}
+          </div>
           </div>
         </div>
         {breakdownKinds.map(({ key, label }) => {
@@ -881,7 +789,6 @@ export function HistoryStorageSettings({
           <span className="settings-field-content settings-error">{t('nativeError')}</span>
           <button type="button" className="settings-action" onClick={reload}>{t('retry')}</button>
         </div>}
-        {cleanupNotice && <p className="settings-field-note storage-cleanup-status" role="status">{cleanupNotice}</p>}
       </div>
     </section>
 
@@ -892,8 +799,8 @@ export function HistoryStorageSettings({
           ref={resetRetentionButton}
           type="button"
           className="settings-action settings-section-reset"
-          disabled={!available || !storage || isDefaultRetention}
-          aria-disabled={busy || undefined}
+          disabled={!available || !storage || isDefaultRetention || heavyBusy}
+          aria-disabled={(busy || heavyBusy) || undefined}
           onMouseDown={() => {
             clickingResetRetention.current = true;
             requestAnimationFrame(() => { clickingResetRetention.current = false; });
@@ -908,7 +815,9 @@ export function HistoryStorageSettings({
         </button>
       </div>
       <div className="settings-group" onBlur={(event) => {
-        if (!available || !storage || cleanup || busy) return;
+        const restoredField = restoredFieldOnBlur.current;
+        restoredFieldOnBlur.current = null;
+        if (!available || !storage || cleanup || busy || heavyBusy) return;
         const next = event.relatedTarget as Node | null;
         if (
           clickingManualCleanup.current
@@ -919,96 +828,90 @@ export function HistoryStorageSettings({
             || next === resetRetentionButton.current
           ))
         ) return;
-        const nextPolicy = buildMergedPolicy();
+        const nextPolicy = buildMergedPolicy(restoredField);
         if (nextPolicy) preview(nextPolicy);
       }}>
         <PolicyNumberField
           settingKey="storage.retentionPeriod"
           inputId={`${id}-retention`}
-          noteId={`${id}-retention-note`}
           label={t('clipboardHistoryAge')}
           help={t('clipboardHistoryAgeHelp')}
           unit={t('storageUnitDays')}
-          maxLength={4}
+          maxLength={5}
           {...makePolicyProps('age', 3650, ageDraft, setAgeDraft, ageValid, ageInvalid, parsedAge, currentAge)}
         />
         <PolicyNumberField
           settingKey="storage.historyLimit"
           inputId={`${id}-limit`}
-          noteId={`${id}-limit-note`}
           label={t('clipboardHistoryLimit')}
           help={t('clipboardHistoryLimitHelp')}
           unit={t('storageUnitItems')}
-          maxLength={7}
+          maxLength={8}
           {...makePolicyProps('limit', 1_000_000, limitDraft, setLimitDraft, limitValid, limitInvalid, parsedLimit, currentLimit)}
         />
         <PolicyNumberField
           settingKey="storage.storageLimit"
           inputId={`${id}-storage-limit`}
-          noteId={`${id}-storage-limit-note`}
           label={t('clipboardStorageLimit')}
           help={t('clipboardStorageLimitHelp')}
           unit={t('storageUnitMb')}
-          maxLength={6}
-          {...makePolicyProps('storageLimit', MAX_STORAGE_MB, storageLimitDraft, setStorageLimitDraft, storageMbValid, storageMbInvalid, parsedStorageMb, currentStorageMb)}
+          maxLength={7}
+          {...makePolicyProps('storage', MAX_STORAGE_MB, storageLimitDraft, setStorageLimitDraft, storageMbValid, storageMbInvalid, parsedStorageMb, currentStorageMb)}
         />
         <PolicyNumberField
           settingKey="storage.cleanupInterval"
           inputId={`${id}-cleanup-interval`}
-          noteId={`${id}-cleanup-interval-note`}
           label={t('storageAutoCleanupInterval')}
           help={t('storageAutoCleanupIntervalHelp')}
           unit={t('storageUnitHours')}
-          maxLength={3}
+          maxLength={4}
           {...makePolicyProps('interval', 720, intervalDraft, setIntervalDraft, intervalValid, intervalInvalid, parsedInterval, currentInterval)}
         />
-        {renderRetentionCheckbox('storage.clearOnQuit', 'clear-on-quit', t('clipboardClearOnQuit'), 'clearOnQuit', clearOnQuit, available)}
-        {renderRetentionCheckbox('storage.clearSystemClipboard', 'clear-system-clipboard', t('clipboardClearSystemClipboard'), 'clearSystemClipboard', clearSystemClipboardOnHistoryClear, clearSystemClipboardAvailable)}
-        {quitFieldError && <p className="settings-field-note" role="alert">{t('clipboardSettingsSaveFailed')}</p>}
-        {feedback && <p className="settings-field-note" role={feedback.error ? 'alert' : 'status'}>{t(feedback.message)}</p>}
       </div>
     </section>
 
-    <div className="settings-search-row" data-setting-key="storage.backup">
-      <BackupSettings t={t} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
-    </div>
+    <BackupSettings t={t} locale={locale} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
 
     <section aria-labelledby="storage-location-heading">
       <div className="settings-section-heading">
         <h2 id="storage-location-heading">{t('storageLocationHeading')}</h2>
       </div>
       <div className="settings-group">
-        <div className="settings-field storage-location-item" data-setting-key="storage.dataDir">
-          <div className="settings-field-main">
-            <span className="settings-field-content">{t('storageDataDir')}</span>
-            <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
-          </div>
-          <div className="storage-location-detail">
-            <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
-            <div className="storage-location-actions">
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
-                aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
-                onClick={() => void handleOpenDataDir()}><FolderOpen aria-hidden="true" /></button>
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
-                aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null}
-                onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
-                aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null}
-                onClick={() => void handleResetDataDir()}><RotateCcw aria-hidden="true" /></button>
+        <div className="settings-search-row" data-setting-key="storage.dataDir">
+          <div className="settings-field storage-location-item">
+            <div className="settings-field-main">
+              <span className="settings-field-content">{t('storageDataDir')}</span>
+              <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
+            </div>
+            <div className="storage-location-detail">
+              <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
+              <div className="storage-location-actions">
+                <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
+                  aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
+                  onClick={() => void openDirectory('openData', 'storage_open_data_dir')}><FolderOpen aria-hidden="true" /></button>
+                <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
+                  aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null || heavyBusy}
+                  onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
+                <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
+                  aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null || heavyBusy}
+                  onClick={handleResetDataDir}><RotateCcw aria-hidden="true" /></button>
+              </div>
             </div>
           </div>
         </div>
-        <div className="settings-field storage-location-item" data-setting-key="storage.logDir">
-          <div className="settings-field-main">
-            <span className="settings-field-content">{t('storageLogDir')}</span>
-            <p className="settings-field-subtitle">{t('storageLogDirDescription')}</p>
-          </div>
-          <div className="storage-location-detail">
-            <p className="storage-location-path" title={location?.logDir ?? undefined}>{location?.logDir ?? '—'}</p>
-            <div className="storage-location-actions">
-              <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenLogFolder')}
-                aria-label={t('storageOpenLogFolder')} disabled={!locationsAvailable || locationBusy !== null}
-                onClick={() => void handleOpenLogDir()}><FolderOpen aria-hidden="true" /></button>
+        <div className="settings-search-row" data-setting-key="storage.logDir">
+          <div className="settings-field storage-location-item">
+            <div className="settings-field-main">
+              <span className="settings-field-content">{t('storageLogDir')}</span>
+              <p className="settings-field-subtitle">{t('storageLogDirDescription')}</p>
+            </div>
+            <div className="storage-location-detail">
+              <p className="storage-location-path" title={location?.logDir ?? undefined}>{location?.logDir ?? '—'}</p>
+              <div className="storage-location-actions">
+                <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenLogFolder')}
+                  aria-label={t('storageOpenLogFolder')} disabled={!locationsAvailable || locationBusy !== null}
+                  onClick={() => void openDirectory('openLog', 'storage_open_log_dir')}><FolderOpen aria-hidden="true" /></button>
+              </div>
             </div>
           </div>
         </div>
@@ -1016,16 +919,32 @@ export function HistoryStorageSettings({
           <span className="settings-field-content settings-error">{t('nativeError')}</span>
           <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
         </div>}
-        {locationFeedback && <p className={`settings-field-note${locationFeedback.error ? '' : ' storage-location-status'}`}
-          role={locationFeedback.error ? 'alert' : 'status'}>{t(locationFeedback.key)}</p>}
       </div>
     </section>
 
-    {cleanup && <SettingsDialog role="alertdialog" className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
+    {resetDirConfirmOpen && (() => {
+      const resettingDataDir = locationBusy === 'resetData';
+      const closeResetDirDialog = () => { if (!resettingDataDir) setResetDirConfirmOpen(false); };
+      return <SettingsDialog role="alertdialog" destructive className="settings-cleanup-dialog" loading={resettingDataDir} loadingLabel={t('working')}
+        title={t('storageResetFolderHeading')} description={t('storageResetFolderDescription')}
+        onClose={closeResetDirDialog}
+        onConfirm={() => void executeResetDataDir()}>
+        <div className="settings-dialog-actions">
+          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={resettingDataDir || undefined} onClick={closeResetDirDialog}>
+            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          </button>
+          <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" aria-disabled={resettingDataDir || undefined} onClick={() => void executeResetDataDir()}>
+            {t('storageResetFolderConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+          </button>
+        </div>
+      </SettingsDialog>;
+    })()}
+
+    {cleanup && <SettingsDialog role="alertdialog" destructive className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialogTitle} description={cleanupDialogDescription}
       onClose={close} onConfirm={confirm}>
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
-        {cleanup.categories && <fieldset className="clipboard-cleanup-categories" aria-label={t('clipboardCleanupCategories')} disabled={busy}>
+        {cleanup.categories && !manualCleanupEmpty && <fieldset className="clipboard-cleanup-categories" aria-label={t('clipboardCleanupCategories')} disabled={busy}>
           {cleanup.categories.map((count, index) => <label className="clipboard-cleanup-category" key={categories[index]}>
             <input type="checkbox" className="settings-check" checked={Boolean(mask & (1 << index))} disabled={!count}
               onChange={(event) => { event.currentTarget.focus({ preventScroll: true }); setMask((current) => current ^ (1 << index)); }} />
@@ -1038,12 +957,12 @@ export function HistoryStorageSettings({
           </label>
         </fieldset>}
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
+          <button type="button" data-dialog-action="cancel" data-initial-focus={cleanup.policy || manualCleanupEmpty ? true : undefined} className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" data-initial-focus={cleanup.policy ? true : undefined} className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
+          {!manualCleanupEmpty && <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={!cleanup.policy && !mask && !clearCache} aria-disabled={busy || undefined}>
             {cleanupConfirmLabel}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
-          </button>
+          </button>}
         </div>
       </form>
     </SettingsDialog>}

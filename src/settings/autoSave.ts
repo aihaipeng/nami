@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
-import type { Translate } from '../shared/i18n';
 
 export const SETTINGS_AUTO_SAVE_DELAY_MS = 2000;
-export const RESTORED_NOTICE_MS = 4000;
 
 export type SettingsFlushReason = 'close' | 'navigate';
 export type SettingsFlushOutcome = 'ok' | 'blocked';
@@ -38,18 +36,6 @@ export function parseNumberInRange(draft: string | null, min: number, max: numbe
   return { trimmed, parsed, valid, invalid };
 }
 
-export function formatNumberRangeNote(
-  t: Translate,
-  key: 'settingsNumberRangeError' | 'settingsNumberRestored',
-  min: number,
-  max: number,
-  formatter = new Intl.NumberFormat(t.locale ?? 'en'),
-) {
-  return t(key)
-    .replace('{min}', formatter.format(min))
-    .replace('{max}', formatter.format(max));
-}
-
 export function useAutoSaveNumberSetting({
   saved,
   min,
@@ -68,12 +54,10 @@ export function useAutoSaveNumberSetting({
   onError: (failed: boolean) => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
-  const [restored, setRestored] = useState(false);
   const saving = useRef(false);
   const pending = useRef<number | null>(null);
-  const inFlight = useRef<Promise<void> | null>(null);
+  const inFlight = useRef<Promise<boolean> | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
-  const restoreTimer = useRef<number | null>(null);
   const draftSeq = useRef(0);
   const savedRef = useRef(saved);
   savedRef.current = saved;
@@ -95,41 +79,17 @@ export function useAutoSaveNumberSetting({
     }
   }
 
-  function clearRestored() {
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
-    setRestored(false);
-  }
-
-  function showRestored() {
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-    }
-    setRestored(true);
-    restoreTimer.current = window.setTimeout(() => {
-      restoreTimer.current = null;
-      setRestored(false);
-    }, RESTORED_NOTICE_MS);
-  }
-
   function reset() {
     lastSelfSavedRef.current = null;
     draftSeq.current += 1;
     pending.current = null;
     clearAutoSave();
-    clearRestored();
     setDraft(null);
     onErrorRef.current(false);
   }
 
   useEffect(() => () => {
     clearAutoSave();
-    if (restoreTimer.current !== null) {
-      window.clearTimeout(restoreTimer.current);
-      restoreTimer.current = null;
-    }
   }, []);
 
   useLayoutEffect(() => {
@@ -151,14 +111,15 @@ export function useAutoSaveNumberSetting({
     reset();
   }, [resetToken]);
 
-  async function flush() {
+  async function flush(): Promise<boolean> {
     if (saving.current) {
-      if (inFlight.current) await inFlight.current;
-      return;
+      if (inFlight.current) return inFlight.current;
+      return true;
     }
-    let task!: Promise<void>;
+    let task!: Promise<boolean>;
     task = (async () => {
       saving.current = true;
+      let ok = true;
       try {
         let savedSeq = draftSeq.current;
         while (pending.current !== null) {
@@ -176,38 +137,45 @@ export function useAutoSaveNumberSetting({
           setDraft(null);
         }
       } catch {
+        ok = false;
         activeSaveValueRef.current = null;
+        pending.current = null;
+        clearAutoSave();
+        setDraft(null);
         onErrorRef.current(true);
       } finally {
         activeSaveValueRef.current = null;
         saving.current = false;
         if (inFlight.current === task) inFlight.current = null;
       }
+      if (pending.current !== null) {
+        return flush();
+      }
+      return ok;
     })();
     inFlight.current = task;
-    await task;
-    if (pending.current !== null) await flush();
+    return task;
   }
 
-  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
+  const flushRef = useRef<() => SettingsFlushOutcome | Promise<SettingsFlushOutcome>>(() => 'ok');
   flushRef.current = () => {
     if (enabled && draft !== null && valid && parsed !== savedRef.current) {
       clearAutoSave();
       pending.current = parsed;
-      return flush().then(() => 'ok');
+      return flush().then((ok) => (ok ? 'ok' : 'blocked'));
     }
     if (inFlight.current) {
-      return inFlight.current.then(() => 'ok');
+      return inFlight.current.then((ok) => (ok ? 'ok' : 'blocked'));
     }
     return 'ok';
   };
   useEffect(() => registerSettingsFlush(() => flushRef.current()), []);
 
   function edit(raw: string) {
+    if (!enabled) return;
     draftSeq.current += 1;
     setDraft(raw);
     onErrorRef.current(false);
-    clearRestored();
     clearAutoSave();
     const { parsed: value, valid: nextValid } = parseNumberInRange(raw, min, max);
     if (!nextValid || value === savedRef.current) return;
@@ -221,14 +189,12 @@ export function useAutoSaveNumberSetting({
   const inputProps = {
     value: draft ?? String(saved),
     'aria-invalid': invalid || undefined,
-    onFocus: () => { if (restored) clearRestored(); },
     onChange: (event: ChangeEvent<HTMLInputElement>) => edit(event.target.value),
     onBlur: () => {
-      if (draft === null) return;
+      if (!enabled || draft === null) return;
       clearAutoSave();
       if (!valid) {
         setDraft(null);
-        showRestored();
       } else if (parsed === savedRef.current) {
         setDraft(null);
       } else {
@@ -237,11 +203,13 @@ export function useAutoSaveNumberSetting({
       }
     },
     onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => {
+      if (!enabled) return;
       if (event.key === 'Escape') {
-        clearAutoSave();
-        setDraft(null);
-        onErrorRef.current(false);
-        clearRestored();
+        if (draft !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        reset();
       } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
         event.preventDefault();
         clearAutoSave();
@@ -264,5 +232,5 @@ export function useAutoSaveNumberSetting({
 
   const dirty = draft !== null && (!valid || parsed !== saved);
 
-  return { dirty, invalid, restored, reset, inputProps };
+  return { dirty, invalid, reset, inputProps };
 }

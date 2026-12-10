@@ -5,10 +5,22 @@ import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 
 describe('Settings', () => {
-  it('hides duplicate page titles across all seven pages, leads with section headings, and renders sidebar version footer', async () => {
+  it('hides duplicate page titles across all six pages, leads with section headings, omits sidebar title text, provides top drag strips, and renders sidebar version footer', async () => {
     await mount('settings');
+    expect(document.querySelector('.settings-brand')).toBeNull();
+    expect(document.querySelector('.settings-sidebar-drag[data-tauri-drag-region]')).not.toBeNull();
+    expect(document.querySelector('.settings-content-drag[data-tauri-drag-region]')).not.toBeNull();
     expect(document.querySelector('.settings-sidebar-footer')?.textContent).toBe('Nami 0.1.0');
-    for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Privacy', 'Network', 'Storage']) {
+    expect(screen.queryByRole('button', { name: 'Network' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Privacy' })).toBeNull();
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'App',
+      'Appearance',
+      'System Permissions',
+      'Proxy',
+      'Updates',
+    ]);
+    for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Ignore', 'Storage']) {
       fireEvent.click(screen.getByRole('button', { name: page }));
       const region = screen.getByRole('region', { name: page });
       const title = within(region).getByRole('heading', { level: 1 });
@@ -17,20 +29,79 @@ describe('Settings', () => {
       expect(within(region).getAllByRole('heading', { level: 2 }).length).toBeGreaterThan(0);
       expect(region.querySelector('.settings-group')).not.toBeNull();
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    expect(screen.queryByRole('region', { name: 'System Permissions' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Network & Data' })).toBeNull();
+  });
+
+  it('categorizes Accessibility and Screen Recording permissions under General, requests each independently, auto-refreshes until granted, and maps legacy routes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      bridge.snapshot.accessibility = true;
+      bridge.snapshot.screenRecording = false;
+      await mount('settings');
+
+      const permissions = screen.getByRole('region', { name: 'System Permissions' });
+      expect(within(permissions).queryByRole('button', { name: 'Refresh permission status' })).toBeNull();
+      const rows = permissions.querySelectorAll<HTMLElement>('[data-setting-key]');
+      expect(Array.from(rows, (row) => row.dataset.settingKey)).toEqual([
+        'general.accessibility',
+        'general.screenRecording',
+      ]);
+      expect(within(rows[0]).getByText('Accessibility')).toBeTruthy();
+      expect(within(rows[0]).queryByText('Recommended')).toBeNull();
+      const accessibilityBadge = within(rows[0]).getByText('Granted');
+      expect(accessibilityBadge.dataset.state).toBe('granted');
+      expect(within(rows[0]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
+      expect(within(rows[1]).getByText('Screen Recording')).toBeTruthy();
+      expect(within(rows[1]).queryByText('Optional')).toBeNull();
+      expect(within(rows[1]).getByText('Used for capturing screen regions in Screenshot Translate')).toBeTruthy();
+      const screenRecordingBadge = within(rows[1]).getByText('Not granted');
+      expect(screenRecordingBadge.dataset.state).toBeUndefined();
+
+      fireEvent.click(within(rows[1]).getByRole('button', { name: 'Request Permission' }));
+      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
+
+      // Polls silently every 2s while an ungranted permission exists, then stops polling once all are granted.
+      bridge.snapshot.screenRecording = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      await waitFor(() => {
+        const grantedBadge = within(rows[1]).getByText('Granted');
+        expect(grantedBadge.dataset.state).toBe('granted');
+        expect(within(rows[1]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
+      });
+
+      const snapshotsAfterAllGranted = calls('app_snapshot').length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(calls('app_snapshot')).toHaveLength(snapshotsAfterAllGranted);
+
+      // Window focus still triggers an immediate silent refresh.
+      fireEvent(window, new FocusEvent('focus'));
+      await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsAfterAllGranted + 1));
+
+      await emit('settings_page_requested', 'privacy');
+      expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
+
+      await emit('settings_page_requested', 'network');
+      expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
     ['Quick Translate', 'translation_shortcut_set'],
-    ['Delete', 'clipboard_record_shortcut_set'],
     ['Open Clipboard History', 'clipboard_shortcut_set'],
   ])('explains why Command-W cannot replace the %s shortcut (%s)', async (label, command) => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    const recorder = screen.getByRole('button', { name: `${label} shortcut` });
-    const previous = recorder.textContent;
+    // Clear existing binding first via trash button (bound keycaps are not clickable).
+    const deleteBtn = screen.getByRole('button', { name: `${label} Clear shortcut` });
+    fireEvent.click(deleteBtn);
+    const recorder = await screen.findByRole('button', { name: `${label} shortcut` });
+    expect(recorder.textContent).toBe('Add Shortcut');
     const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockClear();
     bridge.invoke.mockImplementation((name, args) => name === command
       ? Promise.reject('shortcut_reserved_close_window') : invoke(name, args));
 
@@ -41,18 +112,18 @@ describe('Settings', () => {
     expect(await screen.findByText('⌘W is reserved for closing the current window.')).toBeTruthy();
     expect(calls(command)).toHaveLength(1);
     expect(calls(command)[0][1]).toMatchObject({ binding: { code: 'KeyW', modifiers: ['meta'] } });
-    expect(recorder.textContent).toBe(previous);
+    expect(recorder.textContent).toBe('Add Shortcut');
   });
 
   it('dismisses a settings picker when its anchor scrolls and returns focus without closing on menu scroll', async () => {
     await mount('settings');
-    const button = screen.getByRole('button', { name: /^Interface language:/i });
+    const button = screen.getByRole('button', { name: /^Interface Language:/i });
     fireEvent.click(button);
-    const options = screen.getByRole('listbox', { name: 'Interface language' });
+    const options = screen.getByRole('listbox', { name: 'Interface Language' });
     fireEvent.scroll(options);
     expect(button.getAttribute('aria-expanded')).toBe('true');
     fireEvent.scroll(screen.getByRole('region', { name: 'General' }));
-    expect(screen.queryByRole('listbox', { name: 'Interface language' })).toBeNull();
+    expect(screen.queryByRole('listbox', { name: 'Interface Language' })).toBeNull();
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(button);
   });
@@ -105,12 +176,12 @@ describe('Settings', () => {
     bridge.snapshot.theme = 'nebula';
     const view = await mount('settings');
     const picker = screen.getByRole('button', { name: /^Appearance:/i });
-    expect(picker.textContent).toContain('Night');
+    expect(picker.textContent).toContain('Dark');
     expect(screen.getByText('Theme')).toBeTruthy();
     expect(document.documentElement.dataset.appearance).toBe('dark');
     expect(document.documentElement.dataset.theme).toBe('nebula');
 
-    const swatches = screen.getByRole('radiogroup', { name: 'Color theme' });
+    const swatches = screen.getByRole('radiogroup', { name: 'Color Theme' });
     const nebulaSwatch = within(swatches).getByRole('radio', { name: 'Nebula' });
     const lunarSwatch = within(swatches).getByRole('radio', { name: 'Lunar' });
     expect(within(swatches).getAllByRole('radio')).toHaveLength(6);
@@ -146,7 +217,7 @@ describe('Settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Appearance:/i }));
     expect(screen.getByRole('listbox', { name: 'Appearance' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('option', { name: 'Day' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Light' }));
     expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
     await emit('appearance_changed', 'system');
     expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('System');
@@ -156,7 +227,7 @@ describe('Settings', () => {
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
     expect(screen.queryByRole('button', { name: /^Appearance:/i })).toBeNull();
-    expect(screen.queryByRole('radiogroup', { name: 'Color theme' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Color Theme' })).toBeNull();
   });
 
   it('exports backups, previews and applies merge/replace imports, and handles errors and unsupported hosts', async () => {
@@ -183,36 +254,41 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
 
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export…' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
-    expect(await within(backupSection).findByRole('status')).toBeTruthy();
-    expect(within(backupSection).getByRole('status').textContent).toContain('Backup exported');
-    expect(within(backupSection).getByRole('status').textContent).toContain('12 Clipboard');
+    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
+    const exportToast = await screen.findByRole('status');
+    expect(exportToast.classList.contains('settings-toast')).toBe(true);
+    expect(exportToast.textContent).toContain('Backup exported');
+    expect(exportToast.textContent).toContain('12 items');
+    expect(exportToast.textContent).toContain('2 images');
+    expect(within(backupSection).queryByRole('status')).toBeNull();
 
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
     const dialog = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(dialog.textContent).toContain('Nami_Backup_2026-11-24.namibak');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Merge' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Merge/ }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-backup-1', mode: 'merge' });
-    expect(await within(backupSection).findByRole('status')).toBeTruthy();
-    expect(within(backupSection).getByRole('status').textContent).toContain('Import complete');
+    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete') && node.textContent?.includes('2 duplicates skipped'))).toBe(true));
 
-    // Invalid backup error surfaces clearly.
+    // Invalid backup error surfaces in floating toast without inline card alerts.
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
       name === 'backup_import_pick' ? Promise.reject('backup_invalid') : baseInvoke(name, args),
     );
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
-    expect((await within(backupSection).findByRole('alert')).textContent).toBe('Backup file is invalid or corrupted.');
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
+    const errorToast = await screen.findByRole('alert');
+    expect(errorToast.classList.contains('settings-toast')).toBe(true);
+    expect(errorToast.textContent).toBe('Backup file is invalid or corrupted.');
+    expect(within(backupSection).queryByRole('alert')).toBeNull();
     view.unmount();
 
     // Unsupported platform disables backup actions cleanly.
     bridge.snapshot.capabilities.localBackup = false;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Export Backup' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).getByRole<HTMLButtonElement>('button', { name: 'Export…' }).disabled).toBe(true);
   });
 
   it('supports password-encrypted backup export and encrypted backup unlock/import with retry', async () => {
@@ -245,36 +321,51 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
 
-    // Export with password validates confirmation mismatch before submitting.
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    // Export with password: Enter on password input advances focus to confirm input; mismatch shows red border + toast.
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export…' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    fireEvent.change(within(exportDialog).getByLabelText('Backup Password'), { target: { value: 'secret-123' } });
-    fireEvent.change(within(exportDialog).getByLabelText('Confirm Password'), { target: { value: 'mismatch' } });
-    fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
-    expect((await within(exportDialog).findByRole('alert')).textContent).toBe('Passwords do not match.');
+    const passwordField = within(exportDialog).getByLabelText('Backup Password');
+    fireEvent.change(passwordField, { target: { value: 'secret-123' } });
+    const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
+    fireEvent.keyDown(passwordField, { key: 'Enter', code: 'Enter' });
+    expect(document.activeElement).toBe(confirmInput);
+    expect(calls('backup_export')).toHaveLength(0);
+    fireEvent.change(confirmInput, { target: { value: 'mismatch' } });
+    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
+    expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(exportDialog).queryByRole('alert')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toBe('Passwords do not match.');
     expect(calls('backup_export')).toHaveLength(0);
 
-    fireEvent.change(within(exportDialog).getByLabelText('Confirm Password'), { target: { value: 'secret-123' } });
-    fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
+    fireEvent.change(confirmInput, { target: { value: 'secret-123' } });
+    expect(confirmInput.getAttribute('aria-invalid')).toBeNull();
+    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
     expect(calls('backup_export').at(-1)?.[1]).toEqual({ password: 'secret-123' });
-    expect((await within(backupSection).findByRole('status')).textContent).toContain('Encrypted');
+    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Encrypted'))).toBe(true));
 
-    // Import encrypted backup prompts for password, handles wrong password retry, then applies.
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    // Import encrypted backup prompts for password, handles wrong password with red border + floating toast, then requires confirmation before Replace.
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
     const unlockDialog = await screen.findByRole('dialog', { name: 'Unlock Encrypted Backup' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    fireEvent.change(within(unlockDialog).getByLabelText('Backup Password'), { target: { value: 'wrong' } });
-    fireEvent.click(within(unlockDialog).getByRole('button', { name: 'Unlock' }));
-    expect((await within(unlockDialog).findByRole('alert')).textContent).toBe('Incorrect password or corrupted backup file.');
+    const unlockInput = within(unlockDialog).getByLabelText('Backup Password');
+    fireEvent.change(unlockInput, { target: { value: 'wrong' } });
+    fireEvent.click(within(unlockDialog).getByRole('button', { name: /Unlock/ }));
+    await waitFor(() => expect(unlockInput.getAttribute('aria-invalid')).toBe('true'));
+    expect(within(unlockDialog).queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(screen.getAllByRole('alert').some((node) => node.textContent === 'Incorrect password or corrupted backup file.')).toBe(true));
 
-    fireEvent.change(within(unlockDialog).getByLabelText('Backup Password'), { target: { value: 'secret-123' } });
-    fireEvent.click(within(unlockDialog).getByRole('button', { name: 'Unlock' }));
+    fireEvent.change(unlockInput, { target: { value: 'secret-123' } });
+    expect(unlockInput.getAttribute('aria-invalid')).toBeNull();
+    fireEvent.click(within(unlockDialog).getByRole('button', { name: /Unlock/ }));
     const confirmDialog = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(confirmDialog.textContent).toContain('Secret_Backup.namibak');
     expect(confirmDialog.textContent).toContain('Encrypted');
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Replace' }));
+    const replaceAlert = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
+    expect(calls('backup_import_apply')).toHaveLength(0);
+    fireEvent.click(within(replaceAlert).getByRole('button', { name: /Replace Data/ }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-enc-1', mode: 'replace', password: 'secret-123' });
-    expect((await within(backupSection).findByRole('status')).textContent).toContain('Import complete');
+    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete'))).toBe(true));
   });
 
   it('validates, steps with arrow keys, saves, and flushes clipboard thumbnail height in Clipboard settings', async () => {
@@ -316,14 +407,14 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 140 }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
-    // Clamping at lower and upper bounds works on ArrowUp/ArrowDown without a subtitle hint.
+    // Clamping at lower and upper bounds works on ArrowUp/ArrowDown with explicit range hint.
     fireEvent.change(input, { target: { value: '32' } });
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(input.value).toBe('32');
     fireEvent.change(input, { target: { value: '200' } });
     fireEvent.keyDown(input, { key: 'ArrowUp' });
     expect(input.value).toBe('200');
-    expect(input.getAttribute('aria-description')).toBeNull();
+    expect(input.getAttribute('aria-description')).toBe('Range 32–200 px');
     fireEvent.keyDown(input, { key: 'Escape' });
     view.unmount();
 
@@ -334,52 +425,43 @@ describe('Settings', () => {
     expect(screen.queryByLabelText('Thumbnail Height')).toBeNull();
   });
 
-  it('shows accessible range error and blur restore explanation for Thumbnail Height in English and zh-CN (UX-06)', async () => {
+  it('marks invalid Thumbnail Height with red border only and silently restores previous saved value on blur (UX-06)', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     const input = await screen.findByLabelText('Thumbnail Height') as HTMLInputElement;
 
-    // Invalid input links role="alert" via aria-describedby with allowed range.
+    // Invalid input marks aria-invalid for red border without inserting any inline alert or status note.
     fireEvent.change(input, { target: { value: '31' } });
     expect(input.getAttribute('aria-invalid')).toBe('true');
-    const errorId = input.getAttribute('aria-describedby');
-    expect(errorId).toBeTruthy();
-    const alert = screen.getByRole('alert');
-    expect(alert.id).toBe(errorId);
-    expect(alert.textContent).toBe('Enter a number from 32 to 200.');
+    expect(input.getAttribute('aria-describedby')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
 
-    // Blurring invalid input restores saved value and explains restored value + range.
+    // Blurring invalid input silently restores saved value and clears red border with no notice.
     fireEvent.blur(input);
     expect(input.value).toBe('50');
     expect(input.getAttribute('aria-invalid')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
-    const restored = screen.getByRole('status');
-    expect(input.getAttribute('aria-describedby')).toBe(restored.id);
-    expect(restored.textContent).toBe('Restored previous value (allowed: 32–200).');
-
-    // Focusing clears the restored notice.
-    fireEvent.focus(input);
     expect(screen.queryByRole('status')).toBeNull();
-    expect(input.getAttribute('aria-describedby')).toBeNull();
 
-    // Verify zh-CN copy for both invalid range and restored blur explanation.
+    // Verify the same silent restore behavior in zh-CN.
     await emit('locale_changed', 'zh-CN');
     const zhInput = screen.getByLabelText('缩略图高度') as HTMLInputElement;
     fireEvent.change(zhInput, { target: { value: '201' } });
-    expect(screen.getByRole('alert').textContent).toBe('请输入 32 到 200 之间的整数。');
+    expect(zhInput.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.blur(zhInput);
     expect(zhInput.value).toBe('50');
-    expect(screen.getByRole('status').textContent).toBe('已恢复为原值（允许范围：32–200）。');
+    expect(zhInput.getAttribute('aria-invalid')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('keeps persistent labels and supports unified proxy server controls in Network settings (UX-08)', async () => {
+  it('keeps persistent labels and supports unified single-card proxy controls in General settings (UX-08)', async () => {
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
-    const toggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Use Custom Proxy' });
-    expect(toggle.closest('.settings-section-heading')).toBeTruthy();
+    const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
+    expect(within(proxyRegion).queryByRole('checkbox', { name: 'Use Custom Proxy' })).toBeNull();
+    expect(proxyRegion.querySelectorAll('.settings-group')).toHaveLength(1);
     const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
-    expect(hostInput.disabled).toBe(true);
-    fireEvent.click(toggle);
     const portInput = screen.getByLabelText<HTMLInputElement>('Proxy Port');
     const label = document.querySelector<HTMLLabelElement>('label[for="network-proxy-host"]');
     expect(label).not.toBeNull();
@@ -388,12 +470,18 @@ describe('Settings', () => {
     expect(hostInput.id).toBe('network-proxy-host');
     expect(portInput.id).toBe('network-proxy-port');
     expect(hostInput.closest('.settings-subrow')).toBeNull();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).disabled).toBe(true);
 
-    // Pasting a full URL populates protocol, host, and port while keeping the Server label visible.
+    // Pasting a full URL populates protocol, host, and port while keeping the Server label visible and enabling scopes.
     fireEvent.change(hostInput, { target: { value: 'socks5://127.0.0.1:1082' } });
     expect(screen.getByRole('button', { name: 'Proxy Protocol: SOCKS5' })).toBeTruthy();
     expect(hostInput.value).toBe('127.0.0.1');
     expect(portInput.value).toBe('1082');
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).disabled).toBe(false);
     expect(label?.isConnected).toBe(true);
     expect(label?.textContent).toBe('Server');
 
@@ -488,20 +576,24 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
 
-    // 1) Manual Cleanup: focuses first enabled checkbox -> Space selects -> Enter cleans up directly.
+    // 1) Manual Cleanup: focuses first enabled checkbox -> Space selects -> Tab to Clean Up -> Enter cleans up safely (bare Enter on checkbox does not trigger destructive delete).
     fireEvent.click(await screen.findByRole('button', { name: 'Manual Cleanup' }));
     const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary records/ });
+    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary items/ });
     expect(document.activeElement).toBe(ordinaryBox);
     await user.keyboard(' ');
     expect(ordinaryBox.checked).toBe(true);
+    await user.keyboard('{Enter}');
+    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    const cleanupSubmit = within(manualDialog).getByRole('button', { name: /Clean Up/ });
+    cleanupSubmit.focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // 2) Export Backup: focuses password input, mismatch refocuses confirm input, Escape closes, direct Enter exports.
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export…' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     const passwordInput = within(exportDialog).getByLabelText('Backup Password');
     expect(document.activeElement).toBe(passwordInput);
@@ -509,87 +601,94 @@ describe('Settings', () => {
     const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
     fireEvent.change(confirmInput, { target: { value: 'xyz' } });
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
-    expect(await within(exportDialog).findByRole('alert')).toBeTruthy();
+    expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(within(exportDialog).queryByRole('alert')).toBeNull();
     expect(document.activeElement).toBe(confirmInput);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export…' }));
     await screen.findByRole('dialog', { name: 'Export Backup' });
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // 3) Import Backup: focuses Merge, Tab wraps to Cancel (Enter cancels), reopen + Shift+Tab to Replace + Enter replaces, reopen + direct Enter merges.
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    // 3) Import Backup: focuses Merge, Tab wraps to Cancel (Enter cancels), reopen + Shift+Tab to Replace + Enter opens safe confirmation alertdialog, reopen + direct Enter merges.
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
     const importDialog1 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: 'Merge' }));
+    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Merge/ }));
     await user.tab();
-    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Cancel/ }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('backup_import_apply')).toHaveLength(0);
 
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
     const importDialog2 = await screen.findByRole('dialog', { name: 'Import Backup' });
     await user.tab({ shift: true });
     expect(document.activeElement).toBe(within(importDialog2).getByRole('button', { name: 'Replace' }));
     await user.keyboard('{Enter}');
+    const replaceConfirm = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
+    expect(document.activeElement).toBe(within(replaceConfirm).getByRole('button', { name: /Cancel/ }));
+    await user.tab();
+    expect(document.activeElement).toBe(within(replaceConfirm).getByRole('button', { name: /Replace Data/ }));
+    await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'replace' }));
 
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import Backup' }));
+    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import…' }));
     const importDialog3 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(document.activeElement).toBe(within(importDialog3).getByRole('button', { name: 'Merge' }));
+    expect(document.activeElement).toBe(within(importDialog3).getByRole('button', { name: /Merge/ }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
   });
 
-  it('configures independent quit cleanup and system clipboard clearing toggles under Storage Retention & Cleanup', async () => {
+  it('places clear-on-quit under General App, removes system clipboard clearing, and renders the Updates section with GitHub opener', async () => {
     const view = await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retention = screen.getByRole('region', { name: 'Retention & Cleanup' });
-
-    const clearOnQuitToggle = within(retention).getByRole<HTMLInputElement>('checkbox', { name: 'Clear unpinned & unbookmarked history on quit' });
-    const clearSystemToggle = within(retention).getByRole<HTMLInputElement>('checkbox', { name: 'Also clear system clipboard when clearing history' });
-    expect(clearOnQuitToggle.checked).toBe(false);
-    expect(clearSystemToggle.checked).toBe(false);
-
-    // Toggle 2 works independently while Toggle 1 remains off.
-    fireEvent.click(clearSystemToggle);
-    await waitFor(() => expect(clearSystemToggle.checked).toBe(true));
-    expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ clearSystemClipboardOnHistoryClear: true });
+    const appSection = screen.getByRole('region', { name: 'App' });
+    const clearOnQuitToggle = within(appSection).getByRole<HTMLInputElement>('checkbox', { name: 'Clear History on Quit' });
     expect(clearOnQuitToggle.checked).toBe(false);
 
-    // Toggle 1 updates independently.
     fireEvent.click(clearOnQuitToggle);
     await waitFor(() => expect(clearOnQuitToggle.checked).toBe(true));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ clearOnQuit: true });
 
+    const updatesSection = screen.getByRole('region', { name: 'Updates' });
+    expect(within(updatesSection).getByText('Current version 0.1.0')).toBeTruthy();
+    const checkUpdatesButton = within(updatesSection).getByRole<HTMLButtonElement>('button', { name: 'Check for Updates' });
+    expect(checkUpdatesButton.disabled).toBe(true);
+    const autoUpdatesToggle = within(updatesSection).getByRole<HTMLInputElement>('checkbox', { name: 'Automatic Updates' });
+    expect(autoUpdatesToggle.checked).toBe(false);
+    expect(autoUpdatesToggle.disabled).toBe(true);
+    expect(within(updatesSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
+    const openGithubButton = within(updatesSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
+    expect(openGithubButton.disabled).toBe(false);
+    fireEvent.click(openGithubButton);
+    await waitFor(() => expect(calls('settings_open_github')).toHaveLength(1));
+
     // Verify synchronized zh-CN copy.
     await emit('locale_changed', 'zh-CN');
-    expect(within(retention).getByRole<HTMLInputElement>('checkbox', { name: '退出时清理非置顶和非书签记录' }).checked).toBe(true);
-    expect(within(retention).getByRole<HTMLInputElement>('checkbox', { name: '清理历史时同时清空系统剪贴板' }).checked).toBe(true);
+    expect(within(screen.getByRole('region', { name: '应用' })).getByRole<HTMLInputElement>('checkbox', { name: '退出时清理历史' }).checked).toBe(true);
+    const zhUpdates = screen.getByRole('region', { name: '更新' });
+    expect(within(zhUpdates).getByText('当前版本 0.1.0')).toBeTruthy();
+    expect(within(zhUpdates).getByRole<HTMLButtonElement>('button', { name: '检查更新' }).disabled).toBe(true);
+    expect(within(zhUpdates).getByRole<HTMLInputElement>('checkbox', { name: '自动更新' }).disabled).toBe(true);
+    expect(within(zhUpdates).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译截取屏幕区域')).toBeTruthy();
     await emit('locale_changed', 'en');
+
+    // Storage Retention & Cleanup no longer renders clear-on-quit or system clipboard clearing toggles.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retention = screen.getByRole('region', { name: 'Retention & Cleanup' });
+    expect(within(retention).queryByRole('checkbox')).toBeNull();
     view.unmount();
 
-    // When clipboardWrite is false, Toggle 1 remains editable while Toggle 2 reports platformUnavailable.
-    bridge.snapshot.capabilities.clipboardWrite = false;
-    const viewNoClipboardWrite = await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retentionNoWrite = screen.getByRole('region', { name: 'Retention & Cleanup' });
-    expect(within(retentionNoWrite).getByRole('checkbox', { name: 'Clear unpinned & unbookmarked history on quit' })).toBeTruthy();
-    expect(within(retentionNoWrite).queryByRole('checkbox', { name: 'Also clear system clipboard when clearing history' })).toBeNull();
-    expect(within(retentionNoWrite).getByText('Not available on this platform yet')).toBeTruthy();
-    viewNoClipboardWrite.unmount();
-
-    // When storageError is set, both toggles show Storage unavailable.
-    bridge.snapshot.capabilities.clipboardWrite = true;
+    // When storageError is set, clear-on-quit under General -> App reports Storage unavailable.
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retentionErr = screen.getByRole('region', { name: 'Retention & Cleanup' });
-    expect(within(retentionErr).queryByRole('checkbox')).toBeNull();
-    expect(within(retentionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+    const appSectionErr = screen.getByRole('region', { name: 'App' });
+    expect(within(appSectionErr).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
+    expect(within(appSectionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
   });
 
   it('focuses sidebar search with Cmd/Ctrl+F, guards against IME/dialogs/ShortcutCapture, and jumps to and highlights settings across languages', async () => {
@@ -597,7 +696,7 @@ describe('Settings', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const view = await mount('settings');
-      const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search settings (⌘F)' });
+      const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
 
       // IME composing or keyCode 229 must not hijack Cmd+F.
       fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true, isComposing: true });
@@ -625,21 +724,25 @@ describe('Settings', () => {
       fireEvent.change(searchInput, { target: { value: 'zzzznonexistent' } });
       expect(screen.getByRole('status').textContent).toBe('No matching settings');
 
-      // Keyboard navigation (ArrowDown / ArrowUp / Enter) jumps across pages, focuses control, and highlights for 1800ms.
+      // Keyboard navigation (ArrowDown / ArrowUp / Enter) jumps across pages, focuses control, and highlights for 2000ms.
       fireEvent.change(searchInput, { target: { value: 'show whitespace' } });
+      expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
       const resultsBox = screen.getByRole('listbox', { name: 'Search results' });
       const options = within(resultsBox).getAllByRole('option');
-      expect(options[0].getAttribute('aria-selected')).toBe('true');
+      expect(options[0].textContent).toBe('Clipboard');
+      expect(options[1].getAttribute('aria-selected')).toBe('true');
       fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
 
       expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
       const highlightedRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.showInvisibleCharacters"]')!;
       expect(highlightedRow).toBeTruthy();
       expect(highlightedRow.dataset.searchHighlight).toBe('true');
-      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1900); });
+      expect(highlightedRow.dataset.searchHighlight).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(highlightedRow.dataset.searchHighlight).toBeUndefined();
 
-      // Searching for a collapsed inline sub-setting (Preview Delay when Auto-open Preview is off) falls back to its parent toggle.
+      // Searching for Preview Delay directly highlights and focuses its independent row even when Auto-open Preview is off.
       const prevInvoke = bridge.invoke.getMockImplementation()!;
       bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'clipboard_options_get'
         ? Promise.resolve({
@@ -647,27 +750,27 @@ describe('Settings', () => {
           pasteAsPlainText: false, hoverPreviewEnabled: false, hoverPreviewDelayMs: 1000,
           linkPreviewEnabled: true, maxTextSizeMb: 16, maxImageSizeMb: 64,
         }) : prevInvoke(name, args));
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
       await user.click(screen.getByRole('button', { name: 'General' }));
       fireEvent.change(searchInput, { target: { value: 'preview delay' } });
       fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
       expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
-      await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Preview Delay' })).toBeNull());
-      fireEvent.change(searchInput, { target: { value: 'preview delay' } });
-      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
-      const parentPreviewRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.autoPreview"]')!;
-      expect(parentPreviewRow.dataset.searchHighlight).toBe('true');
-      await act(async () => { await vi.advanceTimersByTimeAsync(1800); });
-      expect(parentPreviewRow.dataset.searchHighlight).toBeUndefined();
+      const delayInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+      expect(delayInput.disabled).toBe(false);
+      const delayRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.previewDelay"]')!;
+      expect(delayRow.dataset.searchHighlight).toBe('true');
+      expect(delayRow.querySelector<HTMLElement>('.settings-field')?.dataset.dimmed).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(delayRow.dataset.searchHighlight).toBeUndefined();
       bridge.invoke.mockImplementation(prevInvoke);
 
       // Clicking a result in zh-CN switches page and focuses interactive control.
       await emit('locale_changed', 'zh-CN');
       fireEvent.change(searchInput, { target: { value: '自定义代理' } });
-      const zhOption = within(screen.getByRole('listbox', { name: '搜索结果' })).getByRole('option', { name: /启用自定义代理/ });
+      const zhOption = within(screen.getByRole('listbox', { name: '搜索结果' })).getByRole('option', { name: /服务器/ });
       fireEvent.click(zhOption);
-      expect(await screen.findByRole('heading', { level: 1, name: '网络' })).toBeTruthy();
-      const proxyToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: '启用自定义代理' });
-      expect(document.activeElement).toBe(proxyToggle);
+      expect(await screen.findByRole('heading', { level: 1, name: '通用' })).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: /代理协议/ }));
       await emit('locale_changed', 'en');
 
       // Escape inside search input clears query.
@@ -676,7 +779,7 @@ describe('Settings', () => {
 
       // Open dialog blocks Cmd+F from stealing focus.
       await user.click(screen.getByRole('button', { name: 'Storage' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Export Backup' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Export…' }));
       await screen.findByRole('dialog');
       const blockedByDialog = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true });
       window.dispatchEvent(blockedByDialog);
@@ -686,8 +789,9 @@ describe('Settings', () => {
 
       // Active ShortcutCapture blocks Cmd+F from stealing focus.
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-      const deleteRecorder = screen.getByRole('button', { name: 'Delete shortcut' });
-      fireEvent.click(deleteRecorder);
+      fireEvent.click(screen.getByRole('button', { name: 'Quick Translate Clear shortcut' }));
+      const quickRecorder = await screen.findByRole('button', { name: 'Quick Translate shortcut' });
+      fireEvent.click(quickRecorder);
       expect(document.querySelector('[data-recording]')).toBeTruthy();
       fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
       expect(document.activeElement).not.toBe(searchInput);
@@ -697,7 +801,7 @@ describe('Settings', () => {
       // Non-macOS uses Ctrl+F instead of Cmd+F.
       bridge.snapshot.capabilities.platform = 'windows';
       await mount('settings');
-      const winSearch = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search settings (Ctrl+F)' });
+      const winSearch = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (Ctrl+F)' });
       fireEvent.keyDown(window, { key: 'f', code: 'KeyF', metaKey: true });
       expect(document.activeElement).not.toBe(winSearch);
       fireEvent.keyDown(window, { key: 'f', code: 'KeyF', ctrlKey: true });
@@ -710,9 +814,11 @@ describe('Settings', () => {
   it('omits Restore Defaults buttons from simple and protected settings pages while keeping existing local resets', async () => {
     await mount('settings');
 
-    // General sections (App, Appearance) do not expose Restore Defaults.
+    // General sections (App, Appearance, System Permissions, Proxy) do not expose Restore Defaults.
     expect(within(screen.getByRole('region', { name: 'App' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Appearance' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'System Permissions' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Proxy' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     // Translation sections do not expose Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
@@ -720,16 +826,13 @@ describe('Settings', () => {
     expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
 
-    // Shortcuts exposes Restore Default Shortcuts only on customizable sections (Global and Clipboard).
+    // Shortcuts exposes Restore Default Shortcuts only on the Global section (all other sections are read-only).
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(1);
 
-    // Privacy and Network never expose section-level Restore Defaults.
-    fireEvent.click(screen.getByRole('button', { name: 'Privacy' }));
-    expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+    // Ignore never exposes section-level Restore Defaults.
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
   });
 
@@ -737,8 +840,8 @@ describe('Settings', () => {
     const view = await mount('settings');
     const appSection = screen.getByRole('region', { name: 'App' });
 
-    // Interface language defaults to English and only offers English / 简体中文.
-    const languageTrigger = within(appSection).getByRole('button', { name: /Interface language/ });
+    // Interface Language defaults to English and only offers English / 简体中文.
+    const languageTrigger = within(appSection).getByRole('button', { name: /Interface Language/ });
     expect(languageTrigger.textContent).toContain('English');
     fireEvent.click(languageTrigger);
     const languageOptions = screen.getAllByRole('option').map((option) => option.textContent);
@@ -765,13 +868,15 @@ describe('Settings', () => {
     expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: true });
     await emit('locale_changed', 'en');
 
-    // Surfaces inline error when saving Show in Menu Bar fails.
+    // Surfaces floating toast when saving Show in Menu Bar fails (no inline error row).
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => (
       name === 'show_in_menu_bar_set' ? Promise.reject(new Error('tray_visibility_failed')) : baseInvoke(name, args)
     ));
     fireEvent.click(within(appSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
-    expect(await within(appSection).findByRole('alert')).toBeTruthy();
+    const menuBarAlert = await screen.findByRole('alert');
+    expect(menuBarAlert.classList.contains('settings-toast')).toBe(true);
+    expect(within(appSection).queryByRole('alert')).toBeNull();
     bridge.invoke.mockImplementation(baseInvoke);
     view.unmount();
 
@@ -790,5 +895,169 @@ describe('Settings', () => {
     const storageErrApp = screen.getByRole('region', { name: 'App' });
     expect(within(storageErrApp).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('isolates settings window theme scope, omits back/forward buttons, supports scroll header title, delayed search hotkeys, Escape close, unfocused state, and shortcut warning indicators', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      bridge.snapshot.shortcutErrors = ['global_register_failed'];
+      await mount('settings');
+
+      // Window isolation attribute is attached on documentElement for settings palette locking.
+      expect(document.documentElement.dataset.window).toBe('settings');
+
+      // Back/forward header buttons are removed.
+      expect(document.querySelector('.settings-header-nav')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull();
+
+      // Sidebar displays warning icon on Shortcuts when shortcutErrors is non-empty.
+      const shortcutsNav = screen.getByRole('button', { name: 'Shortcuts' });
+      expect(shortcutsNav.querySelector('.settings-nav-warning')).not.toBeNull();
+
+      fireEvent.click(shortcutsNav);
+      expect(await screen.findByRole('heading', { level: 1, name: 'Shortcuts' })).toBeTruthy();
+      expect(document.querySelector('.settings-warning-banner[role="alert"]')).not.toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+      expect(await screen.findByRole('heading', { level: 1, name: 'Translation' })).toBeTruthy();
+
+      // Floating header title appears when content scrolls past threshold.
+      const content = document.querySelector<HTMLElement>('.settings-content')!;
+      const headerTitle = document.querySelector<HTMLElement>('.settings-header-title')!;
+      expect(headerTitle.dataset.visible).toBe('false');
+      Object.defineProperty(content, 'scrollTop', { configurable: true, value: 48 });
+      fireEvent.scroll(content);
+      expect(headerTitle.dataset.visible).toBe('true');
+
+      // Window blur/focus toggles unfocused state attribute.
+      const shell = document.querySelector<HTMLElement>('.settings-shell')!;
+      fireEvent(window, new FocusEvent('blur'));
+      expect(shell.dataset.windowFocused).toBe('false');
+      fireEvent(window, new FocusEvent('focus'));
+      expect(shell.dataset.windowFocused).toBe('true');
+
+      // Search replaces sidebar nav with tree groups (Page -> Section -> Items), omits Cmd+digit hotkeys, and navigates with Arrow/Enter only.
+      const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
+      fireEvent.change(searchInput, { target: { value: 'Storage' } });
+      expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
+      expect(document.querySelector('.settings-search-hotkey')).toBeNull();
+      expect(document.querySelector('.settings-search-group')).not.toBeNull();
+      expect(document.querySelector('.settings-search-section-title')).not.toBeNull();
+
+      // Cmd+1 does not jump; ArrowDown + ArrowUp + Enter selects the target item.
+      fireEvent.keyDown(window, { key: '1', code: 'Digit1', metaKey: true });
+      expect(screen.getByRole('heading', { level: 1, name: 'Translation' })).toBeTruthy();
+
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown', code: 'ArrowDown' });
+      fireEvent.keyDown(searchInput, { key: 'ArrowUp', code: 'ArrowUp' });
+      fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+      expect(await screen.findByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+
+      // Escape clears search first without closing window; second Escape with empty search closes window.
+      expect(bridge.close).not.toHaveBeenCalled();
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+      expect(searchInput.value).toBe('');
+      expect(bridge.close).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+      expect(bridge.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stacks multiple settings toasts downward, auto-dismisses after 3s, caps queue length, and clears on sidebar switch', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'launch_at_login_set') return Promise.reject(new Error('launch_failed'));
+      if (name === 'show_in_menu_bar_set') return Promise.reject(new Error('menu_failed'));
+      if (name === 'proxy_detect_system') return Promise.resolve(null);
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    vi.useFakeTimers();
+    try {
+      const launchToggle = screen.getByRole('checkbox', { name: 'Launch at Login' });
+      const menuToggle = screen.getByRole('checkbox', { name: 'Show in Menu Bar' });
+      const importBtn = screen.getByRole('button', { name: 'Import from System' });
+
+      // Trigger three toasts sequentially; they stack downward in insertion order.
+      fireEvent.click(launchToggle);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      fireEvent.click(menuToggle);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      fireEvent.click(importBtn);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      const stacked = Array.from(document.querySelectorAll<HTMLElement>('.settings-toast'));
+      expect(stacked).toHaveLength(3);
+      expect(stacked[0].dataset.tone).toBe('error');
+      expect(stacked[2].textContent).toBe('No system proxy detected');
+
+      // Queue stays capped at 5 when more toasts arrive rapidly.
+      for (let i = 0; i < 4; i += 1) {
+        fireEvent.click(importBtn);
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      }
+      expect(document.querySelectorAll('.settings-toast')).toHaveLength(5);
+
+      // Switching sidebar page clears all active toasts immediately.
+      fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+      expect(document.querySelectorAll('.settings-toast')).toHaveLength(0);
+
+      // A toast stays visible for 3000ms, enters exiting state, and is removed after 160ms exit animation.
+      fireEvent.click(screen.getByRole('button', { name: 'General' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Import from System' }));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(2900); });
+      expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(document.querySelector<HTMLElement>('.settings-toast')?.dataset.exiting).toBe('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(160); });
+      expect(document.querySelectorAll('.settings-toast')).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('jumps directly to same-page proxy row on search Enter, moves focus to port on colon key, and surfaces toast when ignore rules are full', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({ excludedApps: [], ignoredPasteboardTypes: [], ignoredRegexps: [], ignoreSecrets: false, pasteAsPlainText: false });
+      }
+      if (name === 'clipboard_ignored_regex_add') return Promise.reject('clipboard_exclusions_full');
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
+    fireEvent.change(searchInput, { target: { value: 'proxy' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+
+    const proxyRow = document.querySelector<HTMLElement>('[data-setting-key="general.proxyServer"]')!;
+    expect(proxyRow.dataset.searchHighlight).toBe('true');
+
+    const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
+    const portInput = screen.getByLabelText<HTMLInputElement>('Proxy Port');
+    hostInput.focus();
+    fireEvent.change(hostInput, { target: { value: '127.0.0.1' } });
+    fireEvent.keyDown(hostInput, { key: ':' });
+    expect(document.activeElement).toBe(portInput);
+    expect(hostInput.value).toBe('127.0.0.1');
+
+    // Ignore rules full surfaces an explicit floating toast instead of silent red border only.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    const addRegex = await screen.findByRole<HTMLButtonElement>('button', { name: 'Add Text Regex' });
+    await waitFor(() => expect(addRegex.disabled).toBe(false));
+    fireEvent.click(addRegex);
+    const regexInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Text Regex' });
+    fireEvent.change(regexInput, { target: { value: '^secret-' } });
+    fireEvent.submit(regexInput.closest('form')!);
+    expect((await screen.findByRole('alert')).textContent).toBe('Ignore rule limit reached');
   });
 });
