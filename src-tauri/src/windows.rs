@@ -23,6 +23,35 @@ use tauri::{
 
 const STAGE_DETAIL_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
+const SETTINGS_DEFAULT_WIDTH: f64 = 880.0;
+const SETTINGS_DEFAULT_HEIGHT: f64 = 941.0;
+const SETTINGS_MIN_WIDTH: f64 = 720.0;
+const SETTINGS_MIN_HEIGHT: f64 = 440.0;
+const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
+
+fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
+    match visible {
+        Some(value) if value.is_finite() && value > 0.0 => {
+            (value - SETTINGS_SCREEN_MARGIN).clamp(min, default).floor()
+        }
+        _ => default,
+    }
+}
+
+fn resolve_settings_default_width(visible_width: Option<f64>) -> f64 {
+    resolve_settings_default_dimension(visible_width, SETTINGS_MIN_WIDTH, SETTINGS_DEFAULT_WIDTH)
+}
+
+fn resolve_settings_default_height(visible_height: Option<f64>) -> f64 {
+    resolve_settings_default_dimension(visible_height, SETTINGS_MIN_HEIGHT, SETTINGS_DEFAULT_HEIGHT)
+}
+
+fn primary_monitor_visible_size(app: &AppHandle) -> Option<(f64, f64)> {
+    let monitor = app.primary_monitor().ok()??;
+    let scale = monitor.scale_factor();
+    let work = monitor.work_area().size.to_logical::<f64>(scale);
+    Some((work.width, work.height))
+}
 
 #[path = "windows/native_resize.rs"]
 mod native_resize;
@@ -1024,7 +1053,8 @@ const DISABLED_WEBKIT_FEATURES: &[&str] = &[
     "TemporaryTileCohortRetentionEnabled",
     // Keep overflow scroll containers on the main layer instead of promoting each into dual-buffered 3-4 MiB tile trees.
     "AsyncOverflowScrollingEnabled",
-    // Disable unused 3D/media/cache engines so audio/media sandbox helpers never spawn.
+    // Disable unused 3D/media/cache/wasm engines so audio/media/wasm helpers & buffers stay off.
+    "WebAssemblyEnabled",
     "WebGPUEnabled",
     "WebGPUHDREnabled",
     "WebGLEnabled",
@@ -1292,13 +1322,360 @@ unsafe fn build_tuned_webview_config(
     config
 }
 
+const WARM_RECLAIM_DELAY_SECS: u64 = 20;
+const SECONDARY_VIEW_IDLE_DESTROY_SECS: u64 = 10;
+const DEEP_SLEEP_TOTAL_DELAY_SECS: u64 = 120;
+
+fn deep_sleep_remaining_delay() -> std::time::Duration {
+    #[cfg(feature = "ui-tests")]
+    if let Ok(raw) = std::env::var("NAMI_IDLE_SLEEP_SECS") {
+        if let Ok(total) = raw.trim().parse::<u64>() {
+            return std::time::Duration::from_secs(total.saturating_sub(WARM_RECLAIM_DELAY_SECS));
+        }
+    }
+    std::time::Duration::from_secs(
+        DEEP_SLEEP_TOTAL_DELAY_SECS.saturating_sub(WARM_RECLAIM_DELAY_SECS),
+    )
+}
+
+fn teardown_wkwebview_before_destroy(view: &tauri::Webview, remove_from_superview: bool) {
+    // Wry's InnerWebView::drop retains the WKWebView on macOS, which would keep
+    // its WebContent process alive forever unless we explicitly close the page first.
+    let _ = view.with_webview(move |webview| unsafe {
+        let wk = webview.inner().cast::<AnyObject>();
+        let config: *mut AnyObject = objc2::msg_send![wk, configuration];
+        let (pool, controller): (*mut AnyObject, *mut AnyObject) = if config.is_null() {
+            (std::ptr::null_mut(), std::ptr::null_mut())
+        } else {
+            (
+                objc2::msg_send![config, processPool],
+                objc2::msg_send![config, userContentController],
+            )
+        };
+        if !controller.is_null() {
+            let _: () = objc2::msg_send![controller, removeAllUserScripts];
+            if objc2::msg_send![
+                controller,
+                respondsToSelector: objc2::sel!(removeAllScriptMessageHandlers)
+            ] {
+                let _: () = objc2::msg_send![controller, removeAllScriptMessageHandlers];
+            }
+        }
+        let _: () = objc2::msg_send![wk, stopLoading];
+        let close_sel = objc2::sel!(_close);
+        let supports_close: bool = objc2::msg_send![wk, respondsToSelector: close_sel];
+        if supports_close {
+            let _: () = objc2::msg_send![wk, _close];
+        } else {
+            let empty = objc2_foundation::ns_string!("");
+            let _: *mut AnyObject = objc2::msg_send![
+                wk,
+                loadHTMLString: empty,
+                baseURL: std::ptr::null::<AnyObject>()
+            ];
+        }
+        if remove_from_superview {
+            let _: () = objc2::msg_send![wk, removeFromSuperview];
+        }
+        if !pool.is_null()
+            && objc2::msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)]
+        {
+            let _: () = objc2::msg_send![pool, _clearWebProcessCache];
+        }
+    });
+}
+
 fn cancel_idle_memory_reclaim(app: &AppHandle) -> u64 {
     let state = app.state::<AppState>();
-    let generation = state.hide_reclaim_generation.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(handle) = nami::lock_or_recover(&state.hide_reclaim_task).take() {
-        handle.abort();
-    }
+    let generation = state.hide_reclaim.cancel();
+    state.deep_sleep.cancel();
     generation
+}
+
+fn cancel_deep_sleep(app: &AppHandle) -> u64 {
+    app.state::<AppState>().deep_sleep.cancel()
+}
+
+fn cancel_detail_idle_destroy(app: &AppHandle) -> u64 {
+    app.state::<AppState>().detail_idle.cancel()
+}
+
+fn cancel_translation_idle_destroy(app: &AppHandle) -> u64 {
+    app.state::<AppState>().translation_idle.cancel()
+}
+
+fn can_destroy_translation(state: &AppState) -> bool {
+    let windows = nami::lock_or_recover(&state.windows);
+    !windows.standalone_translation_visible
+        && !state.selection_busy.load(Ordering::SeqCst)
+        && !state.screenshot_busy.load(Ordering::SeqCst)
+        && nami::lock_or_recover(&state.selection).is_none()
+}
+
+fn can_enter_deep_sleep(app: &AppHandle, state: &AppState) -> bool {
+    !nami::lock_or_recover(&state.windows).any_visible()
+        && app.get_window("settings").is_none()
+        && !state.records_dirty.load(Ordering::SeqCst)
+        && !state.clipboard_dragging.load(Ordering::SeqCst)
+        && !state.selection_busy.load(Ordering::SeqCst)
+        && !state.screenshot_busy.load(Ordering::SeqCst)
+        && state.storage_task_active.load(Ordering::SeqCst) == 0
+        && !platform::enlarged_qr_visible()
+}
+
+fn trim_idle_runtime_memory(state: &AppState) {
+    nami::translation::clear_idle_clients();
+    platform::trim_icon_caches_idle();
+    if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
+        db.shrink_memory();
+    }
+    platform::release_allocator_memory();
+}
+
+fn hide_and_destroy_window(
+    window: &Window,
+    destroying_flag: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let Ok(native) = window.ns_window() else {
+        destroying_flag.store(false, Ordering::SeqCst);
+        return true;
+    };
+    // Hide the NSWindow and its TaoView before tao's async close so an immediate
+    // NSApp appearance change or display pass cannot invoke -[TaoView drawRect:]
+    // after UnownedWindow drops its strong NSWindow reference.
+    let _ = window.hide();
+    unsafe {
+        let content: *mut AnyObject = objc2::msg_send![native.cast::<AnyObject>(), contentView];
+        if !content.is_null() {
+            let _: () = objc2::msg_send![content, setHidden: true];
+        }
+    }
+    if window.destroy().is_err() {
+        destroying_flag.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+fn defer_reopen_if_destroying(
+    app: &AppHandle,
+    label: &str,
+    destroying: &std::sync::atomic::AtomicBool,
+    reopen_pending: &std::sync::atomic::AtomicBool,
+) -> bool {
+    if let Some(existing) = app.get_window(label) {
+        if destroying.load(Ordering::SeqCst) || existing.ns_window().is_err() {
+            reopen_pending.store(true, Ordering::SeqCst);
+            return true;
+        }
+    } else {
+        destroying.store(false, Ordering::SeqCst);
+    }
+    reopen_pending.store(false, Ordering::SeqCst);
+    false
+}
+
+fn schedule_main_thread_reopen(app: &AppHandle, action: impl FnOnce(AppHandle) + Send + 'static) {
+    // Hop off the main thread before posting back via run_on_main_thread so the
+    // reopen executes on a subsequent event-loop turn, strictly after Tauri's
+    // WindowEvent::Destroyed cleanup (including remove_window_listeners) completes.
+    let reopen_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let target_app = reopen_app.clone();
+        let _ = reopen_app.run_on_main_thread(move || action(target_app));
+    });
+}
+
+fn destroy_clipboard_detail_webview(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let can_destroy = {
+        let windows = nami::lock_or_recover(&state.windows);
+        (!windows.clipboard_visible || !windows.clipboard_detail_visible)
+            && !windows.native_resizing
+            && windows.motion_anchor.is_none()
+            && !state.records_dirty.load(Ordering::SeqCst)
+            && !state.clipboard_dragging.load(Ordering::SeqCst)
+    };
+    if !can_destroy {
+        return;
+    }
+    let Some(view) = app.get_webview("clipboard-detail") else {
+        return;
+    };
+    if state
+        .clipboard_detail_destroying
+        .swap(true, Ordering::SeqCst)
+    {
+        return;
+    }
+    if let Some(window) = app.get_window("clipboard") {
+        if let Ok(stage) = clipboard_stage(&window) {
+            stage.ivars().detail_view.set(0);
+        }
+    }
+    teardown_wkwebview_before_destroy(&view, true);
+    let _ = view.close();
+    // Keep clipboard_detail_destroying armed until the view is recreated or the
+    // clipboard window is destroyed, so an async WebKit termination callback for
+    // this closed child view is never mistaken for an unexpected crash.
+    platform::clear_url_cache();
+    platform::release_allocator_memory();
+}
+
+fn destroy_floating_window(app: &AppHandle, label: &str) {
+    let state = app.state::<AppState>();
+    let (destroying_flag, reopen_flag) = match label {
+        "clipboard" => (&state.clipboard_destroying, &state.clipboard_reopen_pending),
+        "translation" => (
+            &state.translation_destroying,
+            &state.translation_reopen_pending,
+        ),
+        _ => return,
+    };
+    let Some(window) = app.get_window(label) else {
+        destroying_flag.store(false, Ordering::SeqCst);
+        return;
+    };
+    if destroying_flag.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    reopen_flag.store(false, Ordering::SeqCst);
+    if label == "clipboard" {
+        if let Ok(stage) = clipboard_stage(&window) {
+            stage.stop_motion();
+            stage.ivars().detail_view.set(0);
+            stage.ivars().clipboard_view.set(0);
+        }
+        if let Some(detail) = app.get_webview("clipboard-detail") {
+            state
+                .clipboard_detail_destroying
+                .store(true, Ordering::SeqCst);
+            teardown_wkwebview_before_destroy(&detail, true);
+            let _ = detail.close();
+        }
+        let mut windows = nami::lock_or_recover(&state.windows);
+        windows.clipboard_extent = 0.0;
+        windows.right_extent = 0.0;
+        windows.motion_anchor = None;
+        windows.motion_velocity = PanelFrame::default();
+    } else if label == "translation" {
+        if let Ok(stage) = standalone_translation_stage(&window) {
+            stage.ivars().translation_view.set(0);
+        }
+    }
+    if let Some(view) = app.get_webview(label) {
+        teardown_wkwebview_before_destroy(&view, false);
+    }
+    let _ = hide_and_destroy_window(&window, destroying_flag);
+}
+
+fn schedule_detail_idle_destroy(app: &AppHandle) {
+    if app.get_webview("clipboard-detail").is_none() {
+        return;
+    }
+    let generation = cancel_detail_idle_destroy(app);
+    let task_app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            SECONDARY_VIEW_IDLE_DESTROY_SECS,
+        ))
+        .await;
+        let still_closed = {
+            let state = task_app.state::<AppState>();
+            let windows = nami::lock_or_recover(&state.windows);
+            state.detail_idle.is_current(generation)
+                && (!windows.clipboard_visible || !windows.clipboard_detail_visible)
+        };
+        if !still_closed {
+            return;
+        }
+        let destroy_app = task_app.clone();
+        let _ = task_app.run_on_main_thread(move || {
+            if destroy_app
+                .state::<AppState>()
+                .detail_idle
+                .is_current(generation)
+            {
+                destroy_clipboard_detail_webview(&destroy_app);
+            }
+        });
+    });
+    app.state::<AppState>()
+        .detail_idle
+        .install(generation, handle);
+}
+
+fn schedule_translation_idle_destroy(app: &AppHandle) {
+    if app.get_window("translation").is_none() {
+        return;
+    }
+    let generation = cancel_translation_idle_destroy(app);
+    let task_app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(
+            SECONDARY_VIEW_IDLE_DESTROY_SECS,
+        ))
+        .await;
+        {
+            let state = task_app.state::<AppState>();
+            if !state.translation_idle.is_current(generation) || !can_destroy_translation(&state) {
+                return;
+            }
+        }
+        let destroy_app = task_app.clone();
+        let _ = task_app.run_on_main_thread(move || {
+            let state = destroy_app.state::<AppState>();
+            if state.translation_idle.is_current(generation) && can_destroy_translation(&state) {
+                destroy_floating_window(&destroy_app, "translation");
+            }
+        });
+    });
+    app.state::<AppState>()
+        .translation_idle
+        .install(generation, handle);
+}
+
+fn schedule_deep_sleep(app: &AppHandle) {
+    let generation = cancel_deep_sleep(app);
+    let wait = deep_sleep_remaining_delay();
+    let task_app = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        {
+            let state = task_app.state::<AppState>();
+            if !state.deep_sleep.is_current(generation) || !can_enter_deep_sleep(&task_app, &state)
+            {
+                return;
+            }
+        }
+        let sleep_app = task_app.clone();
+        let _ = task_app.run_on_main_thread(move || {
+            let state = sleep_app.state::<AppState>();
+            if !state.deep_sleep.is_current(generation) || !can_enter_deep_sleep(&sleep_app, &state)
+            {
+                return;
+            }
+            if sleep_app.get_window("translation").is_some() {
+                destroy_floating_window(&sleep_app, "translation");
+            }
+            if sleep_app.get_window("clipboard").is_some() {
+                destroy_floating_window(&sleep_app, "clipboard");
+            }
+            platform::clear_url_cache();
+        });
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let state = task_app.state::<AppState>();
+            if state.deep_sleep.is_current(generation) {
+                trim_idle_runtime_memory(&state);
+            }
+        })
+        .await;
+    });
+    app.state::<AppState>()
+        .deep_sleep
+        .install(generation, handle);
 }
 
 fn schedule_idle_memory_reclaim(app: &AppHandle) {
@@ -1315,62 +1692,57 @@ fn schedule_idle_memory_reclaim(app: &AppHandle) {
         })
         .await;
 
-        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-        let still_hidden = {
-            let state = task_app.state::<AppState>();
-            state.hide_reclaim_generation.load(Ordering::SeqCst) == generation
+        if task_app.get_window("clipboard").is_none()
+            && task_app.get_window("translation").is_none()
+        {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_secs(WARM_RECLAIM_DELAY_SECS)).await;
+        let is_still_hidden = move |app: &AppHandle| {
+            let state = app.state::<AppState>();
+            state.hide_reclaim.is_current(generation)
                 && !nami::lock_or_recover(&state.windows).any_visible()
+                && app.get_window("settings").is_none()
         };
-        if !still_hidden {
+        if !is_still_hidden(&task_app) {
             return;
         }
         let purge_app = task_app.clone();
         let _ = task_app.run_on_main_thread(move || {
-            let state = purge_app.state::<AppState>();
-            if state.hide_reclaim_generation.load(Ordering::SeqCst) != generation
-                || nami::lock_or_recover(&state.windows).any_visible()
-            {
+            if !is_still_hidden(&purge_app) {
                 return;
             }
-            for label in ["clipboard", "clipboard-detail"] {
-                if let Some(view) = purge_app.get_webview(label) {
-                    let _ = view.with_webview(|webview| unsafe {
-                        platform::clear_webview_back_forward_cache(
-                            webview.inner().cast::<AnyObject>(),
-                        );
-                    });
-                }
+            let state = purge_app.state::<AppState>();
+            // Stage 1: tear down secondary views (translation & clipboard-detail) while
+            // keeping the primary clipboard view warm for instant summon.
+            if purge_app.get_window("translation").is_some() && can_destroy_translation(&state) {
+                destroy_floating_window(&purge_app, "translation");
             }
-            if let Some(view) = purge_app.get_webview("translation") {
+            destroy_clipboard_detail_webview(&purge_app);
+            if let Some(view) = purge_app.get_webview("clipboard") {
                 let _ = view.with_webview(|webview| unsafe {
                     platform::purge_webview_memory_cache(webview.inner().cast::<AnyObject>());
                 });
             }
             platform::clear_url_cache();
         });
+        let trim_app = task_app.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            let state = task_app.state::<AppState>();
-            if state.hide_reclaim_generation.load(Ordering::SeqCst) != generation {
-                return;
+            let state = trim_app.state::<AppState>();
+            if state.hide_reclaim.is_current(generation) {
+                trim_idle_runtime_memory(&state);
             }
-            nami::translation::clear_idle_clients();
-            platform::trim_icon_caches_idle();
-            if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
-                db.shrink_memory();
-            }
-            platform::release_allocator_memory();
         })
         .await;
-    });
-    let state = app.state::<AppState>();
-    let mut slot = nami::lock_or_recover(&state.hide_reclaim_task);
-    if state.hide_reclaim_generation.load(Ordering::SeqCst) == generation {
-        if let Some(previous) = slot.replace(handle) {
-            previous.abort();
+        // Stage 2: arm deep sleep to tear down the remaining warm clipboard WebView after long idle.
+        if is_still_hidden(&task_app) {
+            schedule_deep_sleep(&task_app);
         }
-    } else {
-        handle.abort();
-    }
+    });
+    app.state::<AppState>()
+        .hide_reclaim
+        .install(generation, handle);
 }
 
 unsafe fn install_glass_surface(content: *mut AnyObject, marker: objc2::MainThreadMarker) {
@@ -1386,6 +1758,61 @@ unsafe fn install_glass_surface(content: *mut AnyObject, marker: objc2::MainThre
     let _: () = objc2::msg_send![center, addObserver: &*surface, selector: objc2::sel!(accessibilityChanged:), name: objc2_foundation::ns_string!("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"), object: std::ptr::null::<AnyObject>()];
     let _: () = objc2::msg_send![content, addSubview: &*surface];
     surface.refresh_layer();
+}
+
+fn ensure_clipboard_detail_webview(app: &AppHandle, window: &Window) -> Result<(), String> {
+    if app.get_webview("clipboard-detail").is_some() {
+        return Ok(());
+    }
+    app.state::<AppState>()
+        .clipboard_detail_destroying
+        .store(false, Ordering::SeqCst);
+    let marker = objc2::MainThreadMarker::new().ok_or("window_geometry")?;
+    let stage = clipboard_stage(window)?;
+    let stage_pointer = Retained::as_ptr(&stage) as usize;
+    let (initial_detail_width, initial_clipboard_height) = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        (windows.clipboard_detail_width, windows.clipboard_height)
+    };
+    let shared_config = unsafe {
+        build_tuned_webview_config(
+            marker,
+            Some(stage.ivars().clipboard_view.get() as *mut AnyObject),
+        )
+    };
+    let detail_builder = tauri::webview::WebviewBuilder::new(
+        "clipboard-detail",
+        WebviewUrl::App("index.html".into()),
+    )
+    .transparent(true)
+    .focused(false)
+    .with_webview_configuration(shared_config);
+    let detail = window
+        .add_child(
+            detail_builder,
+            tauri::LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(initial_detail_width, initial_clipboard_height),
+        )
+        .map_err(|_| "window_create")?;
+    detail.set_auto_resize(false).map_err(|_| "window_create")?;
+    detail
+        .with_webview(move |webview| unsafe {
+            let view = webview.inner().cast::<AnyObject>();
+            let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
+            let _: () = objc2::msg_send![view, setFocusRingType: 1usize];
+            if objc2::msg_send![view, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
+            {
+                let _: () = objc2::msg_send![view, _setCanUseCredentialStorage: false];
+            }
+            let stage = stage_pointer as *mut TranslationStage;
+            let _: () = objc2::msg_send![stage, addSubview: view];
+            let _: () = objc2::msg_send![stage, setStageView: view, forTag: STAGE_DETAIL_TAG];
+            let _: () = objc2::msg_send![view, setHidden: true];
+        })
+        .map_err(|_| "window_geometry")?;
+    stage.finish_layout();
+    Ok(())
 }
 
 fn install_clipboard_surface(window: &Window) -> Result<(), String> {
@@ -1432,47 +1859,14 @@ fn install_clipboard_surface(window: &Window) -> Result<(), String> {
         .map_err(|_| "window_geometry")?;
     }
 
-    let (initial_detail_width, initial_clipboard_height) = {
+    let detail_initially_needed = {
         let state = window.app_handle().state::<AppState>();
         let windows = nami::lock_or_recover(&state.windows);
-        (windows.clipboard_detail_width, windows.clipboard_height)
+        windows.clipboard_detail_visible
     };
-    let shared_config = unsafe {
-        build_tuned_webview_config(
-            marker,
-            Some(stage.ivars().clipboard_view.get() as *mut AnyObject),
-        )
-    };
-    let detail_builder = tauri::webview::WebviewBuilder::new(
-        "clipboard-detail",
-        WebviewUrl::App("index.html".into()),
-    )
-    .transparent(true)
-    .focused(false)
-    .with_webview_configuration(shared_config);
-    let detail = window
-        .add_child(
-            detail_builder,
-            tauri::LogicalPosition::new(0.0, 0.0),
-            LogicalSize::new(initial_detail_width, initial_clipboard_height),
-        )
-        .map_err(|_| "window_create")?;
-    detail.set_auto_resize(false).map_err(|_| "window_create")?;
-    detail
-        .with_webview(move |webview| unsafe {
-            let view = webview.inner().cast::<AnyObject>();
-            let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
-            let _: () = objc2::msg_send![view, setFocusRingType: 1usize];
-            if objc2::msg_send![view, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
-            {
-                let _: () = objc2::msg_send![view, _setCanUseCredentialStorage: false];
-            }
-            let stage = stage_pointer as *mut TranslationStage;
-            let _: () = objc2::msg_send![stage, addSubview: view];
-            let _: () = objc2::msg_send![stage, setStageView: view, forTag: STAGE_DETAIL_TAG];
-            let _: () = objc2::msg_send![view, setHidden: true];
-        })
-        .map_err(|_| "window_geometry")?;
+    if detail_initially_needed {
+        ensure_clipboard_detail_webview(window.app_handle(), window)?;
+    }
 
     unsafe {
         let divider: Retained<RecordsDivider> =
@@ -1723,10 +2117,25 @@ fn observe_standalone_translation_resize(app: &AppHandle, window: &Window) -> Re
     Ok(())
 }
 
+#[cfg_attr(not(feature = "ui-tests"), allow(dead_code))]
 pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
     create(app, "clipboard")?;
     create(app, "translation")?;
     Ok(())
+}
+
+pub fn ensure_translation_window(app: &AppHandle) -> Result<bool, String> {
+    let _ = cancel_translation_idle_destroy(app);
+    let _ = cancel_idle_memory_reclaim(app);
+    let state = app.state::<AppState>();
+    if state.translation_destroying.load(Ordering::SeqCst) {
+        state
+            .translation_reopen_pending
+            .store(true, Ordering::SeqCst);
+        return Ok(false);
+    }
+    create(app, "translation")?;
+    Ok(true)
 }
 
 pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
@@ -1847,6 +2256,9 @@ fn create_on_main(
     if let Some(window) = app.get_window(label) {
         return Ok(window);
     }
+    if label == "translation" || label == "settings" {
+        nami::translation::warm_runtime_capabilities();
+    }
     if label != "settings" {
         ensure_app_blur_observer(app, marker);
     }
@@ -1864,7 +2276,13 @@ fn create_on_main(
             let windows = nami::lock_or_recover(&state.windows);
             (windows.clipboard_width, windows.clipboard_target_height())
         }
-        "settings" => (840.0, 640.0),
+        "settings" => {
+            let visible = primary_monitor_visible_size(app);
+            (
+                resolve_settings_default_width(visible.map(|(w, _)| w)),
+                resolve_settings_default_height(visible.map(|(_, h)| h)),
+            )
+        }
         _ => return Err("invalid_argument".into()),
     };
     let related_wk = any_existing_related_wk(app);
@@ -1878,7 +2296,7 @@ fn create_on_main(
         .inner_size(width, height)
         .min_inner_size(
             if label == "settings" {
-                760.0
+                SETTINGS_MIN_WIDTH
             } else if label == "clipboard" {
                 CLIPBOARD_MIN_WIDTH
             } else {
@@ -1887,7 +2305,7 @@ fn create_on_main(
             if label == "clipboard" {
                 CLIPBOARD_MIN_HEIGHT
             } else if label == "settings" {
-                440.0
+                SETTINGS_MIN_HEIGHT
             } else {
                 STANDALONE_TRANSLATION_MIN_HEIGHT
             },
@@ -1907,8 +2325,26 @@ fn create_on_main(
         .focused(false)
         .center()
         .with_webview_configuration(config);
+    let builder = if label == "settings" {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(20.0, 34.0))
+    } else {
+        builder
+    };
     let window = builder.build().map_err(|_| "window_create")?;
     let window = window.as_ref().window();
+    if label == "settings" {
+        if let Some(frame) = platform::window_screen_visible_frame(&window) {
+            let clamped_width = resolve_settings_default_width(Some(frame.width));
+            let clamped_height = resolve_settings_default_height(Some(frame.height));
+            if (clamped_width - width).abs() >= 1.0 || (clamped_height - height).abs() >= 1.0 {
+                let _ = window.set_size(LogicalSize::new(clamped_width, clamped_height));
+                let _ = window.center();
+            }
+        }
+    }
     if label != "settings" {
         let native = window.ns_window().map_err(|_| "window_create")?;
         unsafe {
@@ -1966,15 +2402,42 @@ fn create_on_main(
             platform::clear_url_cache();
             platform::release_allocator_memory();
             if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
-                // Hop off the main thread before posting back via run_on_main_thread so the
-                // reopen executes on a subsequent event-loop turn, strictly after Tauri's
-                // WindowEvent::Destroyed cleanup (including remove_window_listeners) completes.
-                let reopen_app = handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let target_app = reopen_app.clone();
-                    let _ = reopen_app.run_on_main_thread(move || {
-                        let _ = resume_navigation(&target_app, "settings");
-                    });
+                schedule_main_thread_reopen(&handle, |target_app| {
+                    let _ = resume_navigation(&target_app, "settings");
+                });
+            } else {
+                maybe_reclaim_when_all_hidden(&handle);
+            }
+        }
+        WindowEvent::Destroyed if owned_label == "clipboard" => {
+            let state = handle.state::<AppState>();
+            state.clipboard_destroying.store(false, Ordering::SeqCst);
+            state
+                .clipboard_detail_destroying
+                .store(false, Ordering::SeqCst);
+            platform::clear_url_cache();
+            platform::release_allocator_memory();
+            if state.clipboard_reopen_pending.swap(false, Ordering::SeqCst) {
+                schedule_main_thread_reopen(&handle, |target_app| {
+                    let _ = resume_navigation(&target_app, "clipboard");
+                });
+            }
+        }
+        WindowEvent::Destroyed if owned_label == "translation" => {
+            let state = handle.state::<AppState>();
+            state.translation_destroying.store(false, Ordering::SeqCst);
+            platform::clear_url_cache();
+            platform::release_allocator_memory();
+            if state
+                .translation_reopen_pending
+                .swap(false, Ordering::SeqCst)
+            {
+                schedule_main_thread_reopen(&handle, |target_app| {
+                    if nami::lock_or_recover(&target_app.state::<AppState>().selection).is_some() {
+                        let _ = create(&target_app, "translation");
+                    } else {
+                        let _ = resume_navigation(&target_app, "translation");
+                    }
                 });
             }
         }
@@ -3192,9 +3655,11 @@ fn layout_standalone_translation_with_visibility(
             }
             window.hide().map_err(|_| "window_hide")?;
         }
+        schedule_translation_idle_destroy(app);
         maybe_reclaim_when_all_hidden(app);
         return emit_state_with_visibility(app, false, true);
     }
+    let _ = cancel_translation_idle_destroy(app);
     let native_visible_frame = window_visible_screen_rect(&window);
     let needs_reposition = !visible;
     let placement = resolve_placement_context(
@@ -3398,6 +3863,15 @@ fn layout_clipboard_with_visibility(
             maybe_reclaim_when_all_hidden(app);
             return emit_state_with_visibility(app, true, false);
         }
+        let wants_detail = state.clipboard_visible && state.clipboard_detail_visible;
+        drop(state);
+        if wants_detail {
+            let _ = cancel_detail_idle_destroy(app);
+            ensure_clipboard_detail_webview(app, &window)?;
+        } else {
+            schedule_detail_idle_destroy(app);
+        }
+        let mut state = nami::lock_or_recover(&app_state.windows);
         let clamp_width = screen_visible
             .map(|vf| vf.width)
             .or_else(|| monitor_work.map(|(_, available)| available.width));
@@ -3881,33 +4355,49 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         state.operation.fetch_add(1, Ordering::SeqCst);
         *nami::lock_or_recover(&state.target) = paste_target;
     }
+    let _ = cancel_idle_memory_reclaim(app);
+    let state = app.state::<AppState>();
     if target == "settings" {
-        let state = app.state::<AppState>();
-        if let Some(existing) = app.get_window("settings") {
-            if state.settings_destroying.load(Ordering::SeqCst) || existing.ns_window().is_err() {
-                // Either window.destroy() is queued before WindowMessage::Destroy runs, or Wry
-                // has already torn down this settings window while tao's async close completes
-                // WindowEvent::Destroyed; reopen once teardown finishes.
-                state.settings_reopen_pending.store(true, Ordering::SeqCst);
-                return Ok(());
-            }
+        if defer_reopen_if_destroying(
+            app,
+            "settings",
+            &state.settings_destroying,
+            &state.settings_reopen_pending,
+        ) {
+            return Ok(());
+        }
+        if app.get_window("settings").is_some() {
             // Cancel any in-flight graceful close request before bringing Settings to front.
             state
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
-        } else {
-            state.settings_destroying.store(false, Ordering::SeqCst);
         }
-        state.settings_reopen_pending.store(false, Ordering::SeqCst);
+    } else if target == "clipboard" {
+        if defer_reopen_if_destroying(
+            app,
+            "clipboard",
+            &state.clipboard_destroying,
+            &state.clipboard_reopen_pending,
+        ) {
+            return Ok(());
+        }
+    } else if target == "translation" {
+        let _ = cancel_translation_idle_destroy(app);
+        if defer_reopen_if_destroying(
+            app,
+            "translation",
+            &state.translation_destroying,
+            &state.translation_reopen_pending,
+        ) {
+            return Ok(());
+        }
     }
     let window = create(app, target)?;
     let defer_unhide =
         target != "settings" && !window.is_visible().map_err(|_| "window_geometry")?;
     if target == "clipboard" {
-        let _ = cancel_idle_memory_reclaim(app);
         {
-            let state = app.state::<AppState>();
             let mut regions = nami::lock_or_recover(&state.windows);
             regions.show_clipboard();
             regions.records_focus += 1;
@@ -3916,8 +4406,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         // viewDidUnhide observes a visible window and reliably resumes document visibility / rAF.
         layout_clipboard_with_visibility(app, !defer_unhide, !defer_unhide)?;
     } else if target == "translation" {
-        let _ = cancel_idle_memory_reclaim(app);
-        nami::lock_or_recover(&app.state::<AppState>().windows).summon_standalone_translation();
+        nami::lock_or_recover(&state.windows).summon_standalone_translation();
         layout_standalone_translation_with_visibility(app, !defer_unhide)?;
     }
     window.show().map_err(|_| "window_show")?;
@@ -4022,6 +4511,16 @@ pub fn focus_translation(app: &AppHandle) -> Result<(), String> {
 
 pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
     let _ = cancel_idle_memory_reclaim(app);
+    let state = app.state::<AppState>();
+    if defer_reopen_if_destroying(
+        app,
+        "clipboard",
+        &state.clipboard_destroying,
+        &state.clipboard_reopen_pending,
+    ) {
+        return Ok(());
+    }
+    let _ = create(app, "clipboard")?;
     nami::lock_or_recover(&app.state::<AppState>().windows).show_clipboard();
     let defer_unhide = app
         .get_window("clipboard")
@@ -4118,70 +4617,10 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 }
                 state.settings_reopen_pending.store(false, Ordering::SeqCst);
                 if let Some(view) = app.get_webview("settings") {
-                    // Wry's InnerWebView::drop retains the WKWebView on macOS, which would keep
-                    // its WebContent process alive forever unless we explicitly close the page first.
-                    let _ = view.with_webview(|webview| unsafe {
-                        let view = webview.inner().cast::<AnyObject>();
-                        let config: *mut AnyObject = objc2::msg_send![view, configuration];
-                        let (pool, controller): (*mut AnyObject, *mut AnyObject) = if config.is_null() {
-                            (std::ptr::null_mut(), std::ptr::null_mut())
-                        } else {
-                            (
-                                objc2::msg_send![config, processPool],
-                                objc2::msg_send![config, userContentController],
-                            )
-                        };
-                        if !controller.is_null() {
-                            let _: () = objc2::msg_send![controller, removeAllUserScripts];
-                            if objc2::msg_send![
-                                controller,
-                                respondsToSelector: objc2::sel!(removeAllScriptMessageHandlers)
-                            ] {
-                                let _: () = objc2::msg_send![
-                                    controller,
-                                    removeAllScriptMessageHandlers
-                                ];
-                            }
-                        }
-                        let _: () = objc2::msg_send![view, stopLoading];
-                        let close_sel = objc2::sel!(_close);
-                        let supports_close: bool =
-                            objc2::msg_send![view, respondsToSelector: close_sel];
-                        if supports_close {
-                            let _: () = objc2::msg_send![view, _close];
-                        } else {
-                            let empty = objc2_foundation::ns_string!("");
-                            let _: *mut AnyObject = objc2::msg_send![
-                                view,
-                                loadHTMLString: empty,
-                                baseURL: std::ptr::null::<AnyObject>()
-                            ];
-                        }
-                        if !pool.is_null()
-                            && objc2::msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)]
-                        {
-                            let _: () = objc2::msg_send![pool, _clearWebProcessCache];
-                        }
-                    });
+                    teardown_wkwebview_before_destroy(&view, false);
                 }
-                if let Ok(native) = window.ns_window() {
-                    // Hide the NSWindow and its TaoView before tao's async close so an immediate
-                    // NSApp appearance change or display pass cannot invoke -[TaoView drawRect:]
-                    // after UnownedWindow drops its strong NSWindow reference.
-                    let _ = window.hide();
-                    unsafe {
-                        let content: *mut AnyObject =
-                            objc2::msg_send![native.cast::<AnyObject>(), contentView];
-                        if !content.is_null() {
-                            let _: () = objc2::msg_send![content, setHidden: true];
-                        }
-                    }
-                    if window.destroy().is_err() {
-                        state.settings_destroying.store(false, Ordering::SeqCst);
-                        return Err("window_hide".into());
-                    }
-                } else {
-                    state.settings_destroying.store(false, Ordering::SeqCst);
+                if !hide_and_destroy_window(&window, &state.settings_destroying) {
+                    return Err("window_hide".into());
                 }
             } else {
                 state.settings_destroying.store(false, Ordering::SeqCst);
@@ -4775,5 +5214,22 @@ mod stage_layout_tests {
         assert_eq!(smoothstep_y(100.0, 160.0, 0.14), 130.0);
         assert_eq!(smoothstep_y(100.0, 160.0, 0.28), 160.0);
         assert_eq!(smoothstep_y(100.0, 160.0, 0.50), 160.0);
+    }
+
+    #[test]
+    fn resolve_settings_default_dimensions_fit_and_clamp_to_screen() {
+        assert_eq!(resolve_settings_default_width(None), 880.0);
+        assert_eq!(resolve_settings_default_width(Some(1440.0)), 880.0);
+        assert_eq!(resolve_settings_default_width(Some(920.0)), 880.0);
+        assert_eq!(resolve_settings_default_width(Some(840.0)), 800.0);
+        assert_eq!(resolve_settings_default_width(Some(600.0)), 720.0);
+        assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 880.0);
+
+        assert_eq!(resolve_settings_default_height(None), 941.0);
+        assert_eq!(resolve_settings_default_height(Some(1200.0)), 941.0);
+        assert_eq!(resolve_settings_default_height(Some(981.0)), 941.0);
+        assert_eq!(resolve_settings_default_height(Some(815.0)), 775.0);
+        assert_eq!(resolve_settings_default_height(Some(400.0)), 440.0);
+        assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 941.0);
     }
 }

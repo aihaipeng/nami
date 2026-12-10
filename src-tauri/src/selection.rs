@@ -523,16 +523,36 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
     }
     let target = platform::capture_selection_target();
     state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
+    let has_screen_recording = platform::screen_recording();
     let hide_unpinned = {
         let windows = nami::lock_or_recover(&state.windows);
         windows.standalone_translation_visible && !windows.translation_pinned
     };
-    if hide_unpinned {
+    if has_screen_recording && hide_unpinned {
         let _ = windows::hide(app, "translation");
     }
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let _guard = ScreenshotCaptureGuard(app_handle.clone());
+        if !has_screen_recording {
+            let _ =
+                tauri::async_runtime::spawn_blocking(|| platform::request_screen_recording(false))
+                    .await;
+            let _ = crate::commands::on_main(&app_handle, move |app| {
+                let state = app.state::<AppState>();
+                state.standalone_translation.clear();
+                let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
+                queue_input(
+                    &app,
+                    revision,
+                    target,
+                    String::new(),
+                    Some("screen_recording_permission_required".into()),
+                )
+            })
+            .await;
+            return;
+        }
         let captured =
             tauri::async_runtime::spawn_blocking(platform::capture_interactive_screenshot)
                 .await
@@ -765,11 +785,12 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
 }
 
 pub(crate) fn dispatch(app: &AppHandle) -> Result<(), String> {
-    windows::prewarm_records(app)?;
-    app.get_webview("translation")
-        .ok_or("window_unavailable")?
-        .emit("selection_ready", ())
-        .map_err(|_| "event_emit".into())
+    if windows::ensure_translation_window(app)? {
+        if let Some(view) = app.get_webview("translation") {
+            let _ = view.emit("selection_ready", ());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn present(app: &AppHandle, presentation_id: u64) -> Result<(), String> {
