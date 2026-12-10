@@ -1053,13 +1053,21 @@ const DISABLED_WEBKIT_FEATURES: &[&str] = &[
     "TemporaryTileCohortRetentionEnabled",
     // Keep overflow scroll containers on the main layer instead of promoting each into dual-buffered 3-4 MiB tile trees.
     "AsyncOverflowScrollingEnabled",
-    // Disable unused 3D/media/cache/wasm engines so audio/media/wasm helpers & buffers stay off.
+    // Avoid multi-process BFCache retention inside WebContent.
+    "MultiProcessBackForwardCacheEnabled",
+    // Disable unused 3D/media/cache/wasm/audio-session engines so audio.SandboxHelper & media buffers stay off.
     "WebAssemblyEnabled",
     "WebGPUEnabled",
     "WebGPUHDREnabled",
     "WebGLEnabled",
     "AllowWebGLInWorkers",
     "WebAudioEnabled",
+    "DOMAudioSessionEnabled",
+    "DOMAudioSessionFullEnabled",
+    "AudioDescriptionsEnabled",
+    "ExtendedAudioDescriptionsEnabled",
+    "WebRTCAudioLatencyAdaptationEnabled",
+    "LowPowerVideoAudioBufferSizeEnabled",
     "MediaEnabled",
     "MediaPlaybackEnabled",
     "MediaSourceEnabled",
@@ -1087,9 +1095,11 @@ const DISABLED_WEBKIT_FEATURES: &[&str] = &[
     "ProcessSwapOnCrossSiteNavigationEnabled",
     // Prevent queuing multiple full-window layer trees during rapid resize.
     "AllowMultipleCommitLayerTreePending",
-    // Disable unused browser platform APIs / credential / worker subsystems.
+    // Disable unused browser platform APIs / credential / autofill / worker subsystems (prevents SafariPlatformSupport.Helper).
     "WebAuthenticationEnabled",
     "WebAuthenticationASEnabled",
+    "DigitalCredentialsEnabled",
+    "PasswordEchoEnabled",
     "ApplePayCapabilityDisclosureAllowed",
     "ServiceWorkersEnabled",
     "ServiceWorkerInstallEventEnabled",
@@ -1121,6 +1131,10 @@ unsafe fn configure_low_memory_webview_preferences(config: &objc2_web_kit::WKWeb
     if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setMediaDataLoadsAutomatically:)]
     {
         let _: () = objc2::msg_send![config_obj, _setMediaDataLoadsAutomatically: false];
+    }
+    if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setLegacyEncryptedMediaAPIEnabled:)]
+    {
+        let _: () = objc2::msg_send![config_obj, _setLegacyEncryptedMediaAPIEnabled: false];
     }
     if objc2::msg_send![config_obj, respondsToSelector: objc2::sel!(_setImageControlsEnabled:)] {
         let _: () = objc2::msg_send![config_obj, _setImageControlsEnabled: false];
@@ -1200,6 +1214,10 @@ unsafe fn configure_low_memory_webview_preferences(config: &objc2_web_kit::WKWeb
     if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setTextExtractionEnabled:)] {
         let _: () = objc2::msg_send![prefs, _setTextExtractionEnabled: false];
     }
+    if objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)]
+    {
+        let _: () = objc2::msg_send![prefs, _setPageVisibilityBasedProcessSuppressionEnabled: true];
+    }
 
     // Apply feature-flag overrides via WKPreferences._features + _setEnabled:forFeature:.
     let prefs_cls = objc2::class!(WKPreferences);
@@ -1272,6 +1290,10 @@ unsafe fn build_low_memory_process_pool() -> Option<Retained<AnyObject>> {
     if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setMaximumProcessCount:)] {
         let _: () = objc2::msg_send![&*pool_cfg, setMaximumProcessCount: 1usize];
     }
+    if objc2::msg_send![&*pool_cfg, respondsToSelector: objc2::sel!(setShouldCaptureAudioInUIProcess:)]
+    {
+        let _: () = objc2::msg_send![&*pool_cfg, setShouldCaptureAudioInUIProcess: false];
+    }
 
     let pool_alloc: *mut AnyObject = objc2::msg_send![pool_cls, alloc];
     if objc2::msg_send![pool_alloc, respondsToSelector: objc2::sel!(_initWithConfiguration:)] {
@@ -1322,9 +1344,9 @@ unsafe fn build_tuned_webview_config(
     config
 }
 
-const WARM_RECLAIM_DELAY_SECS: u64 = 20;
-const SECONDARY_VIEW_IDLE_DESTROY_SECS: u64 = 10;
-const DEEP_SLEEP_TOTAL_DELAY_SECS: u64 = 120;
+const WARM_RECLAIM_DELAY_SECS: u64 = 10;
+const SECONDARY_VIEW_IDLE_DESTROY_SECS: u64 = 3;
+const DEEP_SLEEP_TOTAL_DELAY_SECS: u64 = 60;
 
 fn deep_sleep_remaining_delay() -> std::time::Duration {
     #[cfg(feature = "ui-tests")]
@@ -1338,20 +1360,30 @@ fn deep_sleep_remaining_delay() -> std::time::Duration {
     )
 }
 
-fn teardown_wkwebview_before_destroy(view: &tauri::Webview, remove_from_superview: bool) {
+fn teardown_wkwebview_before_destroy(
+    view: &tauri::Webview,
+    remove_from_superview: bool,
+    terminate_pool_processes: bool,
+) {
     // Wry's InnerWebView::drop retains the WKWebView on macOS, which would keep
     // its WebContent process alive forever unless we explicitly close the page first.
     let _ = view.with_webview(move |webview| unsafe {
         let wk = webview.inner().cast::<AnyObject>();
         let config: *mut AnyObject = objc2::msg_send![wk, configuration];
-        let (pool, controller): (*mut AnyObject, *mut AnyObject) = if config.is_null() {
-            (std::ptr::null_mut(), std::ptr::null_mut())
-        } else {
-            (
-                objc2::msg_send![config, processPool],
-                objc2::msg_send![config, userContentController],
-            )
-        };
+        let (pool, controller, data_store): (*mut AnyObject, *mut AnyObject, *mut AnyObject) =
+            if config.is_null() {
+                (
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            } else {
+                (
+                    objc2::msg_send![config, processPool],
+                    objc2::msg_send![config, userContentController],
+                    objc2::msg_send![config, websiteDataStore],
+                )
+            };
         if !controller.is_null() {
             let _: () = objc2::msg_send![controller, removeAllUserScripts];
             if objc2::msg_send![
@@ -1377,10 +1409,27 @@ fn teardown_wkwebview_before_destroy(view: &tauri::Webview, remove_from_supervie
         if remove_from_superview {
             let _: () = objc2::msg_send![wk, removeFromSuperview];
         }
-        if !pool.is_null()
-            && objc2::msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)]
+        if !pool.is_null() {
+            if objc2::msg_send![pool, respondsToSelector: objc2::sel!(_clearWebProcessCache)] {
+                let _: () = objc2::msg_send![pool, _clearWebProcessCache];
+            }
+            if terminate_pool_processes
+                && objc2::msg_send![
+                    pool,
+                    respondsToSelector: objc2::sel!(_terminateAllWebContentProcesses)
+                ]
+            {
+                let _: () = objc2::msg_send![pool, _terminateAllWebContentProcesses];
+            }
+        }
+        if terminate_pool_processes
+            && !data_store.is_null()
+            && objc2::msg_send![
+                data_store,
+                respondsToSelector: objc2::sel!(_terminateNetworkProcess)
+            ]
         {
-            let _: () = objc2::msg_send![pool, _clearWebProcessCache];
+            let _: () = objc2::msg_send![data_store, _terminateNetworkProcess];
         }
     });
 }
@@ -1423,13 +1472,34 @@ fn can_enter_deep_sleep(app: &AppHandle, state: &AppState) -> bool {
         && !platform::enlarged_qr_visible()
 }
 
-fn trim_idle_runtime_memory(state: &AppState) {
+fn trim_warm_idle_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
     platform::trim_icon_caches_idle();
+    crate::clipboard_text::prune_expired_image_text_cache();
+    state.link_preview.prune_expired_memory_status();
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
         db.shrink_memory();
     }
     platform::release_allocator_memory();
+}
+
+fn trim_deep_sleep_runtime_memory(state: &AppState) {
+    nami::translation::clear_idle_clients();
+    platform::clear_icon_caches();
+    state.verified_image_cache.clear();
+    nami::lock_or_recover(&state.clipboard_side_translation.cache).clear();
+    state.link_preview.clear_memory_status();
+    crate::clipboard_text::prune_expired_image_text_cache();
+    if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
+        db.shrink_memory();
+    }
+    platform::release_allocator_memory();
+}
+
+pub(crate) fn purge_memory_pressure(state: &AppState) {
+    crate::clipboard_text::clear_image_text_cache();
+    nami::lock_or_recover(&state.standalone_translation.cache).clear();
+    trim_deep_sleep_runtime_memory(state);
 }
 
 fn hide_and_destroy_window(
@@ -1513,7 +1583,7 @@ fn destroy_clipboard_detail_webview(app: &AppHandle) {
             stage.ivars().detail_view.set(0);
         }
     }
-    teardown_wkwebview_before_destroy(&view, true);
+    teardown_wkwebview_before_destroy(&view, true, false);
     let _ = view.close();
     // Keep clipboard_detail_destroying armed until the view is recreated or the
     // clipboard window is destroyed, so an async WebKit termination callback for
@@ -1550,7 +1620,7 @@ fn destroy_floating_window(app: &AppHandle, label: &str) {
             state
                 .clipboard_detail_destroying
                 .store(true, Ordering::SeqCst);
-            teardown_wkwebview_before_destroy(&detail, true);
+            teardown_wkwebview_before_destroy(&detail, true, false);
             let _ = detail.close();
         }
         let mut windows = nami::lock_or_recover(&state.windows);
@@ -1563,8 +1633,11 @@ fn destroy_floating_window(app: &AppHandle, label: &str) {
             stage.ivars().translation_view.set(0);
         }
     }
+    let other_window_alive = ["clipboard", "translation", "settings"]
+        .into_iter()
+        .any(|candidate| candidate != label && app.get_window(candidate).is_some());
     if let Some(view) = app.get_webview(label) {
-        teardown_wkwebview_before_destroy(&view, false);
+        teardown_wkwebview_before_destroy(&view, false, !other_window_alive);
     }
     let _ = hide_and_destroy_window(&window, destroying_flag);
 }
@@ -1668,7 +1741,7 @@ fn schedule_deep_sleep(app: &AppHandle) {
         let _ = tauri::async_runtime::spawn_blocking(move || {
             let state = task_app.state::<AppState>();
             if state.deep_sleep.is_current(generation) {
-                trim_idle_runtime_memory(&state);
+                trim_deep_sleep_runtime_memory(&state);
             }
         })
         .await;
@@ -1688,6 +1761,7 @@ fn schedule_idle_memory_reclaim(app: &AppHandle) {
             if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
                 db.shrink_memory();
             }
+            platform::shutdown_vision_worker();
             platform::release_allocator_memory();
         })
         .await;
@@ -1731,7 +1805,7 @@ fn schedule_idle_memory_reclaim(app: &AppHandle) {
         let _ = tauri::async_runtime::spawn_blocking(move || {
             let state = trim_app.state::<AppState>();
             if state.hide_reclaim.is_current(generation) {
-                trim_idle_runtime_memory(&state);
+                trim_warm_idle_runtime_memory(&state);
             }
         })
         .await;
@@ -1799,12 +1873,9 @@ fn ensure_clipboard_detail_webview(app: &AppHandle, window: &Window) -> Result<(
     detail
         .with_webview(move |webview| unsafe {
             let view = webview.inner().cast::<AnyObject>();
+            platform::tune_webview_instance(view);
             let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
             let _: () = objc2::msg_send![view, setFocusRingType: 1usize];
-            if objc2::msg_send![view, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
-            {
-                let _: () = objc2::msg_send![view, _setCanUseCredentialStorage: false];
-            }
             let stage = stage_pointer as *mut TranslationStage;
             let _: () = objc2::msg_send![stage, addSubview: view];
             let _: () = objc2::msg_send![stage, setStageView: view, forTag: STAGE_DETAIL_TAG];
@@ -1848,6 +1919,7 @@ fn install_clipboard_surface(window: &Window) -> Result<(), String> {
             .ok_or("window_geometry")?;
         view.with_webview(move |webview| unsafe {
             let view = webview.inner().cast::<AnyObject>();
+            platform::tune_webview_instance(view);
             // The stage is the only frame owner; AppKit must not autoresize
             // either WebView behind its back.
             let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
@@ -4786,7 +4858,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 }
                 state.settings_reopen_pending.store(false, Ordering::SeqCst);
                 if let Some(view) = app.get_webview("settings") {
-                    teardown_wkwebview_before_destroy(&view, false);
+                    teardown_wkwebview_before_destroy(&view, false, false);
                 }
                 if !hide_and_destroy_window(&window, &state.settings_destroying) {
                     return Err("window_hide".into());

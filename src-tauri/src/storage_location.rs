@@ -274,19 +274,32 @@ fn validate_migration_target(
 
     if target.join(DB_FILENAME).exists()
         || target.join("resources").join("clipboard-images").exists()
+        || target.join("resources").join("clipboard-blobs").exists()
     {
         return Err("storage_dir_not_empty".into());
     }
     Ok(target)
 }
 
-#[cfg(test)]
-fn copy_images_tree(
-    source_images: &Path,
-    target_images: &Path,
+fn copy_clipboard_resource_trees(
+    source_root: &Path,
+    target_root: &Path,
     touched_target: &mut bool,
+    skip_existing: bool,
+    allow_hardlink: bool,
 ) -> Result<(), String> {
-    copy_images_tree_with(source_images, target_images, touched_target, false, false)
+    for subdir in ["clipboard-images", "clipboard-blobs"] {
+        let source = source_root.join("resources").join(subdir);
+        let target = target_root.join("resources").join(subdir);
+        copy_images_tree_with(
+            &source,
+            &target,
+            touched_target,
+            skip_existing,
+            allow_hardlink,
+        )?;
+    }
+    Ok(())
 }
 
 fn copy_images_tree_with(
@@ -380,6 +393,8 @@ fn cleanup_target_rollback(target: &Path, temp_db: &Path, copied_images: bool) {
     if copied_images {
         let images = target.join("resources").join("clipboard-images");
         let _ = fs::remove_dir_all(&images);
+        let blobs = target.join("resources").join("clipboard-blobs");
+        let _ = fs::remove_dir_all(&blobs);
         remove_dir_if_empty(&target.join("resources"));
     }
 }
@@ -403,16 +418,18 @@ fn stage_migrated_source_trash(source: &Path) -> Vec<PathBuf> {
         }
     }
     let resources = source.join("resources");
-    let images = resources.join("clipboard-images");
-    if fs::symlink_metadata(&images)
-        .ok()
-        .is_some_and(|meta| meta.is_dir())
-    {
-        let trash = source.join(format!("clipboard-images.migrated-trash-{tag}"));
-        if fs::rename(&images, &trash).is_ok() {
-            trash_paths.push(trash);
-        } else {
-            let _ = fs::remove_dir_all(&images);
+    for subdir in ["clipboard-images", "clipboard-blobs"] {
+        let dir = resources.join(subdir);
+        if fs::symlink_metadata(&dir)
+            .ok()
+            .is_some_and(|meta| meta.is_dir())
+        {
+            let trash = source.join(format!("{subdir}.migrated-trash-{tag}"));
+            if fs::rename(&dir, &trash).is_ok() {
+                trash_paths.push(trash);
+            } else {
+                let _ = fs::remove_dir_all(&dir);
+            }
         }
     }
     remove_dir_if_empty(&resources);
@@ -451,9 +468,7 @@ where
     let mut copied_images = false;
     let outcome = (|| -> Result<HistoryDatabase, String> {
         db.vacuum_into(&temp_db)?;
-        let source_images = source_dir.join("resources").join("clipboard-images");
-        let target_images = target.join("resources").join("clipboard-images");
-        copy_images_tree(&source_images, &target_images, &mut copied_images)?;
+        copy_clipboard_resource_trees(source_dir, &target, &mut copied_images, false, false)?;
         let target_db_path = target.join(DB_FILENAME);
         fs::rename(&temp_db, &target_db_path).map_err(|_| "storage_migrate_failed")?;
         sync_dir(&target, "storage_migrate_failed")?;
@@ -604,13 +619,9 @@ async fn perform_data_dir_migration(
             let speculative =
                 prepare_speculative_migration_db(&source_for_precopy, &target, &temp_db_path);
             let mut copied_images = false;
-            let source_images = source_for_precopy
-                .join("resources")
-                .join("clipboard-images");
-            let target_images = target.join("resources").join("clipboard-images");
-            if let Err(err) = copy_images_tree_with(
-                &source_images,
-                &target_images,
+            if let Err(err) = copy_clipboard_resource_trees(
+                &source_for_precopy,
+                &target,
                 &mut copied_images,
                 false,
                 true,
@@ -665,13 +676,9 @@ async fn perform_data_dir_migration(
                 Some(new_db) => new_db,
                 None => {
                     let outcome = (|| -> Result<HistoryDatabase, String> {
-                        let source_images =
-                            source_for_worker.join("resources").join("clipboard-images");
-                        let target_images =
-                            target_for_worker.join("resources").join("clipboard-images");
-                        copy_images_tree_with(
-                            &source_images,
-                            &target_images,
+                        copy_clipboard_resource_trees(
+                            &source_for_worker,
+                            &target_for_worker,
                             &mut copied_images,
                             true,
                             false,
@@ -824,6 +831,11 @@ const AUTO_CACHE_DRAG_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 /// Preserves hot thumbnails of live records and skips completely when nothing changed.
 pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let state = app.state::<AppState>();
+    // Always expire TTL-bounded L2 in-memory caches on every 30-minute tick even if clipboard
+    // records did not change (e.g. when a floating panel stays pinned open).
+    crate::clipboard_text::prune_expired_image_text_cache();
+    platform::trim_icon_caches_idle();
+    state.link_preview.prune_expired_memory_status();
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
     let link_preview_dirty = crate::link_preview::take_cache_dirty();
@@ -860,9 +872,15 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
             .map(|outcome| outcome.unlinked)
             .unwrap_or(0);
 
-    // 2. Remove orphan stored images older than 60s and their stale thumbnails.
-    let Ok(referenced) =
-        clipboard_runtime::database(app, |db| db.referenced_clipboard_images()).await
+    // 2. Remove orphan stored images & external blobs older than 60s and stale thumbnails.
+    let Ok((referenced, referenced_blobs, blob_root)) = clipboard_runtime::database(app, |db| {
+        Ok((
+            db.referenced_clipboard_images()?,
+            db.referenced_clipboard_blobs()?,
+            db.blob_root().map(Path::to_path_buf),
+        ))
+    })
+    .await
     else {
         state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
         return;
@@ -870,11 +888,19 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let referenced_for_orphans = referenced.clone();
     let root_for_orphans = root.clone();
     let orphan_outcome = tauri::async_runtime::spawn_blocking(move || {
-        nami::database::unlink_orphan_clipboard_images(
+        let images = nami::database::unlink_orphan_clipboard_images(
             &root_for_orphans,
             &referenced_for_orphans,
             Duration::from_secs(60),
-        )
+        );
+        if let Some(blob_dir) = blob_root {
+            let _ = nami::database::unlink_orphan_clipboard_blobs(
+                &blob_dir,
+                &referenced_blobs,
+                Duration::from_secs(60),
+            );
+        }
+        images
     })
     .await;
     let (orphan_files, orphan_paths) = match orphan_outcome {

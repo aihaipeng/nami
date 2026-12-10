@@ -292,6 +292,9 @@ pub fn file_icon_data_url_for_extension(_: &str, _: bool) -> Option<String> {
 
 pub(crate) fn clear_icon_caches() {}
 
+#[allow(dead_code)]
+pub(crate) fn install_memory_pressure_handler(_handler: impl Fn() + Send + Sync + 'static) {}
+
 pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }

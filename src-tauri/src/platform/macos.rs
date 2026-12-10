@@ -57,8 +57,8 @@ pub fn window_screen_visible_frame(window: &tauri::Window) -> Option<super::Scre
 const MAX_CLIPBOARD_FOCUS_SOURCES: usize = 32;
 const APP_ICON_SIZE: usize = 40;
 const FILE_ICON_SIZE: usize = 44;
-const APP_ICON_CACHE_MAX_ENTRIES: usize = 64;
-const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const APP_ICON_CACHE_MAX_ENTRIES: usize = 32;
+const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 const NAMI_BUNDLE_ID: &str = "dev.local.nami";
 const UNIVERSAL_CLIPBOARD_BUNDLE_ID: &str = "com.apple.finder.Open-iCloudDrive";
@@ -444,11 +444,62 @@ unsafe extern "C" {
 // is only an inline wrapper around it.
 unsafe extern "C" {
     static _dispatch_main_q: c_void;
+    static _dispatch_source_type_memorypressure: c_void;
+    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+    fn dispatch_source_create(
+        source_type: *const c_void,
+        handle: usize,
+        mask: usize,
+        queue: *mut c_void,
+    ) -> *mut c_void;
+    fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
+    fn dispatch_source_set_event_handler_f(
+        source: *mut c_void,
+        handler: Option<unsafe extern "C" fn(*mut c_void)>,
+    );
+    fn dispatch_resume(object: *mut c_void);
     fn dispatch_async_f(
         queue: *mut c_void,
         context: *mut c_void,
         work: Option<unsafe extern "C" fn(*mut c_void)>,
     );
+}
+
+static MEMORY_PRESSURE_SOURCE: OnceLock<usize> = OnceLock::new();
+
+unsafe extern "C" fn memory_pressure_trampoline(context: *mut c_void) {
+    if context.is_null() {
+        return;
+    }
+    let callback = &*(context as *const Box<dyn Fn() + Send + Sync>);
+    callback();
+}
+
+/// Registers a process-wide macOS GCD memory-pressure listener (Warning & Critical).
+pub(crate) fn install_memory_pressure_handler(handler: impl Fn() + Send + Sync + 'static) {
+    const DISPATCH_MEMORYPRESSURE_WARN: usize = 0x2;
+    const DISPATCH_MEMORYPRESSURE_CRITICAL: usize = 0x4;
+    const QOS_CLASS_UTILITY: isize = 0x11;
+    let _ = MEMORY_PRESSURE_SOURCE.get_or_init(|| unsafe {
+        let queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+        if queue.is_null() {
+            return 0;
+        }
+        let source = dispatch_source_create(
+            std::ptr::from_ref(&_dispatch_source_type_memorypressure),
+            0,
+            DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            queue,
+        );
+        if source.is_null() {
+            return 0;
+        }
+        let boxed: Box<Box<dyn Fn() + Send + Sync>> = Box::new(Box::new(handler));
+        dispatch_set_context(source, Box::into_raw(boxed).cast::<c_void>());
+        dispatch_source_set_event_handler_f(source, Some(memory_pressure_trampoline));
+        dispatch_resume(source);
+        source as usize
+    });
 }
 
 /// Finder reveals that returned on the main queue; observed by the native UI case.
@@ -2595,37 +2646,42 @@ struct CachedAppPresentation {
     name: Option<String>,
     icon_png: Option<Vec<u8>>,
     icon_data_url: Option<String>,
-    cached_at: std::time::Instant,
 }
 
-#[derive(Default)]
 struct AppIconCache {
-    entries: std::collections::HashMap<String, CachedAppPresentation>,
+    entries: nami::sieve_cache::SieveCache<String, CachedAppPresentation>,
+}
+
+impl Default for AppIconCache {
+    fn default() -> Self {
+        Self {
+            entries: nami::sieve_cache::SieveCache::new(APP_ICON_CACHE_MAX_ENTRIES, None),
+        }
+    }
 }
 
 impl AppIconCache {
-    fn get(&self, key: &str) -> Option<CachedAppPresentation> {
-        let entry = self.entries.get(key)?;
+    fn get(&mut self, key: &str) -> Option<CachedAppPresentation> {
+        self.entries.get_cloned(key)
+    }
+
+    fn insert(&mut self, key: String, entry: CachedAppPresentation) {
         let ttl = if entry.icon_png.is_some() {
             APP_ICON_POSITIVE_TTL
         } else {
             APP_ICON_NEGATIVE_TTL
         };
-        (entry.cached_at.elapsed() < ttl).then(|| entry.clone())
+        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len)
+            + entry.icon_data_url.as_ref().map_or(0, String::len);
+        self.entries.insert(key, entry, bytes, Some(ttl));
     }
 
-    fn insert(&mut self, key: String, entry: CachedAppPresentation) {
-        if self.entries.len() >= APP_ICON_CACHE_MAX_ENTRIES && !self.entries.contains_key(&key) {
-            if let Some(oldest_key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, value)| value.cached_at)
-                .map(|(k, _)| k.clone())
-            {
-                self.entries.remove(&oldest_key);
-            }
-        }
-        self.entries.insert(key, entry);
+    fn prune_expired(&mut self) {
+        self.entries.prune_expired();
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
     }
 }
 
@@ -2725,7 +2781,6 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
             name,
             icon_png,
             icon_data_url,
-            cached_at: std::time::Instant::now(),
         }
     });
     let found = entry.name.is_some() || entry.icon_png.is_some();
@@ -2884,7 +2939,6 @@ fn resolve_snapshot_app_info(
                             name: Some(name.clone()),
                             icon_png,
                             icon_data_url: data_url.clone(),
-                            cached_at: std::time::Instant::now(),
                         },
                     );
                 }
@@ -3114,8 +3168,8 @@ pub fn test_move_pointer(x: f64, y: f64) -> Result<(), String> {
     })
 }
 
-const MAX_FILE_ICON_CACHE_ENTRIES: usize = 64;
-const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 32;
+const MAX_FILE_ICON_CACHE_ENTRIES: usize = 32;
+const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 16;
 
 /// Common text/code/config extensions whose macOS `NSWorkspace` icons are pure UTType icons
 /// without per-file thumbnails; routing them through `by_ext` avoids redundant `stat()`,
@@ -3181,11 +3235,18 @@ struct FileIconCacheKey {
     mtime_nanos: u32,
 }
 
-#[derive(Default)]
 struct FileIconCache {
-    entries: std::collections::HashMap<FileIconCacheKey, Option<String>>,
-    order: std::collections::VecDeque<FileIconCacheKey>,
-    by_ext: std::collections::HashMap<String, Option<String>>,
+    entries: nami::sieve_cache::SieveCache<FileIconCacheKey, Option<String>>,
+    by_ext: nami::sieve_cache::SieveCache<String, Option<String>>,
+}
+
+impl Default for FileIconCache {
+    fn default() -> Self {
+        Self {
+            entries: nami::sieve_cache::SieveCache::new(MAX_FILE_ICON_CACHE_ENTRIES, None),
+            by_ext: nami::sieve_cache::SieveCache::new(MAX_FILE_ICON_EXT_CACHE_ENTRIES, None),
+        }
+    }
 }
 
 fn file_icon_cache() -> &'static Mutex<FileIconCache> {
@@ -3195,36 +3256,21 @@ fn file_icon_cache() -> &'static Mutex<FileIconCache> {
 
 pub(crate) fn clear_icon_caches() {
     if let Ok(mut app_icons) = app_icon_cache().lock() {
-        app_icons.entries.clear();
-        app_icons.entries.shrink_to_fit();
+        app_icons.clear();
     }
     if let Ok(mut file_icons) = file_icon_cache().lock() {
         file_icons.entries.clear();
-        file_icons.entries.shrink_to_fit();
-        file_icons.order.clear();
-        file_icons.order.shrink_to_fit();
         file_icons.by_ext.clear();
-        file_icons.by_ext.shrink_to_fit();
     }
 }
 
 pub(crate) fn trim_icon_caches_idle() {
     if let Ok(mut app_icons) = app_icon_cache().lock() {
-        app_icons.entries.retain(|_, entry| {
-            let ttl = if entry.icon_png.is_some() {
-                APP_ICON_POSITIVE_TTL
-            } else {
-                APP_ICON_NEGATIVE_TTL
-            };
-            entry.cached_at.elapsed() < ttl
-        });
-        app_icons.entries.shrink_to_fit();
+        app_icons.prune_expired();
     }
     if let Ok(mut file_icons) = file_icon_cache().lock() {
         file_icons.entries.clear();
-        file_icons.entries.shrink_to_fit();
-        file_icons.order.clear();
-        file_icons.order.shrink_to_fit();
+        file_icons.by_ext.clear();
     }
 }
 
@@ -3234,6 +3280,18 @@ pub(crate) fn clear_url_cache() {
         if !cache.is_null() {
             let _: () = msg_send![cache, removeAllCachedResponses];
         }
+    }
+}
+
+pub(crate) unsafe fn tune_webview_instance(wkwebview: *mut AnyObject) {
+    if wkwebview.is_null() {
+        return;
+    }
+    if msg_send![wkwebview, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)] {
+        let _: () = msg_send![wkwebview, _setCanUseCredentialStorage: false];
+    }
+    if msg_send![wkwebview, respondsToSelector: objc2::sel!(_setWantsMediaPlaybackControlsView:)] {
+        let _: () = msg_send![wkwebview, _setWantsMediaPlaybackControlsView: false];
     }
 }
 
@@ -3271,8 +3329,15 @@ pub(crate) unsafe fn purge_webview_memory_cache(wkwebview: *mut AnyObject) {
     if data_store.is_null() {
         return;
     }
-    let memory_cache_type = ns_string!("WKWebsiteDataTypeMemoryCache");
-    let types: Retained<AnyObject> = msg_send![class!(NSSet), setWithObject: memory_cache_type];
+    let types: Retained<AnyObject> = if msg_send![
+        class!(WKWebsiteDataStore),
+        respondsToSelector: objc2::sel!(allWebsiteDataTypes)
+    ] {
+        msg_send![class!(WKWebsiteDataStore), allWebsiteDataTypes]
+    } else {
+        let memory_cache_type = ns_string!("WKWebsiteDataTypeMemoryCache");
+        msg_send![class!(NSSet), setWithObject: memory_cache_type]
+    };
     let distant_past: Retained<AnyObject> = msg_send![class!(NSDate), distantPast];
     let noop = RcBlock::new(|| {});
     let _: () = msg_send![
@@ -3317,9 +3382,9 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    if let Ok(cache) = file_icon_cache().lock() {
-        if let Some(hit) = cache.by_ext.get(&ext) {
-            return hit.clone();
+    if let Ok(mut cache) = file_icon_cache().lock() {
+        if let Some(hit) = cache.by_ext.get_cloned(&ext) {
+            return hit;
         }
     }
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
@@ -3340,9 +3405,8 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
     });
     super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
-        if cache.by_ext.len() < MAX_FILE_ICON_EXT_CACHE_ENTRIES {
-            cache.by_ext.insert(ext, rendered.clone());
-        }
+        let bytes = rendered.as_ref().map_or(0, String::len);
+        cache.by_ext.insert(ext, rendered.clone(), bytes, None);
     }
     rendered
 }
@@ -3378,9 +3442,9 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
         }
     }
     let key = file_icon_cache_key(path, exists, is_dir);
-    if let Ok(cache) = file_icon_cache().lock() {
-        if let Some(hit) = cache.entries.get(&key) {
-            return hit.clone();
+    if let Ok(mut cache) = file_icon_cache().lock() {
+        if let Some(hit) = cache.entries.get_cloned(&key) {
+            return hit;
         }
     }
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
@@ -3395,20 +3459,8 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
     });
     super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
-        if cache
-            .entries
-            .insert(key.clone(), rendered.clone())
-            .is_none()
-        {
-            cache.order.push_back(key);
-            while cache.entries.len() > MAX_FILE_ICON_CACHE_ENTRIES {
-                if let Some(oldest) = cache.order.pop_front() {
-                    cache.entries.remove(&oldest);
-                } else {
-                    break;
-                }
-            }
-        }
+        let bytes = rendered.as_ref().map_or(0, String::len);
+        cache.entries.insert(key, rendered.clone(), bytes, None);
     }
     rendered
 }

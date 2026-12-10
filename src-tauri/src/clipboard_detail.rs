@@ -1,13 +1,15 @@
 use crate::platform;
-use nami::clipboard::{self, open_target, ClipboardDetail};
+use nami::{
+    clipboard::{self, open_target, ClipboardDetail},
+    sieve_cache::SieveCache,
+};
 use std::{
-    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_VERIFIED_IMAGE_CACHE: usize = 256;
+const MAX_VERIFIED_IMAGE_CACHE: usize = 64;
 // Classic racy-clean guard: only trust cached metadata once the file mtime is at least 1s in the past.
 const VERIFIED_IMAGE_RACY_GUARD: Duration = Duration::from_secs(1);
 
@@ -41,12 +43,18 @@ pub(crate) struct ProbedLocalImage {
     pub(crate) mtime_ms: Option<u64>,
 }
 
-#[derive(Default)]
 struct VerifiedImageCacheInner {
-    entries: HashMap<VerifiedFileStamp, VerifiedImageMeta>,
-    order: VecDeque<VerifiedFileStamp>,
-    local_probes: HashMap<VerifiedFileStamp, Option<ProbedLocalImage>>,
-    local_order: VecDeque<VerifiedFileStamp>,
+    entries: SieveCache<VerifiedFileStamp, VerifiedImageMeta>,
+    local_probes: SieveCache<VerifiedFileStamp, Option<ProbedLocalImage>>,
+}
+
+impl Default for VerifiedImageCacheInner {
+    fn default() -> Self {
+        Self {
+            entries: SieveCache::new(MAX_VERIFIED_IMAGE_CACHE, None),
+            local_probes: SieveCache::new(MAX_VERIFIED_IMAGE_CACHE, None),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -98,7 +106,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return None;
         }
-        let inner = nami::lock_or_recover(&self.inner);
+        let mut inner = nami::lock_or_recover(&self.inner);
         inner.entries.get(&stamp).copied()
     }
 
@@ -109,23 +117,6 @@ impl VerifiedImageCache {
     pub(crate) fn lookup_verified_path(&self, root: &Path, relative: &str) -> Option<PathBuf> {
         self.lookup(root, relative)?;
         Some(root.join(relative))
-    }
-
-    fn insert_bounded<V>(
-        map: &mut HashMap<VerifiedFileStamp, V>,
-        order: &mut VecDeque<VerifiedFileStamp>,
-        stamp: VerifiedFileStamp,
-        value: V,
-    ) {
-        if map.insert(stamp.clone(), value).is_none() {
-            order.push_back(stamp);
-            while map.len() > MAX_VERIFIED_IMAGE_CACHE {
-                let Some(oldest) = order.pop_front() else {
-                    break;
-                };
-                map.remove(&oldest);
-            }
-        }
     }
 
     pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
@@ -140,8 +131,7 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        let inner = &mut *inner;
-        Self::insert_bounded(&mut inner.entries, &mut inner.order, stamp, meta);
+        inner.entries.insert(stamp, meta, 0, None);
     }
 
     pub(crate) fn lookup_local_image(&self, path: &Path) -> Option<Option<ProbedLocalImage>> {
@@ -149,7 +139,7 @@ impl VerifiedImageCache {
         if !cacheable {
             return None;
         }
-        let inner = nami::lock_or_recover(&self.inner);
+        let mut inner = nami::lock_or_recover(&self.inner);
         inner.local_probes.get(&stamp).copied()
     }
 
@@ -161,21 +151,13 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        let inner = &mut *inner;
-        Self::insert_bounded(
-            &mut inner.local_probes,
-            &mut inner.local_order,
-            stamp,
-            probed,
-        );
+        inner.local_probes.insert(stamp, probed, 0, None);
     }
 
     pub(crate) fn clear(&self) {
         let mut inner = nami::lock_or_recover(&self.inner);
         inner.entries.clear();
-        inner.order.clear();
         inner.local_probes.clear();
-        inner.local_order.clear();
     }
 }
 
