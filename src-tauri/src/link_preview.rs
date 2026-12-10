@@ -512,8 +512,6 @@ struct FetchPolicy {
     #[cfg(test)]
     oembed_override: Option<String>,
     #[cfg(test)]
-    system_proxy_override: Option<bool>,
-    #[cfg(test)]
     dns_override: Option<fn(&str) -> Vec<IpAddr>>,
 }
 
@@ -527,16 +525,6 @@ fn policy_allow_loopback(policy: &FetchPolicy) -> bool {
         let _ = policy;
         false
     }
-}
-
-fn effective_has_system_proxy(policy: &FetchPolicy) -> bool {
-    #[cfg(test)]
-    if let Some(override_val) = policy.system_proxy_override {
-        return override_val;
-    }
-    #[cfg(not(test))]
-    let _ = policy;
-    has_system_proxy()
 }
 
 #[derive(Clone, Debug)]
@@ -1119,25 +1107,6 @@ fn validate_url_host(url: &Url, policy: &FetchPolicy) -> Result<(), &'static str
         .ok_or("private_host")
 }
 
-fn has_system_proxy() -> bool {
-    if platform::has_system_proxy() {
-        return true;
-    }
-    for key in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-    ] {
-        if std::env::var_os(key).is_some_and(|value| !value.is_empty()) {
-            return true;
-        }
-    }
-    false
-}
-
 #[derive(Clone)]
 struct SafeHttpClient {
     inner: Client,
@@ -1149,7 +1118,6 @@ struct ClientCacheKey {
     proxy: String,
     pinned_resolver: bool,
     allow_loopback: bool,
-    system_proxy_sig: String,
 }
 
 fn http_client_pool() -> &'static Mutex<Vec<(ClientCacheKey, Client)>> {
@@ -1164,8 +1132,7 @@ pub(crate) fn clear_http_clients() {
 fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) -> ClientCacheKey {
     let allow_loopback = policy_allow_loopback(policy);
     let explicit_proxy = proxy.is_some();
-    // Always pin SafePublicResolver when no explicit proxy is configured, even when a system
-    // proxy is present, so non-proxied/fallback connections never bypass DNS SSRF validation.
+    // Always pin SafePublicResolver for direct connections so DNS SSRF validation is enforced.
     let pinned_resolver = allow_loopback || !explicit_proxy;
     ClientCacheKey {
         proxy: if allow_loopback {
@@ -1175,11 +1142,6 @@ fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) -> ClientCa
         },
         pinned_resolver,
         allow_loopback,
-        system_proxy_sig: if allow_loopback || explicit_proxy {
-            String::new()
-        } else {
-            nami::net_proxy::system_proxy_signature()
-        },
     }
 }
 
@@ -1194,9 +1156,7 @@ fn http_client(
     let pinned_resolver = key.pinned_resolver;
 
     #[cfg(test)]
-    let bypass_pool = policy.system_proxy_override.is_some()
-        || policy.dns_override.is_some()
-        || (allow_loopback && explicit_proxy);
+    let bypass_pool = policy.dns_override.is_some() || (allow_loopback && explicit_proxy);
     #[cfg(not(test))]
     let bypass_pool = false;
 
@@ -1218,7 +1178,8 @@ fn http_client(
         .pool_max_idle_per_host(MAX_IDLE_PER_HOST)
         .pool_idle_timeout(IDLE_POOL_TIMEOUT)
         .http2_max_header_list_size(64 * 1024)
-        .redirect(redirect::Policy::none());
+        .redirect(redirect::Policy::none())
+        .no_proxy();
 
     #[cfg(test)]
     let dns_override = policy.dns_override;
@@ -1227,8 +1188,6 @@ fn http_client(
         let proxy_cfg = reqwest::Proxy::all(proxy_url)
             .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
         builder = builder.proxy(proxy_cfg);
-    } else if allow_loopback {
-        builder = builder.no_proxy();
     }
     if pinned_resolver {
         builder = builder.dns_resolver(Arc::new(SafePublicResolver {
@@ -1314,9 +1273,7 @@ async fn get_following_safe_redirects(
             if opts.check_sensitive_query && has_sensitive_query_params(&current) {
                 return Err(FetchErrorKind::Blocked("sensitive_query"));
             }
-            if !policy_allow_loopback(policy)
-                && (client.explicit_proxy || effective_has_system_proxy(policy))
-            {
+            if !policy_allow_loopback(policy) && client.explicit_proxy {
                 verify_target_host_dns(&current, policy).await?;
             }
             seen_https |= current.scheme() == "https";
@@ -6038,7 +5995,7 @@ mod tests {
     }
 
     #[test]
-    fn system_proxy_keeps_pinned_safe_resolver_and_blocks_private_dns_targets() {
+    fn direct_client_keeps_pinned_safe_resolver_and_blocks_private_dns_targets() {
         fn rebind_to_private(host: &str) -> Vec<IpAddr> {
             match host {
                 "rebind-loopback.example.com" => vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))],
@@ -6050,14 +6007,13 @@ mod tests {
             }
         }
 
-        let sys_proxy_policy = FetchPolicy {
-            system_proxy_override: Some(true),
+        let direct_policy = FetchPolicy {
             dns_override: Some(rebind_to_private),
             ..FetchPolicy::default()
         };
 
-        // Even when system proxy is active, non-explicit-proxy clients keep pinned_resolver=true.
-        let key = build_client_cache_key(None, &sys_proxy_policy);
+        // Direct clients always pin SafePublicResolver.
+        let key = build_client_cache_key(None, &direct_policy);
         assert!(key.pinned_resolver);
         assert!(!key.allow_loopback);
 
@@ -6082,8 +6038,8 @@ mod tests {
                 );
             }
 
-            // And requests with system proxy active fail pre-flight DNS checks before connecting.
-            let client = http_client(None, &sys_proxy_policy).unwrap();
+            // Direct requests reject private DNS targets via the pinned SafePublicResolver.
+            let client = http_client(None, &direct_policy).unwrap();
             let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
             for raw in [
                 "http://rebind-loopback.example.com/secret",
@@ -6094,7 +6050,7 @@ mod tests {
                     &client,
                     Url::parse(raw).unwrap(),
                     &opts,
-                    &sys_proxy_policy,
+                    &direct_policy,
                 )
                 .await
                 .unwrap_err();
