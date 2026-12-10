@@ -22,9 +22,9 @@ pub(crate) enum ImagePreviewFit {
     Cover { trim_transparent: bool },
 }
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-const MAX_THUMB_CACHE_FILES: usize = 256;
+const MAX_THUMB_CACHE_FILES: usize = 512;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-const MAX_THUMB_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 const PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -40,7 +40,7 @@ static NON_IMAGE_MEDIA_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
 
 fn image_preview_semaphore() -> &'static tokio::sync::Semaphore {
-    IMAGE_PREVIEW_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4))
+    IMAGE_PREVIEW_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2))
 }
 
 fn non_image_media_semaphore() -> &'static tokio::sync::Semaphore {
@@ -839,6 +839,9 @@ fn load_preview_payload_with_cache(
             if let (Some(dir), Some(key)) = (cache_dir, cache_key) {
                 write_cached_preview(dir, key, &preview.bytes, preview.mime);
             }
+            // Return temporary CoreGraphics/ImageIO raster pages back to the OS right after
+            // generating an uncached thumbnail so fast scrolling does not balloon Host RAM.
+            platform::release_allocator_memory();
             Ok(PreviewPayload {
                 bytes: preview.bytes,
                 mime: preview.mime,
@@ -1361,14 +1364,9 @@ pub(crate) fn handle_uri_scheme_request(
             .await
             {
                 Ok(payload) => {
-                    let cache_control = if detail_only {
-                        "no-store"
-                    } else if matches!(fit, ImagePreviewFit::Cover { .. }) {
-                        "private, max-age=300"
-                    } else {
-                        "private, max-age=15"
-                    };
-                    preview_payload_response(payload, cache_control)
+                    // Reuse decoded thumbnails across filter switches within a session; idle hide
+                    // purges WebKit's non-persistent website data store so bitmaps never accumulate.
+                    preview_payload_response(payload, "private, max-age=3600")
                 }
                 Err(code) => empty_response(match code.as_str() {
                     "preview_stale" => 204,

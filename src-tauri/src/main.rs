@@ -732,7 +732,7 @@ fn main() {
     // Nami's async workload is bursty desktop IPC/HTTP and benefits from lower thread/allocator overhead.
     let _async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(8)
+        .max_blocking_threads(4)
         .thread_keep_alive(std::time::Duration::from_secs(10))
         .enable_all()
         .build()
@@ -1012,6 +1012,14 @@ fn main() {
             shortcut_capture::install_window_shortcuts(app.handle());
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             platform::install_frontmost_tracker();
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            {
+                let pressure_app = app.handle().clone();
+                platform::install_memory_pressure_handler(move || {
+                    let state = pressure_app.state::<AppState>();
+                    windows::purge_memory_pressure(&state);
+                });
+            }
             #[cfg(feature = "ui-tests")]
             if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
                 let database = std::thread::spawn(|| -> Result<_, String> {

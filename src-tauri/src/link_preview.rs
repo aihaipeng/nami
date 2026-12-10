@@ -54,7 +54,7 @@ const MAX_CONCURRENT_IMAGE_DECODES: usize = 2;
 const MAX_CONCURRENT_BG_REFRESHES: usize = 1;
 const MAX_PENDING_BG_REFRESHES: usize = 2;
 const MAX_FAVICON_QUEUE: usize = 24;
-const MAX_MEMORY_STATUS_ENTRIES: usize = 512;
+const MAX_MEMORY_STATUS_ENTRIES: usize = 128;
 const MAX_PREFETCH_BATCH_HOSTS: usize = 48;
 const MAX_TITLE_CHARS: usize = 300;
 const MAX_CACHED_CLIENTS: usize = 2;
@@ -69,12 +69,12 @@ const NEGATIVE_TRANSIENT_TTL_SECS: u64 = 3 * 60;
 const FAVICON_NEGATIVE_TTL_SECS: u64 = 15 * 60;
 
 const FAVICON_CACHE_SUFFIX: &str = ".v2.img";
-const MAX_META_CACHE_FILES: usize = 512;
-const MAX_META_CACHE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_FAVICON_CACHE_FILES: usize = 400;
-const MAX_FAVICON_CACHE_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_IMAGE_CACHE_FILES: usize = 200;
-const MAX_IMAGE_CACHE_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_META_CACHE_FILES: usize = 1024;
+const MAX_META_CACHE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_FAVICON_CACHE_FILES: usize = 600;
+const MAX_FAVICON_CACHE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_IMAGE_CACHE_FILES: usize = 400;
+const MAX_IMAGE_CACHE_BYTES: u64 = 48 * 1024 * 1024;
 
 const SAFARI_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15";
 const SOCIAL_FALLBACK_USER_AGENT: &str =
@@ -446,6 +446,27 @@ impl LinkPreviewRuntime {
         }
         drop(queue);
         self.favicon_notify.notify_one();
+    }
+
+    pub(crate) fn prune_expired_memory_status(&self) {
+        let now = now_secs();
+        let mut queue = nami::lock_or_recover(&self.favicon_state);
+        queue.status.retain(|_, status| match *status {
+            FaviconMemoryStatus::Ready => true,
+            FaviconMemoryStatus::FailedUntil(until) => now < until,
+        });
+        let remaining: HashSet<String> = queue.status.keys().cloned().collect();
+        queue.status_order.retain(|host| remaining.contains(host));
+    }
+
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "portable-ui"),
+        allow(dead_code)
+    )]
+    pub(crate) fn clear_memory_status(&self) {
+        let mut queue = nami::lock_or_recover(&self.favicon_state);
+        queue.status.clear();
+        queue.status_order.clear();
     }
 
     pub(crate) fn clear_all_caches(&self, root: Option<&Path>) -> u64 {
