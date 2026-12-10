@@ -72,11 +72,11 @@ const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
 const FILE_IMAGE_OVERVIEW_HEIGHT = 240;
 const RAPID_SWITCH_THRESHOLD_MS = 120;
 const RAPID_IMAGE_LOAD_DELAY_MS = 70;
-const MAX_PALETTE_CACHE_ENTRIES = 32;
-const MAX_DETAIL_CACHE_ENTRIES = 16;
-const MAX_DETAIL_CACHE_BYTES = 2 * 1024 * 1024;
-const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 8;
-const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 512 * 1024;
+const MAX_PALETTE_CACHE_ENTRIES = 12;
+const MAX_DETAIL_CACHE_ENTRIES = 6;
+const MAX_DETAIL_CACHE_BYTES = 512 * 1024;
+const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 4;
+const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 256 * 1024;
 const IMAGE_VIEW_TABS = ['image', 'text'] as const;
 
 type ClipboardChangedPayload =
@@ -214,6 +214,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
+  const [imageOcr, setImageOcr] = useState<{ recordId: string; status: 'loading' | 'ready' | 'empty' | 'error'; text?: string } | null>(null);
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
   const [fileTextPreviewOpen, setFileTextPreviewOpen] = useState(false);
   const [fileTextPreview, setFileTextPreview] = useState<{ key: string; text: string; isCode: boolean } | null>(null);
@@ -248,6 +249,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const fileTextPreviewCacheBytesRef = useRef(0);
   const fileTextPreviewRequestRef = useRef(0);
   const fileTextPreviewLoadingRef = useRef(false);
+  const imageOcrRequestRef = useRef(0);
   const paletteCacheRef = useRef(new Map<string, string[]>());
   const retainedActionsRef = useRef<{
     openTargetKind: TextOpenTargetKind | null;
@@ -370,6 +372,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (lastExternalCacheClearEpochRef.current === cacheClearEpoch) return;
     lastExternalCacheClearEpochRef.current = cacheClearEpoch;
     clearAllDetailCaches();
+    imageOcrRequestRef.current += 1;
+    setImageOcr(null);
     setLinkPreview(null);
     setLinkPreviewLoading(false);
     setLinkPreviewImageFailed(false);
@@ -497,8 +501,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
     fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
+    imageOcrRequestRef.current += 1;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -924,9 +929,54 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       && (translationSession.entry?.slots.some((slot) => slot.pending)
         || translationSession.entry?.retryingSlots.some(Boolean)),
   );
-  const ocrText = current?.kind === 'image' ? (current.ocrText ?? '') : '';
+  const activeImageOcr = current && imageOcr?.recordId === current.id ? imageOcr : null;
+  const ocrText = current?.kind === 'image'
+    ? (current.ocrText?.trim()
+      ? current.ocrText
+      : activeImageOcr?.status === 'ready'
+        ? (activeImageOcr.text ?? '')
+        : '')
+    : '';
   const hasOcrText = Boolean(ocrText.trim());
-  const showingImageText = Boolean(current?.kind === 'image' && hasOcrText && imageViewMode === 'text');
+  const showImageModeSwitch = Boolean(current?.kind === 'image' && snapshot.capabilities.imageOcr);
+  const inImageTextMode = Boolean(showImageModeSwitch && imageViewMode === 'text');
+  const showingImageText = Boolean(inImageTextMode && hasOcrText);
+  const imageOcrLoading = Boolean(inImageTextMode && !hasOcrText && activeImageOcr?.status === 'loading');
+  const imageOcrError = Boolean(inImageTextMode && !hasOcrText && activeImageOcr?.status === 'error');
+  const imageOcrEmpty = Boolean(
+    inImageTextMode
+    && !hasOcrText
+    && !imageOcrLoading
+    && !imageOcrError
+    && (current?.imageIndexStatus === 'empty' || activeImageOcr?.status === 'empty' || !native),
+  );
+  const requestImageOcr = (recordId: string) => {
+    if (!native || !snapshot.capabilities.imageOcr) return;
+    const req = ++imageOcrRequestRef.current;
+    const op = operation.current;
+    setImageOcr({ recordId, status: 'loading' });
+    void invoke<string>('clipboard_image_text_extract', { recordId })
+      .then((extracted) => {
+        if (req !== imageOcrRequestRef.current || op !== operation.current) return;
+        const text = typeof extracted === 'string' ? extracted : '';
+        if (text.trim()) {
+          setImageOcr({ recordId, status: 'ready', text });
+        } else {
+          setImageOcr({ recordId, status: 'empty' });
+        }
+      })
+      .catch(() => {
+        if (req !== imageOcrRequestRef.current || op !== operation.current) return;
+        setImageOcr({ recordId, status: 'error' });
+      });
+  };
+  const selectImageViewMode = (nextMode: 'image' | 'text') => {
+    setImageViewMode(nextMode);
+    if (nextMode !== 'text' || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) return;
+    if (current.ocrText?.trim() || current.imageIndexStatus === 'empty') return;
+    if (activeImageOcr && (activeImageOcr.status === 'loading' || activeImageOcr.status === 'ready' || activeImageOcr.status === 'empty')) return;
+    if (native) requestImageOcr(current.id);
+  };
   const canTranslate = current?.kind === 'text'
     ? Boolean(current.text.trim()) && effectiveTextSubtype === null
     : showingImageText;
@@ -1033,7 +1083,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     backLabel: t('back'),
     onClick: toggleDetailPreview,
   } : undefined;
-  const showToolbarCopy = Boolean(snapshot.capabilities.clipboardWrite && !snapshot.storageError);
+  const hideCopyPasteForEmptyImageText = inImageTextMode && !hasOcrText;
+  const showToolbarCopy = Boolean(snapshot.capabilities.clipboardWrite && !snapshot.storageError && !hideCopyPasteForEmptyImageText);
   const showToolbarPaste = showToolbarCopy && Boolean(snapshot.capabilities.autoPaste);
   const showToolbarTranslate = switchingCold ? Boolean(retainedActions?.showTranslate) : Boolean(canTranslate);
   const linkPreviewKey = active && native && linkPreviewEnabled && isHttpLinkRecord && current && !translateActive
@@ -1155,7 +1206,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const detailSizeLabel = resolveDetailSizeLabel(current, showingImageText || isMultiFile);
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
-  const toolbarMode = current?.kind === 'image' && hasOcrText
+  const toolbarMode = showImageModeSwitch
     ? <div
       key={`${toolbarModeKey}:image`}
       className="clipboard-detail-mode"
@@ -1163,10 +1214,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       aria-label={t('clipboardImageViewMode')}
       aria-orientation="horizontal"
       data-tauri-drag-region="false"
-      onKeyDown={(event) => handleTablistKeyDown(event, IMAGE_VIEW_TABS, showingImageText ? 'text' : 'image', setImageViewMode)}
+      onKeyDown={(event) => handleTablistKeyDown(event, IMAGE_VIEW_TABS, inImageTextMode ? 'text' : 'image', selectImageViewMode)}
     >
-      <button key="image" type="button" role="tab" data-tab="image" aria-selected={!showingImageText} tabIndex={!showingImageText ? 0 : -1} onClick={() => setImageViewMode('image')}>{t('clipboardImage')}</button>
-      <button key="text" type="button" role="tab" data-tab="text" aria-selected={showingImageText} tabIndex={showingImageText ? 0 : -1} onClick={() => setImageViewMode('text')}>{t('text')}</button>
+      <button key="image" type="button" role="tab" data-tab="image" aria-selected={!inImageTextMode} tabIndex={!inImageTextMode ? 0 : -1} onClick={() => selectImageViewMode('image')}>{t('clipboardImage')}</button>
+      <button key="text" type="button" role="tab" data-tab="text" aria-selected={inImageTextMode} tabIndex={inImageTextMode ? 0 : -1} onClick={() => selectImageViewMode('text')}>{t('text')}</button>
     </div>
     : null;
   const ocrCharacterCount = useMemo(
@@ -1213,7 +1264,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       active={active}
       maxDisplayHeight={isSingleImageFile ? FILE_IMAGE_OVERVIEW_HEIGHT : undefined}
       overviewStage={isSingleImageFile}
-      detailScope={isSingleImageFile}
+      detailScope
       loadDelayMs={isSingleImageFile ? detailImageLoadDelayRef.current : 0}
       cacheBust={current.kind === 'files' ? current.files[0]?.mtimeMs : undefined}
       intrinsicWidth={current.width}
@@ -1280,7 +1331,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       session={translationSession}
       onExitTranslate={exitDetailMode}
     /></Suspense> : <>
-      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading)} />
+      <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading || imageOcrLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
         {shown && <RecordActions detailMode recordId={showingImageText ? `${shown.id}:text` : shown.id} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
@@ -1295,14 +1346,22 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${current?.ocrText?.length ?? 0}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${showingImageText}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}
         pinned={[]}
         onNearEnd={() => {}}
       >
-        {current ? <div className="clipboard-detail-content" key={current.id}>
+        {current && inImageTextMode && !showingImageText ? (
+          imageOcrLoading
+            ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrLoading')}</div>
+            : imageOcrError
+              ? <div className="history-empty clipboard-ocr-status" role="alert"><span>{t('clipboardImageOcrFailed')}</span><button type="button" onClick={() => { requestImageOcr(current.id); }}>{t('retry')}</button></div>
+              : imageOcrEmpty
+                ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrEmpty')}</div>
+                : null
+        ) : current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
             ? showingImageDataPreview && smart?.kind === 'imageData' && imageDataSrc
               ? <ClipboardImageDataPreview

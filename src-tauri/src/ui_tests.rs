@@ -10338,7 +10338,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
         )?;
         samples.push(wait_dom(
             app,
-            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane?.querySelector('.clipboard-image-preview')&&!pane.querySelector('.clipboard-detail-mode [data-tab=text]')&&!pane.querySelector('[data-action="translate"]'),unindexedImageHasNoTranslate:true};"#,
+            r#"const pane=document.querySelector('.clipboard-detail');return {ready:!!pane?.querySelector('.clipboard-image-preview')&&!!pane.querySelector('.clipboard-detail-mode [data-tab=text]')&&!pane.querySelector('[data-action="translate"]'),unindexedImageHasNoTranslate:true};"#,
         )?);
         evaluate_view_dom(
             app,

@@ -704,13 +704,14 @@ const MAX_IMAGE_INDEX_QUEUE: usize = 32;
 
 fn enqueue_image_index_job(
     jobs: &std::sync::Mutex<crate::clipboard_text::IndexJobs>,
-    index_tx: &tokio::sync::mpsc::Sender<String>,
+    index_tx: &tokio::sync::mpsc::Sender<(String, u64)>,
     id: &str,
+    epoch: u64,
 ) -> bool {
     if !nami::lock_or_recover(jobs).start(id) {
         return false;
     }
-    if index_tx.try_send(id.to_owned()).is_err() {
+    if index_tx.try_send((id.to_owned(), epoch)).is_err() {
         nami::lock_or_recover(jobs).finish(id.to_owned(), &Err("cancelled".into()));
         return false;
     }
@@ -787,20 +788,27 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
         })
         .await;
     });
-    let (index_tx, mut index_rx) = tokio::sync::mpsc::channel::<String>(MAX_IMAGE_INDEX_QUEUE);
+    let (index_tx, mut index_rx) =
+        tokio::sync::mpsc::channel::<(String, u64)>(MAX_IMAGE_INDEX_QUEUE);
     if platform::capabilities().image_ocr {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let mut consecutive_panics: u32 = 0;
-            while let Some(id) = index_rx.recv().await {
+            while let Some((id, epoch)) = index_rx.recv().await {
                 let step_app = app.clone();
                 let step_id = id.clone();
                 match catch_unwind_future(async move {
-                    let result =
-                        crate::clipboard_text::index_image(&step_app, step_id.clone()).await;
+                    let result = crate::clipboard_text::index_image_for_epoch(
+                        &step_app,
+                        step_id.clone(),
+                        epoch,
+                    )
+                    .await;
                     nami::lock_or_recover(&step_app.state::<AppState>().image_index_jobs)
                         .finish(step_id, &result);
-                    let _ = changed(&step_app);
+                    if result.is_ok() {
+                        let _ = changed(&step_app);
+                    }
                 })
                 .await
                 {
@@ -992,7 +1000,9 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     let captured_version = capture.version;
                     let types = *nami::lock_or_recover(&state.clipboard_recording_types);
                     let worker = app.clone();
-                    let auto_index = platform::capabilities().image_ocr;
+                    let auto_index = platform::capabilities().image_ocr
+                        && nami::lock_or_recover(&state.clipboard_options).auto_image_ocr;
+                    let index_epoch = state.image_index_epoch.load(Ordering::SeqCst);
                     let result = tauri::async_runtime::spawn_blocking(move || {
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
@@ -1048,7 +1058,12 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             .await;
                     }
                     if let Ok((_, Some(id))) = &result {
-                        enqueue_image_index_job(&state.image_index_jobs, &index_tx, id);
+                        enqueue_image_index_job(
+                            &state.image_index_jobs,
+                            &index_tx,
+                            id,
+                            index_epoch,
+                        );
                     }
                     drop(_write);
                     match result {
@@ -1183,8 +1198,14 @@ pub(crate) async fn persist_screenshot_image_copy(
                     formatting,
                     directory_paths,
                 )?;
-                if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty()) {
-                    let _ = db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
+                let allow_ocr_index =
+                    nami::lock_or_recover(&state.clipboard_options).auto_image_ocr;
+                if allow_ocr_index {
+                    if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty())
+                    {
+                        let _ =
+                            db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
+                    }
                 }
                 Ok(())
             },
@@ -3010,27 +3031,28 @@ mod tests {
     #[test]
     fn image_index_queue_is_bounded_and_coalesces_when_full() {
         let jobs = std::sync::Mutex::new(crate::clipboard_text::IndexJobs::default());
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(MAX_IMAGE_INDEX_QUEUE);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<(String, u64)>(MAX_IMAGE_INDEX_QUEUE);
 
         for index in 0..MAX_IMAGE_INDEX_QUEUE {
             let id = format!("img-{index}");
-            assert!(enqueue_image_index_job(&jobs, &tx, &id));
+            assert!(enqueue_image_index_job(&jobs, &tx, &id, 1));
             assert_eq!(nami::lock_or_recover(&jobs).status(&id), "pending");
             // Duplicate while queued is coalesced without taking another slot.
-            assert!(!enqueue_image_index_job(&jobs, &tx, &id));
+            assert!(!enqueue_image_index_job(&jobs, &tx, &id, 1));
         }
 
         // Once full, additional jobs are dropped without blocking and stay unindexed (not stuck pending).
-        assert!(!enqueue_image_index_job(&jobs, &tx, "img-overflow"));
+        assert!(!enqueue_image_index_job(&jobs, &tx, "img-overflow", 1));
         assert_eq!(
             nami::lock_or_recover(&jobs).status("img-overflow"),
             "unindexed"
         );
 
-        let drained = rx.try_recv().unwrap();
+        let (drained, epoch) = rx.try_recv().unwrap();
         assert_eq!(drained, "img-0");
+        assert_eq!(epoch, 1);
         nami::lock_or_recover(&jobs).finish(drained, &Ok(()));
-        assert!(enqueue_image_index_job(&jobs, &tx, "img-overflow"));
+        assert!(enqueue_image_index_job(&jobs, &tx, "img-overflow", 2));
         assert_eq!(
             nami::lock_or_recover(&jobs).status("img-overflow"),
             "pending"

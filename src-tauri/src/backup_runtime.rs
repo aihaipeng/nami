@@ -868,7 +868,9 @@ pub async fn backup_import_apply(
             // reset the acknowledged pasteboard changeCount so clipboard_runtime re-captures it.
             state.clipboard_version.store(-1, Ordering::SeqCst);
         }
+        state.image_index_epoch.fetch_add(1, Ordering::SeqCst);
         state.verified_image_cache.clear();
+        crate::clipboard_text::clear_image_text_cache();
         crate::media::remove_file_thumbs(&app);
         state.cleanup_schedule_notify.notify_one();
 

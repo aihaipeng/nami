@@ -101,27 +101,27 @@ function direct() {
 }
 
 describe('clipboard details', () => {
-  it('never renders image index status or inline index prompts and shows Translate only on the Image Text tab', async () => {
+  it('keeps Image/Text switcher always visible on images, hides Translate until recognized text is shown, and never renders inline index prompts', async () => {
     records[1] = { ...first(), kind: 'image', imageIndexStatus: 'unindexed' };
     direct();
     await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Extract text' })).toBeNull();
-    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Index image text' })).toBeNull();
     expect(within(pane()).queryByText('Image text not indexed')).toBeNull();
     first().imageIndexStatus = 'failed';
     await emit('clipboard_changed', 30);
     await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
-    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(within(pane()).queryByText('Could not index image text')).toBeNull();
     first().imageIndexStatus = 'empty';
     await emit('clipboard_changed', 31);
     await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull());
-    expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
+    expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
     expect(pane().querySelector('.clipboard-image-index-action')).toBeNull();
     expect(within(pane()).queryByText('No text recognized')).toBeNull();
     first().imageIndexStatus = 'indexed';
@@ -425,8 +425,68 @@ describe('clipboard details', () => {
       expect(actions.indexOf('copy')).toBe(actions.indexOf('paste') + 1);
       expect(actions.indexOf('note')).toBe(actions.indexOf('copy') + 1);
     } else {
-      expect(within(pane()).queryByRole('tablist', { name: 'Image view' })).toBeNull();
+      expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
+      if (imageIndexStatus === 'empty') {
+        fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+        expect(await within(pane()).findByText('No text recognized in this image')).toBeTruthy();
+        expect(calls('clipboard_image_text_extract')).toHaveLength(0);
+        expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
+        expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+        expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+        expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+        expect(within(pane()).getByRole('button', { name: 'Bookmark' })).toBeTruthy();
+        expect(within(pane()).getByRole('button', { name: 'Pin record' })).toBeTruthy();
+      }
     }
+  });
+
+  it('extracts unindexed image text on demand in Text tab, handles empty results without hiding the tab, and supports retry on failure', async () => {
+    records[1] = { ...first(), kind: 'image', imageIndexStatus: 'unindexed', ocrText: undefined };
+    let mode: 'fail' | 'empty' | 'text' = 'fail';
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_image_text_extract') {
+        if (mode === 'fail') throw 'ocr_timeout';
+        if (mode === 'empty') return '';
+        return 'On-demand recognized text';
+      }
+      return baseInvoke(name, args);
+    });
+    direct();
+    await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+    fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+    expect(await within(pane()).findByText('Could not recognize image text')).toBeTruthy();
+    expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
+    expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+
+    mode = 'empty';
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Retry' }));
+    expect(await within(pane()).findByText('No text recognized in this image')).toBeTruthy();
+    expect(within(pane()).getByRole('tablist', { name: 'Image view' })).toBeTruthy();
+    expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+    expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
+    expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+
+    // Switching back to Image restores image Copy/Paste actions.
+    fireEvent.click(within(pane()).getByRole('tab', { name: 'Image' }));
+    expect(await within(pane()).findByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(within(pane()).getByRole('button', { name: 'Paste' })).toBeTruthy();
+
+    // Switching to another unindexed image and clicking Text extracts and displays recognized text + Copy/Paste/Translate.
+    mode = 'text';
+    records[0] = { ...records[0], id: 'second-img', kind: 'image', imageIndexStatus: 'unindexed', ocrText: undefined };
+    bridge.snapshot.window.clipboardDetailId = 'second-img';
+    render(<ClipboardDetail snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second-img' } }} native t={translator('en')} command={vi.fn()} activity={vi.fn()} />);
+    const panes = document.querySelectorAll('.clipboard-detail');
+    const secondPane = panes[panes.length - 1] as HTMLElement;
+    await waitFor(() => expect(secondPane.querySelector('.clipboard-image-preview')).not.toBeNull());
+    fireEvent.click(within(secondPane).getByRole('tab', { name: 'Text' }));
+    expect(await within(secondPane).findByText('On-demand recognized text')).toBeTruthy();
+    expect(within(secondPane).getByRole('button', { name: 'Copy' })).toBeTruthy();
+    expect(within(secondPane).getByRole('button', { name: 'Paste' })).toBeTruthy();
+    expect(within(secondPane).getByRole('button', { name: 'Translate' })).toBeTruthy();
   });
 
   it('keeps image detail free of Translate until Text view and stays silent on ocr_no_text', async () => {
@@ -1433,7 +1493,7 @@ it('extracts an offscreen image palette below single images and copies clicked s
       expect(node).toBeTruthy();
       return node!;
     });
-    expect(img.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/first\?w=\d+$/);
+    expect(img.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/first\?w=\d+&scope=detail$/);
     expect(img.getAttribute('crossorigin')).toBe('anonymous');
     expect(calls('clipboard_image')).toHaveLength(0);
     Object.defineProperties(img, {
@@ -4259,7 +4319,7 @@ it('locks single image file overview stage and palette slot height while keeping
     });
     expect(pane().querySelector('.clipboard-image-preview[data-overview-stage="true"]')).toBeNull();
     expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeNull();
-    expect(pureImg.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/pure-image\?w=\d+$/);
+    expect(pureImg.getAttribute('src')).toMatch(/^nami-media:\/\/localhost\/image\/pure-image\?w=\d+&scope=detail$/);
   } finally {
     ctxSpy.mockRestore();
     nowSpy.mockRestore();

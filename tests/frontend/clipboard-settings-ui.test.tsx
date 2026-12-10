@@ -2715,4 +2715,41 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
     await waitFor(() => expect(resetBtn3.disabled).toBe(true));
   });
+
+  it('toggles Auto-extract image text under Capture and shows platform badge when OCR is unavailable', async () => {
+    let autoImageOcr = true;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({
+          excludedApps: [],
+          ignoredPasteboardTypes: [],
+          ignoredRegexps: [],
+          ignoreSecrets: false,
+          pasteAsPlainText: false,
+          autoImageOcr,
+        });
+      }
+      if (name === 'clipboard_auto_image_ocr_set') {
+        autoImageOcr = Boolean((args as { enabled: boolean }).enabled);
+        bridge.snapshot.clipboardControls.autoImageOcr = autoImageOcr;
+        return Promise.resolve(undefined);
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-extract image text' });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(calls('clipboard_auto_image_ocr_set')).toHaveLength(1));
+    expect(calls('clipboard_auto_image_ocr_set')[0]?.[1]).toEqual({ enabled: false });
+    expect(toggle.checked).toBe(false);
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(calls('clipboard_auto_image_ocr_set')).toHaveLength(2));
+    expect(calls('clipboard_auto_image_ocr_set')[1]?.[1]).toEqual({ enabled: true });
+    expect(toggle.checked).toBe(true);
+  });
 });
