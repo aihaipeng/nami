@@ -119,33 +119,40 @@ pub(super) fn clipboard_storage_overflow_sequences(
         images: Vec<String>,
     }
 
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT
-                r.sequence,
-                r.is_favorite,
-                r.is_pinned,
-                (
-                    octet_length(r.id) + octet_length(r.kind) + octet_length(r.summary)
-                    + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
-                    + COALESCE(octet_length(r.image_path), 0)
-                    + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
-                    + COALESCE(octet_length(t.search_folded), 0)
-                    + COALESCE(octet_length(o.search_folded) + COALESCE(octet_length(o.original_text), 0), 0)
-                    + COALESCE(octet_length(f.paths) + octet_length(f.image_path), 0)
-                    + COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)
-                ) AS db_bytes,
-                r.image_path,
-                f.image_path
-            FROM clipboard_records r
-            LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
-            LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
-            LEFT JOIN clipboard_ocr o ON o.sequence = r.sequence
-            LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
-            LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
-            ORDER BY r.created_at ASC, r.sequence ASC",
-        )
-        .map_err(storage_error)?;
+    let has_blobs =
+        super::clipboard::has_column(connection, "clipboard_contents", "text_blob_bytes")?;
+    let blob_expr = if has_blobs {
+        "+ COALESCE(c.text_blob_bytes, 0) + COALESCE(fmt.html_blob_bytes, 0) + COALESCE(fmt.rtf_blob_bytes, 0)"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT
+            r.sequence,
+            r.is_favorite,
+            r.is_pinned,
+            (
+                octet_length(r.id) + octet_length(r.kind) + octet_length(r.summary)
+                + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
+                + COALESCE(octet_length(r.image_path), 0)
+                + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
+                + COALESCE(octet_length(t.search_folded), 0)
+                + COALESCE(octet_length(o.search_folded) + COALESCE(octet_length(o.original_text), 0), 0)
+                + COALESCE(octet_length(f.paths) + octet_length(f.image_path), 0)
+                + COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)
+                {blob_expr}
+            ) AS db_bytes,
+            r.image_path,
+            f.image_path
+        FROM clipboard_records r
+        LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
+        LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
+        LEFT JOIN clipboard_ocr o ON o.sequence = r.sequence
+        LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
+        LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
+        ORDER BY r.created_at ASC, r.sequence ASC"
+    );
+    let mut stmt = connection.prepare_cached(&sql).map_err(storage_error)?;
 
     let mut rows = stmt.query([]).map_err(storage_error)?;
     let mut remaining = Vec::new();

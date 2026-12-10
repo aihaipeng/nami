@@ -9,16 +9,20 @@ pub use backup::{
     MAX_BACKUP_PASSWORD_BYTES,
 };
 pub use clipboard::{
-    unlink_orphan_clipboard_images, unlink_pending_clipboard_images, ClipboardStorageBreakdown,
-    StorageCategoryUsage,
+    unlink_orphan_clipboard_blobs, unlink_orphan_clipboard_images, unlink_pending_clipboard_images,
+    ClipboardStorageBreakdown, StorageCategoryUsage,
 };
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
-use std::{cell::Cell, path::Path, time::Duration};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 18;
-pub const PAGE_SIZE: usize = 100;
+const VERSION: i64 = 19;
+pub const PAGE_SIZE: usize = 50;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SchemaFlags {
@@ -30,12 +34,25 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_text_subtype: bool,
     pub(crate) has_favorite_order: bool,
     pub(crate) has_bookmark_groups: bool,
+    pub(crate) has_external_blobs: bool,
 }
 
 pub struct HistoryDatabase {
     connection: Connection,
     clipboard_total_records: usize,
     schema_flags: Cell<Option<SchemaFlags>>,
+    blob_root: Option<PathBuf>,
+}
+
+fn resolve_blob_root_for_db(path: &Path) -> Option<PathBuf> {
+    if path == Path::new(":memory:") {
+        return None;
+    }
+    let parent = path.parent()?;
+    if parent.as_os_str().is_empty() {
+        return None;
+    }
+    Some(parent.join("resources").join("clipboard-blobs"))
 }
 
 fn storage_error(error: rusqlite::Error) -> String {
@@ -286,8 +303,12 @@ impl HistoryDatabase {
         if version < 17 {
             clipboard::migrate_v17(&mut connection)?;
         }
+        let blob_root = resolve_blob_root_for_db(path);
         if version < 18 {
             clipboard::migrate_v18(&mut connection)?;
+        }
+        if version < 19 {
+            clipboard::migrate_v19(&mut connection, blob_root.as_deref())?;
         }
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
@@ -302,7 +323,7 @@ impl HistoryDatabase {
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(storage_error)?;
         connection
-            .pragma_update(None, "synchronous", "FULL")
+            .pragma_update(None, "synchronous", "NORMAL")
             .map_err(storage_error)?;
         connection
             .pragma_update(None, "foreign_keys", true)
@@ -311,14 +332,19 @@ impl HistoryDatabase {
             .pragma_update(None, "temp_store", "MEMORY")
             .map_err(storage_error)?;
         connection
-            .pragma_update(None, "cache_size", -4_000)
+            .pragma_update(None, "cache_size", -2_000)
             .map_err(storage_error)?;
-        let _ = connection.pragma_update(None, "mmap_size", 268_435_456i64);
+        let _ = connection.pragma_update(None, "mmap_size", 0i64);
         Ok(Self {
             connection,
             clipboard_total_records,
             schema_flags: Cell::new(None),
+            blob_root,
         })
+    }
+
+    pub fn blob_root(&self) -> Option<&Path> {
+        self.blob_root.as_deref()
     }
 
     pub fn shrink_memory(&self) {
@@ -367,6 +393,11 @@ impl HistoryDatabase {
             )?,
             has_bookmark_groups: clipboard::has_table(&self.connection, "bookmark_groups")?
                 && clipboard::has_column(&self.connection, "clipboard_records", "bookmark_id")?,
+            has_external_blobs: clipboard::has_column(
+                &self.connection,
+                "clipboard_contents",
+                "text_blob_path",
+            )?,
         };
         self.schema_flags.set(Some(flags));
         Ok(flags)
@@ -873,6 +904,125 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(subtype, "link");
+        }
+    }
+
+    #[test]
+    fn v19_externalizes_large_text_and_formatting_blobs_and_roundtrips_backups() {
+        let fixture = Fixture::new();
+        let large_text = format!("BIG_BLOB_HEADER_{}_END", "x".repeat(120 * 1024));
+        let large_html = format!("<p>{}</p>", "h".repeat(110 * 1024)).into_bytes();
+        let small_rtf = b"{\\rtf1 small}".to_vec();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            let blob_root = db
+                .blob_root()
+                .expect("file-backed db has blob root")
+                .to_path_buf();
+            db.clipboard_insert_capture(
+                &crate::clipboard::ClipboardRecord {
+                    id: "large-blob-rec".into(),
+                    kind: "text".into(),
+                    text: large_text.clone(),
+                    date: "2026-12-10T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                    fingerprint: crate::clipboard::fingerprint("text", large_text.as_bytes()),
+                },
+                None,
+                Some(&crate::clipboard::ClipboardTextFormatting {
+                    html: Some(large_html.clone()),
+                    rtf: Some(small_rtf.clone()),
+                }),
+            )
+            .unwrap();
+
+            // Verify SQLite inline text/html were externalized to disk while search_folded & metadata remain.
+            let (inline_text, text_blob, text_bytes): (String, Option<String>, i64) = db
+                .connection
+                .query_row(
+                    "SELECT c.text, c.text_blob_path, c.text_blob_bytes FROM clipboard_contents c JOIN clipboard_records r USING(sequence) WHERE r.id='large-blob-rec'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert!(inline_text.is_empty());
+            assert!(text_blob
+                .as_deref()
+                .is_some_and(crate::clipboard::valid_blob_name));
+            assert_eq!(text_bytes as usize, large_text.len());
+            assert!(blob_root.join(text_blob.as_ref().unwrap()).is_file());
+
+            // Transparent hydration for record, detail, formatting, search, and breakdown.
+            assert_eq!(
+                db.clipboard_record("large-blob-rec").unwrap().text,
+                large_text
+            );
+            assert_eq!(
+                db.clipboard_detail("large-blob-rec").unwrap().text,
+                large_text
+            );
+            let fmt = db
+                .clipboard_text_formatting("large-blob-rec")
+                .unwrap()
+                .unwrap();
+            assert_eq!(fmt.html.as_deref(), Some(large_html.as_slice()));
+            assert_eq!(fmt.rtf.as_deref(), Some(small_rtf.as_slice()));
+            assert_eq!(
+                db.clipboard_page_filtered("BIG_BLOB_HEADER", false, None, None, 10)
+                    .unwrap()
+                    .records
+                    .len(),
+                1
+            );
+            let breakdown = db.clipboard_storage_breakdown().unwrap();
+            assert!(breakdown.text.bytes >= (large_text.len() + large_html.len()) as u64);
+
+            // Backup export inlines external blobs; import into a fresh DB re-externalizes them.
+            let backup_path = fixture.0.parent().unwrap().join("export.sqlite3");
+            db.vacuum_into(&backup_path).unwrap();
+            let image_root = fixture
+                .0
+                .parent()
+                .unwrap()
+                .join("resources")
+                .join("clipboard-images");
+            finalize_backup_snapshot(&backup_path, &image_root).unwrap();
+
+            let target_fixture = Fixture::new();
+            let mut target_db = HistoryDatabase::open(&target_fixture.0).unwrap();
+            let target_image_root = target_fixture
+                .0
+                .parent()
+                .unwrap()
+                .join("resources")
+                .join("clipboard-images");
+            target_db
+                .import_backup(&backup_path, &target_image_root, BackupImportMode::Replace)
+                .unwrap();
+            assert_eq!(
+                target_db.clipboard_record("large-blob-rec").unwrap().text,
+                large_text
+            );
+            assert_eq!(
+                target_db
+                    .clipboard_text_formatting("large-blob-rec")
+                    .unwrap()
+                    .unwrap()
+                    .html
+                    .as_deref(),
+                Some(large_html.as_slice())
+            );
+            assert_eq!(target_db.referenced_clipboard_blobs().unwrap().len(), 2);
+
+            // Deleting record leaves blobs eligible for orphan cleanup.
+            db.clipboard_update("large-blob-rec", "delete").unwrap();
+            let refs = db.referenced_clipboard_blobs().unwrap();
+            assert!(refs.is_empty());
+            let (removed, _) = unlink_orphan_clipboard_blobs(&blob_root, &refs, Duration::ZERO);
+            assert_eq!(removed, 2);
         }
     }
 }
