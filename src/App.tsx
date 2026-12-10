@@ -1,6 +1,6 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
 import { installWindowMoveGuard } from './shared/windowMoveGuard';
-import { Suspense, useCallback, useEffect, useEffectEvent, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -159,10 +159,14 @@ export default function App() {
           await loadClipboardHost();
         }
         if (!disposed) {
+          const resolvedAppearance = latestAppearance ?? data.appearance;
+          const resolvedTheme = latestTheme ?? data.theme;
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, appearance: latestAppearance ?? data.appearance, theme: latestTheme ?? data.theme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          document.documentElement.dataset.appearance = resolvedAppearance ?? 'system';
+          document.documentElement.dataset.theme = normalizeThemeId(resolvedTheme);
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, appearance: resolvedAppearance, theme: resolvedTheme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -181,7 +185,7 @@ export default function App() {
     }
   }, [connected, snapshot.capabilities]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.window = target;
     return () => {
       delete document.documentElement.dataset.window;
@@ -193,11 +197,11 @@ export default function App() {
     document.title = `Nami · ${t(target === 'clipboard-detail' ? 'clipboard' : target)}`;
   }, [snapshot.locale, target, t]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.appearance = snapshot.appearance ?? 'system';
   }, [snapshot.appearance]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = normalizeThemeId(snapshot.theme);
   }, [snapshot.theme]);
 

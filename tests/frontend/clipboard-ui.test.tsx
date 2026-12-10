@@ -4683,7 +4683,7 @@ describe('clipboard open target', () => {
     expect(linkPreview.textContent).toBe('https://github.com/aihaipeng/nami');
     const linkIcon = linkEntry.querySelector<HTMLElement>('.clipboard-row-icon')!;
     expect(linkIcon.dataset.iconKind).toBe('brand');
-    expect(linkIcon.querySelector('[data-brand="github"]')).toBeTruthy();
+    await waitFor(() => expect(linkIcon.querySelector('[data-brand="github"]')).toBeTruthy());
     expect(linkPreview.querySelector('.clipboard-link-muted')?.textContent).toBe('https://');
     expect(linkPreview.querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
     expect(linkPreview.querySelector('.clipboard-link-rest')?.textContent).toBe('/aihaipeng/nami');
