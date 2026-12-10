@@ -26,6 +26,13 @@ export function ClipboardDetailHost({
     setDetailEverOpened(true);
   }
   useEffect(() => {
+    if (clipboardRightVisible || !detailEverOpened) return;
+    const timer = window.setTimeout(() => {
+      setDetailEverOpened(false);
+    }, 20_000);
+    return () => window.clearTimeout(timer);
+  }, [clipboardRightVisible, detailEverOpened]);
+  useEffect(() => {
     if (!native) return;
     let disposed = false;
     const subscription = listen('clipboard_cache_cleared', () => {

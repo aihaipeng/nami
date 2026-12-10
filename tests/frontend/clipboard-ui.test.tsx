@@ -262,7 +262,7 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': '⌥ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
@@ -1231,7 +1231,7 @@ describe('database clipboard history', () => {
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
       ['Translate', '⌘T'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(items.every((item) => item.children.length === 3)).toBe(true);
     expect(items.at(-1)?.classList.contains('clipboard-menu-delete')).toBe(true);
@@ -1344,13 +1344,13 @@ describe('database clipboard history', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Text', '⌘↵'], ['Copy', '⌘C'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/',
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/',
       ['Delete', '⌘⌫'],
     ]);
     const pinItem = within(menu).getByRole('menuitem', { name: 'Pin' });
-    expect([...pinItem.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⌥', 'true'], ['⌘', 'true']]);
+    expect([...pinItem.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⌘', 'true']]);
     const pinKey = pinItem.querySelector<HTMLElement>('.record-shortcut-key')!;
-    expect(pinKey.textContent).toBe('P');
+    expect(pinKey.textContent).toBe('I');
     expect(pinKey.classList.contains('history-shortcut-keycap')).toBe(true);
     expect(pinKey.dataset.single).toBe('true');
     fireEvent.scroll(menu);
@@ -2475,7 +2475,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', shiftKey: true });
     fireEvent.keyDown(search, { key: 'd', code: 'KeyD', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkId: null }));
-    fireEvent.keyDown(search, { key: 'p', code: 'KeyP', altKey: true, metaKey: true });
+    fireEvent.keyDown(search, { key: 'i', code: 'KeyI', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pin' }));
     expect(calls('records_details_toggle')).toHaveLength(1);
     expect(calls('clipboard_record_use').map(([, args]) => args)).toEqual([{ recordId: 'pinned', action: 'activate' }]);
@@ -4240,7 +4240,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'link-row', execute: false, fileIndex: undefined });
     expect(menuLayout(linkMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open Link', '⌘O'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
@@ -4250,7 +4250,7 @@ describe('clipboard open target', () => {
     const mailMenu = await screen.findByRole('menu');
     expect(menuLayout(mailMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Send Email', '⌘O'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     const sendEmailItem = within(mailMenu).getByRole('menuitem', { name: 'Send Email' });
     expect(sendEmailItem.querySelector('svg.lucide-send')).toBeTruthy();
@@ -4263,7 +4263,7 @@ describe('clipboard open target', () => {
     const colorMenu = await screen.findByRole('menu');
     expect(menuLayout(colorMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -4277,7 +4277,7 @@ describe('clipboard open target', () => {
     const pathMenu = await screen.findByRole('menu');
     expect(menuLayout(pathMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], ['Translate', '⌘T'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Open' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
@@ -4288,7 +4288,7 @@ describe('clipboard open target', () => {
       const menu = await screen.findByRole('menu');
       expect(menuLayout(menu)).toEqual([
         ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-        ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+        ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
       ]);
       fireEvent.pointerDown(document.body);
       await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -4300,7 +4300,7 @@ describe('clipboard open target', () => {
     const plainMenu = screen.getByRole('menu');
     expect(menuLayout(plainMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-      ['Bookmark', '⌘D'], ['Pin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);
     expect(calls('clipboard_record_use')).toHaveLength(0);
@@ -4377,7 +4377,7 @@ describe('clipboard open target', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Path', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], '/',
-      ['Bookmark', '⌘D'], ['Unpin', '⌥⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Bookmark', '⌘D'], ['Unpin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(within(menu).getByRole('menuitem', { name: 'Open' }).querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));

@@ -1,6 +1,10 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
-import { BuiltinBrandIcon, resolveBuiltinSite } from './BrandIcons';
+import { resolveBuiltinSite } from './builtinSite';
+
+const LazyBuiltinBrandIcon = lazy(() =>
+  import('./BrandIcons').then((module) => ({ default: module.BuiltinBrandIcon })),
+);
 import { swatchTone } from './colorSwatch';
 import {
   classifyPlainTextKind,
@@ -248,7 +252,9 @@ const LinkRowIcon = memo(function LinkRowIcon({
         data-icon-kind="brand"
         aria-hidden="true"
       >
-        <BuiltinBrandIcon brand={builtinSite.id} />
+        <Suspense fallback={<Link2 size={15} strokeWidth={1.75} />}>
+          <LazyBuiltinBrandIcon brand={builtinSite.id} />
+        </Suspense>
       </span>
     );
   }

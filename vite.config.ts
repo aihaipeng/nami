@@ -28,6 +28,7 @@ export default defineConfig({
           groups: [
             { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
             { name: 'brand-icons', test: /src[\\/]clipboard[\\/]BrandIcons\.tsx$/, priority: 10 },
+            { name: 'email-icons', test: /src[\\/]clipboard[\\/]emailIcons\.ts$/, priority: 10 },
           ],
         },
       },
