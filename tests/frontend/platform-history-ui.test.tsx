@@ -13,7 +13,7 @@ import type { ClipboardRecord } from '../../src/clipboard/useClipboard';
 function portable(platform: 'windows' | 'linux' = 'windows') {
   bridge.snapshot.capabilities = {
     platform, nativeHistory: false, nativeChrome: false, nativeMaterial: false,
-    selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false,
+    selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false,
     primaryModifier: 'control',
   };
   bridge.snapshot.translationPreferences = { ...bridge.snapshot.translationPreferences, shortcuts: defaultTranslationShortcuts('control') };
@@ -98,20 +98,18 @@ describe('shared clipboard host and platform capabilities', () => {
   });
 
   it('shows platform capability information instead of macOS permission actions', async () => {
-    const user = userEvent.setup(); portable('linux'); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Privacy' }));
-    expect(screen.queryByRole('button', { name: 'Request permission' })).toBeNull();
-    expect(screen.getByText(/Selected text capture and automatic paste aren’t available/)).toBeTruthy();
+    portable('linux'); await mount('settings');
+    expect(screen.queryByRole('button', { name: 'Request Permission' })).toBeNull();
+    expect(screen.getByText(/System permissions aren’t available/)).toBeTruthy();
     expect(calls('permission_request')).toHaveLength(0);
   });
 
   it('updates material and permission UI when a refreshed capability snapshot changes', async () => {
-    const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'Privacy' }));
-    expect(screen.getByRole('button', { name: 'Request permission' })).toBeTruthy();
+    await mount('settings');
+    expect(screen.getAllByRole('button', { name: 'Request Permission' })).toHaveLength(2);
     portable();
-    await user.click(screen.getByRole('button', { name: 'Refresh permission status' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Request permission' })).toBeNull());
+    fireEvent(window, new FocusEvent('focus'));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Request Permission' })).toBeNull());
     expect(document.documentElement.dataset.nativeMaterial).toBe('false');
     expect(document.documentElement.dataset.nativeHistory).toBe('false');
   });

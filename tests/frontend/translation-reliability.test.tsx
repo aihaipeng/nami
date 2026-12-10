@@ -548,7 +548,7 @@ describe('translation reliability', () => {
     await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Partial first' });
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Open Translation Languages Settings' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open System Settings' })).toBeNull();
 
     // Double-clicking the errored secondary row stays silent and does not paste or hide.
     const pastesBeforeErrorDbl = calls('clipboard_text_paste').length;
@@ -563,7 +563,7 @@ describe('translation reliability', () => {
     // Failed secondary column shows exactly ONE alert and ONE set of recovery buttons inside .translation-error-actions.
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert').textContent).toBe('Apple Translate language pack not downloaded');
-    expect(screen.getAllByRole('button', { name: 'Open Translation Languages Settings' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Open System Settings' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry with Apple Translate' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry with Google' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);

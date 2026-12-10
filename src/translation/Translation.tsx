@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeftRight, ChevronDown, CircleCheck, ClipboardPaste, Globe, Maximize2, X } from 'lucide-react';
-import type { MessageKey } from '../shared/i18n';
+import type { MessageKey, Translate } from '../shared/i18n';
 import type { ViewProps } from '../App';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
 import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
@@ -35,19 +35,27 @@ import {
   evaluateTranslationSlots,
   resolveBatchRunResult,
   resolveSingleSlotRunResult,
-  resolveSmartTargetTab,
   type TranslationRunResult,
 } from '../shared/translationPipeline';
 import { clipboardCopyBinding, eventTargetElement, hasActiveTextSelection, isClipboardCopyKey } from '../shared/clipboardShortcuts';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
-import { translationShortcutEnabled, type ClipboardResult, type TranslationLane, type TranslationPreferences } from '../shared/contracts';
+import {
+  normalizeTranslationResultOrder,
+  sameTranslationResultOrder,
+  translationShortcutEnabled,
+  visibleTranslationResultOrder,
+  type ClipboardResult,
+  type TranslationLane,
+  type TranslationPreferences,
+  type TranslationResultItem,
+} from '../shared/contracts';
 import { HistoryIcon } from './HistoryIcon';
 
 type Popup = 'detailLanguage' | 'engine';
 type TextResultItem = 'primary' | 'secondary' | 'source';
-type ResultItem = TextResultItem | 'image';
+type ResultItem = TranslationResultItem;
 type ScreenshotOcrStatus = 'pending' | 'ready' | 'empty' | 'failed';
 type ScreenshotSession = {
   id: string;
@@ -78,8 +86,17 @@ type ScreenshotOcrReadyPayload = {
   error?: string | null;
 };
 
-const TEXT_RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source'];
-const SCREENSHOT_RESULT_ITEMS: readonly ResultItem[] = ['primary', 'secondary', 'source', 'image'];
+function firstVisibleResultItem(order: readonly ResultItem[], isScreenshotMode: boolean): ResultItem {
+  return visibleTranslationResultOrder(order, isScreenshotMode)[0];
+}
+
+function selectionErrorMessage(error: string | null | undefined, t: Translate): string | null {
+  if (!error) return null;
+  if (error === 'permission_required') return t('selectionPermissionRequired');
+  if (error === 'screen_recording_permission_required') return t('screenshotPermissionRequired');
+  if (error === 'selection_copy_no_change') return t('selectionCopyDisabled');
+  return t('selectionUnavailable');
+}
 const CONTEXT_MENU_LABEL_KEYS: Record<TextResultItem, { paste: MessageKey; copy: MessageKey; switchLanguage: MessageKey }> = {
   primary: {
     paste: 'translationMenuPastePrimary',
@@ -173,11 +190,22 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [detectedSource, setDetectedSource] = useState<string | null>(null);
   const [primary, setPrimary] = useState(snapshot.translationPreferences.primaryLanguage);
   const [secondary, setSecondary] = useState(snapshot.translationPreferences.secondaryLanguage);
-  const [activeItem, setActiveItemState] = useState<ResultItem>('primary');
-  const activeItemRef = useRef<ResultItem>('primary');
+  const [resultOrder, setResultOrderState] = useState<ResultItem[]>(() => normalizeTranslationResultOrder(snapshot.translationPreferences.resultOrder));
+  const resultOrderRef = useRef<ResultItem[]>(resultOrder);
+  const [activeItem, setActiveItemState] = useState<ResultItem>(() => firstVisibleResultItem(resultOrder, false));
+  const activeItemRef = useRef<ResultItem>(activeItem);
   function setActiveItem(next: ResultItem) {
     activeItemRef.current = next;
     setActiveItemState(next);
+  }
+  function updateResultOrder(next: readonly string[] | undefined) {
+    const normalized = normalizeTranslationResultOrder(next);
+    if (sameTranslationResultOrder(resultOrderRef.current, normalized)) return;
+    resultOrderRef.current = normalized;
+    setResultOrderState(normalized);
+    if (!standaloneVisibleRef.current || (!draftRef.current.trim() && !isScreenshotModeRef.current)) {
+      setActiveItem(firstVisibleResultItem(normalized, isScreenshotModeRef.current));
+    }
   }
   const [sourceEngine, setSourceEngineState] = useState<Engine>(snapshot.translationEngine);
   const sourceEngineRef = useRef<Engine>(snapshot.translationEngine);
@@ -194,7 +222,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [debouncePending, setDebouncePending] = useState(false);
   const [notice, setNotice] = useState<'inputLimit' | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
-  const [serviceErrorKind, setServiceErrorKind] = useState<'permission_required' | null>(null);
+  const [serviceErrorKind, setServiceErrorKind] = useState<'permission_required' | 'screen_recording_permission_required' | null>(null);
   const [announcement, setAnnouncement] = useState('');
   const [standalonePending, setStandalonePending] = useState(0);
   const [popup, setPopup] = useState<Popup | null>(null);
@@ -225,7 +253,10 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const isScreenshotMode = screenshot !== null;
   const isScreenshotModeRef = useRef(isScreenshotMode);
   isScreenshotModeRef.current = isScreenshotMode;
-  const visibleResultItems = isScreenshotMode ? SCREENSHOT_RESULT_ITEMS : TEXT_RESULT_ITEMS;
+  const visibleResultItems = useMemo(
+    () => visibleTranslationResultOrder(resultOrder, isScreenshotMode),
+    [resultOrder, isScreenshotMode],
+  );
   const visibleResultItemsRef = useRef(visibleResultItems);
   visibleResultItemsRef.current = visibleResultItems;
   const copyingParts = useRef(new Set<ResultItem>());
@@ -241,7 +272,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const outsideSwallower = useRef<ReturnType<typeof createOutsideInteractionSwallower> | null>(null);
   if (!outsideSwallower.current) outsideSwallower.current = createOutsideInteractionSwallower();
   const pendingAfterComposition = useRef(false);
-  const userPickedItem = useRef(false);
   const overlayDismissedAt = useRef(-Infinity);
   const receiveSelection = useRef<(context: SelectionTakeContext) => void>(() => {});
   const receiveScreenshotOcr = useRef<(payload: ScreenshotOcrReadyPayload) => void>(() => {});
@@ -626,13 +656,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setServiceErrorKind(null);
     updateDetectedSource(null);
     if (standaloneVisibleRef.current && draftRef.current.trim()) {
-      userPickedItem.current = true;
       void translateAll(draftRef.current, sourceRef.current, [primaryRef.current, secondaryRef.current], {
         engine: snapshot.translationEngine,
         resetLocks: true,
       });
     }
   }, [snapshot.translationEngine]);
+
+  useEffect(() => {
+    updateResultOrder(snapshot.translationPreferences.resultOrder);
+  }, [snapshot.translationPreferences.resultOrder]);
 
   const wasStandaloneVisible = useRef(standaloneVisible);
   useEffect(() => {
@@ -647,12 +680,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       updateDetectedSource(null);
       backendOutputSynced.current = [false, false];
       setHasResultsSession(false);
-      userPickedItem.current = false;
       overlayDismissedAt.current = -Infinity;
       screenshotRef.current = null;
       isScreenshotModeRef.current = false;
       setScreenshot(null);
-      setActiveItem('primary');
+      setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
     }
     wasStandaloneVisible.current = standaloneVisible;
   }, [standaloneVisible]);
@@ -856,17 +888,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     };
   }
 
-  function maybeSmartSelectTarget(detected: string | null) {
-    const next = resolveSmartTargetTab(
-      detected,
-      sourceRef.current,
-      primaryRef.current,
-      secondaryRef.current,
-      userPickedItem.current,
-    );
-    if (next) setActiveItem(next);
-  }
-
   function evaluateSlotSupport(
     engine: Engine,
     allowFallback: boolean,
@@ -958,7 +979,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         if (!sourceManualLockedRef.current) {
           updateSourceEngine(cachedHit.actualEngine);
         }
-        maybeSmartSelectTarget(cachedHit.resolvedSource);
       }
       setHasResultsSession(true);
       return;
@@ -1051,7 +1071,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         if (resolved.shouldUpdateDetected) {
           updateDetectedSource(resolved.resolvedSource);
           if (resolved.actualEngine && !sourceManualLockedRef.current) updateSourceEngine(resolved.actualEngine);
-          maybeSmartSelectTarget(resolved.resolvedSource);
         }
       } else {
         updateSlot(slotIndex, (prev) => ({
@@ -1182,7 +1201,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       if (firstHit && !sourceManualLockedRef.current) {
         updateSourceEngine(firstHit.actualEngine);
       }
-      maybeSmartSelectTarget(resolved);
       setHasResultsSession(true);
       return;
     }
@@ -1291,7 +1309,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           if (batchResolved.firstSuccessEngine && !sourceManualLockedRef.current) {
             updateSourceEngine(batchResolved.firstSuccessEngine);
           }
-          maybeSmartSelectTarget(batchResolved.resolvedSource);
         }
       } catch (error) {
         if (allEpochRef.current === epoch && String(error) !== 'cancelled') {
@@ -1357,7 +1374,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const activeSlotRecoveryEngine = activeSlot.lastFailedEngine ?? activeSlot.requestedEngine;
 
   receiveSelection.current = (context) => {
-    const wasVisibleScreenshot = standaloneVisibleRef.current && isScreenshotModeRef.current;
     setPopup(null);
     setContextMenu(null);
     clearDebounce();
@@ -1396,24 +1412,21 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       setServiceError(null);
       setServiceErrorKind(null);
       focusResultOnReady.current = true;
-      if (wasVisibleScreenshot) {
-        userPickedItem.current = true;
-      } else {
-        userPickedItem.current = false;
-        setActiveItem('primary');
-      }
+      setActiveItem(firstVisibleResultItem(resultOrderRef.current, true));
       return;
     }
 
     screenshotRef.current = null;
     isScreenshotModeRef.current = false;
     setScreenshot(null);
-    userPickedItem.current = false;
     focusResultOnReady.current = Boolean(context.text.trim());
-    setActiveItem('primary');
+    setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
     updateDraft(context.text);
-    setServiceError(context.error === 'permission_required' ? t('selectionPermissionRequired') : context.error === 'selection_copy_no_change' ? t('selectionCopyDisabled') : context.error ? t('selectionUnavailable') : null);
-    setServiceErrorKind(context.error === 'permission_required' ? 'permission_required' : null);
+    const permissionErrorKind = context.error === 'permission_required' || context.error === 'screen_recording_permission_required'
+      ? context.error
+      : null;
+    setServiceError(selectionErrorMessage(context.error, t));
+    setServiceErrorKind(permissionErrorKind);
     if (context.text.trim()) {
       void translateAll(context.text, preferred.sourceLanguage, [preferred.primaryLanguage, preferred.secondaryLanguage], {
         engine: snapshot.translationEngine,
@@ -1473,7 +1486,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
     if (side === 'source') updateDetectedSource(null);
     if (draftRef.current.trim()) {
-      userPickedItem.current = true;
       focusResultOnReady.current = true;
       if (side === 'source' || plan.swapped) {
         void translateAll(draftRef.current, plan.next.source, [plan.next.primary, plan.next.secondary]);
@@ -1512,7 +1524,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (currentItem === 'source') {
       if (isUniformSlotEngine(sourceEngineRef.current, slotsRef.current, nextEngine)) return;
       if (draftRef.current.trim()) {
-        userPickedItem.current = true;
         focusResultOnReady.current = true;
         void translateAll(draftRef.current, sourceRef.current, [primaryRef.current, secondaryRef.current], {
           engine: nextEngine,
@@ -1543,7 +1554,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
     const targetLanguage = slotIndex === 0 ? primaryRef.current : secondaryRef.current;
     if (draftRef.current.trim()) {
-      userPickedItem.current = true;
       focusResultOnReady.current = true;
       void translateSlot(slotIndex, draftRef.current, sourceRef.current, targetLanguage, nextEngine, true, {
         preserveDetected: true,
@@ -1581,12 +1591,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setServiceErrorKind(null);
     updateDetectedSource(null);
     setNotice(null);
-    userPickedItem.current = false;
     overlayDismissedAt.current = -Infinity;
     screenshotRef.current = null;
     isScreenshotModeRef.current = false;
     setScreenshot(null);
-    setActiveItem('primary');
+    setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
     updateDraft('');
     if (wasScreenshot) {
       if (native) void invoke('translation_screenshot_clear').catch(() => {});
@@ -1598,7 +1607,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   function selectResultItem(next: ResultItem) {
     closePopup();
-    userPickedItem.current = true;
     focusResultOnReady.current = false;
     if (next !== activeItemRef.current) {
       setActiveItem(next);
@@ -1854,7 +1862,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   function openRowContextMenu(item: ResultItem, x: number, y: number) {
     closePopup(true);
-    userPickedItem.current = true;
     if (item !== activeItemRef.current) {
       setActiveItem(item);
     }
@@ -2155,6 +2162,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const previous = lastBroadcast.current;
     lastBroadcast.current = preferences;
     preferencesRef.current = preferences;
+    updateResultOrder(preferences.resultOrder);
     const sync = computePreferenceSync({
       current: { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current },
       previous,
@@ -2186,7 +2194,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (!text.trim()) return;
     if (!sync.sourceChanged && !sync.primaryNeedsRun && !sync.secondaryNeedsRun) return;
     clearDebounce();
-    userPickedItem.current = true;
     const targets: [string, string] = [sync.next.primary, sync.next.secondary];
     if (sync.sourceChanged) updateDetectedSource(null);
     if (sync.sourceChanged || (sync.primaryNeedsRun && sync.secondaryNeedsRun)) {
@@ -2297,8 +2304,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const screenshotTimeLabel = screenshot ? formatScreenshotTime(screenshot.capturedAtMs) : '';
   const listRows = useMemo<{ id: ResultItem; preview: string; tag: string; errored: boolean; muted: boolean; pending: boolean }[]>(() => {
     if (!resultsPreviewVisible) return [];
-    const rows: { id: ResultItem; preview: string; tag: string; errored: boolean; muted: boolean; pending: boolean }[] = [
-      {
+    const byId: Record<ResultItem, { id: ResultItem; preview: string; tag: string; errored: boolean; muted: boolean; pending: boolean }> = {
+      primary: {
         id: 'primary',
         preview: primaryPreview,
         tag: primaryRowTag,
@@ -2306,7 +2313,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         muted: showOcrEmpty || primaryPending,
         pending: primaryPending,
       },
-      {
+      secondary: {
         id: 'secondary',
         preview: secondaryPreview,
         tag: secondaryRowTag,
@@ -2314,7 +2321,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         muted: showOcrEmpty || secondaryPending,
         pending: secondaryPending,
       },
-      {
+      source: {
         id: 'source',
         preview: sourcePreview,
         tag: sourceRowTag,
@@ -2322,20 +2329,19 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         muted: showOcrEmpty,
         pending: false,
       },
-    ];
-    if (isScreenshotMode) {
-      rows.push({
+      image: {
         id: 'image',
         preview: screenshotTimeLabel,
         tag: imageRowTag,
         errored: false,
         muted: false,
         pending: false,
-      });
-    }
-    return rows;
+      },
+    };
+    return visibleResultItems.map((item) => byId[item]);
   }, [
     resultsPreviewVisible,
+    visibleResultItems,
     showOcrEmpty,
     primaryPreview,
     primaryRowTag,
@@ -2348,7 +2354,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     sourcePreview,
     sourceRowTag,
     showOcrFailed,
-    isScreenshotMode,
     screenshotTimeLabel,
     imageRowTag,
   ]);
@@ -2481,16 +2486,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   screenshotRef.current = updatedShot;
                   setScreenshot(updatedShot);
                 }
-                const wasEmpty = !draftRef.current.trim() && !isScreenshotModeRef.current;
                 const next = event.target.value;
                 normalizedCaret.current = displaySource(next) === next ? null : displaySource(next.slice(0, event.target.selectionStart)).length;
                 const edited = editSource(draft, next);
                 if (!edited.trim() && !isScreenshotModeRef.current) {
-                  userPickedItem.current = false;
-                  setActiveItem('primary');
+                  setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
                   setHasResultsSession(false);
-                } else if (!wasEmpty) {
-                  userPickedItem.current = true;
                 }
                 updateDraft(edited);
                 scheduleAutoTranslate(edited);
@@ -2864,9 +2865,9 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               {!isWaitingTranslation && (serviceError || notice) ? (
                 <div className="translation-status translation-empty-status" data-tauri-drag-region="false">
                   <span role={serviceError ? 'alert' : 'status'}>{localizeTranslationError(serviceError, t) ?? (notice ? t(notice) : '')}</span>
-                  {serviceErrorKind === 'permission_required' && (
+                  {serviceErrorKind !== null && (
                     <div className="translation-error-actions">
-                      <button type="button" onClick={() => void command('window_show', { target: 'settings', page: 'privacy' })}>
+                      <button type="button" onClick={() => void command('window_show', { target: 'settings', page: 'general' })}>
                         {t('openSettingsAction')}
                       </button>
                     </div>
