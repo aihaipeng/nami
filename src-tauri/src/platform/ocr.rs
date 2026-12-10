@@ -8,8 +8,26 @@ const MAX_ENCODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PIXELS: u64 = 20_000_000;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_DECODED_BYTES: u64 = 80 * 1024 * 1024;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+const MAX_OCR_INPUT_PIXELS: u64 = 2_073_600;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-const RELEASE_ALLOCATOR_THRESHOLD_BYTES: usize = 1024 * 1024;
+const MAX_QR_INPUT_EDGE: u32 = 1024;
+#[cfg(all(target_os = "macos", not(feature = "portable-ui"), not(test)))]
+const WORKER_MEMORY_RECYCLE_BYTES: u64 = 60 * 1024 * 1024;
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn compute_ocr_downsample_max_edge(width: i64, height: i64) -> Option<u32> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let pixels = (width as u64).checked_mul(height as u64)?;
+    if pixels <= MAX_OCR_INPUT_PIXELS {
+        return None;
+    }
+    let scale = (MAX_OCR_INPUT_PIXELS as f64 / pixels as f64).sqrt();
+    let max_dim = width.max(height) as f64;
+    Some((max_dim * scale).round().clamp(1024.0, 4096.0) as u32)
+}
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn prefers_traditional_chinese(preferred: &[String]) -> bool {
@@ -41,13 +59,13 @@ fn prefers_traditional_chinese(preferred: &[String]) -> bool {
 /// while Vision continues to load non-CJK models lazily for Latin/European/Cyrillic/etc. images.
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 fn select_recognition_languages(supported: &[String], preferred: &[String]) -> Vec<String> {
-    let desired: [&str; 3] = if prefers_traditional_chinese(preferred) {
-        ["zh-Hant", "zh-Hans", "en-US"]
+    let (primary_zh, fallback_zh) = if prefers_traditional_chinese(preferred) {
+        ("zh-Hant", "zh-Hans")
     } else {
-        ["zh-Hans", "zh-Hant", "en-US"]
+        ("zh-Hans", "zh-Hant")
     };
-    let mut selected = Vec::with_capacity(desired.len());
-    for want in desired {
+    let mut selected = Vec::with_capacity(2);
+    for want in [primary_zh, "en-US"] {
         if let Some(exact) = supported
             .iter()
             .find(|candidate| candidate.eq_ignore_ascii_case(want))
@@ -55,6 +73,14 @@ fn select_recognition_languages(supported: &[String], preferred: &[String]) -> V
             if !selected.iter().any(|existing: &String| existing == exact) {
                 selected.push(exact.clone());
             }
+        }
+    }
+    if selected.is_empty() || (selected.len() == 1 && selected[0].eq_ignore_ascii_case("en-US")) {
+        if let Some(exact) = supported
+            .iter()
+            .find(|candidate| candidate.eq_ignore_ascii_case(fallback_zh))
+        {
+            selected.insert(0, exact.clone());
         }
     }
     selected
@@ -164,6 +190,78 @@ fn cached_recognition_languages(
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+struct OwnedCgImage(*const std::ffi::c_void);
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+impl Drop for OwnedCgImage {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn CFRelease(cf: *const std::ffi::c_void);
+        }
+        if !self.0.is_null() {
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+unsafe fn create_downsampled_cg_image(
+    source: &objc2_image_io::CGImageSource,
+    max_edge: u32,
+) -> Option<OwnedCgImage> {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_core_foundation::CFString;
+    use objc2_image_io::{
+        kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+        kCGImageSourceShouldCache, kCGImageSourceShouldCacheImmediately,
+        kCGImageSourceThumbnailMaxPixelSize,
+    };
+    unsafe extern "C" {
+        fn CGImageSourceCreateThumbnailAtIndex(
+            source: *const std::ffi::c_void,
+            index: usize,
+            options: *const std::ffi::c_void,
+        ) -> *const std::ffi::c_void;
+    }
+    let thumb_options: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+    let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
+    let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+    let max_num: Retained<AnyObject> =
+        msg_send![class!(NSNumber), numberWithUnsignedInt: max_edge.max(1)];
+    let _: () = msg_send![
+        &*thumb_options,
+        setObject: &*yes,
+        forKey: &*(kCGImageSourceCreateThumbnailFromImageAlways as *const CFString).cast::<AnyObject>()
+    ];
+    let _: () = msg_send![
+        &*thumb_options,
+        setObject: &*yes,
+        forKey: &*(kCGImageSourceCreateThumbnailWithTransform as *const CFString).cast::<AnyObject>()
+    ];
+    let _: () = msg_send![
+        &*thumb_options,
+        setObject: &*max_num,
+        forKey: &*(kCGImageSourceThumbnailMaxPixelSize as *const CFString).cast::<AnyObject>()
+    ];
+    let _: () = msg_send![
+        &*thumb_options,
+        setObject: &*no,
+        forKey: &*(kCGImageSourceShouldCache as *const CFString).cast::<AnyObject>()
+    ];
+    let _: () = msg_send![
+        &*thumb_options,
+        setObject: &*no,
+        forKey: &*(kCGImageSourceShouldCacheImmediately as *const CFString).cast::<AnyObject>()
+    ];
+    let img = CGImageSourceCreateThumbnailAtIndex(
+        (source as *const objc2_image_io::CGImageSource).cast(),
+        0,
+        (&*thumb_options as *const AnyObject).cast(),
+    );
+    (!img.is_null()).then_some(OwnedCgImage(img))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn with_vision_handler<T>(
     bytes: &[u8],
     run: impl FnOnce(&objc2_vision::VNImageRequestHandler) -> Result<T, String>,
@@ -245,18 +343,35 @@ fn with_vision_handler<T>(
             8 => CGImagePropertyOrientation::Left,
             _ => return Err("ocr_invalid_image".into()),
         };
+        let downsample_edge = compute_ocr_downsample_max_edge(width, height);
+        let downsampled = downsample_edge
+            .and_then(|max_edge| unsafe { create_downsampled_cg_image(&source, max_edge) });
         drop(properties);
         drop(source);
         drop(source_options);
-        let handler = unsafe {
-            VNImageRequestHandler::initWithData_orientation_options(
-                VNImageRequestHandler::alloc(),
-                &data,
-                orientation,
-                &NSDictionary::new(),
-            )
+        let handler: Retained<VNImageRequestHandler> = if let Some(ref cg_image) = downsampled {
+            unsafe {
+                let empty_opts: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+                msg_send![
+                    VNImageRequestHandler::alloc(),
+                    initWithCGImage: cg_image.0,
+                    options: &*empty_opts
+                ]
+            }
+        } else {
+            unsafe {
+                VNImageRequestHandler::initWithData_orientation_options(
+                    VNImageRequestHandler::alloc(),
+                    &data,
+                    orientation,
+                    &NSDictionary::new(),
+                )
+            }
         };
-        run(&handler)
+        let result = run(&handler);
+        drop(handler);
+        drop(downsampled);
+        result
     })
 }
 
@@ -269,6 +384,7 @@ fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
     let recognized = with_vision_handler(bytes, |handler| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+        request.setUsesLanguageCorrection(false);
         request.setAutomaticallyDetectsLanguage(true);
         let preferred = cached_recognition_languages(&request);
         if !preferred.is_empty() {
@@ -297,37 +413,152 @@ fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String> {
-    use objc2_foundation::NSArray;
-    use objc2_vision::{VNBarcodeSymbologyQR, VNDetectBarcodesRequest, VNRequest};
+    use objc2::{
+        class, msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::AnyObject,
+    };
+    use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+    use objc2_foundation::{ns_string, NSData, NSString};
+    use objc2_image_io::{
+        kCGImagePropertyDepth, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+        kCGImageSourceShouldCache, CGImageSource, CGImageSourceStatus,
+    };
 
-    with_vision_handler(bytes, |handler| {
-        let request = unsafe { VNDetectBarcodesRequest::new() };
-        if let Some(qr) = unsafe { VNBarcodeSymbologyQR } {
-            let symbologies = NSArray::from_slice(&[qr]);
-            unsafe { request.setSymbologies(&symbologies) };
-        }
-        let requests = NSArray::from_slice(&[request.as_ref() as &VNRequest]);
-        handler
-            .performRequests_error(&requests)
-            .map_err(|_| "ocr_recognition_failed")?;
-        let Some(observations) = (unsafe { request.results() }) else {
-            return Ok(Vec::new());
+    if bytes.is_empty() {
+        return Err("ocr_invalid_image".into());
+    }
+    if bytes.len() > MAX_ENCODED_BYTES {
+        return Err("ocr_image_limit".into());
+    }
+
+    let result = autoreleasepool(|_| {
+        let data: Retained<NSData> = unsafe {
+            msg_send![
+                class!(NSData),
+                dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+                length: bytes.len(),
+                freeWhenDone: false
+            ]
         };
-        let mut results = Vec::new();
-        for observation in observations.iter() {
-            let Some(payload) = (unsafe { observation.payloadStringValue() }) else {
-                continue;
+        let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
+        let source_options: Retained<AnyObject> =
+            unsafe { msg_send![class!(NSMutableDictionary), dictionary] };
+        let no: Retained<AnyObject> = unsafe { msg_send![class!(NSNumber), numberWithBool: false] };
+        unsafe {
+            let key: &AnyObject = &*(kCGImageSourceShouldCache as *const CFString).cast();
+            let _: () = msg_send![&*source_options, setObject: &*no, forKey: key];
+        }
+        let options_cf: &CFDictionary =
+            unsafe { &*(&*source_options as *const AnyObject).cast::<CFDictionary>() };
+        let source = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
+            .ok_or("ocr_invalid_image")?;
+        if unsafe { source.status() } != CGImageSourceStatus::StatusComplete
+            || unsafe { source.count() } == 0
+        {
+            return Err("ocr_invalid_image".into());
+        }
+        let properties =
+            unsafe { source.properties_at_index(0, None) }.ok_or("ocr_invalid_image")?;
+        let properties: CFRetained<CFDictionary<CFString, CFType>> =
+            unsafe { CFRetained::cast_unchecked(properties) };
+        let number = |key: &CFString| {
+            properties
+                .get(key)
+                .and_then(|value| value.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
+        };
+        let width = number(unsafe { kCGImagePropertyPixelWidth }).ok_or("ocr_invalid_image")?;
+        let height = number(unsafe { kCGImagePropertyPixelHeight }).ok_or("ocr_invalid_image")?;
+        let depth = number(unsafe { kCGImagePropertyDepth }).unwrap_or(8);
+        validate_dimensions(width, height, depth)?;
+        let target_edge = (width.max(height) as u64).min(u64::from(MAX_QR_INPUT_EDGE)) as u32;
+        let cg_image = unsafe { create_downsampled_cg_image(&source, target_edge) }
+            .ok_or("ocr_invalid_image")?;
+        drop(properties);
+        drop(source);
+        drop(source_options);
+
+        // Use CPU-only CoreImage CIDetector inside the ephemeral worker so QR checks never
+        // initialize Metal / MTLCompilerService or pollute the Host process.
+        unsafe {
+            let ci_image: Option<Retained<AnyObject>> = msg_send![
+                class!(CIImage),
+                imageWithCGImage: cg_image.0
+            ];
+            let Some(ci_image) = ci_image else {
+                return Ok(Vec::new());
             };
-            let text = payload.to_string();
-            if !text.trim().is_empty() && !results.contains(&text) {
-                results.push(text);
-                if results.len() >= 8 {
-                    break;
+            let ctx_opts: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+            let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
+            let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+            let ns_null: Retained<AnyObject> = msg_send![class!(NSNull), null];
+            let _: () = msg_send![
+                &*ctx_opts,
+                setObject: &*yes,
+                forKey: ns_string!("use_software_renderer")
+            ];
+            let _: () = msg_send![
+                &*ctx_opts,
+                setObject: &*no,
+                forKey: ns_string!("cache_intermediates")
+            ];
+            let _: () = msg_send![
+                &*ctx_opts,
+                setObject: &*ns_null,
+                forKey: ns_string!("working_color_space")
+            ];
+            let ci_context: Option<Retained<AnyObject>> = msg_send![
+                class!(CIContext),
+                contextWithOptions: &*ctx_opts
+            ];
+            let detector_opts: Retained<AnyObject> =
+                msg_send![class!(NSMutableDictionary), dictionary];
+            let _: () = msg_send![
+                &*detector_opts,
+                setObject: ns_string!("CIDetectorAccuracyHigh"),
+                forKey: ns_string!("CIDetectorAccuracy")
+            ];
+            let ctx_ptr: *const AnyObject = ci_context
+                .as_deref()
+                .map_or(std::ptr::null(), |ctx| ctx as *const AnyObject);
+            let detector: Option<Retained<AnyObject>> = msg_send![
+                class!(CIDetector),
+                detectorOfType: ns_string!("CIDetectorTypeQRCode"),
+                context: ctx_ptr,
+                options: &*detector_opts
+            ];
+            let Some(detector) = detector else {
+                return Ok(Vec::new());
+            };
+            let features: Option<Retained<AnyObject>> =
+                msg_send![&*detector, featuresInImage: &*ci_image];
+            let Some(features) = features else {
+                return Ok(Vec::new());
+            };
+            let count: usize = msg_send![&*features, count];
+            let mut results = Vec::new();
+            for index in 0..count {
+                let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: index];
+                if feature.is_null() {
+                    continue;
+                }
+                let payload: Option<Retained<NSString>> = msg_send![feature, messageString];
+                let Some(payload) = payload else {
+                    continue;
+                };
+                let text = payload.to_string();
+                if !text.trim().is_empty() && !results.contains(&text) {
+                    results.push(text);
+                    if results.len() >= 8 {
+                        break;
+                    }
                 }
             }
+            Ok(results)
         }
-        Ok(results)
-    })
+    });
+    super::release_allocator_memory();
+    result
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
@@ -350,9 +581,41 @@ mod worker {
     const STATUS_OK: u8 = 0;
     const STATUS_ERR: u8 = 1;
     const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-    const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+    const IDLE_TIMEOUT: Duration = Duration::from_millis(1500);
     #[cfg(not(test))]
     const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+    #[cfg(not(test))]
+    #[repr(C)]
+    struct RUsageInfoV4 {
+        ri_uuid: [u8; 16],
+        ri_user_time: u64,
+        ri_system_time: u64,
+        ri_pkg_idle_wkups: u64,
+        ri_interrupt_wkups: u64,
+        ri_pageins: u64,
+        ri_wired_size: u64,
+        ri_resident_size: u64,
+        ri_phys_footprint: u64,
+        _rest: [u64; 27],
+    }
+
+    #[cfg(not(test))]
+    unsafe extern "C" {
+        fn getpid() -> i32;
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RUsageInfoV4) -> i32;
+    }
+
+    #[cfg(not(test))]
+    fn current_process_phys_footprint() -> Option<u64> {
+        let mut info = std::mem::MaybeUninit::<RUsageInfoV4>::zeroed();
+        let rc = unsafe { proc_pid_rusage(getpid(), 4, info.as_mut_ptr()) };
+        if rc == 0 {
+            Some(unsafe { info.assume_init().ri_phys_footprint })
+        } else {
+            None
+        }
+    }
 
     enum CallError {
         Timeout,
@@ -813,7 +1076,6 @@ mod worker {
         writer: &mut impl Write,
     ) -> io::Result<()> {
         while let Some((op, bytes)) = read_frame(reader, MAX_ENCODED_BYTES)? {
-            let byte_len = bytes.len();
             let outcome: Result<Vec<u8>, String> = match op {
                 OP_OCR => recognize_image_text_in_process(&bytes).and_then(|text| {
                     serde_json::to_vec(&text).map_err(|_| "ocr_recognition_failed".into())
@@ -824,14 +1086,20 @@ mod worker {
                 _ => Err("ocr_recognition_failed".into()),
             };
             drop(bytes);
-            if byte_len >= super::RELEASE_ALLOCATOR_THRESHOLD_BYTES {
-                super::super::release_allocator_memory();
-            }
+            // Always ask libmalloc to return empty pages after every Vision invocation, not only
+            // for >1 MB inputs, so Vision's internal temporary buffers do not accumulate.
+            super::super::release_allocator_memory();
             match outcome {
                 Ok(body) => write_frame(writer, STATUS_OK, &body)?,
                 Err(code) => write_frame(writer, STATUS_ERR, code.as_bytes())?,
             }
             writer.flush()?;
+            #[cfg(not(test))]
+            if current_process_phys_footprint()
+                .is_some_and(|bytes| bytes > super::WORKER_MEMORY_RECYCLE_BYTES)
+            {
+                break;
+            }
         }
         Ok(())
     }
@@ -1027,29 +1295,33 @@ mod tests {
 
         assert_eq!(
             select_recognition_languages(&supported, &prefs(&["en-US"])),
-            vec!["zh-Hans", "zh-Hant", "en-US"]
+            vec!["zh-Hans", "en-US"]
         );
         assert_eq!(
             select_recognition_languages(&supported, &prefs(&["en-US", "zh-Hans-CN"])),
-            vec!["zh-Hans", "zh-Hant", "en-US"]
+            vec!["zh-Hans", "en-US"]
         );
         assert_eq!(
             select_recognition_languages(&supported, &prefs(&["zh-Hans-CN", "zh-Hant-TW"])),
-            vec!["zh-Hans", "zh-Hant", "en-US"]
+            vec!["zh-Hans", "en-US"]
         );
         assert_eq!(
             select_recognition_languages(&supported, &prefs(&["zh-Hant-TW", "en-US"])),
-            vec!["zh-Hant", "zh-Hans", "en-US"]
+            vec!["zh-Hant", "en-US"]
         );
         assert_eq!(
             select_recognition_languages(&supported, &prefs(&["zh-HK", "zh-Hans-CN"])),
-            vec!["zh-Hant", "zh-Hans", "en-US"]
+            vec!["zh-Hant", "en-US"]
         );
         assert_eq!(
             select_recognition_languages(&prefs(&["en-US", "zh-Hans"]), &prefs(&["zh-Hant-TW"])),
             vec!["zh-Hans", "en-US"]
         );
         assert!(select_recognition_languages(&[], &prefs(&["zh-Hans-CN"])).is_empty());
+        assert_eq!(compute_ocr_downsample_max_edge(1920, 1080), None);
+        assert!(
+            compute_ocr_downsample_max_edge(3840, 2160).is_some_and(|e| (1500..=2100).contains(&e))
+        );
     }
 
     #[test]
