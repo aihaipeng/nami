@@ -699,6 +699,71 @@ pub fn finalize_backup_snapshot(
         let tx = backup
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
+        // Inline any v19 externalized blobs back into the staging backup snapshot so every
+        // exported backup file remains a single self-contained SQLite archive.
+        if backup_has_column(&tx, "clipboard_contents", "text_blob_path")? {
+            let blob_root = image_root
+                .parent()
+                .map(|parent| parent.join("clipboard-blobs"));
+            let ext_texts: Vec<(i64, String)> = {
+                let mut stmt = tx
+                    .prepare("SELECT sequence, text_blob_path FROM clipboard_contents WHERE text_blob_path IS NOT NULL")
+                    .map_err(storage_error)?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .map_err(storage_error)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+            };
+            if !ext_texts.is_empty() {
+                let root = blob_root.as_deref().ok_or("backup_export_failed")?;
+                let mut upd = tx
+                    .prepare("UPDATE clipboard_contents SET text=?2, text_blob_path=NULL, text_blob_bytes=0 WHERE sequence=?1")
+                    .map_err(storage_error)?;
+                for (seq, rel) in ext_texts {
+                    let bytes = clipboard::read_blob(root, &rel, clipboard::MAX_TEXT_BYTES)?;
+                    let text = String::from_utf8(bytes).map_err(|_| "storage_corrupt")?;
+                    upd.execute(params![seq, text]).map_err(storage_error)?;
+                }
+            }
+            if backup_has_column(&tx, "clipboard_text_formatting", "html_blob_path")? {
+                let ext_fmt: Vec<(i64, Option<String>, Option<String>)> = {
+                    let mut stmt = tx
+                        .prepare("SELECT sequence, html_blob_path, rtf_blob_path FROM clipboard_text_formatting WHERE html_blob_path IS NOT NULL OR rtf_blob_path IS NOT NULL")
+                        .map_err(storage_error)?;
+                    let rows = stmt
+                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                        .map_err(storage_error)?;
+                    rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+                };
+                if !ext_fmt.is_empty() {
+                    let root = blob_root.as_deref().ok_or("backup_export_failed")?;
+                    let mut upd = tx
+                        .prepare(
+                            "UPDATE clipboard_text_formatting
+                             SET html=COALESCE(?2, html), html_blob_path=NULL, html_blob_bytes=0,
+                                 rtf=COALESCE(?3, rtf), rtf_blob_path=NULL, rtf_blob_bytes=0
+                             WHERE sequence=?1",
+                        )
+                        .map_err(storage_error)?;
+                    for (seq, html_rel, rtf_rel) in ext_fmt {
+                        let html = html_rel
+                            .as_deref()
+                            .map(|rel| {
+                                clipboard::read_blob(root, rel, clipboard::MAX_RICH_TEXT_BYTES)
+                            })
+                            .transpose()?;
+                        let rtf = rtf_rel
+                            .as_deref()
+                            .map(|rel| {
+                                clipboard::read_blob(root, rel, clipboard::MAX_RICH_TEXT_BYTES)
+                            })
+                            .transpose()?;
+                        upd.execute(params![seq, html, rtf])
+                            .map_err(storage_error)?;
+                    }
+                }
+            }
+        }
         tx.execute_batch(
             "DELETE FROM clipboard_pending_image_deletions;
             CREATE TABLE _nami_backup_meta (
@@ -1041,6 +1106,8 @@ impl HistoryDatabase {
             HashSet::new()
         };
 
+        let has_target_blobs = self.schema_flags()?.has_external_blobs;
+        let target_blob_root = has_target_blobs.then(|| self.blob_root.clone()).flatten();
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1281,6 +1348,19 @@ impl HistoryDatabase {
                     pin_paste_key.as_deref(),
                 )?;
 
+                let (stored_text, text_blob_path, text_blob_bytes) =
+                    super::clipboard::prepare_text_storage(target_blob_root.as_deref(), &text)?;
+                let (stored_html, html_blob_path, html_blob_bytes) =
+                    super::clipboard::prepare_binary_storage(
+                        target_blob_root.as_deref(),
+                        html.as_deref(),
+                    )?;
+                let (stored_rtf, rtf_blob_path, rtf_blob_bytes) =
+                    super::clipboard::prepare_binary_storage(
+                        target_blob_root.as_deref(),
+                        rtf.as_deref(),
+                    )?;
+
                 if mode == BackupImportMode::Merge {
                     let dup_by_id: bool = tx
                         .query_row(
@@ -1289,20 +1369,39 @@ impl HistoryDatabase {
                             |r| r.get(0),
                         )
                         .map_err(storage_error)?;
-                    if dup_by_id
-                        || tx
-                            .query_row(
-                                "SELECT EXISTS(
-                                    SELECT 1 FROM clipboard_records r
-                                    JOIN clipboard_contents c ON c.sequence = r.sequence
-                                    WHERE r.kind = ?1 AND r.fingerprint = ?2 AND c.text = ?3
-                                      AND COALESCE(r.image_path, '') = COALESCE(?4, '')
-                                )",
-                                params![&kind, &fingerprint, &text, &image_path],
-                                |r| r.get(0),
-                            )
-                            .map_err(storage_error)?
-                    {
+                    let dup_by_content: bool = if has_target_blobs {
+                        tx.query_row(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM clipboard_records r
+                                JOIN clipboard_contents c ON c.sequence = r.sequence
+                                WHERE r.kind = ?1 AND r.fingerprint = ?2
+                                  AND c.text = ?3 AND c.text_blob_path IS ?5
+                                  AND COALESCE(r.image_path, '') = COALESCE(?4, '')
+                            )",
+                            params![
+                                &kind,
+                                &fingerprint,
+                                stored_text,
+                                &image_path,
+                                &text_blob_path
+                            ],
+                            |r| r.get(0),
+                        )
+                        .map_err(storage_error)?
+                    } else {
+                        tx.query_row(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM clipboard_records r
+                                JOIN clipboard_contents c ON c.sequence = r.sequence
+                                WHERE r.kind = ?1 AND r.fingerprint = ?2 AND c.text = ?3
+                                  AND COALESCE(r.image_path, '') = COALESCE(?4, '')
+                            )",
+                            params![&kind, &fingerprint, &text, &image_path],
+                            |r| r.get(0),
+                        )
+                        .map_err(storage_error)?
+                    };
+                    if dup_by_id || dup_by_content {
                         skipped_clipboard += 1;
                         continue;
                     }
@@ -1353,11 +1452,19 @@ impl HistoryDatabase {
                 )
                 .map_err(storage_error)?;
                 let sequence = tx.last_insert_rowid();
-                tx.execute(
-                    "INSERT INTO clipboard_contents(sequence, text, search_folded, directory_paths) VALUES(?1, ?2, ?3, ?4)",
-                    params![sequence, text, search_folded, directory_paths],
-                )
-                .map_err(storage_error)?;
+                if has_target_blobs {
+                    tx.execute(
+                        "INSERT INTO clipboard_contents(sequence, text, search_folded, directory_paths, text_blob_path, text_blob_bytes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![sequence, stored_text, search_folded, directory_paths, text_blob_path, text_blob_bytes],
+                    )
+                    .map_err(storage_error)?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO clipboard_contents(sequence, text, search_folded, directory_paths) VALUES(?1, ?2, ?3, ?4)",
+                        params![sequence, text, search_folded, directory_paths],
+                    )
+                    .map_err(storage_error)?;
+                }
                 if let (Some(paths), Some(rep_img)) = (rep_paths, rep_image_path) {
                     tx.execute(
                         "INSERT INTO clipboard_file_representations(sequence, paths, image_path) VALUES(?1, ?2, ?3)",
@@ -1380,11 +1487,19 @@ impl HistoryDatabase {
                     .map_err(storage_error)?;
                 }
                 if html.is_some() || rtf.is_some() {
-                    tx.execute(
-                        "INSERT INTO clipboard_text_formatting(sequence, html, rtf) VALUES(?1, ?2, ?3)",
-                        params![sequence, html, rtf],
-                    )
-                    .map_err(storage_error)?;
+                    if has_target_blobs {
+                        tx.execute(
+                            "INSERT INTO clipboard_text_formatting(sequence, html, rtf, html_blob_path, html_blob_bytes, rtf_blob_path, rtf_blob_bytes) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                            params![sequence, stored_html, stored_rtf, html_blob_path, html_blob_bytes, rtf_blob_path, rtf_blob_bytes],
+                        )
+                        .map_err(storage_error)?;
+                    } else {
+                        tx.execute(
+                            "INSERT INTO clipboard_text_formatting(sequence, html, rtf) VALUES(?1, ?2, ?3)",
+                            params![sequence, html, rtf],
+                        )
+                        .map_err(storage_error)?;
+                    }
                 }
                 imported_clipboard += 1;
             }

@@ -10,6 +10,7 @@ pub const PREVIEW_FILE_LIMIT: usize = 24;
 const PREVIEW_CLASSIFY_STAT_LIMIT: usize = 256;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RICH_TEXT_BYTES: usize = MAX_TEXT_BYTES;
+pub const EXTERNAL_BLOB_THRESHOLD_BYTES: usize = 100 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SVG_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FILE_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
@@ -1639,6 +1640,103 @@ pub fn read_image(root: &Path, relative: &str) -> Result<Vec<u8>, String> {
 
 pub fn remove_image(root: &Path, relative: &str) -> Result<(), String> {
     if !valid_image_name(relative) {
+        return Err("storage_path".into());
+    }
+    reject_symlinks(root, relative)?;
+    match std::fs::remove_file(root.join(relative)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("storage_unavailable".into()),
+    }
+}
+
+fn is_lower_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub fn valid_blob_name(relative: &str) -> bool {
+    let mut parts = relative.split('/');
+    let (Some(prefix), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if prefix.len() != 2 || !is_lower_hex(prefix) {
+        return false;
+    }
+    let Some(hash) = file.strip_suffix(".blob") else {
+        return false;
+    };
+    hash.len() == 64 && hash.starts_with(prefix) && is_lower_hex(hash)
+}
+
+pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
+        return Err("invalid_argument".into());
+    }
+    let hash = fingerprint("blob", bytes);
+    let relative = format!("{}/{}.blob", &hash[..2], hash);
+    reject_symlinks(root, &relative)?;
+    let path = root.join(&relative);
+    if path.exists() {
+        if read_blob(root, &relative, MAX_TEXT_BYTES)? != bytes {
+            return Err("storage_corrupt".into());
+        }
+        return Ok(relative);
+    }
+    std::fs::create_dir_all(path.parent().ok_or("storage_path")?)
+        .map_err(|_| "storage_unavailable")?;
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<(), String> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&temporary)
+            .map_err(|_| "storage_unavailable")?;
+        file.write_all(bytes).map_err(|_| "storage_unavailable")?;
+        file.sync_all().map_err(|_| "storage_unavailable")?;
+        match std::fs::hard_link(&temporary, &path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if read_blob(root, &relative, MAX_TEXT_BYTES)? != bytes {
+                    return Err("storage_corrupt".into());
+                }
+                Ok(())
+            }
+            Err(_) => Err("storage_unavailable".into()),
+        }
+    })();
+    let _ = std::fs::remove_file(&temporary);
+    result?;
+    Ok(relative)
+}
+
+pub fn read_blob(root: &Path, relative: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if !valid_blob_name(relative) {
+        return Err("storage_path".into());
+    }
+    reject_symlinks(root, relative)?;
+    let path = root.join(relative);
+    let metadata = std::fs::metadata(&path).map_err(|_| "storage_corrupt")?;
+    if !metadata.is_file() || metadata.len() > max_bytes as u64 {
+        return Err("storage_corrupt".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| "storage_unavailable")?;
+    let filename = relative.rsplit('/').next().ok_or("storage_path")?;
+    let expected = filename.strip_suffix(".blob").ok_or("storage_path")?;
+    if fingerprint("blob", &bytes) != expected {
+        return Err("storage_corrupt".into());
+    }
+    Ok(bytes)
+}
+
+pub fn remove_blob(root: &Path, relative: &str) -> Result<(), String> {
+    if !valid_blob_name(relative) {
         return Err("storage_path".into());
     }
     reject_symlinks(root, relative)?;

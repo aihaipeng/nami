@@ -612,6 +612,182 @@ pub(super) fn migrate_v18(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn prepare_text_storage<'a>(
+    blob_root: Option<&std::path::Path>,
+    text: &'a str,
+) -> Result<(&'a str, Option<String>, i64), String> {
+    if let Some(root) = blob_root {
+        if text.len() > crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES {
+            let rel = crate::clipboard::store_blob(root, text.as_bytes())?;
+            return Ok(("", Some(rel), text.len() as i64));
+        }
+    }
+    Ok((text, None, 0))
+}
+
+pub(super) type BinaryStoragePlan<'a> = (Option<&'a [u8]>, Option<String>, i64);
+type FormattingMigrationRow = (i64, Option<Vec<u8>>, Option<Vec<u8>>);
+type FormattingQueryRow = (
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<String>,
+    Option<String>,
+);
+
+pub(super) fn prepare_binary_storage<'a>(
+    blob_root: Option<&std::path::Path>,
+    bytes: Option<&'a [u8]>,
+) -> Result<BinaryStoragePlan<'a>, String> {
+    let Some(data) = bytes else {
+        return Ok((None, None, 0));
+    };
+    if let Some(root) = blob_root {
+        if data.len() > crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES {
+            let rel = crate::clipboard::store_blob(root, data)?;
+            return Ok((None, Some(rel), data.len() as i64));
+        }
+    }
+    Ok((Some(data), None, 0))
+}
+
+pub(super) fn hydrate_text(
+    blob_root: Option<&std::path::Path>,
+    inline_text: String,
+    blob_path: Option<String>,
+) -> Result<String, String> {
+    let Some(rel) = blob_path else {
+        return Ok(inline_text);
+    };
+    let root = blob_root.ok_or("storage_corrupt")?;
+    let bytes = crate::clipboard::read_blob(root, &rel, MAX_TEXT_BYTES)?;
+    String::from_utf8(bytes).map_err(|_| "storage_corrupt".into())
+}
+
+pub(super) fn hydrate_binary(
+    blob_root: Option<&std::path::Path>,
+    inline_bytes: Option<Vec<u8>>,
+    blob_path: Option<String>,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    if let Some(rel) = blob_path {
+        let root = blob_root.ok_or("storage_corrupt")?;
+        return crate::clipboard::read_blob(root, &rel, max_bytes).map(Some);
+    }
+    Ok(inline_bytes)
+}
+
+pub(super) fn migrate_v19(
+    connection: &mut Connection,
+    blob_root: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if !has_column(&tx, "clipboard_contents", "text_blob_path")? {
+        tx.execute(
+            "ALTER TABLE clipboard_contents ADD COLUMN text_blob_path TEXT",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    if !has_column(&tx, "clipboard_contents", "text_blob_bytes")? {
+        tx.execute(
+            "ALTER TABLE clipboard_contents ADD COLUMN text_blob_bytes INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    if has_table(&tx, "clipboard_text_formatting")?
+        && !has_column(&tx, "clipboard_text_formatting", "html_blob_path")?
+    {
+        tx.execute_batch(&format!(
+            "CREATE TABLE clipboard_text_formatting_v19 (
+                sequence INTEGER PRIMARY KEY REFERENCES clipboard_records(sequence) ON DELETE CASCADE,
+                html BLOB CHECK(html IS NULL OR (typeof(html)='blob' AND length(html) BETWEEN 1 AND {MAX_RICH_TEXT_BYTES})),
+                rtf BLOB CHECK(rtf IS NULL OR (typeof(rtf)='blob' AND length(rtf) BETWEEN 1 AND {MAX_RICH_TEXT_BYTES})),
+                html_blob_path TEXT,
+                html_blob_bytes INTEGER NOT NULL DEFAULT 0,
+                rtf_blob_path TEXT,
+                rtf_blob_bytes INTEGER NOT NULL DEFAULT 0,
+                CHECK(html IS NOT NULL OR html_blob_path IS NOT NULL OR rtf IS NOT NULL OR rtf_blob_path IS NOT NULL)
+            );
+            INSERT INTO clipboard_text_formatting_v19(sequence, html, rtf)
+                SELECT sequence, html, rtf FROM clipboard_text_formatting;
+            DROP TABLE clipboard_text_formatting;
+            ALTER TABLE clipboard_text_formatting_v19 RENAME TO clipboard_text_formatting;"
+        ))
+        .map_err(storage_error)?;
+    }
+
+    if let Some(root) = blob_root {
+        let threshold = crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES as i64;
+        let large_texts: Vec<(i64, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT sequence, text FROM clipboard_contents WHERE text_blob_path IS NULL AND octet_length(text) > ?1",
+                )
+                .map_err(storage_error)?;
+            let rows = stmt
+                .query_map([threshold], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(storage_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+        };
+        if !large_texts.is_empty() {
+            let mut upd = tx
+                .prepare("UPDATE clipboard_contents SET text='', text_blob_path=?2, text_blob_bytes=?3 WHERE sequence=?1")
+                .map_err(storage_error)?;
+            for (seq, text) in large_texts {
+                let bytes_len = text.len() as i64;
+                let rel = crate::clipboard::store_blob(root, text.as_bytes())?;
+                upd.execute(params![seq, rel, bytes_len])
+                    .map_err(storage_error)?;
+            }
+        }
+
+        if has_table(&tx, "clipboard_text_formatting")? {
+            let large_fmt: Vec<FormattingMigrationRow> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT sequence, html, rtf FROM clipboard_text_formatting
+                         WHERE (html IS NOT NULL AND html_blob_path IS NULL AND length(html) > ?1)
+                            OR (rtf IS NOT NULL AND rtf_blob_path IS NULL AND length(rtf) > ?1)",
+                    )
+                    .map_err(storage_error)?;
+                let rows = stmt
+                    .query_map([threshold], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })
+                    .map_err(storage_error)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+            };
+            if !large_fmt.is_empty() {
+                let mut upd = tx
+                    .prepare(
+                        "UPDATE clipboard_text_formatting
+                         SET html=?2, html_blob_path=COALESCE(?3, html_blob_path), html_blob_bytes=CASE WHEN ?3 IS NOT NULL THEN ?4 ELSE html_blob_bytes END,
+                             rtf=?5, rtf_blob_path=COALESCE(?6, rtf_blob_path), rtf_blob_bytes=CASE WHEN ?6 IS NOT NULL THEN ?7 ELSE rtf_blob_bytes END
+                         WHERE sequence=?1",
+                    )
+                    .map_err(storage_error)?;
+                for (seq, html, rtf) in large_fmt {
+                    let (h_inline, h_path, h_bytes) =
+                        prepare_binary_storage(Some(root), html.as_deref())?;
+                    let (r_inline, r_path, r_bytes) =
+                        prepare_binary_storage(Some(root), rtf.as_deref())?;
+                    upd.execute(params![
+                        seq, h_inline, h_path, h_bytes, r_inline, r_path, r_bytes
+                    ])
+                    .map_err(storage_error)?;
+                }
+            }
+        }
+    }
+
+    tx.pragma_update(None, "user_version", 19)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 pub(super) fn migrate_legacy_bookmark_colors(connection: &Connection) -> Result<(), String> {
     if !has_table(connection, "bookmark_groups")? {
         return Ok(());
@@ -750,6 +926,77 @@ pub fn unlink_pending_clipboard_images(
         .collect();
     let failed = complete.len() != count;
     (complete, failed)
+}
+
+pub fn unlink_orphan_clipboard_blobs(
+    root: &std::path::Path,
+    referenced: &std::collections::HashSet<String>,
+    min_age: std::time::Duration,
+) -> (usize, u64) {
+    use std::fs::{read_dir, remove_dir, remove_file, symlink_metadata};
+    use std::time::SystemTime;
+    let Ok(root_meta) = symlink_metadata(root) else {
+        return (0, 0);
+    };
+    if !root_meta.is_dir() {
+        return (0, 0);
+    }
+    let now = SystemTime::now();
+    let mut removed_files = 0usize;
+    let mut reclaimed_bytes = 0u64;
+    let Ok(buckets) = read_dir(root) else {
+        return (0, 0);
+    };
+    for bucket in buckets.flatten() {
+        let bucket_path = bucket.path();
+        let Ok(bucket_meta) = symlink_metadata(&bucket_path) else {
+            continue;
+        };
+        if !bucket_meta.is_dir() {
+            continue;
+        }
+        let bucket_name = bucket.file_name();
+        let Some(bucket_name) = bucket_name.to_str() else {
+            continue;
+        };
+        let Ok(entries) = read_dir(&bucket_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            if !min_age.is_zero() {
+                let old_enough = meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age >= min_age);
+                if !old_enough {
+                    continue;
+                }
+            }
+            let file_name = entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            let relative = format!("{bucket_name}/{file_name}");
+            if referenced.contains(&relative) {
+                continue;
+            }
+            let len = meta.len();
+            if remove_file(&path).is_ok() {
+                removed_files += 1;
+                reclaimed_bytes = reclaimed_bytes.saturating_add(len);
+            }
+        }
+        let _ = remove_dir(&bucket_path);
+    }
+    (removed_files, reclaimed_bytes)
 }
 
 pub fn unlink_orphan_clipboard_images(
@@ -919,7 +1166,7 @@ impl ClipboardSearch<'_> {
     // These identifiers and expressions are internal SQL, never user input.
     fn projections(&self) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
         [
-            (self.options.body, "clipboard_contents", "clipboard_search", "CASE WHEN EXISTS (SELECT 1 FROM clipboard_records b WHERE b.sequence=p.sequence AND b.kind='text') THEN p.text ELSE p.search_folded END"),
+            (self.options.body, "clipboard_contents", "clipboard_search", "CASE WHEN EXISTS (SELECT 1 FROM clipboard_records b WHERE b.sequence=p.sequence AND b.kind='text') THEN COALESCE(NULLIF(p.text,''),p.search_folded) ELSE p.search_folded END"),
             (self.options.note, "clipboard_titles", "clipboard_title_search", "(SELECT n.title FROM clipboard_records n WHERE n.sequence=p.sequence)"),
             (self.options.image_text, "clipboard_ocr", "clipboard_ocr_search", "COALESCE(p.original_text,p.search_folded)"),
         ].into_iter().filter_map(|(enabled, table, index, original)| enabled.then_some((table, index, original)))
@@ -1625,15 +1872,20 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_record(&self, id: &str) -> Result<ClipboardRecord, String> {
-        self.connection
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM clipboard_records r JOIN clipboard_contents c USING(sequence) LEFT JOIN source_apps a ON a.id=r.source_app_id WHERE r.id=?1"),
-                [id],
-                decode,
-            )
+        let has_blobs = self.schema_flags()?.has_external_blobs;
+        let sql = if has_blobs {
+            format!("SELECT {COLUMNS},c.text_blob_path FROM clipboard_records r JOIN clipboard_contents c USING(sequence) LEFT JOIN source_apps a ON a.id=r.source_app_id WHERE r.id=?1")
+        } else {
+            format!("SELECT {COLUMNS},NULL FROM clipboard_records r JOIN clipboard_contents c USING(sequence) LEFT JOIN source_apps a ON a.id=r.source_app_id WHERE r.id=?1")
+        };
+        let (mut record, blob_path): (ClipboardRecord, Option<String>) = self
+            .connection
+            .query_row(&sql, [id], |row| Ok((decode(row)?, row.get(10)?)))
             .optional()
             .map_err(storage_error)?
-            .ok_or_else(|| "not_found".into())
+            .ok_or_else(|| "not_found".to_owned())?;
+        record.text = hydrate_text(self.blob_root.as_deref(), record.text, blob_path)?;
+        Ok(record)
     }
 
     pub fn clipboard_insert(
@@ -1716,22 +1968,31 @@ impl HistoryDatabase {
         if !self.schema_flags()?.has_directory_paths {
             return Ok(());
         }
+        let has_blobs = self.schema_flags()?.has_external_blobs;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let (sequence, kind, text): (i64, String, String) = tx
-            .query_row(
-                "SELECT r.sequence, r.kind, c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.id=?1",
+        let (sequence, kind, inline_text, blob_path): (i64, String, String, Option<String>) = if has_blobs {
+            tx.query_row(
+                "SELECT r.sequence, r.kind, c.text, c.text_blob_path FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.id=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .optional()
-            .map_err(storage_error)?
-            .ok_or("not_found")?;
+        } else {
+            tx.query_row(
+                "SELECT r.sequence, r.kind, c.text, NULL FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+        }
+        .optional()
+        .map_err(storage_error)?
+        .ok_or("not_found")?;
         if kind != "files" {
             return Err("invalid_argument".into());
         }
+        let text = hydrate_text(self.blob_root.as_deref(), inline_text, blob_path)?;
         let paths: Vec<String> = serde_json::from_str(&text).map_err(|_| "storage_corrupt")?;
         let serialized = serialize_directory_paths(&paths, directory_paths)?;
         tx.execute(
@@ -1746,14 +2007,43 @@ impl HistoryDatabase {
         &self,
         id: &str,
     ) -> Result<Option<ClipboardTextFormatting>, String> {
-        let stored = self.connection.query_row(
-            "SELECT f.html,f.rtf FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'",
-            [id], |row| Ok(ClipboardTextFormatting { html: row.get(0)?, rtf: row.get(1)? }),
-        ).optional().map_err(storage_error)?;
-        if stored.as_ref().is_some_and(|value| !value.valid()) {
+        let has_blobs = self.schema_flags()?.has_external_blobs;
+        let row_data: Option<FormattingQueryRow> = if has_blobs {
+            self.connection.query_row(
+                "SELECT f.html,f.rtf,f.html_blob_path,f.rtf_blob_path FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+        } else {
+            self.connection.query_row(
+                "SELECT f.html,f.rtf,NULL,NULL FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+        }
+        .optional()
+        .map_err(storage_error)?;
+        let Some((html, rtf, html_blob, rtf_blob)) = row_data else {
+            return Ok(None);
+        };
+        let stored = ClipboardTextFormatting {
+            html: hydrate_binary(
+                self.blob_root.as_deref(),
+                html,
+                html_blob,
+                MAX_RICH_TEXT_BYTES,
+            )?,
+            rtf: hydrate_binary(
+                self.blob_root.as_deref(),
+                rtf,
+                rtf_blob,
+                MAX_RICH_TEXT_BYTES,
+            )?,
+        };
+        if !stored.valid() {
             return Err("storage_corrupt".into());
         }
-        Ok(stored)
+        Ok(Some(stored))
     }
 
     pub fn clipboard_ocr_text(&self, id: &str) -> Result<Option<String>, String> {
@@ -1966,8 +2256,49 @@ impl HistoryDatabase {
         };
         let html = formatting.and_then(|value| value.html.as_deref());
         let rtf = formatting.and_then(|value| value.rtf.as_deref());
+        let has_blobs = schema.has_external_blobs;
+        let blob_root = has_blobs.then_some(self.blob_root.as_deref()).flatten();
+        let (stored_text, text_blob_path, text_blob_bytes) =
+            prepare_text_storage(blob_root, &record.text)?;
+        let (stored_html, html_blob_path, html_blob_bytes) =
+            prepare_binary_storage(blob_root, html)?;
+        let (stored_rtf, rtf_blob_path, rtf_blob_bytes) = prepare_binary_storage(blob_root, rtf)?;
         let duplicate: Option<String> = if deduplicate {
-            transaction.query_row("SELECT r.id FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence) WHERE r.fingerprint=?1 AND r.kind=?2 AND ((r.kind='image' AND r.image_path IS ?4) OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3))) AND f.html IS ?5 AND f.rtf IS ?6 ORDER BY r.sequence DESC LIMIT 1", params![record.fingerprint,record.kind,record.text,record.image_path,html,rtf], |row| row.get(0)).optional().map_err(storage_error)?
+            if has_blobs {
+                transaction
+                    .query_row(
+                        "SELECT r.id FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence)
+                         WHERE r.fingerprint=?1 AND r.kind=?2
+                           AND ((r.kind='image' AND r.image_path IS ?4)
+                             OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3 AND c.text_blob_path IS ?7)))
+                           AND f.html IS ?5 AND f.html_blob_path IS ?8
+                           AND f.rtf IS ?6 AND f.rtf_blob_path IS ?9
+                         ORDER BY r.sequence DESC LIMIT 1",
+                        params![
+                            record.fingerprint,
+                            record.kind,
+                            stored_text,
+                            record.image_path,
+                            stored_html,
+                            stored_rtf,
+                            text_blob_path,
+                            html_blob_path,
+                            rtf_blob_path
+                        ],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(storage_error)?
+            } else {
+                transaction
+                    .query_row(
+                        "SELECT r.id FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence) WHERE r.fingerprint=?1 AND r.kind=?2 AND ((r.kind='image' AND r.image_path IS ?4) OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3))) AND f.html IS ?5 AND f.rtf IS ?6 ORDER BY r.sequence DESC LIMIT 1",
+                        params![record.fingerprint, record.kind, record.text, record.image_path, html, rtf],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(storage_error)?
+            }
         } else {
             None
         };
@@ -2021,7 +2352,24 @@ impl HistoryDatabase {
                 transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
             }
             let sequence = transaction.last_insert_rowid();
-            if has_dir_paths {
+            if has_blobs && has_dir_paths {
+                let dirs_json = directory_paths_json
+                    .as_ref()
+                    .and_then(|value| value.as_deref());
+                transaction
+                    .execute(
+                        "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5,?6)",
+                        params![
+                            sequence,
+                            stored_text,
+                            search_text.to_lowercase(),
+                            dirs_json,
+                            text_blob_path,
+                            text_blob_bytes
+                        ],
+                    )
+                    .map_err(storage_error)?;
+            } else if has_dir_paths {
                 let dirs_json = directory_paths_json
                     .as_ref()
                     .and_then(|value| value.as_deref());
@@ -2047,7 +2395,24 @@ impl HistoryDatabase {
             transaction.execute("DELETE FROM clipboard_file_representations WHERE sequence=(SELECT sequence FROM clipboard_records WHERE id=?1)", [&id]).map_err(storage_error)?;
         }
         if formatting.is_some() && inserted {
-            transaction.execute("INSERT INTO clipboard_text_formatting(sequence,html,rtf) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3)", params![id,html,rtf]).map_err(storage_error)?;
+            if has_blobs {
+                transaction
+                    .execute(
+                        "INSERT INTO clipboard_text_formatting(sequence,html,rtf,html_blob_path,html_blob_bytes,rtf_blob_path,rtf_blob_bytes) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3,?4,?5,?6,?7)",
+                        params![
+                            id,
+                            stored_html,
+                            stored_rtf,
+                            html_blob_path,
+                            html_blob_bytes,
+                            rtf_blob_path,
+                            rtf_blob_bytes
+                        ],
+                    )
+                    .map_err(storage_error)?;
+            } else {
+                transaction.execute("INSERT INTO clipboard_text_formatting(sequence,html,rtf) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3)", params![id,html,rtf]).map_err(storage_error)?;
+            }
         }
         if inserted && record.is_pinned {
             sync_pin_paste_keys(&transaction)?;
@@ -2133,6 +2498,31 @@ impl HistoryDatabase {
             }
         }
         tx.commit().map_err(storage_error)
+    }
+
+    pub fn referenced_clipboard_blobs(&self) -> Result<std::collections::HashSet<String>, String> {
+        let mut set = std::collections::HashSet::new();
+        let schema = self.schema_flags()?;
+        if !schema.has_external_blobs {
+            return Ok(set);
+        }
+        let mut stmt = self
+            .connection
+            .prepare(
+                "SELECT text_blob_path FROM clipboard_contents WHERE text_blob_path IS NOT NULL
+                 UNION
+                 SELECT html_blob_path FROM clipboard_text_formatting WHERE html_blob_path IS NOT NULL
+                 UNION
+                 SELECT rtf_blob_path FROM clipboard_text_formatting WHERE rtf_blob_path IS NOT NULL",
+            )
+            .map_err(storage_error)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage_error)?;
+        for row in rows {
+            set.insert(row.map_err(storage_error)?);
+        }
+        Ok(set)
     }
 
     pub fn referenced_clipboard_images(&self) -> Result<std::collections::HashSet<String>, String> {
@@ -2255,7 +2645,10 @@ impl HistoryDatabase {
         {
             return Err("invalid_argument".into());
         }
-        let has_text_subtype = self.schema_flags()?.has_text_subtype;
+        let schema = self.schema_flags()?;
+        let has_text_subtype = schema.has_text_subtype;
+        let has_blobs = schema.has_external_blobs;
+        let blob_root = has_blobs.then_some(self.blob_root.as_deref()).flatten();
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2273,16 +2666,28 @@ impl HistoryDatabase {
             return Err("invalid_argument".into());
         }
         let same_text = if let Some(text) = text {
-            tx.query_row(
-                "SELECT text=?2 FROM clipboard_contents WHERE sequence=?1",
-                params![sequence, text],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(storage_error)?
+            let (existing_inline, existing_blob): (String, Option<String>) = if has_blobs {
+                tx.query_row(
+                    "SELECT text, text_blob_path FROM clipboard_contents WHERE sequence=?1",
+                    [sequence],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(storage_error)?
+            } else {
+                tx.query_row(
+                    "SELECT text, NULL FROM clipboard_contents WHERE sequence=?1",
+                    [sequence],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(storage_error)?
+            };
+            hydrate_text(self.blob_root.as_deref(), existing_inline, existing_blob)? == text
         } else {
             false
         };
         if let Some(text) = text.filter(|_| !same_text) {
+            let (stored_text, text_blob_path, text_blob_bytes) =
+                prepare_text_storage(blob_root, text)?;
             tx.execute(
                 "DELETE FROM clipboard_text_formatting WHERE sequence=?1",
                 [sequence],
@@ -2294,11 +2699,19 @@ impl HistoryDatabase {
                 [sequence],
             )
             .map_err(storage_error)?;
-            tx.execute(
-                "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
-                params![sequence, text, text.to_lowercase()],
-            )
-            .map_err(storage_error)?;
+            if has_blobs {
+                tx.execute(
+                    "INSERT INTO clipboard_contents(sequence,text,search_folded,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5)",
+                    params![sequence, stored_text, text.to_lowercase(), text_blob_path, text_blob_bytes],
+                )
+                .map_err(storage_error)?;
+            } else {
+                tx.execute(
+                    "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
+                    params![sequence, text, text.to_lowercase()],
+                )
+                .map_err(storage_error)?;
+            }
             let summary = build_text_summary(text);
             let fingerprint = crate::clipboard::fingerprint("text", text.as_bytes());
             if has_text_subtype {
@@ -3191,8 +3604,14 @@ impl HistoryDatabase {
         let has_formatting = schema.has_text_formatting;
         let has_ocr_original = schema.has_ocr_original;
         let has_dir_paths = schema.has_directory_paths;
+        let has_blobs = schema.has_external_blobs;
         let dir_paths_expr = if has_dir_paths {
             "COALESCE(octet_length(c.directory_paths), 0)"
+        } else {
+            "0"
+        };
+        let text_blob_expr = if has_blobs {
+            "COALESCE(c.text_blob_bytes, 0)"
         } else {
             "0"
         };
@@ -3206,7 +3625,9 @@ impl HistoryDatabase {
         } else {
             "0"
         };
-        let fmt_expr = if has_formatting {
+        let fmt_expr = if has_formatting && has_blobs {
+            "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(fmt.html_blob_bytes, 0) + COALESCE(length(fmt.rtf), 0) + COALESCE(fmt.rtf_blob_bytes, 0), 0)"
+        } else if has_formatting {
             "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)"
         } else {
             "0"
@@ -3230,6 +3651,7 @@ impl HistoryDatabase {
                     + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
                     + COALESCE(octet_length(r.image_path), 0)
                     + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
+                    + {text_blob_expr}
                     + {dir_paths_expr}
                     + COALESCE(octet_length(t.search_folded), 0)
                     + {ocr_expr}
@@ -3347,6 +3769,7 @@ impl HistoryDatabase {
             "show_in_menu_bar",
             "launch_at_login_initialized",
             "clipboard_recording_types",
+            "clipboard_auto_image_ocr",
             "clipboard_max_text_size_mb",
             "clipboard_max_image_size_mb",
             "clipboard_shortcut",
@@ -3413,6 +3836,7 @@ impl HistoryDatabase {
                 "show_in_menu_bar",
                 "launch_at_login_initialized",
                 "clipboard_recording_types",
+                "clipboard_auto_image_ocr",
                 "clipboard_max_text_size_mb",
                 "clipboard_max_image_size_mb",
                 "clipboard_shortcut",
