@@ -88,7 +88,6 @@ export type ClipboardControls = {
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
   clearOnQuit?: boolean;
-  clearSystemClipboardOnHistoryClear?: boolean;
   showInvisibleCharacters?: boolean;
   shortcuts: Record<ClipboardRecordAction, RecordShortcut>;
 };
@@ -100,7 +99,7 @@ export function defaultClipboardShortcuts(primary: 'meta' | 'control') {
     pastePlain: shortcut('Enter', [primary]),
     preview: shortcut('Space', []),
     note: shortcut('KeyN'), translate: shortcut('KeyT'),
-    favorite: shortcut('KeyD'), pin: shortcut('KeyP', primary === 'meta' ? ['alt', 'meta'] : ['control', 'alt']), delete: shortcut('Backspace', [primary]),
+    favorite: shortcut('KeyD'), pin: shortcut('KeyI'), delete: shortcut('Backspace', [primary]),
   };
 }
 

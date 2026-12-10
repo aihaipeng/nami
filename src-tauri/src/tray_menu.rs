@@ -1,4 +1,4 @@
-use crate::{clipboard_preferences, commands::on_main, platform, AppState};
+use crate::{clipboard_preferences, platform, AppState};
 use nami::shortcuts::{KeyBinding, ShortcutAction};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -8,7 +8,6 @@ use tauri::{
 };
 
 pub(crate) const TRAY_ID: &str = "nami-tray";
-pub(crate) const DISK_USAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone)]
 pub(crate) struct TrayMenu {
@@ -17,8 +16,6 @@ pub(crate) struct TrayMenu {
     screenshot_translate: Option<MenuItem<tauri::Wry>>,
     settings: MenuItem<tauri::Wry>,
     recording: Option<MenuItem<tauri::Wry>>,
-    disk_usage: MenuItem<tauri::Wry>,
-    disk_usage_index: usize,
     quit: MenuItem<tauri::Wry>,
 }
 
@@ -28,122 +25,10 @@ pub(crate) fn is_zh_locale(locale: &str) -> bool {
 
 pub(crate) fn recording_label(enabled: bool, is_zh: bool) -> &'static str {
     match (enabled, is_zh) {
-        (true, true) => "暂停监听",
-        (false, true) => "恢复监听",
+        (true, true) => "暂停记录",
+        (false, true) => "恢复记录",
         (true, false) => "Pause Recording",
         (false, false) => "Resume Recording",
-    }
-}
-
-pub(crate) fn format_storage_size(bytes: u64) -> String {
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64;
-    for unit in ["KB", "MB", "GB", "TB"] {
-        value /= 1000.0;
-        if value < 1000.0 || unit == "TB" {
-            return format!("{value:.1} {unit}");
-        }
-    }
-    format!("{bytes} B")
-}
-
-pub(crate) fn disk_usage_title(is_zh: bool) -> &'static str {
-    if is_zh {
-        "磁盘占用"
-    } else {
-        "Disk Usage"
-    }
-}
-
-pub(crate) fn disk_usage_value(bytes: Option<u64>) -> String {
-    bytes
-        .map(format_storage_size)
-        .unwrap_or_else(|| "—".to_string())
-}
-
-pub(crate) fn disk_usage_label(bytes: Option<u64>, is_zh: bool) -> String {
-    format!("{}  {}", disk_usage_title(is_zh), disk_usage_value(bytes))
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn tray_menu_min_width(is_zh: bool) -> f64 {
-    if is_zh {
-        200.0
-    } else {
-        240.0
-    }
-}
-
-pub(crate) fn cleanup(app: &AppHandle) {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.with_inner_tray_icon(|inner| {
-                let ptr = inner
-                    .ns_status_item()
-                    .map(|status_item| {
-                        objc2::rc::Retained::as_ptr(&status_item) as *mut std::ffi::c_void
-                    })
-                    .unwrap_or(std::ptr::null_mut());
-                platform::cleanup_tray_disk_usage_observer(ptr);
-            });
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-    }
-}
-
-fn sync_disk_usage_item(
-    app: &AppHandle,
-    disk_usage: &MenuItem<tauri::Wry>,
-    item_index: usize,
-    bytes: Option<u64>,
-    is_zh: bool,
-) {
-    #[cfg(target_os = "macos")]
-    {
-        let title = disk_usage_title(is_zh);
-        let value = disk_usage_value(bytes);
-        let fallback = disk_usage_label(bytes, is_zh);
-        let min_width = tray_menu_min_width(is_zh);
-        let app_handle = app.clone();
-        let disk_usage = disk_usage.clone();
-        let apply = move || {
-            let _ = disk_usage.set_text(title);
-            let applied = app_handle
-                .tray_by_id(TRAY_ID)
-                .and_then(|tray| {
-                    tray.with_inner_tray_icon(move |inner| {
-                        inner.ns_status_item().is_some_and(|status_item| {
-                            platform::configure_tray_disk_usage(
-                                objc2::rc::Retained::as_ptr(&status_item) as *mut std::ffi::c_void,
-                                item_index,
-                                &value,
-                                min_width,
-                            )
-                        })
-                    })
-                    .ok()
-                })
-                .unwrap_or(false);
-            if !applied {
-                let _ = disk_usage.set_text(fallback);
-            }
-        };
-        if platform::is_main_thread() {
-            apply();
-        } else {
-            let _ = app.run_on_main_thread(apply);
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, item_index);
-        let _ = disk_usage.set_text(disk_usage_label(bytes, is_zh));
     }
 }
 
@@ -202,7 +87,6 @@ struct TraySnapshot {
     settings_acc: Option<String>,
     recording_enabled: bool,
     storage_available: bool,
-    disk_bytes: Option<u64>,
 }
 
 fn snapshot(state: &AppState) -> TraySnapshot {
@@ -223,10 +107,11 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         settings_acc,
     ) = {
         let prefs = nami::lock_or_recover(&state.translation_preferences);
+        let screenshot_active = prefs.screenshot_translate_active();
         let enabled_binding = |action: ShortcutAction| -> Option<String> {
             let enabled = match action {
                 ShortcutAction::OpenTranslation => prefs.quick_translate_enabled,
-                ShortcutAction::ScreenshotTranslation => prefs.screenshot_translate_enabled,
+                ShortcutAction::ScreenshotTranslation => screenshot_active,
                 _ => !prefs.disabled_shortcuts.contains(&action),
             };
             if !enabled {
@@ -237,14 +122,13 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         (
             prefs.quick_translate_enabled,
             enabled_binding(ShortcutAction::OpenTranslation),
-            prefs.screenshot_translate_enabled,
+            screenshot_active,
             enabled_binding(ShortcutAction::ScreenshotTranslation),
             enabled_binding(ShortcutAction::OpenSettings),
         )
     };
     let recording_enabled = state.clipboard_enabled.load(Ordering::SeqCst);
     let storage_available = nami::lock_or_recover(&state.storage_error).is_none();
-    let disk_bytes = nami::lock_or_recover(&state.tray_storage_snapshot).map(|usage| usage.bytes);
     TraySnapshot {
         is_zh,
         clipboard_acc,
@@ -255,7 +139,6 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         settings_acc,
         recording_enabled,
         storage_available,
-        disk_bytes,
     }
 }
 
@@ -321,33 +204,18 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     } else {
         None
     };
-    let disk_usage = MenuItem::with_id(
-        app,
-        "disk_usage",
-        if cfg!(target_os = "macos") {
-            disk_usage_title(snap.is_zh).to_owned()
-        } else {
-            disk_usage_label(snap.disk_bytes, snap.is_zh)
-        },
-        true,
-        None::<&str>,
-    )?;
     let sep_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", quit_text, true, Some(quit_accelerator()))?;
 
     let menu = Menu::with_items(app, &[&clipboard, &quick_translate])?;
-    let mut disk_usage_index = 2;
     if let Some(screenshot_item) = &screenshot_translate {
         menu.append(screenshot_item)?;
-        disk_usage_index += 1;
     }
     menu.append_items(&[&sep_primary, &settings])?;
-    disk_usage_index += 2;
     if let Some(recording_item) = &recording {
         menu.append(recording_item)?;
-        disk_usage_index += 1;
     }
-    menu.append_items(&[&disk_usage, &sep_quit, &quit])?;
+    menu.append_items(&[&sep_quit, &quit])?;
 
     *nami::lock_or_recover(&state.tray_menu) = Some(TrayMenu {
         clipboard,
@@ -355,8 +223,6 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         screenshot_translate,
         settings,
         recording,
-        disk_usage,
-        disk_usage_index,
         quit,
     });
     Ok(menu)
@@ -402,21 +268,8 @@ pub(crate) fn sync(app: &AppHandle) {
         let _ = recording.set_text(recording_label(snap.recording_enabled, snap.is_zh));
         let _ = recording.set_enabled(snap.storage_available);
     }
-    sync_disk_usage_item(
-        app,
-        &menu.disk_usage,
-        menu.disk_usage_index,
-        snap.disk_bytes,
-        snap.is_zh,
-    );
     let _ = menu.quit.set_text(quit_text);
     let _ = menu.quit.set_accelerator(Some(quit_accelerator()));
-}
-
-fn needs_disk_usage_refresh(state: &AppState) -> bool {
-    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
-    state.tray_disk_revision.load(Ordering::SeqCst) != current_rev
-        || nami::lock_or_recover(&state.tray_storage_snapshot).is_none()
 }
 
 pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
@@ -426,40 +279,8 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> 
     }
     if visible {
         sync(app);
-        if needs_disk_usage_refresh(&app.state::<AppState>()) {
-            refresh_disk_usage(app, 0);
-        }
     }
     Ok(())
-}
-
-pub(crate) fn start_disk_usage_loop(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    if nami::lock_or_recover(&state.storage_error).is_some() {
-        return;
-    }
-    if state.show_in_menu_bar.load(Ordering::SeqCst) {
-        refresh_disk_usage(app, 0);
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        crate::clipboard_runtime::supervise_loop("tray-disk-usage", || {
-            let app = app.clone();
-            async move {
-                loop {
-                    tokio::time::sleep(DISK_USAGE_REFRESH_INTERVAL).await;
-                    let state = app.state::<AppState>();
-                    if !state.show_in_menu_bar.load(Ordering::SeqCst)
-                        || !needs_disk_usage_refresh(&state)
-                    {
-                        continue;
-                    }
-                    refresh_disk_usage(&app, 0);
-                }
-            }
-        })
-        .await;
-    });
 }
 
 pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
@@ -467,7 +288,7 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
     if nami::lock_or_recover(&state.storage_error).is_some() {
         return;
     }
-    if !state.show_in_menu_bar.load(Ordering::SeqCst) && app.get_webview("settings").is_none() {
+    if app.get_webview("settings").is_none() {
         return;
     }
     let generation = state
@@ -505,11 +326,10 @@ pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
         if let Some(view) = app.get_webview("settings") {
             let _ = view.emit("records_storage_changed", usage);
         }
-        let sync_app = app.clone();
-        let _ = on_main(&app, move |_| sync(&sync_app)).await;
     });
 }
 
+#[allow(dead_code)]
 pub(crate) fn open_storage_settings(app: &AppHandle) -> Result<(), String> {
     *nami::lock_or_recover(&app.state::<AppState>().pending_settings_page) =
         Some("storage".to_owned());
@@ -536,9 +356,7 @@ pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String
             let _ = view.emit("settings_page_requested", "storage");
         }
     }
-    if needs_disk_usage_refresh(&state) {
-        refresh_disk_usage(app, 0);
-    }
+    refresh_disk_usage(app, 0);
     Ok(())
 }
 
@@ -571,30 +389,9 @@ mod tests {
     }
 
     #[test]
-    fn formats_storage_sizes_and_localized_labels() {
-        assert_eq!(format_storage_size(0), "0 B");
-        assert_eq!(format_storage_size(512), "512 B");
-        assert_eq!(format_storage_size(1_500), "1.5 KB");
-        assert_eq!(format_storage_size(12_400_000), "12.4 MB");
-        assert_eq!(format_storage_size(2_500_000_000), "2.5 GB");
-
-        assert_eq!(disk_usage_title(true), "磁盘占用");
-        assert_eq!(disk_usage_title(false), "Disk Usage");
-        assert_eq!(disk_usage_value(None), "—");
-        assert_eq!(disk_usage_value(Some(12_400_000)), "12.4 MB");
-        assert_eq!(tray_menu_min_width(true), 200.0);
-        assert_eq!(tray_menu_min_width(false), 240.0);
-        assert_eq!(disk_usage_label(None, true), "磁盘占用  —");
-        assert_eq!(
-            disk_usage_label(Some(12_400_000), true),
-            "磁盘占用  12.4 MB"
-        );
-        assert_eq!(
-            disk_usage_label(Some(12_400_000), false),
-            "Disk Usage  12.4 MB"
-        );
-        assert_eq!(recording_label(true, true), "暂停监听");
-        assert_eq!(recording_label(false, true), "恢复监听");
+    fn formats_localized_recording_labels() {
+        assert_eq!(recording_label(true, true), "暂停记录");
+        assert_eq!(recording_label(false, true), "恢复记录");
         assert_eq!(recording_label(true, false), "Pause Recording");
         assert_eq!(recording_label(false, false), "Resume Recording");
         assert!(is_zh_locale("zh-CN"));
