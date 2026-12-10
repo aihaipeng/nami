@@ -73,6 +73,9 @@ describe('settingsSearchIndex', () => {
 
     const enShortcutHint = searchSettingsIndex('OCR', en);
     expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts')).toBe(true);
+    expect(enShortcutHint.some((item) => item.key === 'clipboard.autoImageOcr' && item.page === 'clipboard')).toBe(true);
+    expect(searchSettingsIndex('自动获取图片文本', zh)[0]?.key).toBe('clipboard.autoImageOcr');
+    expect(searchSettingsIndex('自动获取图片文本', zh)[0]?.sectionTitle).toBe('采集');
     expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.clipboardPaste' && item.sectionTitle === 'Clipboard')).toBe(true);
     expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.quickTranslatePaste' && item.sectionTitle === 'Quick Translate')).toBe(true);
     expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.clipboardCopy' && item.sectionTitle === 'Clipboard')).toBe(true);

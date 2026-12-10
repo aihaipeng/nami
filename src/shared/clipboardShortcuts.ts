@@ -83,6 +83,7 @@ export type ClipboardControls = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  autoImageOcr?: boolean;
   promoteOnPaste?: boolean;
   deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;

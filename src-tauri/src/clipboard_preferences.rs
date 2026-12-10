@@ -175,6 +175,7 @@ pub(crate) struct ClipboardOptions {
     pub show_invisible_characters: bool,
     pub max_text_size_mb: u32,
     pub max_image_size_mb: u32,
+    pub auto_image_ocr: bool,
     pub search: ClipboardSearchOptions,
     pub(crate) records_open_focus: RecordsOpenFocus,
     preview_lines: RecordPreviewLines,
@@ -218,6 +219,7 @@ impl Default for ClipboardOptions {
             show_invisible_characters: false,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
+            auto_image_ocr: true,
             search: ClipboardSearchOptions::default(),
             records_open_focus: RecordsOpenFocus::default(),
             preview_lines: Default::default(),
@@ -336,6 +338,8 @@ impl ClipboardOptions {
                 _ => None,
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
+        options.auto_image_ocr =
+            db.preference("clipboard_auto_image_ocr")?.as_deref() != Some("false");
         options.search = db
             .preference("clipboard_search_options")?
             .and_then(|value| serde_json::from_str::<ClipboardSearchOptions>(&value).ok())
@@ -638,6 +642,34 @@ pub async fn clipboard_capture_set(
 }
 
 #[tauri::command]
+pub async fn clipboard_auto_image_ocr_set(
+    window: Webview,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().image_ocr {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let value = if enabled { "true" } else { "false" };
+    database(&app, move |db| {
+        db.preference_set("clipboard_auto_image_ocr", value)
+    })
+    .await?;
+    {
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
+        if options.auto_image_ocr != enabled {
+            options.auto_image_ocr = enabled;
+            state.image_index_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    publish_controls(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn clipboard_capture_limits_set(
     window: Webview,
     app: AppHandle,
@@ -916,6 +948,7 @@ pub(crate) struct ClipboardControls {
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
     link_preview_enabled: bool,
+    auto_image_ocr: bool,
     promote_on_paste: bool,
     delete_confirm_policy: DeleteConfirmPolicy,
     keep_search_on_hide: bool,
@@ -937,6 +970,7 @@ impl ClipboardOptions {
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
             link_preview_enabled: self.link_preview_enabled,
+            auto_image_ocr: self.auto_image_ocr,
             promote_on_paste: self.promote_on_paste,
             delete_confirm_policy: self.delete_confirm_policy,
             keep_search_on_hide: self.keep_search_on_hide,

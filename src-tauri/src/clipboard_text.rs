@@ -1,8 +1,9 @@
 use crate::{clipboard_runtime, commands::on_main, platform, windows, AppState};
-use nami::clipboard::ClipboardRecord;
+use nami::{clipboard::ClipboardRecord, sieve_cache::SieveCache};
 use std::{
     collections::{HashSet, VecDeque},
     sync::atomic::Ordering,
+    time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -32,67 +33,56 @@ impl Drop for ManagedImageBytes {
     }
 }
 
-#[derive(Default)]
+const MAX_OCR_CACHE_ENTRIES: usize = 16;
+const MAX_OCR_CACHE_BYTES: usize = 512 * 1024;
+const MAX_QR_CACHE_ENTRIES: usize = 16;
+const MAX_QR_CACHE_BYTES: usize = 128 * 1024;
+const IMAGE_TEXT_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+
 pub(crate) struct ImageTextCache {
-    ocr: VecDeque<(String, String)>,
-    qr: VecDeque<(String, Vec<String>)>,
+    ocr: SieveCache<String, String>,
+    qr: SieveCache<String, Vec<String>>,
+}
+
+impl Default for ImageTextCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 static IMAGE_TEXT_CACHE: std::sync::Mutex<ImageTextCache> =
     std::sync::Mutex::new(ImageTextCache::new());
 
-fn lru_get<V: Clone>(entries: &mut VecDeque<(String, V)>, key: &str) -> Option<V> {
-    let index = entries.iter().position(|(stored, _)| stored == key)?;
-    let entry = entries.remove(index)?;
-    let value = entry.1.clone();
-    entries.push_back(entry);
-    Some(value)
-}
-
-fn lru_insert<V>(
-    entries: &mut VecDeque<(String, V)>,
-    key: String,
-    value: V,
-    size_of: impl Fn(&V) -> usize,
-) {
-    const BUDGET: usize = 4 * 1024 * 1024;
-    let size = size_of(&value);
-    if size > BUDGET {
-        return;
-    }
-    entries.retain(|(stored, _)| stored != &key);
-    while entries.len() >= 64
-        || entries.iter().map(|(_, v)| size_of(v)).sum::<usize>() + size > BUDGET
-    {
-        entries.pop_front();
-    }
-    entries.push_back((key, value));
-}
-
 impl ImageTextCache {
     const fn new() -> Self {
         Self {
-            ocr: VecDeque::new(),
-            qr: VecDeque::new(),
+            ocr: SieveCache::new(MAX_OCR_CACHE_ENTRIES, Some(MAX_OCR_CACHE_BYTES)),
+            qr: SieveCache::new(MAX_QR_CACHE_ENTRIES, Some(MAX_QR_CACHE_BYTES)),
         }
     }
 
     fn get(&mut self, key: &str) -> Option<String> {
-        lru_get(&mut self.ocr, key)
+        self.ocr.get_cloned(key)
     }
 
     fn insert(&mut self, key: String, text: String) {
-        lru_insert(&mut self.ocr, key, text, String::len);
+        let bytes = text.len();
+        self.ocr
+            .insert(key, text, bytes, Some(IMAGE_TEXT_CACHE_TTL));
     }
 
     fn get_qr(&mut self, key: &str) -> Option<Vec<String>> {
-        lru_get(&mut self.qr, key)
+        self.qr.get_cloned(key)
     }
 
     fn insert_qr(&mut self, key: String, codes: Vec<String>) {
-        lru_insert(&mut self.qr, key, codes, |items| {
-            items.iter().map(String::len).sum()
-        });
+        let bytes = codes.iter().map(String::len).sum();
+        self.qr
+            .insert(key, codes, bytes, Some(IMAGE_TEXT_CACHE_TTL));
+    }
+
+    pub(crate) fn prune_expired(&mut self) -> usize {
+        self.ocr.prune_expired() + self.qr.prune_expired()
     }
 
     pub(crate) fn clear(&mut self) {
@@ -117,8 +107,16 @@ fn cache_insert_qr(key: String, codes: Vec<String>) {
     nami::lock_or_recover(&IMAGE_TEXT_CACHE).insert_qr(key, codes);
 }
 
+pub(crate) fn prune_expired_image_text_cache() -> usize {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).prune_expired()
+}
+
 pub(crate) fn clear_image_text_cache() {
     nami::lock_or_recover(&IMAGE_TEXT_CACHE).clear();
+}
+
+fn auto_image_ocr_enabled(app: &AppHandle) -> bool {
+    nami::lock_or_recover(&app.state::<AppState>().clipboard_options).auto_image_ocr
 }
 
 #[cfg(all(
@@ -377,8 +375,21 @@ impl IndexJobs {
     }
 }
 
-pub(crate) async fn index_image(app: &AppHandle, id: String) -> Result<(), String> {
-    text(app, id, true).await.map(|_| ())
+pub(crate) async fn index_image_for_epoch(
+    app: &AppHandle,
+    id: String,
+    epoch: u64,
+) -> Result<(), String> {
+    text(app, id, true, Some(epoch)).await.map(|_| ())
+}
+
+fn background_epoch_active(app: &AppHandle, expected_epoch: Option<u64>) -> bool {
+    let Some(expected) = expected_epoch else {
+        return true;
+    };
+    let state = app.state::<AppState>();
+    state.image_index_epoch.load(Ordering::SeqCst) == expected
+        && nami::lock_or_recover(&state.clipboard_options).auto_image_ocr
 }
 
 async fn run_ocr_and_optionally_persist<O, P, OFut, PFut>(
@@ -409,7 +420,11 @@ async fn text(
     app: &AppHandle,
     id: String,
     index: bool,
+    expected_epoch: Option<u64>,
 ) -> Result<(ClipboardRecord, String), String> {
+    if !background_epoch_active(app, expected_epoch) {
+        return Err("cancelled".into());
+    }
     let (record, persisted) = clipboard_runtime::database(app, move |db| {
         let record = db.clipboard_record(&id)?;
         let persisted = if record.kind == "image" {
@@ -440,6 +455,9 @@ async fn text(
         &state,
         index,
         || async move {
+            if !background_epoch_active(app, expected_epoch) {
+                return Err("cancelled".into());
+            }
             if record_for_ocr.kind == "image" {
                 let id = record_for_ocr.id.clone();
                 if let Some(text) =
@@ -449,6 +467,9 @@ async fn text(
                 }
             }
             let (bytes, fingerprint) = load_image_with_fingerprint(app, record_for_ocr).await?;
+            if !background_epoch_active(app, expected_epoch) {
+                return Err("cancelled".into());
+            }
             if let Some(text) = cache_get_ocr(&fingerprint) {
                 drop(bytes);
                 return Ok(text);
@@ -468,6 +489,9 @@ async fn text(
             Ok(result)
         },
         |ocr_text| async move {
+            if !background_epoch_active(app, expected_epoch) {
+                return Err("cancelled".into());
+            }
             let (id, fingerprint) = (record_for_persist.id, record_for_persist.fingerprint);
             clipboard_runtime::database(app, move |db| {
                 db.clipboard_index_image(&id, &fingerprint, &ocr_text)
@@ -478,6 +502,63 @@ async fn text(
     )
     .await?;
     Ok((record, result))
+}
+
+pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<String, String> {
+    if !platform::capabilities().image_ocr {
+        return Err("platform_unavailable".into());
+    }
+    let (record, persisted) = clipboard_runtime::database(app, move |db| {
+        let record = db.clipboard_record(&id)?;
+        if record.kind != "image" {
+            return Err("invalid_argument".into());
+        }
+        let persisted = db.clipboard_ocr_text(&id)?;
+        Ok((record, persisted))
+    })
+    .await?;
+    if let Some(text) = persisted {
+        return Ok(text);
+    }
+    let state = app.state::<AppState>();
+    let (explicit_guard, vision_turn) = acquire_vision_work(&state, false).await;
+    let record_id = record.id.clone();
+    if let Some(text) =
+        clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&record_id)).await?
+    {
+        return Ok(text);
+    }
+    let (bytes, fingerprint) = load_image_with_fingerprint(app, record.clone()).await?;
+    let ocr_text = if let Some(cached) = cache_get_ocr(&fingerprint) {
+        drop(bytes);
+        cached
+    } else {
+        let recognized = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(all(
+                feature = "ui-tests",
+                target_os = "macos",
+                not(feature = "portable-ui")
+            ))]
+            VISION_CALLS.fetch_add(1, Ordering::SeqCst);
+            platform::recognize_image_text(&bytes)
+        })
+        .await
+        .map_err(|_| "storage_worker")??;
+        cache_insert_ocr(fingerprint, recognized.clone());
+        recognized
+    };
+    drop(vision_turn);
+    drop(explicit_guard);
+    if auto_image_ocr_enabled(app) {
+        persist_ocr_index(
+            app,
+            record.id.clone(),
+            record.fingerprint.clone(),
+            ocr_text.clone(),
+        )
+        .await?;
+    }
+    Ok(ocr_text)
 }
 
 fn is_paste_current(app: &AppHandle, operation: u64, session: u64, started_visible: bool) -> bool {
@@ -603,13 +684,15 @@ pub(crate) async fn extract_for_paste(
             bytes.take();
             drop(vision_turn);
             drop(explicit_guard);
-            persist_ocr_index(
-                app,
-                record.id.clone(),
-                record.fingerprint.clone(),
-                ocr_text.clone(),
-            )
-            .await?;
+            if auto_image_ocr_enabled(app) {
+                persist_ocr_index(
+                    app,
+                    record.id.clone(),
+                    record.fingerprint.clone(),
+                    ocr_text.clone(),
+                )
+                .await?;
+            }
             if !is_paste_current(app, operation, session, started_visible) {
                 return Err("cancelled".into());
             }
@@ -639,7 +722,7 @@ pub(crate) async fn extract_for_paste(
     };
     drop(vision_turn);
     drop(explicit_guard);
-    if !already_indexed_empty {
+    if !already_indexed_empty && auto_image_ocr_enabled(app) {
         persist_ocr_index(
             app,
             record.id.clone(),
@@ -671,7 +754,7 @@ pub(crate) async fn extract_for_paste(
 }
 
 pub(crate) async fn has_text(app: &AppHandle, id: String) -> Result<bool, String> {
-    text(app, id, false)
+    text(app, id, false, None)
         .await
         .map(|(_, text)| !text.trim().is_empty())
 }
@@ -682,7 +765,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         if !nami::lock_or_recover(&state.image_index_jobs).start(&id) {
             return Ok(());
         }
-        let result = text(app, id.clone(), true).await.map(|_| ());
+        let result = text(app, id.clone(), true, None).await.map(|_| ());
         nami::lock_or_recover(&state.image_index_jobs).finish(id, &result);
         let _ = clipboard_runtime::changed(app);
         return result;
@@ -697,7 +780,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         let regions = nami::lock_or_recover(&state.windows);
         (regions.records_session, regions.detail_selection_revision)
     };
-    let (record, text) = text(app, id, false).await?;
+    let (record, text) = text(app, id, false, None).await?;
     let _write = state.clipboard_writes.lock().await;
     let record_id = record.id.clone();
     let fingerprint = record.fingerprint.clone();
@@ -715,10 +798,11 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         }
     })
     .await?;
+    let allow_persist = auto_image_ocr_enabled(app);
     if text.trim().is_empty() {
         // An empty Vision result is a finished image, same as Maccy leaving the title blank.
-        // Persist it so image translate actions stay hidden consistently.
-        if should_persist_image_index(&record.kind, &action, needs_index) {
+        // Persist it only when automatic image OCR indexing is enabled.
+        if allow_persist && should_persist_image_index(&record.kind, &action, needs_index) {
             let id = record.id.clone();
             let fingerprint = record.fingerprint.clone();
             let wrote = clipboard_runtime::database(app, move |database| {
@@ -735,7 +819,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     // Oversized text is intentionally allowed into the clipboard translate pane so the UI
     // displays the same `inputLimit` notice and keeps `Source` readable as standalone translation;
     // `translation_run` still enforces `validate_text` before any backend request.
-    if should_persist_image_index(&record.kind, &action, needs_index) {
+    if allow_persist && should_persist_image_index(&record.kind, &action, needs_index) {
         let id = record.id.clone();
         let fingerprint = record.fingerprint.clone();
         let indexed_text = text.clone();
@@ -921,19 +1005,25 @@ mod tests {
     fn cache_retains_no_text_and_evicts_old_results_with_a_memory_bound() {
         let mut cache = ImageTextCache::default();
         cache.insert("empty".into(), String::new());
+        // Mark "empty" as visited so SIEVE protects it during the incoming scan.
         assert_eq!(cache.get("empty"), Some(String::new()));
-        for index in 0..64 {
+        for index in 0..MAX_OCR_CACHE_ENTRIES {
             cache.insert(index.to_string(), "recognized text".into());
         }
-        assert_eq!(cache.get("empty"), None);
-        assert!(cache.get("0").is_some());
+        assert_eq!(cache.ocr.len(), MAX_OCR_CACHE_ENTRIES);
+        // Visited hot entry "empty" survives the one-hit scan while unvisited "0" is evicted first.
+        assert_eq!(cache.get("empty"), Some(String::new()));
+        assert_eq!(cache.get("0"), None);
+        // Touching "1" protects it from the next eviction ahead of unvisited "2".
+        assert!(cache.get("1").is_some());
         cache.insert("new".into(), "recognized text".into());
-        assert!(cache.get("0").is_some());
-        assert_eq!(cache.get("1"), None);
-        cache.insert("large".into(), "x".repeat(4 * 1024 * 1024));
+        assert!(cache.get("1").is_some());
+        cache.insert("large".into(), "x".repeat(MAX_OCR_CACHE_BYTES));
         assert_eq!(cache.ocr.len(), 1);
-        cache.insert("too-large".into(), "x".repeat(4 * 1024 * 1024 + 1));
+        cache.insert("too-large".into(), "x".repeat(MAX_OCR_CACHE_BYTES + 1));
         assert_eq!(cache.ocr.len(), 1);
+        cache.clear();
+        assert!(cache.ocr.is_empty());
     }
 
     #[test]

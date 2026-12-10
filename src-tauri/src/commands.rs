@@ -2104,8 +2104,8 @@ pub struct PartialTranslationView {
     target_engines: Vec<String>,
 }
 
-const MAX_TRANSLATION_SESSION_CACHE_ENTRIES: usize = 32;
-const MAX_TRANSLATION_SESSION_CACHE_BYTES: usize = 1024 * 1024;
+const MAX_TRANSLATION_SESSION_CACHE_ENTRIES: usize = 12;
+const MAX_TRANSLATION_SESSION_CACHE_BYTES: usize = 256 * 1024;
 const TRANSLATION_CACHE_ENTRY_OVERHEAD: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -3155,6 +3155,16 @@ pub async fn clipboard_image_qr_codes(
         return Ok(Vec::new());
     }
     crate::clipboard_text::detail_qr_codes(&app, record_id).await
+}
+
+#[tauri::command]
+pub async fn clipboard_image_text_extract(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<String, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    crate::clipboard_text::extract_for_detail(&app, record_id).await
 }
 
 const ENLARGED_IMAGE_MAX_PIXELS: u32 = 2560;

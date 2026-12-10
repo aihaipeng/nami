@@ -176,6 +176,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     titleKey: 'clipboardMaxImageSize',
     subtitleKey: 'clipboardMaxImageSizeHelp',
   },
+  {
+    key: 'clipboard.autoImageOcr',
+    page: 'clipboard',
+    sectionTitleKey: 'capture',
+    titleKey: 'clipboardAutoImageOcr',
+    subtitleKey: 'clipboardAutoImageOcrHelp',
+    keywords: ['ocr', 'image text', 'extract', 'index', 'recognize', '识图', '图片文本', '自动获取', '索引', '文字识别'],
+  },
 
   // Clipboard — Paste & Actions
   {

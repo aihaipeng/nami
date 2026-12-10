@@ -16,13 +16,15 @@ const rows = [
 
 export function ClipboardSettings({ t, snapshot, command, native, activity }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
   const toast = useSettingsToast();
-  const [savingKey, setSavingKey] = useState<'capture' | typeof rows[number]['kind'] | null>(null);
+  const [savingKey, setSavingKey] = useState<'capture' | 'autoImageOcr' | typeof rows[number]['kind'] | null>(null);
   const pendingCapture = useRef(false);
   const canManage = native && !snapshot.storageError;
   const options = useClipboardOptions(canManage, activity);
   const canCapture = canManage && snapshot.capabilities.clipboardWrite;
+  const canImageOcr = canManage && snapshot.capabilities.imageOcr;
   const enabled = snapshot.clipboardCaptureEnabled;
   const types = snapshot.clipboardRecordingTypes;
+  const autoImageOcr = options.options?.autoImageOcr ?? snapshot.clipboardControls.autoImageOcr ?? true;
   const storageUnavailable = Boolean(snapshot.storageError);
 
   async function saveRecording(next: boolean) {
@@ -41,6 +43,21 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
     try { await invoke('clipboard_recording_type_set', { kind, enabled: nextEnabled }); }
     catch { toast.error(t('clipboardSettingsSaveFailed')); }
     finally { pendingCapture.current = false; setSavingKey(null); }
+  }
+
+  async function saveAutoImageOcr(nextEnabled: boolean) {
+    if (pendingCapture.current) return;
+    pendingCapture.current = true;
+    setSavingKey('autoImageOcr');
+    try {
+      await invoke('clipboard_auto_image_ocr_set', { enabled: nextEnabled });
+      options.setOptions((previous) => previous && { ...previous, autoImageOcr: nextEnabled });
+    } catch {
+      toast.error(t('clipboardSettingsSaveFailed'));
+    } finally {
+      pendingCapture.current = false;
+      setSavingKey(null);
+    }
   }
 
   return <div className="clipboard-settings">
@@ -86,6 +103,29 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
           </div>
         </div>
         <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="clipboard.autoImageOcr">
+            <SettingsField
+              label={t('clipboardAutoImageOcr')}
+              subtitle={t('clipboardAutoImageOcrHelp')}
+              labelId="clipboard-auto-image-ocr-label"
+              dimmed={canImageOcr && (!enabled || !types.image)}
+            >
+              {canImageOcr ? (
+                <input
+                  className="settings-checkbox"
+                  id="clipboard-auto-image-ocr"
+                  type="checkbox"
+                  aria-labelledby="clipboard-auto-image-ocr-label"
+                  aria-description={t('clipboardAutoImageOcrHelp')}
+                  checked={autoImageOcr}
+                  aria-disabled={savingKey === 'autoImageOcr' || undefined}
+                  onChange={(event) => { if (!pendingCapture.current) void saveAutoImageOcr(event.target.checked); }}
+                />
+              ) : (
+                <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>
+              )}
+            </SettingsField>
+          </div>
           <ClipboardCaptureSizeLimits t={t} state={options} available={canCapture} />
         </div>
       </div>

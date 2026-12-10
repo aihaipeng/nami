@@ -53,6 +53,7 @@ export type ClipboardOptionsData = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  autoImageOcr?: boolean;
   promoteOnPaste?: boolean;
   deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
@@ -77,6 +78,7 @@ function controlsOptionsPatch(controls: ClipboardControls): Partial<ClipboardOpt
     ...(controls.hoverPreviewEnabled !== undefined ? { hoverPreviewEnabled: controls.hoverPreviewEnabled } : {}),
     ...(controls.hoverPreviewDelayMs !== undefined ? { hoverPreviewDelayMs: controls.hoverPreviewDelayMs } : {}),
     ...(controls.linkPreviewEnabled !== undefined ? { linkPreviewEnabled: controls.linkPreviewEnabled } : {}),
+    ...(controls.autoImageOcr !== undefined ? { autoImageOcr: controls.autoImageOcr } : {}),
     ...(controls.promoteOnPaste !== undefined ? { promoteOnPaste: controls.promoteOnPaste } : {}),
     ...(controls.deleteConfirmPolicy !== undefined ? { deleteConfirmPolicy: controls.deleteConfirmPolicy } : {}),
     ...(controls.keepSearchOnHide !== undefined ? { keepSearchOnHide: controls.keepSearchOnHide } : {}),
