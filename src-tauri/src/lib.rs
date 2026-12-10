@@ -3,6 +3,7 @@ pub mod database;
 pub mod model;
 pub mod net_proxy;
 pub mod shortcuts;
+pub mod sieve_cache;
 pub mod theme;
 pub mod translation;
 
