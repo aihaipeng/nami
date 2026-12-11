@@ -1118,6 +1118,42 @@ fn capture_error(app: &AppHandle, error: &str) {
     }
 }
 
+fn allows_internal_text_copy(
+    enabled: bool,
+    text_type_enabled: bool,
+    capture_limits: clipboard::CaptureSizeLimits,
+    ignore_secrets: bool,
+    ignore_regexps: &[regex::Regex],
+    text: &str,
+) -> bool {
+    enabled
+        && text_type_enabled
+        && !capture_limits.exceeds_text(text.len())
+        && !crate::clipboard_preferences::matches_text_filter(ignore_secrets, ignore_regexps, text)
+}
+
+pub(crate) fn should_persist_internal_text_copy(state: &AppState, text: &str) -> bool {
+    let enabled = state.clipboard_enabled.load(Ordering::SeqCst);
+    let text_type_enabled = nami::lock_or_recover(&state.clipboard_recording_types).text;
+    let (capture_limits, ignore_secrets, ignore_regexps) = {
+        let options = nami::lock_or_recover(&state.clipboard_options);
+        let (ignore_secrets, ignore_regexps) = options.text_filter_snapshot();
+        (
+            options.capture_size_limits(),
+            ignore_secrets,
+            ignore_regexps,
+        )
+    };
+    allows_internal_text_copy(
+        enabled,
+        text_type_enabled,
+        capture_limits,
+        ignore_secrets,
+        &ignore_regexps,
+        text,
+    )
+}
+
 pub(crate) fn image_root(app: &AppHandle) -> Result<PathBuf, String> {
     crate::storage_location::active_data_dir(app)
         .map(|root| root.join("resources").join("clipboard-images"))
@@ -1128,6 +1164,18 @@ pub(crate) async fn persist_screenshot_image_copy(
     bytes: Vec<u8>,
     ocr_text: Option<String>,
 ) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.clipboard_enabled.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let types = *nami::lock_or_recover(&state.clipboard_recording_types);
+    if !types.image {
+        return Ok(());
+    }
+    let capture_limits = nami::lock_or_recover(&state.clipboard_options).capture_size_limits();
+    if capture_limits.exceeds_image(bytes.len()) {
+        return Ok(());
+    }
     let root = image_root(app)?;
     let worker = app.clone();
     let capture = platform::ClipboardCapture {
@@ -1142,7 +1190,7 @@ pub(crate) async fn persist_screenshot_image_copy(
         persist_capture_with(
             &root,
             capture,
-            RecordingTypes::default(),
+            types,
             |record, representation, formatting, directory_paths| {
                 let state = worker.state::<AppState>();
                 if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
@@ -3122,5 +3170,64 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn internal_text_copy_respects_pause_recording_types_size_limits_and_privacy_filters() {
+        let limits = clipboard::CaptureSizeLimits::from_mb(16, 64);
+        let regexps = [regex::Regex::new("^INTERNAL_SKIP_").unwrap()];
+
+        assert!(allows_internal_text_copy(
+            true,
+            true,
+            limits,
+            true,
+            &regexps,
+            "Translated text"
+        ));
+        assert!(!allows_internal_text_copy(
+            false,
+            true,
+            limits,
+            false,
+            &[],
+            "Translated text"
+        ));
+        assert!(!allows_internal_text_copy(
+            true,
+            false,
+            limits,
+            false,
+            &[],
+            "Translated text"
+        ));
+        assert!(!allows_internal_text_copy(
+            true,
+            true,
+            limits,
+            true,
+            &[],
+            "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+        ));
+        assert!(!allows_internal_text_copy(
+            true,
+            true,
+            limits,
+            false,
+            &regexps,
+            "INTERNAL_SKIP_value"
+        ));
+        let tiny_limits = clipboard::CaptureSizeLimits {
+            max_text_bytes: Some(8),
+            ..limits
+        };
+        assert!(!allows_internal_text_copy(
+            true,
+            true,
+            tiny_limits,
+            false,
+            &[],
+            "0123456789"
+        ));
     }
 }

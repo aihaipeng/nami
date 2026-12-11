@@ -347,16 +347,19 @@ pub async fn translation_copy(
         Ok::<_, String>(text)
     })
     .await??;
-    match crate::clipboard_runtime::database(&app, move |db| {
-        db.clipboard_insert_translation_copy(text)
-    })
-    .await
-    {
-        Ok(()) => {
-            crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
-            let _ = crate::clipboard_runtime::changed(&app);
+    let state = app.state::<AppState>();
+    if crate::clipboard_runtime::should_persist_internal_text_copy(&state, &text) {
+        match crate::clipboard_runtime::database(&app, move |db| {
+            db.clipboard_insert_translation_copy(text)
+        })
+        .await
+        {
+            Ok(()) => {
+                crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
+                let _ = crate::clipboard_runtime::changed(&app);
+            }
+            Err(error) => eprintln!("Nami clipboard history after translation copy: {error}"),
         }
-        Err(error) => eprintln!("Nami clipboard history after translation copy: {error}"),
     }
     Ok(())
 }
@@ -3701,22 +3704,24 @@ pub async fn clipboard_text_copy(
         Ok::<_, String>(())
     })
     .await??;
-    match crate::clipboard_runtime::database(&app, move |database| {
-        let inherited_source = source_record_id
-            .as_deref()
-            .and_then(|id| database.clipboard_record(id).ok())
-            .and_then(|record| record.source_app);
-        database
-            .clipboard_insert_text_copy_with_source(text, inherited_source)
-            .map(|_| ())
-    })
-    .await
-    {
-        Ok(()) => {
-            crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
-            let _ = crate::clipboard_runtime::changed(&app);
+    if crate::clipboard_runtime::should_persist_internal_text_copy(&state, &text) {
+        match crate::clipboard_runtime::database(&app, move |database| {
+            let inherited_source = source_record_id
+                .as_deref()
+                .and_then(|id| database.clipboard_record(id).ok())
+                .and_then(|record| record.source_app);
+            database
+                .clipboard_insert_text_copy_with_source(text, inherited_source)
+                .map(|_| ())
+        })
+        .await
+        {
+            Ok(()) => {
+                crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
+                let _ = crate::clipboard_runtime::changed(&app);
+            }
+            Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
         }
-        Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
     }
     Ok(())
 }
