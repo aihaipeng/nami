@@ -379,7 +379,7 @@ impl Preferences {
     }
 
     pub fn screenshot_translate_active(&self) -> bool {
-        self.quick_translate_enabled && self.screenshot_translate_enabled
+        self.screenshot_translate_enabled
     }
 
     pub fn global_binding(&self, action: shortcuts::ShortcutAction) -> Option<&KeyBinding> {
@@ -1188,7 +1188,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_translate_off_disables_screenshot_binding_while_preserving_sub_toggle() {
+    fn quick_translate_off_keeps_screenshot_binding_active_independently() {
         use crate::shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
 
         let mut prefs = Preferences::defaults("meta");
@@ -1203,18 +1203,18 @@ mod tests {
             .unwrap();
         assert!(!prefs.quick_translate_enabled);
         assert!(prefs.screenshot_translate_enabled);
-        assert!(!prefs.screenshot_translate_active());
+        assert!(prefs.screenshot_translate_active());
         assert_eq!(prefs.global_binding(OpenTranslation), None);
-        assert_eq!(prefs.global_binding(ScreenshotTranslation), None);
+        assert!(prefs.global_binding(ScreenshotTranslation).is_some());
 
         prefs
             .apply(PreferencePatch {
-                quick_translate_enabled: Some(true),
+                screenshot_translate_enabled: Some(false),
                 ..Default::default()
             })
             .unwrap();
-        assert!(prefs.screenshot_translate_active());
-        assert!(prefs.global_binding(ScreenshotTranslation).is_some());
+        assert!(!prefs.screenshot_translate_active());
+        assert_eq!(prefs.global_binding(ScreenshotTranslation), None);
     }
 
     #[test]

@@ -759,8 +759,8 @@ pub fn blocked_pin_paste_letters(
         })
         .unwrap_or_default();
     let (quick_translate_enabled, _) = resolve_quick_translate_state(&read, &disabled);
-    let screenshot_translate_enabled = quick_translate_enabled
-        && read("translation_screenshot_translate_enabled").as_deref() != Some("false");
+    let screenshot_translate_enabled =
+        read("translation_screenshot_translate_enabled").as_deref() != Some("false");
     for action in TRANSLATION_ACTIONS {
         let enabled = match action {
             ShortcutAction::OpenTranslation => quick_translate_enabled,
