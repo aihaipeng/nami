@@ -211,6 +211,8 @@ pub fn show_enlarged_image(
 }
 
 pub fn close_enlarged_qr() {}
+#[allow(dead_code)]
+pub fn close_enlarged_qr_if_hidden() {}
 
 pub fn clipboard_image_preview(_: &[u8], _: u32) -> Result<Vec<u8>, &'static str> {
     Err(UNAVAILABLE)

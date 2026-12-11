@@ -2449,6 +2449,36 @@ pub fn show_enlarged_image(
     )
 }
 
+pub fn close_enlarged_qr_if_hidden() {
+    if !is_main_thread() {
+        return;
+    }
+    let taken = ENLARGED_QR_WINDOW.get().and_then(|lock| {
+        lock.lock().ok().and_then(|mut slot| {
+            let hidden = slot.as_ref().is_some_and(|state| !state.visible);
+            if !hidden {
+                return None;
+            }
+            ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
+            ENLARGED_PREVIEW_STAGE_VIEW.store(0, Ordering::SeqCst);
+            slot.take().map(|mut state| {
+                state.closing_internally = true;
+                state.visible = false;
+                state.on_dismiss = None;
+                ENLARGED_QR_VISIBLE.store(false, Ordering::SeqCst);
+                state.window_ptr
+            })
+        })
+    });
+    if let Some(window_ptr) = taken {
+        unsafe {
+            let window = window_ptr as *mut NamiQrWindow;
+            let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
+            drop(Retained::from_raw(window));
+        }
+    }
+}
+
 pub fn close_enlarged_qr() {
     if !is_main_thread() {
         return;
@@ -2696,12 +2726,19 @@ fn canonical_app_bundle_path(path: &std::path::Path) -> Option<std::path::PathBu
     Some(app_ancestors.swap_remove(chosen))
 }
 
+const APP_ICON_CACHE_MAX_BYTES: usize = 1024 * 1024;
+
 #[derive(Clone)]
 struct CachedAppPresentation {
     bundle_id: Option<String>,
     name: Option<String>,
     icon_png: Option<Vec<u8>>,
-    icon_data_url: Option<String>,
+}
+
+impl CachedAppPresentation {
+    fn icon_data_url(&self) -> Option<String> {
+        self.icon_png.as_deref().map(png_bytes_data_url)
+    }
 }
 
 struct AppIconCache {
@@ -2711,7 +2748,10 @@ struct AppIconCache {
 impl Default for AppIconCache {
     fn default() -> Self {
         Self {
-            entries: nami::sieve_cache::SieveCache::new(APP_ICON_CACHE_MAX_ENTRIES, None),
+            entries: nami::sieve_cache::SieveCache::new(
+                APP_ICON_CACHE_MAX_ENTRIES,
+                Some(APP_ICON_CACHE_MAX_BYTES),
+            ),
         }
     }
 }
@@ -2727,8 +2767,7 @@ impl AppIconCache {
         } else {
             APP_ICON_NEGATIVE_TTL
         };
-        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len)
-            + entry.icon_data_url.as_ref().map_or(0, String::len);
+        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len);
         self.entries.insert(key, entry, bytes, Some(ttl));
     }
 
@@ -2831,12 +2870,10 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
                 icon.as_deref()
                     .and_then(|icon| render_icon_png(icon, APP_ICON_SIZE))
             });
-        let icon_data_url = icon_png.as_deref().map(png_bytes_data_url);
         CachedAppPresentation {
             bundle_id: canonical_id.or_else(|| Some(bundle_id.to_owned())),
             name,
             icon_png,
-            icon_data_url,
         }
     });
     let found = entry.name.is_some() || entry.icon_png.is_some();
@@ -2853,8 +2890,8 @@ fn app_info_for_bundle_id_with_id(bundle_id: &str) -> Option<(Option<String>, se
     if resolved_id == NAMI_BUNDLE_ID {
         return None;
     }
+    let icon_data_url = entry.icon_data_url().or_else(generic_app_icon_data_url);
     let name = entry.name.unwrap_or_else(|| resolved_id.clone());
-    let icon_data_url = entry.icon_data_url.or_else(generic_app_icon_data_url);
     Some((
         Some(resolved_id.clone()),
         serde_json::json!({
@@ -2867,7 +2904,7 @@ fn app_info_for_bundle_id_with_id(bundle_id: &str) -> Option<(Option<String>, se
 
 fn universal_clipboard_app_info() -> serde_json::Value {
     let icon_data_url = lookup_bundle_presentation(UNIVERSAL_CLIPBOARD_BUNDLE_ID)
-        .and_then(|entry| entry.icon_data_url)
+        .and_then(|entry| entry.icon_data_url())
         .or_else(generic_app_icon_data_url);
     serde_json::json!({
         "bundleId": UNIVERSAL_CLIPBOARD_BUNDLE_ID,
@@ -2960,7 +2997,7 @@ fn resolve_snapshot_app_info(
         let cached_icon = cache_key
             .as_deref()
             .and_then(|key| nami::lock_or_recover(app_icon_cache()).get(key))
-            .and_then(|entry| entry.icon_data_url);
+            .and_then(|entry| entry.icon_data_url());
 
         let icon_data_url = cached_icon
             .or_else(|| {
@@ -2994,7 +3031,6 @@ fn resolve_snapshot_app_info(
                             bundle_id: bundle_id.clone(),
                             name: Some(name.clone()),
                             icon_png,
-                            icon_data_url: data_url.clone(),
                         },
                     );
                 }
@@ -3236,8 +3272,10 @@ pub fn test_move_pointer(x: f64, y: f64) -> Result<(), String> {
     })
 }
 
-const MAX_FILE_ICON_CACHE_ENTRIES: usize = 32;
-const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 16;
+const MAX_FILE_ICON_CACHE_ENTRIES: usize = 64;
+const MAX_FILE_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FILE_ICON_EXT_CACHE_ENTRIES: usize = 32;
+const MAX_FILE_ICON_EXT_CACHE_BYTES: usize = 1024 * 1024;
 
 /// Common text/code/config extensions whose macOS `NSWorkspace` icons are pure UTType icons
 /// without per-file thumbnails; routing them through `by_ext` avoids redundant `stat()`,
@@ -3311,8 +3349,14 @@ struct FileIconCache {
 impl Default for FileIconCache {
     fn default() -> Self {
         Self {
-            entries: nami::sieve_cache::SieveCache::new(MAX_FILE_ICON_CACHE_ENTRIES, None),
-            by_ext: nami::sieve_cache::SieveCache::new(MAX_FILE_ICON_EXT_CACHE_ENTRIES, None),
+            entries: nami::sieve_cache::SieveCache::new(
+                MAX_FILE_ICON_CACHE_ENTRIES,
+                Some(MAX_FILE_ICON_CACHE_BYTES),
+            ),
+            by_ext: nami::sieve_cache::SieveCache::new(
+                MAX_FILE_ICON_EXT_CACHE_ENTRIES,
+                Some(MAX_FILE_ICON_EXT_CACHE_BYTES),
+            ),
         }
     }
 }
@@ -3471,7 +3515,6 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
             .as_deref()
             .map(png_bytes_data_url)
     });
-    super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
         let bytes = rendered.as_ref().map_or(0, String::len);
         cache.by_ext.insert(ext, rendered.clone(), bytes, None);
@@ -3520,12 +3563,12 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
         let ns_path = NSString::from_str(path);
         file_thumbnail(workspace, &ns_path).or_else(|| {
             let tiff = file_icon_tiff(workspace, &ns_path)?;
-            let bitmap: Option<Retained<AnyObject>> =
-                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff];
-            bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
+            super::clipboard_image_preview(tiff.as_bytes_unchecked(), FILE_ICON_SIZE as u32)
+                .ok()
+                .as_deref()
+                .map(png_bytes_data_url)
         })
     });
-    super::release_allocator_memory();
     if let Ok(mut cache) = file_icon_cache().lock() {
         let bytes = rendered.as_ref().map_or(0, String::len);
         cache.entries.insert(key, rendered.clone(), bytes, None);
@@ -3550,9 +3593,13 @@ fn folder_icon_data_url() -> Option<String> {
                     .map(png_bytes_data_url)
                     .or_else(|| {
                         let tiff: Option<Retained<NSData>> = msg_send![&*icon, TIFFRepresentation];
-                        let bitmap: Option<Retained<AnyObject>> =
-                            msg_send![class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-                        bitmap_png(&*bitmap?).map(|data| png_data_url(&data))
+                        super::clipboard_image_preview(
+                            tiff?.as_bytes_unchecked(),
+                            FILE_ICON_SIZE as u32,
+                        )
+                        .ok()
+                        .as_deref()
+                        .map(png_bytes_data_url)
                     })
             })
         })
@@ -3580,14 +3627,18 @@ fn generic_app_icon_png() -> Option<Vec<u8>> {
 }
 
 fn generic_app_icon_data_url() -> Option<String> {
-    generic_app_icon_png().as_deref().map(png_bytes_data_url)
+    static GENERIC_APP_ICON_DATA_URL: OnceLock<Option<String>> = OnceLock::new();
+    GENERIC_APP_ICON_DATA_URL
+        .get_or_init(|| generic_app_icon_png().as_deref().map(png_bytes_data_url))
+        .clone()
 }
 
 pub(crate) fn application_presentation(
     bundle_id: &str,
 ) -> Option<(Option<String>, Option<String>)> {
     let entry = lookup_bundle_presentation(bundle_id)?;
-    Some((entry.name, entry.icon_data_url))
+    let data_url = entry.icon_data_url();
+    Some((entry.name, data_url))
 }
 
 pub(crate) fn application_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
@@ -3604,7 +3655,7 @@ pub(crate) fn application_icon_data_url(bundle_id: &str) -> Option<String> {
         return None;
     }
     lookup_bundle_presentation(bundle_id)
-        .and_then(|entry| entry.icon_data_url)
+        .and_then(|entry| entry.icon_data_url())
         .or_else(generic_app_icon_data_url)
 }
 
