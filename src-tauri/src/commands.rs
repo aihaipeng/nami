@@ -3058,6 +3058,9 @@ fn attach_file_entry_icons(entries: &mut [nami::clipboard::FileEntry], base_inde
             platform::file_icon_data_url_for_extension(ext, entry.is_dir)
         };
     }
+    if !entries.is_empty() {
+        platform::release_allocator_memory();
+    }
 }
 
 #[tauri::command]
