@@ -398,7 +398,7 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
       <p className="settings-backup-summary">
         {formatCounts(preview.summary.clipboardCount, preview.summary.imageCount)}
       </p>
-      <p className="settings-field-note">{t('backupImportReplaceHint')}</p>
+      <p className="settings-field-note">{t('backupImportMethodHint')}</p>
       <div className="settings-dialog-actions">
         <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={closeImportDialog}>
           {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>

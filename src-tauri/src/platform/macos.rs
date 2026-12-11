@@ -2492,13 +2492,13 @@ pub(crate) fn pick_excluded_app(
         let _: () = msg_send![&*panel, setTreatsFilePackagesAsDirectories: false];
         let (message, prompt) = if zh {
             (
-                ns_string!("选择要从剪贴板记录中排除的应用。"),
-                ns_string!("排除"),
+                ns_string!("选择要忽略剪贴板记录的应用。"),
+                ns_string!("忽略"),
             )
         } else {
             (
-                ns_string!("Choose an application to exclude from clipboard recording."),
-                ns_string!("Exclude"),
+                ns_string!("Choose an application to ignore from clipboard recording."),
+                ns_string!("Ignore"),
             )
         };
         let _: () = msg_send![&*panel, setMessage: message];

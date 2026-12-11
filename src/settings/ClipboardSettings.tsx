@@ -9,9 +9,9 @@ import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
 const rows = [
-  { kind: 'text', label: 'text', subtitle: 'storageBreakdownTextHelp', settingKey: 'clipboard.typeText' },
-  { kind: 'image', label: 'clipboardImages', subtitle: 'storageBreakdownImageHelp', settingKey: 'clipboard.typeImage' },
-  { kind: 'files', label: 'clipboardFiles', subtitle: 'storageBreakdownFilesHelp', settingKey: 'clipboard.typeFiles' },
+  { kind: 'text', label: 'text', subtitle: 'clipboardCaptureTextSubtitle', settingKey: 'clipboard.typeText' },
+  { kind: 'image', label: 'clipboardImages', subtitle: 'clipboardCaptureImageSubtitle', settingKey: 'clipboard.typeImage' },
+  { kind: 'files', label: 'clipboardFiles', subtitle: 'clipboardCaptureFilesSubtitle', settingKey: 'clipboard.typeFiles' },
 ] as const;
 
 export function ClipboardSettings({ t, snapshot, command, native, activity }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {

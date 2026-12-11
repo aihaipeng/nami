@@ -333,7 +333,7 @@ function describeCleanupDialog(
   if (target === 'bookmarks') {
     return {
       title: t('storageClearBookmarksHeading'),
-      description: empty ? t('storageClearTargetEmpty') : undefined,
+      description: empty ? t('storageClearTargetEmpty') : t('storageClearBookmarksDescription'),
       confirmLabel,
       destructive: true,
       empty,

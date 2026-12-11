@@ -146,7 +146,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'text',
-    subtitleKey: 'storageBreakdownTextHelp',
+    subtitleKey: 'clipboardCaptureTextSubtitle',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -154,7 +154,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardImages',
-    subtitleKey: 'storageBreakdownImageHelp',
+    subtitleKey: 'clipboardCaptureImageSubtitle',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -162,7 +162,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardFiles',
-    subtitleKey: 'storageBreakdownFilesHelp',
+    subtitleKey: 'clipboardCaptureFilesSubtitle',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -201,6 +201,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardPromoteOnPaste',
+    keywords: ['promote', 'top', 'pin', '置顶', '顶部'],
   },
   {
     key: 'clipboard.deleteConfirmPolicy',
@@ -367,7 +368,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'translation',
     sectionTitleKey: 'quickTranslate',
     titleKey: 'autofillSelectedText',
-    keywords: ['autofill', 'selection', 'selected text', '自动填充', '所选文本', '划词', '选字'],
+    keywords: ['autofill', 'selection', 'selected text', 'selection translate', '自动填充', '所选文本', '划词', '划词翻译', '选字'],
   },
   {
     key: 'translation.accessibility',
@@ -681,7 +682,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeMicrosoft',
     extraKeys: ['proxyScope'],
-    keywords: ['network', 'proxy', 'edge', 'microsoft', 'translation', 'cloud translation', '网络', '代理', '微软', '云端翻译'],
+    keywords: ['network', 'proxy', 'edge', 'microsoft', 'translation', 'cloud translation', '网络', '代理', '微软', '微软翻译', '云端翻译'],
   },
   {
     key: 'general.proxyScopeGoogle',
@@ -689,7 +690,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeGoogle',
     extraKeys: ['proxyScope'],
-    keywords: ['network', 'proxy', 'google', 'translation', 'cloud translation', '网络', '代理', '谷歌', '云端翻译'],
+    keywords: ['network', 'proxy', 'google', 'translation', 'cloud translation', '网络', '代理', '谷歌', '谷歌翻译', '云端翻译'],
   },
   {
     key: 'general.proxyScopeLinkPreview',

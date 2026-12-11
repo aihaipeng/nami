@@ -226,7 +226,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type': '← →', 'Quick Paste Top 10': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type or Bookmark': '← →', 'Quick Paste Top 10 Unpinned': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -238,13 +238,13 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste', 'Copy', 'Quick Paste Top 10', 'Preview', 'Open Group Menu', 'Switch Type',
-        'Paste as Plain Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Add / Remove Note', 'Delete',
+        'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Preview', 'Open Group Menu', 'Switch Type or Bookmark',
+        'Paste as Plain Text / Path / Image Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Add / Edit Note', 'Delete',
       ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
       ['Open Clipboard History', 'Close Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
     ]);
-    const quickPaste = within(dialog).getByText('Quick Paste Top 10').nextElementSibling!;
+    const quickPaste = within(dialog).getByText('Quick Paste Top 10 Unpinned').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
     expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-0']);
     expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
@@ -253,7 +253,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型': '← →', '快速粘贴前 10 条': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条普通记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -263,7 +263,7 @@ describe('clipboard type filters', () => {
 
     view.rerender(<HistoryFooter {...props} />);
     expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Close Window': 'Esc' });
-    expect(entries()).not.toHaveProperty('Switch Type');
+    expect(entries()).not.toHaveProperty('Switch Type or Bookmark');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
@@ -2683,7 +2683,7 @@ describe('database clipboard history', () => {
     const help = screen.getByRole('dialog', { name: 'Shortcuts' });
     expect(help.textContent).toContain('Paste↵');
     expect(help.textContent).toContain('Pin / Unpin⌥ J');
-    expect(help.textContent).not.toContain('Bookmark');
+    expect(help.textContent).not.toContain('Bookmark / Unbookmark');
   });
 
   it('deletes on the first deliberate keystroke and moves focus to the next record', async () => {
