@@ -672,6 +672,11 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   font-size: 11px;
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+:where(:root:not([data-window-moving=true])) .settings-sidebar-footer:hover {
+  color: var(--s-text-secondary);
 }
 
 /* ==========================================================================
@@ -1322,7 +1327,7 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 .settings-shell .settings-checkbox:not(:disabled):not([aria-disabled=true]):focus-visible {
-  filter: brightness(1.16);
+  box-shadow: 0 0 0 2px var(--s-card-opaque), 0 0 0 3.5px var(--s-accent);
 }
 
 .settings-shell .settings-check:not(:disabled):focus-visible {
@@ -1335,8 +1340,13 @@ html:root[data-window="settings"] *:focus-visible {
   filter: brightness(1.14);
 }
 
-.settings-shell .settings-theme-swatch:focus-visible {
-  background: var(--s-control-bg-hover);
+.settings-shell .settings-theme-swatch:focus-visible .settings-theme-swatch-dot {
+  box-shadow: inset 0 0 0 var(--hairline) var(--s-fg-20), 0 0 0 2px var(--s-card-opaque), 0 0 0 3.5px var(--s-accent);
+}
+
+.settings-shell .settings-theme-swatch[aria-checked=true]:focus-visible .settings-theme-swatch-dot {
+  box-shadow: inset 0 0 0 var(--hairline) var(--s-fg-15), 0 0 0 2px var(--s-card-opaque), 0 0 0 4px var(--s-accent);
+  transform: scale(1.08);
 }
 
 .settings-shell :is(.settings-shortcut-delete, .storage-usage-delete):not(:disabled, [aria-disabled=true]):focus-visible {
@@ -1470,6 +1480,10 @@ html:root[data-window="settings"] *:focus-visible {
   background: var(--s-input-bg-focus);
 }
 
+.settings-shell .settings-text-input:not([aria-invalid=true]):focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--s-accent);
+}
+
 .settings-shell .settings-text-input:disabled {
   opacity: .4;
   cursor: default;
@@ -1525,11 +1539,13 @@ html:root[data-window="settings"] *:focus-visible {
 .settings-proxy-bar:focus-within {
   border-color: transparent;
   background: var(--s-input-bg-focus);
+  box-shadow: inset 0 0 0 1.5px var(--s-accent);
 }
 
 .settings-proxy-bar[data-invalid=true],
 .settings-proxy-bar[data-invalid=true]:focus-within {
   border-color: var(--s-red);
+  box-shadow: none;
 }
 
 .settings-shell .settings-proxy-protocol {
@@ -2475,6 +2491,10 @@ html:root[data-window="settings"] *:focus-visible {
 .storage-usage-segment[data-kind=pinned],
 .storage-usage-dot[data-kind=pinned] {
   background: var(--s-purple);
+}
+
+.storage-usage-dot[data-kind=cache] {
+  background: var(--s-fg-30);
 }
 
 .storage-usage-row {

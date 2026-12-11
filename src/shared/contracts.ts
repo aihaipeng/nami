@@ -171,7 +171,7 @@ export interface TranslationPreferences {
 export function translationShortcutEnabled(preferences: TranslationPreferences, action: ShortcutAction) {
   if (action === 'openTranslation') return preferences.quickTranslateEnabled;
   if (action === 'screenshotTranslation') {
-    return preferences.quickTranslateEnabled && (preferences.screenshotTranslateEnabled ?? true);
+    return preferences.screenshotTranslateEnabled ?? true;
   }
   return !preferences.disabledShortcuts.includes(action);
 }

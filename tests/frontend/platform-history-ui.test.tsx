@@ -99,7 +99,6 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('shows platform capability information instead of macOS permission actions', async () => {
     portable('linux'); await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: /System & Network/ }));
     expect(screen.queryByRole('button', { name: 'Request Permission' })).toBeNull();
     expect(screen.getByText(/System permissions aren’t available/)).toBeTruthy();
     expect(calls('permission_request')).toHaveLength(0);
@@ -107,7 +106,6 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('updates material and permission UI when a refreshed capability snapshot changes', async () => {
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: /System & Network/ }));
     expect(screen.getAllByRole('button', { name: 'Request Permission' })).toHaveLength(2);
     portable();
     fireEvent(window, new FocusEvent('focus'));

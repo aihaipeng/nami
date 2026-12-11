@@ -253,7 +253,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条普通记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);

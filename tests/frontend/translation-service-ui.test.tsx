@@ -346,9 +346,9 @@ describe('translation engine settings', () => {
     const screenshotRow = globalEl.querySelector<HTMLElement>('[data-setting-key="shortcuts.screenshotTranslation"] .settings-shortcut-row')!;
     const clipboardRow = globalEl.querySelector<HTMLElement>('[data-setting-key="shortcuts.globalClipboard"] .settings-shortcut-row')!;
     expect(quickRow.dataset.dimmed).toBe('true');
-    expect(screenshotRow.dataset.dimmed).toBe('true');
+    expect(screenshotRow.dataset.dimmed).toBeUndefined();
     expect(clipboardRow.dataset.dimmed).toBeUndefined();
-    expect(globalEl.querySelectorAll('.settings-field-subtitle')).toHaveLength(0);
+    expect(within(quickRow).getByText('Turned off in Translation settings')).toBeTruthy();
 
     // Inactive global shortcut is still deletable & re-bindable without changing feature enablement.
     await user.click(within(quickRow).getByRole('button', { name: 'Clear Quick Translate shortcut' }));
@@ -378,7 +378,7 @@ describe('translation engine settings', () => {
 
   it('keeps proxy server editable without format checks, probes independent Microsoft/Google/Web Page Info scopes, and resets scopes on server edits', async () => {
     const user = userEvent.setup(); await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'System & Network' }));
+    await user.click(screen.getByRole('button', { name: 'Advanced' }));
     const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
     expect(within(proxyRegion).queryByRole('checkbox', { name: 'Use Custom Proxy' })).toBeNull();
     expect(within(proxyRegion).queryByRole('checkbox', { name: 'Cloud Translation' })).toBeNull();
@@ -419,19 +419,26 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(calls('translation_preferences_set')).toHaveLength(0);
 
-    // No format validation on host/port: unusual port shows no red border, allows saving, and fails cleanly on probe.
+    // Invalid port marks bar invalid with inline port hint and keeps scopes disabled.
     fireEvent.change(hostInput, { target: { value: '127.0.0.1' } });
     fireEvent.change(portInput, { target: { value: 'abc' } });
-    expect(hostInput.closest('.settings-proxy-bar')?.getAttribute('data-invalid')).toBeNull();
+    expect(hostInput.closest('.settings-proxy-bar')?.getAttribute('data-invalid')).toBe('true');
+    expect(portInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(proxyRegion).getByText('Invalid proxy port. Enter a port between 1 and 65535.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(microsoftScope.disabled).toBe(false);
-    expect(googleScope.disabled).toBe(false);
-    expect(linkPreviewScope.disabled).toBe(false);
+    expect(microsoftScope.disabled).toBe(true);
+    expect(googleScope.disabled).toBe(true);
+    expect(linkPreviewScope.disabled).toBe(true);
 
+    // Valid port enables scopes; unreachable host fails probe cleanly with Unreachable.
+    fireEvent.change(hostInput, { target: { value: 'not a host' } });
+    fireEvent.change(portInput, { target: { value: '8888' } });
+    expect(hostInput.closest('.settings-proxy-bar')?.getAttribute('data-invalid')).toBeNull();
+    expect(microsoftScope.disabled).toBe(false);
     await user.click(microsoftScope);
     await waitFor(() => expect(calls('proxy_probe').at(-1)?.[1]).toEqual({
       scope: 'microsoft',
-      proxyUrl: 'http://127.0.0.1:abc',
+      proxyUrl: 'http://not a host:8888',
     }));
     await waitFor(() => expect(within(proxyRegion).getByText('Unreachable')).toBeTruthy());
     expect(microsoftScope.checked).toBe(false);
@@ -627,7 +634,7 @@ describe('translation engine settings', () => {
 
     const user = userEvent.setup();
     await mount('settings');
-    await user.click(screen.getByRole('button', { name: 'System & Network' }));
+    await user.click(screen.getByRole('button', { name: 'Advanced' }));
     const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
     const hostInput = within(proxyRegion).getByRole('textbox', { name: 'Proxy Host' }) as HTMLInputElement;
     const portInput = within(proxyRegion).getByRole('textbox', { name: 'Proxy Port' }) as HTMLInputElement;
@@ -681,17 +688,18 @@ describe('translation engine settings', () => {
     const user = userEvent.setup();
     await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    const quickRegion = screen.getByRole('region', { name: 'Quick Translate' });
+    const quickRegion = screen.getByRole('region', { name: 'Triggers & Window' });
     expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
 
-    const masterToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' });
+    const masterToggle = within(quickRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' });
     const rows = Array.from(quickRegion.querySelectorAll<HTMLElement>('.settings-search-row'));
     expect(rows.map((row) => row.dataset.settingKey)).toEqual([
-      'translation.windowPosition',
+      'translation.quickTranslateEnabled',
       'translation.autofillSelectedText',
       'translation.accessibility',
       'translation.screenshotTranslateEnabled',
       'translation.screenRecording',
+      'translation.windowPosition',
       'translation.resultOrder',
     ]);
     const windowPositionPicker = within(quickRegion).getByRole<HTMLButtonElement>('button', { name: /^Window Position:/i });
@@ -703,6 +711,9 @@ describe('translation engine settings', () => {
     expect(autofillToggle.checked).toBe(true);
     expect(screenshotToggle.checked).toBe(true);
     expect(screenshotToggle.disabled).toBe(false);
+    // Inline shortcut controls are rendered directly in Translation settings.
+    expect(within(quickRegion).getByLabelText('Quick Translate shortcut: F1')).toBeTruthy();
+    expect(within(quickRegion).getByLabelText('Screenshot Translate shortcut: F2')).toBeTruthy();
 
     // Changing Quick Translate window position persists via translation_preferences_set.
     await user.click(windowPositionPicker);
@@ -744,16 +755,14 @@ describe('translation engine settings', () => {
     expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).not.toBeNull();
     expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).not.toBeNull();
 
-    // Turning off Quick Translate dims child controls (while keeping them editable) and hides both prompts.
+    // Turning off Quick Translate hides Accessibility prompt while keeping decoupled Screenshot Translate active.
     await user.click(masterToggle);
     await waitFor(() => expect(masterToggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ quickTranslateEnabled: false });
-    expect(quickRegion.querySelector<HTMLElement>('.clipboard-capture-cards')?.dataset.dimmed).toBe('true');
-    const dimmedPositionPicker = within(quickRegion).getByRole<HTMLButtonElement>('button', { name: /^Window Position:/i });
-    expect(dimmedPositionPicker.disabled).toBe(false);
+    expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).toBeNull();
+    expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).not.toBeNull();
     expect(autofillToggle.disabled).toBe(false);
     expect(screenshotToggle.disabled).toBe(false);
-    expect(within(quickRegion).queryByRole('button', { name: 'Request Permission' })).toBeNull();
 
     // Child controls remain editable while Quick Translate is off.
     await user.click(autofillToggle);
@@ -762,18 +771,17 @@ describe('translation engine settings', () => {
     await user.click(autofillToggle);
     await waitFor(() => expect(autofillToggle.checked).toBe(true));
 
-    // Disabling Quick Translate dims Quick Translate & Screenshot Translate rows in Shortcuts without showing toggles or subtitles.
+    // Disabling Quick Translate dims only Quick Translate in Shortcuts while Screenshot Translate stays active.
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const globalGroup = screen.getByRole('group', { name: 'Global' });
     expect(within(globalGroup).queryAllByRole('checkbox')).toHaveLength(0);
     expect(globalGroup.querySelector<HTMLElement>('[data-setting-key="shortcuts.openTranslation"] .settings-shortcut-row')?.dataset.dimmed).toBe('true');
-    expect(globalGroup.querySelector<HTMLElement>('[data-setting-key="shortcuts.screenshotTranslation"] .settings-shortcut-row')?.dataset.dimmed).toBe('true');
-    expect(globalGroup.querySelectorAll('.settings-field-subtitle')).toHaveLength(0);
+    expect(globalGroup.querySelector<HTMLElement>('[data-setting-key="shortcuts.screenshotTranslation"] .settings-shortcut-row')?.dataset.dimmed).toBeUndefined();
 
     // Re-enabling Quick Translate in Translation clears dimmed state; disabling Screenshot Translate dims only Screenshot Translate.
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    await user.click(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' }));
-    await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' }).checked).toBe(true));
+    await user.click(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' }));
+    await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Quick Translate' }).checked).toBe(true));
     await user.click(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Screenshot Translate' }));
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Screenshot Translate' }).checked).toBe(false));
 
@@ -830,7 +838,7 @@ describe('translation engine settings', () => {
     bridge.invoke.mockImplementation(baseInvoke);
 
     // Turning off Screenshot Translate dims the Image pill while keeping it editable.
-    const quickRegion = screen.getByRole('region', { name: 'Quick Translate' });
+    const quickRegion = screen.getByRole('region', { name: 'Triggers & Window' });
     await user.click(within(quickRegion).getByRole('checkbox', { name: 'Screenshot Translate' }));
     await waitFor(() => expect(orderRow.querySelector<HTMLElement>('button[data-item="image"]')?.dataset.dimmed).toBe('true'));
 
@@ -848,7 +856,7 @@ describe('translation engine settings', () => {
     const user = userEvent.setup();
     await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    const screenshotRow = screen.getByRole('region', { name: 'Quick Translate' })
+    const screenshotRow = screen.getByRole('region', { name: 'Triggers & Window' })
       .querySelector<HTMLElement>('[data-setting-key="translation.screenshotTranslateEnabled"]')!;
     expect(within(screenshotRow).queryByRole('checkbox')).toBeNull();
     expect(within(screenshotRow).getByText('Not available on this platform yet')).toBeTruthy();
@@ -858,7 +866,7 @@ describe('translation engine settings', () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
     expect(screen.getByRole('heading', { name: 'Translation' })).toBeTruthy();
-    for (const name of ['Service & Languages', 'Quick Translate']) expect(screen.getByRole('region', { name })).toBeTruthy();
+    for (const name of ['Service & Languages', 'Triggers & Window']) expect(screen.getByRole('region', { name })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Shortcuts' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Connection' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'History & Storage' })).toBeNull();

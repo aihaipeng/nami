@@ -13,8 +13,10 @@ import { autoDetectOption, languageName, providerLanguages, supportsLanguage, su
 import { availableTranslationServices, translationFallbackChain, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type MessageKey, type Translate } from '../shared/i18n';
+import { shortcutTitles } from '../shared/shortcuts';
 import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
+import { ShortcutCapture, ShortcutRow, useGlobalShortcutRecorder } from './ShortcutCapture';
 
 const RESULT_ITEM_LABEL_KEYS: Record<TranslationResultItem, MessageKey> = {
   primary: 'translateTabPrimary',
@@ -41,6 +43,7 @@ function moveResultItem(
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
   const id = useId();
   const toast = useSettingsToast();
+  const recorder = useGlobalShortcutRecorder({ snapshot, native, t });
   const preferences = snapshot.translationPreferences;
   const autoFallback = preferences.autoFallback ?? true;
   const quickTranslateEnabled = preferences.quickTranslateEnabled ?? true;
@@ -52,6 +55,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     [preferences.resultOrder],
   );
   const [optimisticOrder, setOptimisticOrder] = useState<TranslationResultItem[] | null>(null);
+  const [savingToggle, setSavingToggle] = useState<'autoFallback' | 'quick' | 'autofill' | 'screenshot' | null>(null);
   const resultOrder = optimisticOrder ?? savedResultOrder;
   const appleSelected = preferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
@@ -71,33 +75,77 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
       ))
     ));
   const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
-  const needsAccessibilityPermission = quickTranslateEnabled
+  const canCheckAccessibility = snapshot.capabilities.accessibilityPermission && !snapshot.accessibility;
+  const needsSelectionAccessibility = quickTranslateEnabled
     && selectionAvailable
     && autofillSelectedText
-    && snapshot.capabilities.accessibilityPermission
-    && !snapshot.accessibility;
-  const needsScreenRecordingPermission = quickTranslateEnabled
-    && screenshotAvailable
+    && canCheckAccessibility;
+  const needsCursorAccessibility = (quickTranslateEnabled || screenshotTranslateEnabled)
+    && quickTranslateWindowPosition === 'cursor'
+    && canCheckAccessibility
+    && !needsSelectionAccessibility;
+  const needsScreenRecordingPermission = screenshotAvailable
     && screenshotTranslateEnabled
     && snapshot.capabilities.screenRecordingPermission
     && !snapshot.screenRecording;
+  const popupDimmed = !quickTranslateEnabled && !screenshotTranslateEnabled;
+  const autoFallbackSubtitle = appleSelected && autoFallback
+    ? `${t('translationAutoFallbackSubtitle')}；${t('translationAppleFallbackCloudNote')}`
+    : t('translationAutoFallbackSubtitle');
 
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
   useEffect(() => { setOptimisticOrder(null); }, [savedResultOrder]);
 
-  async function saveResultOrder(next: TranslationResultItem[]) {
+  async function saveToggle(
+    key: 'autoFallback' | 'quick' | 'autofill' | 'screenshot',
+    patch: Record<string, boolean>,
+  ) {
+    if (savingToggle !== null) return;
+    setSavingToggle(key);
+    try {
+      await command('translation_preferences_set', patch);
+    } finally {
+      setSavingToggle(null);
+    }
+  }
+
+  async function saveResultOrder(next: TranslationResultItem[], isReset = false) {
     if (sameTranslationResultOrder(next, resultOrder)) return;
     setOptimisticOrder(next);
     if (!native) {
       void command('translation_preferences_set', { resultOrder: next });
+      if (isReset) toast.success(t('settingsResetDone'));
       return;
     }
     try {
       await invoke('translation_preferences_set', { resultOrder: next });
+      if (isReset) toast.success(t('settingsResetDone'));
     } catch {
       setOptimisticOrder(null);
-      toast.error(t('clipboardSettingsSaveFailed'));
+      toast.error(t('settingsSaveFailed'));
     }
+  }
+
+  function renderInlineShortcut(action: 'openTranslation' | 'screenshotTranslation', supported: boolean, active: boolean) {
+    const title = t(shortcutTitles[action]);
+    const unavailable = storageUnavailable
+      ? t('storageUnavailable')
+      : supported
+        ? undefined
+        : t('platformUnavailable');
+    return <ShortcutRow
+      title={t('shortcutActionAriaLabel').replace('{action}', title)}
+      label={t('shortcutActionAriaLabel').replace('{action}', title)}
+      binding={preferences.shortcuts[action]}
+      macos={recorder.macos}
+      unavailable={unavailable}
+      dimmed={!unavailable && !active}
+      recording={recorder.recording?.domain === 'translation' && recorder.recording.action === action}
+      saving={recorder.savingTranslation === action}
+      onToggle={() => recorder.toggleRecorder({ domain: 'translation', action })}
+      onClear={() => void recorder.saveTranslation(action, null)}
+      t={t}
+    />;
   }
 
   return <div className="settings-sections">
@@ -124,7 +172,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           <SettingsField
             htmlFor={unavailableLabel ? undefined : 'translation-auto-fallback'}
             label={t('translationAutoFallback')}
-            subtitle={t('translationAutoFallbackSubtitle')}
+            subtitle={autoFallbackSubtitle}
             subtitleId={unavailableLabel ? undefined : `${id}-auto-fallback-subtitle`}
           >
             {unavailableLabel ? (
@@ -135,8 +183,9 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                 type="checkbox"
                 className="settings-checkbox"
                 aria-describedby={`${id}-auto-fallback-subtitle`}
+                aria-disabled={savingToggle === 'autoFallback' || undefined}
                 checked={autoFallback}
-                onChange={(event) => void command('translation_preferences_set', { autoFallback: event.target.checked })}
+                onChange={(event) => void saveToggle('autoFallback', { autoFallback: event.target.checked })}
               />
             )}
           </SettingsField>
@@ -200,23 +249,90 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     </section>
 
     <section aria-labelledby="translation-quick-heading">
-      <div className="settings-section-heading clipboard-section-heading" data-setting-key="translation.quickTranslateEnabled">
-        <h2 id="translation-quick-heading">{t('quickTranslate')}</h2>
-        {unavailableLabel ? (
-          <span className="settings-badge">{unavailableLabel}</span>
-        ) : (
-          <input
-            id="translation-quick-enabled"
-            type="checkbox"
-            className="settings-checkbox"
-            aria-label={t('enableQuickTranslate')}
-            checked={quickTranslateEnabled}
-            onChange={(event) => void command('translation_preferences_set', { quickTranslateEnabled: event.target.checked })}
-          />
-        )}
+      <div className="settings-section-heading">
+        <h2 id="translation-quick-heading">{t('translationTriggersHeading')}</h2>
       </div>
-      <div className="clipboard-capture-cards" data-dimmed={!quickTranslateEnabled || undefined}>
+      <div className="settings-card-stack">
         <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="translation.quickTranslateEnabled">
+            <SettingsField
+              htmlFor={unavailableLabel ? undefined : 'translation-quick-enabled'}
+              label={t('quickTranslate')}
+            >
+              {unavailableLabel ? (
+                <span className="settings-badge">{unavailableLabel}</span>
+              ) : (
+                <input
+                  id="translation-quick-enabled"
+                  type="checkbox"
+                  className="settings-checkbox"
+                  aria-disabled={savingToggle === 'quick' || undefined}
+                  checked={quickTranslateEnabled}
+                  onChange={(event) => void saveToggle('quick', { quickTranslateEnabled: event.target.checked })}
+                />
+              )}
+            </SettingsField>
+          </div>
+          {renderInlineShortcut('openTranslation', selectionAvailable, quickTranslateEnabled)}
+          <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
+            <SettingsField
+              htmlFor={storageUnavailable || !selectionAvailable ? undefined : 'translation-autofill-selected-text'}
+              label={t('autofillSelectedText')}
+              dimmed={!quickTranslateEnabled}
+            >
+              {storageUnavailable || !selectionAvailable ? (
+                <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
+              ) : (
+                <input
+                  id="translation-autofill-selected-text"
+                  type="checkbox"
+                  className="settings-checkbox"
+                  aria-disabled={savingToggle === 'autofill' || undefined}
+                  checked={autofillSelectedText}
+                  onChange={(event) => void saveToggle('autofill', { autofillSelectedText: event.target.checked })}
+                />
+              )}
+            </SettingsField>
+          </div>
+          {needsSelectionAccessibility && <SettingsWarningBanner
+            settingKey="translation.accessibility"
+            title={t('accessibility')}
+            message={t('quickTranslatePermissionNote')}
+            action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
+              {t('requestPermission')}
+            </button>}
+          />}
+          <div className="settings-search-row" data-setting-key="translation.screenshotTranslateEnabled">
+            <SettingsField
+              htmlFor={storageUnavailable || !screenshotAvailable ? undefined : 'translation-screenshot-enabled'}
+              label={t('screenshotTranslate')}
+            >
+              {storageUnavailable || !screenshotAvailable ? (
+                <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
+              ) : (
+                <input
+                  id="translation-screenshot-enabled"
+                  type="checkbox"
+                  className="settings-checkbox"
+                  aria-disabled={savingToggle === 'screenshot' || undefined}
+                  checked={screenshotTranslateEnabled}
+                  onChange={(event) => void saveToggle('screenshot', { screenshotTranslateEnabled: event.target.checked })}
+                />
+              )}
+            </SettingsField>
+          </div>
+          {renderInlineShortcut('screenshotTranslation', screenshotAvailable, screenshotTranslateEnabled)}
+          {needsScreenRecordingPermission && <SettingsWarningBanner
+            settingKey="translation.screenRecording"
+            title={t('screenRecording')}
+            message={t('screenshotTranslatePermissionNote')}
+            action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'screenRecording' })}>
+              {t('requestPermission')}
+            </button>}
+          />}
+        </div>
+
+        <div className="settings-group" data-dimmed={popupDimmed || undefined}>
           <div className="settings-search-row" data-setting-key="translation.windowPosition">
             <SettingsField htmlFor={unavailableLabel ? undefined : 'translation-window-position-mode'} label={t('windowPosition')}>
               {unavailableLabel ? (
@@ -238,55 +354,10 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
               )}
             </SettingsField>
           </div>
-          <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
-            <SettingsField
-              htmlFor={storageUnavailable || !selectionAvailable ? undefined : 'translation-autofill-selected-text'}
-              label={t('autofillSelectedText')}
-            >
-              {storageUnavailable || !selectionAvailable ? (
-                <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
-              ) : (
-                <input
-                  id="translation-autofill-selected-text"
-                  type="checkbox"
-                  className="settings-checkbox"
-                  checked={autofillSelectedText}
-                  onChange={(event) => void command('translation_preferences_set', { autofillSelectedText: event.target.checked })}
-                />
-              )}
-            </SettingsField>
-          </div>
-          {needsAccessibilityPermission && <SettingsWarningBanner
-            settingKey="translation.accessibility"
+          {needsCursorAccessibility && <SettingsWarningBanner
             title={t('accessibility')}
-            message={t('quickTranslatePermissionNote')}
+            message={t('windowPositionCursorPermissionNote')}
             action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
-              {t('requestPermission')}
-            </button>}
-          />}
-          <div className="settings-search-row" data-setting-key="translation.screenshotTranslateEnabled">
-            <SettingsField
-              htmlFor={storageUnavailable || !screenshotAvailable ? undefined : 'translation-screenshot-enabled'}
-              label={t('screenshotTranslate')}
-            >
-              {storageUnavailable || !screenshotAvailable ? (
-                <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
-              ) : (
-                <input
-                  id="translation-screenshot-enabled"
-                  type="checkbox"
-                  className="settings-checkbox"
-                  checked={screenshotTranslateEnabled}
-                  onChange={(event) => void command('translation_preferences_set', { screenshotTranslateEnabled: event.target.checked })}
-                />
-              )}
-            </SettingsField>
-          </div>
-          {needsScreenRecordingPermission && <SettingsWarningBanner
-            settingKey="translation.screenRecording"
-            title={t('screenRecording')}
-            message={t('screenshotTranslatePermissionNote')}
-            action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'screenRecording' })}>
               {t('requestPermission')}
             </button>}
           />}
@@ -295,13 +366,15 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
               order={resultOrder}
               unavailableLabel={unavailableLabel}
               imageDimmed={!screenshotTranslateEnabled || !screenshotAvailable}
-              onChange={saveResultOrder}
+              onChange={(next, isReset) => void saveResultOrder(next, isReset)}
               t={t}
             />
           </div>
         </div>
       </div>
     </section>
+
+    {recorder.recording && recorder.canCapture && <ShortcutCapture onCancel={() => recorder.setRecording(null)} onCommit={recorder.commitRecording} />}
   </div>;
 }
 
@@ -309,7 +382,7 @@ function TranslationResultOrderRow({ order, unavailableLabel, imageDimmed, onCha
   order: TranslationResultItem[];
   unavailableLabel?: string;
   imageDimmed: boolean;
-  onChange: (next: TranslationResultItem[]) => void;
+  onChange: (next: TranslationResultItem[], isReset?: boolean) => void;
   t: Translate;
 }) {
   const headingId = useId();
@@ -400,7 +473,7 @@ function TranslationResultOrderRow({ order, unavailableLabel, imageDimmed, onCha
       setDragVisual(null);
       if (commit && state.moved && !sameTranslationResultOrder(state.order, order)) {
         announceMove(state.item, state.currentIndex);
-        onChange(state.order);
+        onChange(state.order, false);
       }
     };
 
@@ -437,7 +510,7 @@ function TranslationResultOrderRow({ order, unavailableLabel, imageDimmed, onCha
     event.preventDefault();
     const next = moveResultItem(order, index, targetIndex);
     announceMove(item, targetIndex);
-    onChange(next);
+    onChange(next, false);
     requestAnimationFrame(() => {
       trackRef.current?.querySelector<HTMLButtonElement>(`[data-item="${item}"]`)?.focus({ preventScroll: true });
     });
@@ -455,10 +528,10 @@ function TranslationResultOrderRow({ order, unavailableLabel, imageDimmed, onCha
         <div className="settings-field-actions">
           <button
             type="button"
-            className="settings-action"
+            className="settings-action settings-section-reset"
             aria-label={t('translationResultOrderReset')}
             disabled={isDefault}
-            onClick={() => onChange([...DEFAULT_TRANSLATION_RESULT_ORDER])}
+            onClick={() => onChange([...DEFAULT_TRANSLATION_RESULT_ORDER], true)}
           >
             {t('settingsResetSection')}
           </button>
