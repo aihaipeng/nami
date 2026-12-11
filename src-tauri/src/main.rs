@@ -502,38 +502,79 @@ impl Default for AppState {
     }
 }
 
-fn record_lifecycle(app: &tauri::AppHandle, event: &str, code: Option<i32>) {
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let directory = app.path().app_log_dir()?;
-        std::fs::create_dir_all(&directory)?;
-        let path = directory.join("lifecycle.jsonl");
-        let mut file = std::fs::OpenOptions::new()
+struct LifecycleLogEntry {
+    directory: std::path::PathBuf,
+    line: String,
+}
+
+fn lifecycle_log_sender() -> &'static std::sync::mpsc::SyncSender<LifecycleLogEntry> {
+    static SENDER: std::sync::OnceLock<std::sync::mpsc::SyncSender<LifecycleLogEntry>> =
+        std::sync::OnceLock::new();
+    SENDER.get_or_init(|| {
+        const MAX_PENDING_LIFECYCLE_LOGS: usize = 64;
+        let (tx, rx) =
+            std::sync::mpsc::sync_channel::<LifecycleLogEntry>(MAX_PENDING_LIFECYCLE_LOGS);
+        let _ = std::thread::Builder::new()
+            .name("nami-lifecycle-log".into())
+            .spawn(move || {
+                while let Ok(entry) = rx.recv() {
+                    if let Err(error) = write_lifecycle_entry(&entry.directory, &entry.line) {
+                        eprintln!("Nami lifecycle diagnostic: {error}");
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn write_lifecycle_entry(
+    directory: &std::path::Path,
+    line: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(directory)?;
+    let path = directory.join("lifecycle.jsonl");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    // Keep diagnostics bounded while preserving the most recent history.
+    if file.metadata()?.len() >= 65_536 {
+        let rotated = directory.join("lifecycle.jsonl.1");
+        let _ = std::fs::remove_file(&rotated);
+        std::fs::rename(&path, &rotated)?;
+        file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)?;
-        // Keep diagnostics bounded while preserving the most recent history.
-        if file.metadata()?.len() >= 65_536 {
-            let rotated = directory.join("lifecycle.jsonl.1");
-            let _ = std::fs::remove_file(&rotated);
-            std::fs::rename(&path, &rotated)?;
-            file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)?;
-        }
-        let record = serde_json::json!({
-            "unixSeconds": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
-            "pid": std::process::id(),
-            "event": event,
-            "code": code,
-            "appleEvent": platform::current_apple_event(),
-        });
-        writeln!(file, "{record}")?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        eprintln!("Nami lifecycle diagnostic: {error}");
     }
+    writeln!(file, "{line}")?;
+    Ok(())
+}
+
+fn record_lifecycle(app: &tauri::AppHandle, event: &str, code: Option<i32>) {
+    let Ok(directory) = app.path().app_log_dir() else {
+        return;
+    };
+    let Ok(unix_seconds) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    else {
+        return;
+    };
+    let record = serde_json::json!({
+        "unixSeconds": unix_seconds.as_secs(),
+        "pid": std::process::id(),
+        "event": event,
+        "code": code,
+        "appleEvent": platform::current_apple_event(),
+    });
+    let line = record.to_string();
+    // Terminal lifecycle events must flush synchronously before the process exits.
+    if matches!(event, "exit" | "exit_requested" | "tray_quit") {
+        if let Err(error) = write_lifecycle_entry(&directory, &line) {
+            eprintln!("Nami lifecycle diagnostic: {error}");
+        }
+        return;
+    }
+    let _ = lifecycle_log_sender().try_send(LifecycleLogEntry { directory, line });
 }
 
 #[derive(Clone)]

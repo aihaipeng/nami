@@ -12,7 +12,26 @@ pub struct CopySnapshot {
     items: Vec<Item>,
     pub initial_text: Option<String>,
     pub initial_has_items: bool,
+    pub initial_utf8_fingerprint: Option<(usize, u64)>,
     pub degraded: bool,
+}
+
+fn utf8_edge_fingerprint(bytes: &[u8]) -> (usize, u64) {
+    const EDGE: usize = 64;
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |slice: &[u8]| {
+        for &byte in slice {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    if bytes.len() <= EDGE * 2 {
+        mix(bytes);
+    } else {
+        mix(&bytes[..EDGE]);
+        mix(&bytes[bytes.len() - EDGE..]);
+    }
+    (bytes.len(), hash)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +103,7 @@ unsafe fn snapshot_with_budget(
     let mut initial_has_items = false;
     let mut remaining_budget = budget;
     let mut degraded = false;
+    let mut captured_utf8_bytes: Option<Vec<u8>> = None;
     if let Some(objects) = objects {
         let count: usize = msg_send![&*objects, count];
         initial_has_items = count > 0;
@@ -97,25 +117,33 @@ unsafe fn snapshot_with_budget(
             }));
             let mut formats = Vec::new();
             for (_, kind_str) in ordered_kinds {
-                let kind = NSString::from_str(&kind_str);
-                let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
-                let Some(data) = data else {
-                    continue;
-                };
-                let length: usize = msg_send![&*data, length];
-                if !try_reserve_snapshot_budget(length, &mut remaining_budget, &mut degraded) {
-                    continue;
-                }
-                let bytes = if length == 0 {
-                    Vec::new()
-                } else {
+                let captured = objc2::rc::autoreleasepool(|_| -> Option<Vec<u8>> {
+                    let kind = NSString::from_str(&kind_str);
+                    let data: Option<Retained<AnyObject>> = msg_send![item, dataForType: &*kind];
+                    let data = data?;
+                    let length: usize = msg_send![&*data, length];
+                    if !try_reserve_snapshot_budget(length, &mut remaining_budget, &mut degraded) {
+                        return None;
+                    }
+                    if length == 0 {
+                        return Some(Vec::new());
+                    }
                     let ptr: *const u8 = msg_send![&*data, bytes];
                     if ptr.is_null() {
                         remaining_budget += length;
-                        continue;
+                        return None;
                     }
-                    std::slice::from_raw_parts(ptr, length).to_vec()
+                    Some(std::slice::from_raw_parts(ptr, length).to_vec())
+                });
+                let Some(bytes) = captured else {
+                    continue;
                 };
+                if index == 0
+                    && kind_str == "public.utf8-plain-text"
+                    && captured_utf8_bytes.is_none()
+                {
+                    captured_utf8_bytes = Some(bytes.clone());
+                }
                 formats.push((kind_str, bytes));
             }
             if !formats.is_empty() {
@@ -123,13 +151,44 @@ unsafe fn snapshot_with_budget(
             }
         }
     }
-    let initial_text = read_text_within_budget(board, budget);
+    let (initial_text, initial_utf8_fingerprint) = if let Some(utf8) = captured_utf8_bytes {
+        let fp = utf8_edge_fingerprint(&utf8);
+        let text = String::from_utf8(utf8)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .or_else(|| read_text_within_budget(board, budget));
+        (text, Some(fp))
+    } else {
+        let fp = read_utf8_fingerprint(board);
+        let text = read_text_within_budget(board, budget);
+        (text, fp)
+    };
     Ok(CopySnapshot {
         version: initial,
         initial_text: initial_text.filter(|text| !text.is_empty()),
         initial_has_items,
+        initial_utf8_fingerprint,
         items,
         degraded,
+    })
+}
+
+unsafe fn read_utf8_fingerprint(board: *mut AnyObject) -> Option<(usize, u64)> {
+    objc2::rc::autoreleasepool(|_| {
+        let data: Option<Retained<AnyObject>> =
+            msg_send![board, dataForType: ns_string!("public.utf8-plain-text")];
+        let data = data?;
+        let length: usize = msg_send![&*data, length];
+        if length == 0 {
+            return Some(utf8_edge_fingerprint(&[]));
+        }
+        let ptr: *const u8 = msg_send![&*data, bytes];
+        if ptr.is_null() {
+            return None;
+        }
+        Some(utf8_edge_fingerprint(std::slice::from_raw_parts(
+            ptr, length,
+        )))
     })
 }
 
@@ -225,6 +284,33 @@ pub fn read_selection_payload() -> SelectionRead {
     }
 }
 
+/// Fast-path pasteboard poll for `wait_for_copy`: skips allocating/trimming full
+/// clipboard strings when `changeCount`, item presence, and UTF-8 edge fingerprint
+/// are all unchanged.
+pub fn read_selection_payload_if_changed(
+    initial_version: i64,
+    initial_has_items: bool,
+    initial_utf8_fingerprint: Option<(usize, u64)>,
+) -> Option<SelectionRead> {
+    unsafe {
+        let board = super::runtime_pasteboard();
+        let current_version = version(board);
+        if current_version == initial_version {
+            let items: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
+            let has_items = items.as_ref().is_some_and(|items| {
+                let count: usize = msg_send![items, count];
+                count > 0
+            });
+            if (initial_has_items || !has_items)
+                && read_utf8_fingerprint(board) == initial_utf8_fingerprint
+            {
+                return None;
+            }
+        }
+        Some(read_selection_payload())
+    }
+}
+
 unsafe fn finish_on_board(
     board: *mut AnyObject,
     saved: &CopySnapshot,
@@ -310,6 +396,7 @@ pub fn test_selection_clipboard() -> Result<(), String> {
                 ],
                 initial_text: Some("Original".into()),
                 initial_has_items: true,
+                initial_utf8_fingerprint: Some(utf8_edge_fingerprint(b"Original")),
                 degraded: false,
             };
             restore(board, &original, false)?;

@@ -226,10 +226,21 @@ async fn wait_for_copy(
     initial_version: i64,
     initial_text: Option<String>,
     initial_has_items: bool,
+    initial_utf8_fingerprint: Option<(usize, u64)>,
 ) -> Result<i64, &'static str> {
     for _ in 0..COPY_ATTEMPTS {
         tokio::time::sleep(COPY_POLL_INTERVAL).await;
-        let payload = selection_payload(app, revision).await?;
+        let Some(payload) = selection_payload_if_changed(
+            app,
+            revision,
+            initial_version,
+            initial_has_items,
+            initial_utf8_fingerprint,
+        )
+        .await?
+        else {
+            continue;
+        };
         if copy_observed(
             initial_version,
             initial_text.as_deref(),
@@ -241,6 +252,27 @@ async fn wait_for_copy(
     }
     record_phase(app, "selection_copy_no_change");
     Err("selection_copy_no_change")
+}
+
+async fn selection_payload_if_changed(
+    app: &AppHandle,
+    revision: u64,
+    initial_version: i64,
+    initial_has_items: bool,
+    initial_utf8_fingerprint: Option<(usize, u64)>,
+) -> Result<Option<platform::SelectionRead>, &'static str> {
+    crate::commands::on_main(app, move |app| {
+        if !selection_is_current(&app.state::<AppState>(), revision) {
+            return Err("translation_cancelled");
+        }
+        Ok(platform::read_selection_payload_if_changed(
+            initial_version,
+            initial_has_items,
+            initial_utf8_fingerprint,
+        ))
+    })
+    .await
+    .map_err(|_| "main_thread_unavailable")?
 }
 
 async fn selection_payload(
@@ -388,6 +420,7 @@ async fn copy_capture(
             saved.version,
             saved.initial_text.clone(),
             saved.initial_has_items,
+            saved.initial_utf8_fingerprint,
         )
         .await?;
         restore_guard.expected_version = Some(observed);
