@@ -193,6 +193,10 @@ pub fn prepare_image_paste(payload: super::ClipboardPayload) -> super::Clipboard
     payload
 }
 
+pub fn transcode_tiff_to_png(_bytes: &[u8]) -> Option<Vec<u8>> {
+    None
+}
+
 #[allow(dead_code)]
 pub fn enlarged_qr_visible() -> bool {
     false

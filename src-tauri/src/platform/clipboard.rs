@@ -711,6 +711,36 @@ fn encode_png(bytes: &[u8]) -> Option<Vec<u8>> {
     (encoded.len() <= LIMIT && png_bytes(&encoded)).then_some(encoded)
 }
 
+/// Losslessly transcodes a single-frame, pixel-bounded uncompressed TIFF image into PNG
+/// when smaller so capture storage avoids 5x-15x disk amplification and future pastes skip
+/// re-encoding, without decoding pixel bombs or silently dropping multi-page TIFF frames.
+pub fn transcode_tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > LIMIT || png_bytes(bytes) {
+        return None;
+    }
+    let encoded = with_image_source_from_bytes(bytes, |source| unsafe {
+        if source.is_null() {
+            return Err("clipboard_image_invalid");
+        }
+        let source = ImageHandle(source);
+        if CGImageSourceGetCount(source.0) != 1 {
+            return Err("clipboard_image_invalid");
+        }
+        let (width, height, _) = image_source_frame_dimensions_and_alpha(source.0, 0)
+            .ok_or("clipboard_image_invalid")?;
+        if u64::from(width).saturating_mul(u64::from(height))
+            > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS
+        {
+            return Err("clipboard_image_limit");
+        }
+        let image = create_thumbnail_cg_image_at_index(source.0, 0, width.max(height))?;
+        encode_cg_image_png(image.0)
+    })
+    .ok()?;
+    (encoded.len() < bytes.len() && encoded.len() <= LIMIT && png_bytes(&encoded))
+        .then_some(encoded)
+}
+
 // Non-PNG conversion happens before the main-thread pasteboard write. PNG bytes stay untouched.
 pub fn prepare_image_paste(payload: ClipboardPayload) -> ClipboardPayload {
     let convert = |bytes: Vec<u8>, extension: String| -> (Vec<u8>, String) {
@@ -1249,8 +1279,13 @@ fn with_image_source_from_bytes<T>(
     render: impl FnOnce(*const std::ffi::c_void) -> Result<T, &'static str>,
 ) -> Result<T, &'static str> {
     let result = objc2::rc::autoreleasepool(|_| unsafe {
-        let data: Retained<AnyObject> =
-            msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
+        // Zero-copy view into `bytes`; `source` and `data` drop strictly before returning.
+        let data: Retained<AnyObject> = msg_send![
+            class!(NSData),
+            dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+            length: bytes.len(),
+            freeWhenDone: false
+        ];
         let source_options: Retained<AnyObject> =
             msg_send![class!(NSMutableDictionary), dictionary];
         let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
@@ -1259,7 +1294,9 @@ fn with_image_source_from_bytes<T>(
             (&*data as *const AnyObject).cast(),
             (&*source_options as *const AnyObject).cast(),
         );
-        render(source)
+        let outcome = render(source);
+        drop(data);
+        outcome
     });
     release_allocator_memory();
     result
@@ -3123,5 +3160,37 @@ mod tests {
 
             let _: () = msg_send![board, releaseGlobally];
         }
+    }
+
+    #[test]
+    fn transcode_tiff_to_png_shrinks_single_frame_uncompressed_tiff() {
+        // Construct a valid 128x128 uncompressed RGBA TIFF (~64 KiB) via AppKit NSBitmapImageRep.
+        let tiff_bytes = objc2::rc::autoreleasepool(|_| unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+            let bitmap: Option<Retained<AnyObject>> = msg_send![
+                alloc,
+                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+                pixelsWide: 128isize,
+                pixelsHigh: 128isize,
+                bitsPerSample: 8isize,
+                samplesPerPixel: 4isize,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: ns_string!("NSCalibratedRGBColorSpace"),
+                bytesPerRow: 0isize,
+                bitsPerPixel: 0isize
+            ];
+            let bitmap = bitmap.unwrap();
+            let tiff: Option<Retained<AnyObject>> = msg_send![&*bitmap, TIFFRepresentation];
+            let tiff = tiff.unwrap();
+            let len: usize = msg_send![&*tiff, length];
+            let ptr: *const u8 = msg_send![&*tiff, bytes];
+            std::slice::from_raw_parts(ptr, len).to_vec()
+        });
+        assert!(tiff_bytes.len() > 60_000);
+        let png = transcode_tiff_to_png(&tiff_bytes).expect("single-frame TIFF should transcode");
+        assert!(png_bytes(&png));
+        assert!(png.len() < tiff_bytes.len() / 10);
+        assert_eq!(crate::platform::image_dimensions(&png).unwrap(), (128, 128));
     }
 }
