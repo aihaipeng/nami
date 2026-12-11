@@ -928,6 +928,7 @@ fn main() {
             commands::clipboard_record_copy,
             commands::clipboard_query,
             commands::clipboard_record_detail,
+            commands::clipboard_record_files_page,
             commands::clipboard_file_text_preview,
             commands::clipboard_image_qr_codes,
             commands::clipboard_image_text_extract,

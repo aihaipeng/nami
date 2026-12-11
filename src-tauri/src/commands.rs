@@ -3010,18 +3010,7 @@ pub async fn clipboard_record_detail(
             None
         };
         if !detail.files.is_empty() {
-            const PER_FILE_ICON_LIMIT: usize = 48;
-            for (index, entry) in detail.files.iter_mut().enumerate() {
-                entry.icon_data_url = if index < PER_FILE_ICON_LIMIT {
-                    platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir)
-                } else {
-                    let ext = std::path::Path::new(&entry.path)
-                        .extension()
-                        .and_then(|value| value.to_str())
-                        .unwrap_or_default();
-                    platform::file_icon_data_url_for_extension(ext, entry.is_dir)
-                };
-            }
+            attach_file_entry_icons(&mut detail.files, 0);
         }
         if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
             let missing_icon = source
@@ -3053,6 +3042,91 @@ pub async fn clipboard_record_detail(
         .await;
     }
     Ok(detail)
+}
+
+fn attach_file_entry_icons(entries: &mut [nami::clipboard::FileEntry], base_index: usize) {
+    const PER_FILE_ICON_LIMIT: usize = 48;
+    for (offset, entry) in entries.iter_mut().enumerate() {
+        let index = base_index.saturating_add(offset);
+        entry.icon_data_url = if index < PER_FILE_ICON_LIMIT {
+            platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir)
+        } else {
+            let ext = std::path::Path::new(&entry.path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            platform::file_icon_data_url_for_extension(ext, entry.is_dir)
+        };
+    }
+}
+
+#[tauri::command]
+pub async fn clipboard_record_files_page(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<nami::clipboard::FileEntriesPage, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let bounded_limit = limit
+        .unwrap_or(nami::clipboard::DETAIL_FILES_PAGE_SIZE)
+        .clamp(1, nami::clipboard::DETAIL_FILES_MAX_PAGE_SIZE);
+    let record_id_for_db = record_id.clone();
+    let record_id_for_backfill = record_id;
+    let (kind, paths, directory_paths) =
+        crate::clipboard_runtime::database(&app, move |database| {
+            let detail = database.clipboard_detail(&record_id_for_db)?;
+            match detail.kind.as_str() {
+                "files" => {
+                    let paths = nami::clipboard::parse_file_paths(&detail.text)?;
+                    let directory_paths = database.clipboard_directory_paths(&record_id_for_db)?;
+                    Ok((detail.kind, paths, directory_paths))
+                }
+                "image" => {
+                    let paths = database
+                        .clipboard_file_representation(&record_id_for_db)?
+                        .map(|value| value.paths)
+                        .unwrap_or_default();
+                    Ok((detail.kind, paths, Vec::new()))
+                }
+                _ => Err("invalid_argument".into()),
+            }
+        })
+        .await?;
+    if paths.is_empty() {
+        return Ok(nami::clipboard::FileEntriesPage {
+            entries: Vec::new(),
+            total_count: 0,
+            has_more: false,
+        });
+    }
+    let (page, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
+        let mut page = nami::clipboard::file_entries_page_from_paths(
+            &paths,
+            offset,
+            bounded_limit,
+            &directory_paths,
+        )?;
+        let updated_dirs = if kind == "files" && !page.entries.is_empty() {
+            nami::clipboard::merge_observed_directory_paths(&directory_paths, &page.entries)
+        } else {
+            None
+        };
+        if !page.entries.is_empty() {
+            attach_file_entry_icons(&mut page.entries, offset);
+        }
+        Ok::<_, String>((page, updated_dirs))
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
+    if let Some(updated_dirs) = updated_dirs {
+        let _ = crate::clipboard_runtime::database(&app, move |database| {
+            database.clipboard_set_directory_paths(&record_id_for_backfill, &updated_dirs)
+        })
+        .await;
+    }
+    Ok(page)
 }
 
 #[tauri::command]

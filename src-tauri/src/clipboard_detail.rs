@@ -317,6 +317,25 @@ pub(crate) fn read_single_file_text_preview(
     })
 }
 
+fn apply_initial_file_entries(
+    detail: &mut ClipboardDetail,
+    paths: &[String],
+    directory_paths: &[String],
+) -> Result<usize, String> {
+    let page = clipboard::file_entries_page_from_paths(
+        paths,
+        0,
+        clipboard::DETAIL_FILES_PAGE_SIZE,
+        directory_paths,
+    )?;
+    let has_existing = page.entries.iter().any(|entry| entry.exists)
+        || (page.has_more && clipboard::any_existing_file_after(paths, page.entries.len()));
+    detail.files = page.entries;
+    detail.files_total_count = Some(page.total_count);
+    detail.has_existing_file = Some(has_existing);
+    Ok(page.total_count)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_with_options(
     mut detail: ClipboardDetail,
@@ -330,7 +349,7 @@ pub(crate) fn enrich_with_options(
     let image = match detail.kind.as_str() {
         "image" => {
             if let Some(paths) = image_file_paths {
-                detail.files = clipboard::file_entries_from_paths(paths)?;
+                apply_initial_file_entries(&mut detail, &paths, &[])?;
             }
             if let Some(relative) = detail.image_path.as_deref() {
                 if let Some(cached) = verified_cache.and_then(|cache| cache.lookup(root, relative))
@@ -352,46 +371,50 @@ pub(crate) fn enrich_with_options(
             }
         }
         "files" => {
-            detail.files = clipboard::all_file_entries_with_dirs(&detail.text, directory_paths)?;
-            if let [entry] = detail.files.as_mut_slice() {
-                let path = Path::new(&entry.path);
-                let metadata = open_target::is_safe_local_file_path(path)
-                    .then(|| std::fs::metadata(path).ok())
-                    .flatten()
-                    .filter(|metadata| metadata.is_file());
-                if let Some(metadata) = &metadata {
-                    if measure_files {
-                        detail.size = Some(metadata.len());
+            let paths = clipboard::parse_file_paths(&detail.text)?;
+            let total_count = apply_initial_file_entries(&mut detail, &paths, directory_paths)?;
+            if total_count == 1 {
+                if let [entry] = detail.files.as_mut_slice() {
+                    let path = Path::new(&entry.path);
+                    let metadata = open_target::is_safe_local_file_path(path)
+                        .then(|| std::fs::metadata(path).ok())
+                        .flatten()
+                        .filter(|metadata| metadata.is_file());
+                    if let Some(metadata) = &metadata {
+                        if measure_files {
+                            detail.size = Some(metadata.len());
+                        }
                     }
-                }
-                let should_probe_image =
-                    entry.exists && !entry.is_dir && (entry.is_image || path.extension().is_none());
-                let probed = metadata.as_ref().and_then(|metadata| {
-                    if !should_probe_image {
-                        return None;
-                    }
-                    if let Some(cached) =
-                        verified_cache.and_then(|cache| cache.lookup_local_image(path))
-                    {
-                        return cached;
-                    }
-                    let probed = probe_local_image(path, metadata);
-                    if let Some(cache) = verified_cache {
-                        cache.insert_local_image(path, probed);
-                    }
-                    probed
-                });
-                if let Some(probed) = probed {
-                    entry.is_image = true;
-                    entry.previewable = Some(true);
-                    entry.mtime_ms = probed.mtime_ms;
-                    detail.width = probed.width;
-                    detail.height = probed.height;
-                } else if entry.is_image {
-                    entry.previewable = Some(false);
-                } else if let Some(metadata) = metadata.as_ref() {
-                    if entry.exists && !entry.is_dir && probe_local_text_file(path, metadata) {
-                        entry.text_previewable = Some(true);
+                    let should_probe_image = entry.exists
+                        && !entry.is_dir
+                        && (entry.is_image || path.extension().is_none());
+                    let probed = metadata.as_ref().and_then(|metadata| {
+                        if !should_probe_image {
+                            return None;
+                        }
+                        if let Some(cached) =
+                            verified_cache.and_then(|cache| cache.lookup_local_image(path))
+                        {
+                            return cached;
+                        }
+                        let probed = probe_local_image(path, metadata);
+                        if let Some(cache) = verified_cache {
+                            cache.insert_local_image(path, probed);
+                        }
+                        probed
+                    });
+                    if let Some(probed) = probed {
+                        entry.is_image = true;
+                        entry.previewable = Some(true);
+                        entry.mtime_ms = probed.mtime_ms;
+                        detail.width = probed.width;
+                        detail.height = probed.height;
+                    } else if entry.is_image {
+                        entry.previewable = Some(false);
+                    } else if let Some(metadata) = metadata.as_ref() {
+                        if entry.exists && !entry.is_dir && probe_local_text_file(path, metadata) {
+                            entry.text_previewable = Some(true);
+                        }
                     }
                 }
             }
@@ -1025,5 +1048,53 @@ mod tests {
         assert!(cache.inner.is_poisoned());
         cache.clear();
         assert!(cache.lookup(Path::new("unused"), "missing.png").is_none());
+    }
+
+    #[test]
+    fn large_file_detail_paginates_initial_entries_and_probes_later_existing_files() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-detail-files-page-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let total = clipboard::DETAIL_FILES_PAGE_SIZE + 75;
+        let paths: Vec<String> = (0..total)
+            .map(|i| {
+                root.join(format!("f-{i:04}.txt"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        // Leave the first page entirely missing and create only one file beyond the first page.
+        let survivor_idx = clipboard::DETAIL_FILES_PAGE_SIZE + 42;
+        std::fs::write(&paths[survivor_idx], b"alive").unwrap();
+
+        let text = serde_json::to_string(&paths).unwrap();
+        let result = enrich(detail("files", &text), &root, true, None, &[]).unwrap();
+        assert_eq!(result.files.len(), clipboard::DETAIL_FILES_PAGE_SIZE);
+        assert_eq!(result.files_total_count, Some(total));
+        assert!(result.files.iter().all(|entry| !entry.exists));
+        assert_eq!(result.has_existing_file, Some(true));
+        assert!(result.size.is_none());
+
+        // Second page fetches remaining entries incrementally and observes the survivor.
+        let page2 = clipboard::file_entries_page_with_dirs(
+            &text,
+            clipboard::DETAIL_FILES_PAGE_SIZE,
+            clipboard::DETAIL_FILES_PAGE_SIZE,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(page2.total_count, total);
+        assert_eq!(page2.entries.len(), 75);
+        assert!(!page2.has_more);
+        assert!(page2.entries[42].exists);
+
+        // Removing the lone survivor flips has_existing_file to false.
+        std::fs::remove_file(&paths[survivor_idx]).unwrap();
+        let all_missing = enrich(detail("files", &text), &root, true, None, &[]).unwrap();
+        assert_eq!(all_missing.has_existing_file, Some(false));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

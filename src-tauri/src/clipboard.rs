@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs::File, io::Write, path::Path};
 
 pub const MAX_FILE_COUNT: usize = 4096;
+pub const DETAIL_FILES_PAGE_SIZE: usize = 80;
+pub const DETAIL_FILES_MAX_PAGE_SIZE: usize = 100;
 pub const PREVIEW_FILE_LIMIT: usize = 24;
 const PREVIEW_CLASSIFY_STAT_LIMIT: usize = 256;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
@@ -545,8 +547,20 @@ pub struct ClipboardDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_target_kind: Option<Option<&'static str>>,
     pub files: Vec<FileEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_total_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_existing_file: Option<bool>,
     #[serde(skip)]
     pub image_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEntriesPage {
+    pub entries: Vec<FileEntry>,
+    pub total_count: usize,
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -778,6 +792,65 @@ pub fn all_file_entries_with_dirs(
 
 pub fn file_entries_from_paths(paths: Vec<String>) -> Result<Vec<FileEntry>, String> {
     file_entries_from_paths_with_limit(paths, MAX_FILE_COUNT, &[])
+}
+
+pub fn parse_file_paths(text: &str) -> Result<Vec<String>, String> {
+    let paths: Vec<String> = serde_json::from_str(text).map_err(|_| "storage_corrupt")?;
+    validate_file_paths(&paths)?;
+    Ok(paths)
+}
+
+fn validate_file_paths(paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
+        return Err("storage_corrupt".into());
+    }
+    for path in paths {
+        if path.contains('\0') || !Path::new(path).is_absolute() {
+            return Err("storage_corrupt".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn file_entries_page_with_dirs(
+    text: &str,
+    offset: usize,
+    limit: usize,
+    known_dirs: &[String],
+) -> Result<FileEntriesPage, String> {
+    let paths = parse_file_paths(text)?;
+    file_entries_page_from_paths(&paths, offset, limit, known_dirs)
+}
+
+pub fn file_entries_page_from_paths(
+    paths: &[String],
+    offset: usize,
+    limit: usize,
+    known_dirs: &[String],
+) -> Result<FileEntriesPage, String> {
+    validate_file_paths(paths)?;
+    let total_count = paths.len();
+    let bounded_limit = limit.clamp(1, DETAIL_FILES_MAX_PAGE_SIZE);
+    let start = offset.min(total_count);
+    let end = start.saturating_add(bounded_limit).min(total_count);
+    let known_dir_set: HashSet<&str> = known_dirs.iter().map(String::as_str).collect();
+    let mut entries = Vec::with_capacity(end.saturating_sub(start));
+    for path in &paths[start..end] {
+        entries.push(build_file_entry(path.clone(), &known_dir_set)?);
+    }
+    Ok(FileEntriesPage {
+        entries,
+        total_count,
+        has_more: end < total_count,
+    })
+}
+
+/// Early-stopping existence probe for paths beyond the initial detail page.
+pub fn any_existing_file_after(paths: &[String], start_index: usize) -> bool {
+    paths.iter().skip(start_index).any(|path| {
+        let file = Path::new(path);
+        open_target::is_safe_local_file_path(file) && std::fs::metadata(file).is_ok()
+    })
 }
 
 fn file_entries_with_limit(
