@@ -2867,7 +2867,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   <span role={serviceError ? 'alert' : 'status'}>{localizeTranslationError(serviceError, t) ?? (notice ? t(notice) : '')}</span>
                   {serviceErrorKind !== null && (
                     <div className="translation-error-actions">
-                      <button type="button" onClick={() => void command('window_show', { target: 'settings', page: 'general' })}>
+                      <button type="button" onClick={() => void command('window_show', { target: 'settings', page: 'system' })}>
                         {t('openSettingsAction')}
                       </button>
                     </div>

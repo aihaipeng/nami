@@ -82,9 +82,12 @@ describe('clipboard recording settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const restore = (name: string) => within(screen.getByRole('region', { name })).getByRole<HTMLButtonElement>('button', { name: 'Restore Default Shortcuts' });
 
-    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Clipboard' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Global' })).getByRole('button', { name: 'Restore Default Shortcuts' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'In-App Reference' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    for (const groupName of ['Window', 'Clipboard', 'Quick Translate']) {
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${groupName}\\d+$`) }));
+      expect(within(screen.getByRole('group', { name: groupName })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    }
 
     fireEvent.click(restore('Global'));
     await waitFor(() => {
@@ -107,10 +110,10 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
     expect(await screen.findByRole('button', { name: 'Add App' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
     expect(screen.queryByRole('button', { name: 'Manual Cleanup' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Storage breakdown view: Overview' })).toBeTruthy();
@@ -120,7 +123,7 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.getByRole('heading', { level: 1, name: 'Shortcuts' })).toBeTruthy();
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'Window', 'Clipboard', 'Quick Translate']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Global', 'In-App Reference']);
     const allRowTitles = (groupEl: HTMLElement) => Array.from(groupEl.querySelectorAll('.settings-shortcut-row .settings-field-content'), (el) => el.textContent);
     const allRowKeys = (groupEl: HTMLElement) => Array.from(groupEl.querySelectorAll('.settings-shortcut-row .keycaps'), (el) => el.textContent);
 
@@ -132,6 +135,14 @@ describe('clipboard recording settings', () => {
     ]);
     expect(allRowKeys(globalEl)).toEqual(['⌃`', 'F1', 'F2']);
     expect(globalGroup.getAllByRole('button', { name: /^Clear .* shortcut$/ })).toHaveLength(3);
+
+    // Reference groups under In-App Reference start collapsed and expand on demand.
+    expect(screen.queryByRole('group', { name: 'Window' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Clipboard' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Quick Translate' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Window6' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Quick Translate4' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard13' }));
 
     const windowEl = screen.getByRole('group', { name: 'Window' });
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
@@ -164,7 +175,7 @@ describe('clipboard recording settings', () => {
     expect(screen.queryByRole('group', { name: 'Record Actions' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口', '剪贴板', '快速翻译']);
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['全局', '窗口内快捷键参考']);
     expect(screen.getAllByRole('button', { name: '恢复默认快捷键' })).toHaveLength(1);
     for (const name of ['加入/移出书签', '置顶/取消置顶', '添加/编辑备注']) {
       expect(screen.getByText(name)).toBeTruthy();
@@ -318,6 +329,7 @@ describe('clipboard recording settings', () => {
     });
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const capture = screen.getByRole('region', { name: 'Capture' });
     const [typesCard, limitsCard] = Array.from(capture.querySelectorAll('.clipboard-capture-cards > .settings-group'));
     const master = within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
@@ -350,6 +362,7 @@ describe('clipboard recording settings', () => {
     const user = userEvent.setup();
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const image = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Images' });
     expect(image.checked).toBe(true);
     expect(image.matches(':disabled')).toBe(false);
@@ -442,7 +455,8 @@ describe('clipboard recording settings', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     // Before clipboard_options_get resolves, checkboxes must not mount as checked=false (which would animate to true).
     expect(screen.queryByRole('checkbox', { name: 'Ignore Sensitive Credentials' })).toBeNull();
 
@@ -459,9 +473,9 @@ describe('clipboard recording settings', () => {
     const secrets = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Ignore Sensitive Credentials' });
     expect(secrets.checked).toBe(true);
 
-    // Switching away and returning to Ignore renders checked=true immediately from cache with no OFF->ON flip.
+    // Switching away and returning to Capture & Ignore renders checked=true immediately from cache with no OFF->ON flip.
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Ignore Sensitive Credentials' }).checked).toBe(true);
   });
 
@@ -469,6 +483,7 @@ describe('clipboard recording settings', () => {
     bridge.snapshot.capabilities.clipboardWrite = false;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     expect(screen.getByRole('checkbox', { name: 'Images' }).matches(':disabled')).toBe(true);
     expect(calls('clipboard_recording_type_set')).toHaveLength(0);
   });
@@ -571,37 +586,25 @@ describe('clipboard privacy, retention and behavior', () => {
   }
   async function openPrivacySettings(apps = excludedApps) {
     await openSettings(apps);
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     await screen.findByRole('region', { name: 'Ignore Rules' });
   }
   async function openStorageSettings() {
     await openSettings();
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await screen.findByText('4 KB');
   }
 
-  it('groups capture into two cards with header switch, splits behavior into three sections, and keeps Ignore Rules in Privacy', async () => {
+  it('splits Clipboard into Behavior & Display and Capture & Ignore sub-tabs with expected sections', async () => {
     await openSettings();
-    for (const name of ['Capture', 'Paste & Actions', 'Display & Preview', 'Window & Search']) {
+    for (const name of ['Paste & Actions', 'Display & Preview', 'Window & Search']) {
       expect(screen.getByRole('region', { name })).toBeTruthy();
     }
-    expect(screen.queryByRole('region', { name: 'Display & Behavior' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Capture' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Ignore Rules' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Display & Behavior' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Search' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Retention Rules' })).toBeNull();
-    const capture = screen.getByRole('region', { name: 'Capture' });
-    const heading = within(capture).getByRole('heading', { level: 2, name: 'Capture' });
-    const headerRow = heading.parentElement!;
-    expect(headerRow.dataset.settingKey).toBe('clipboard.captureEnabled');
-    expect(within(headerRow).getByRole('checkbox', { name: 'Record Clipboard History' })).toBeTruthy();
-    const captureCards = capture.querySelectorAll('.clipboard-capture-cards > .settings-group');
-    expect(captureCards).toHaveLength(2);
-    const types = within(captureCards[0] as HTMLElement).getByRole('group', { name: 'Content Types' });
-    expect(within(types).getAllByRole('checkbox')).toHaveLength(3);
-    expect(within(types).queryByRole('switch')).toBeNull();
-    expect(within(types).queryByText('Stored as paths only; original files aren’t copied')).toBeNull();
-    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Text Capture Size' })).toBeTruthy();
-    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Image Capture Size' })).toBeTruthy();
 
     const pasteActions = screen.getByRole('region', { name: 'Paste & Actions' });
     const pasteCards = pasteActions.querySelectorAll('.settings-card-stack > .settings-group');
@@ -616,7 +619,21 @@ describe('clipboard privacy, retention and behavior', () => {
       'clipboard.middleClickAction',
     ]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    const capture = await screen.findByRole('region', { name: 'Capture' });
+    const heading = within(capture).getByRole('heading', { level: 2, name: 'Capture' });
+    const headerRow = heading.parentElement!;
+    expect(headerRow.dataset.settingKey).toBe('clipboard.captureEnabled');
+    expect(within(headerRow).getByRole('checkbox', { name: 'Record Clipboard History' })).toBeTruthy();
+    const captureCards = capture.querySelectorAll('.clipboard-capture-cards > .settings-group');
+    expect(captureCards).toHaveLength(2);
+    const types = within(captureCards[0] as HTMLElement).getByRole('group', { name: 'Content Types' });
+    expect(within(types).getAllByRole('checkbox')).toHaveLength(3);
+    expect(within(types).queryByRole('switch')).toBeNull();
+    expect(within(types).queryByText('Stored as paths only; original files aren’t copied')).toBeNull();
+    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Text Capture Size' })).toBeTruthy();
+    expect(within(captureCards[1] as HTMLElement).getByRole('textbox', { name: 'Max Image Capture Size' })).toBeTruthy();
+
     const ignoreRules = await screen.findByRole('region', { name: 'Ignore Rules' });
     expect(within(ignoreRules).getAllByRole('heading')).toHaveLength(1);
     expect(ignoreRules.querySelectorAll('.settings-group')).toHaveLength(1);
@@ -869,8 +886,8 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(confirm, { key: 'Enter' });
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
     expect(screen.queryByText('4 KB')).toBeNull();
-    const historyRegion = screen.getByRole('region', { name: 'History' });
-    expect(within(historyRegion).queryByRole('status')).toBeNull();
+    const usageRegion = screen.getByRole('region', { name: 'Usage & Cleanup' });
+    expect(within(usageRegion).queryByRole('status')).toBeNull();
     const cleanupToast = screen.getByRole('status');
     expect(cleanupToast.classList.contains('settings-toast')).toBe(true);
     expect(cleanupToast.textContent).toBe('Cleaned up 3 items, freed ~2 MB');
@@ -921,7 +938,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
-    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Usage & Cleanup' })).queryByRole('status')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Cleaned up 1 item, freed ~512 KB');
     expect(screen.getByRole('alert').textContent).toContain('some local image copies');
   });
@@ -1011,13 +1028,13 @@ describe('clipboard privacy, retention and behavior', () => {
       return invoke(name, args);
     });
 
-    const recordToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    const recordToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
     expect(recordToggle.checked).toBe(true);
     fireEvent.click(recordToggle);
     await waitFor(() => expect(calls('clipboard_capture_set').at(-1)?.[1]).toEqual({ enabled: false }));
     expect(recordToggle.checked).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     const ignoreRules = await screen.findByRole('region', { name: 'Ignore Rules' });
     const addType = within(ignoreRules).getByRole('button', { name: 'Add Pasteboard Type' });
     fireEvent.click(addType);
@@ -1102,7 +1119,7 @@ describe('clipboard privacy, retention and behavior', () => {
       return invoke(name, args);
     });
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const storageLimit = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
     expect(storageLimit.value).toBe('0');
     expect(storageLimit.closest('.settings-history-limit')?.querySelector('.settings-input-unit')?.textContent).toBe('MB');
@@ -1176,7 +1193,8 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const ignoreRules = await screen.findByRole('region', { name: 'Ignore Rules' });
     await within(ignoreRules).findByText('Pasteboard generator type');
     await within(ignoreRules).findByText('com.agilebits.onepassword');
@@ -1224,12 +1242,21 @@ describe('clipboard privacy, retention and behavior', () => {
     const behavior = screen.getByRole('region', { name: 'Display & Preview' });
     const orderedKeys = Array.from(behavior.querySelectorAll<HTMLElement>('.settings-search-row')).map((row) => row.dataset.settingKey);
     expect(orderedKeys).toEqual([
-      'clipboard.windowPosition',
       'clipboard.imageHeight',
       'clipboard.autoPreview',
       'clipboard.previewDelay',
       'clipboard.showInvisibleCharacters',
       'clipboard.linkPreviews',
+    ]);
+    const windowSearchOrderedKeys = Array.from(
+      screen.getByRole('region', { name: 'Window & Search' }).querySelectorAll<HTMLElement>('.settings-search-row'),
+    ).map((row) => row.dataset.settingKey);
+    expect(windowSearchOrderedKeys).toEqual([
+      'clipboard.windowPosition',
+      'clipboard.openFocus',
+      'clipboard.searchRule',
+      'clipboard.keepSearchOnHide',
+      'clipboard.keepFilterOnHide',
     ]);
     const toggle = within(behavior).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-open Preview' });
     const delay = within(behavior).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
@@ -1349,15 +1376,15 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('Opens details automatically after hovering over a record')).toBeNull();
 
     // Clipboard technical rules render concise inline subtitles while Thumbnail Height, Preview Delay, and Search Rule omit subtitles.
-    expect(screen.getByText('1–16 MB. Oversized plain text is skipped; HTML/RTF falls back to plain text')).toBeTruthy();
-    expect(screen.getByText('1–64 MB. Oversized clipboard images are skipped; local file paths aren’t affected')).toBeTruthy();
     expect(screen.queryByText('Maximum thumbnail height in the clipboard list')).toBeNull();
     expect(screen.getByText('Mark leading, trailing, and repeated spaces, tabs, and line breaks in preview')).toBeTruthy();
     expect(screen.getByText('Show site icons, page titles, cover images, and destination links for URLs')).toBeTruthy();
     expect(screen.queryByText('Exact & Fuzzy ignore case; Regex is case-sensitive; Mixed tries all three')).toBeNull();
 
-    // Ignore omits subtitles on Ignored Apps and Pasteboard Types while keeping inline subtitles on secrets and text patterns.
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    // Capture & Ignore keeps size-limit subtitles and inline subtitles on secrets and text patterns while omitting subtitles on Ignored Apps and Pasteboard Types.
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    expect(await screen.findByText('1–16 MB. Oversized plain text is skipped; HTML/RTF falls back to plain text')).toBeTruthy();
+    expect(screen.getByText('1–64 MB. Oversized clipboard images are skipped; local file paths aren’t affected')).toBeTruthy();
     const secrets = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Ignore Sensitive Credentials' });
     fireEvent.click(screen.getByText('Ignore Sensitive Credentials'));
     expect(secrets.checked).toBe(false);
@@ -1367,65 +1394,63 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('Built-in concealed and transient markers are always ignored')).toBeNull();
     expect(screen.getByText('Matches newly copied text content (including text in rich text, first 256 KB); matching copies are skipped')).toBeTruthy();
 
-    // Storage page splits History (with Total count/size + Refresh button) and standalone Cache section cleanly.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    // Storage & Backup merges History & Cache under Usage & Cleanup cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await screen.findByText('4 KB');
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
     expect(screen.queryByText(/refreshes every 5 min/)).toBeNull();
 
-    // Locations & Logs keeps Data Folder and Log Folder inline subtitles (no Clear Cache button).
-    const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
-    expect(locationRegion.textContent).toContain('Runtime logs for troubleshooting');
-    expect(locationRegion.textContent).toContain('avoid cloud-synced folders');
-    expect(within(locationRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
+    // Data Folder keeps Data Folder inline subtitle (Log Folder is under System & Network -> Diagnostics).
+    const dataFolderRegion = screen.getByRole('region', { name: 'Data Folder' });
+    expect(dataFolderRegion.textContent).toContain('avoid cloud-synced folders');
+    expect(within(dataFolderRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
     expect(screen.getByText('Applies to ordinary items only; pinned and bookmarked items are always kept')).toBeTruthy();
     expect(screen.getByText('0–3,650 days; 0 means no limit')).toBeTruthy();
     expect(screen.getByText('0–1,000,000 items; 0 means no limit')).toBeTruthy();
     expect(screen.getByText('0–100,000 MB; 0 means no limit')).toBeTruthy();
     expect(screen.queryByText('0–720 hr. Runs retention cleanup periodically; 0 runs on launch only')).toBeNull();
 
-    const historyRegion = screen.getByRole('region', { name: 'History' });
-    const cacheRegion = screen.getByRole('region', { name: 'Cache' });
-    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
-    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
-    expect(within(historyRegion).queryByRole('button', { name: 'Refresh stats' })).toBeNull();
-    expect(within(historyRegion).getByRole('button', { name: 'Clean up History' })).toBeTruthy();
-    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(historyRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')).toBeNull();
-    expect(within(historyRegion).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
-    expect(within(historyRegion).getByText('Local image copies and indexed image text')).toBeTruthy();
-    expect(within(historyRegion).getByText('File paths and metadata only; excludes original files')).toBeTruthy();
-    expect(within(cacheRegion).getByText('Cache & Temp Files')).toBeTruthy();
-    expect(within(cacheRegion).getByText('Thumbnails, web page info cache, and temp files; safe to clear and rebuilt on demand')).toBeTruthy();
-    expect(within(historyRegion).getByText('12 items')).toBeTruthy();
-    expect(within(historyRegion).getByText('1.5 KB')).toBeTruthy();
-    expect(within(historyRegion).getByText('2 items')).toBeTruthy();
-    expect(within(historyRegion).getByText('2 KB')).toBeTruthy();
-    expect(within(historyRegion).getByText('1 item')).toBeTruthy();
-    expect(within(historyRegion).getByText('500 B')).toBeTruthy();
+    const usageRegion = screen.getByRole('region', { name: 'Usage & Cleanup' });
+    expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(within(usageRegion).queryByRole('button', { name: 'Refresh stats' })).toBeNull();
+    expect(within(usageRegion).getByRole('button', { name: 'Clean up History' })).toBeTruthy();
+    expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(4);
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')).toBeTruthy();
+    expect(within(usageRegion).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
+    expect(within(usageRegion).getByText('Local image copies and indexed image text')).toBeTruthy();
+    expect(within(usageRegion).getByText('File paths and metadata only; excludes original files')).toBeTruthy();
+    expect(within(usageRegion).getByText('Cache & Temp Files')).toBeTruthy();
+    expect(within(usageRegion).getByText('Thumbnails, web page info cache, and temp files; safe to clear and rebuilt on demand')).toBeTruthy();
+    expect(within(usageRegion).getByText('12 items')).toBeTruthy();
+    expect(within(usageRegion).getByText('1.5 KB')).toBeTruthy();
+    expect(within(usageRegion).getByText('2 items')).toBeTruthy();
+    expect(within(usageRegion).getByText('2 KB')).toBeTruthy();
+    expect(within(usageRegion).getByText('1 item')).toBeTruthy();
+    expect(within(usageRegion).getByText('500 B')).toBeTruthy();
 
-    // Switching History view via header dropdown updates rows and bar segments cleanly across Overview -> By Type -> By Status (without Cache).
-    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    // Switching view via header dropdown updates history breakdown rows cleanly across Overview -> By Type -> By Status while keeping Cache row.
+    fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
     fireEvent.click(screen.getByRole('option', { name: 'By Type' }));
-    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(6);
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(6);
-    expect(within(historyRegion).getByText('Plain and rich text records')).toBeTruthy();
-    expect(within(historyRegion).getByText('Web links and URL records')).toBeTruthy();
-    expect(within(historyRegion).getByText('Email address records')).toBeTruthy();
-    expect(within(historyRegion).getByText('Color value records')).toBeTruthy();
+    expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(7);
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(6);
+    expect(within(usageRegion).getByText('Plain and rich text records')).toBeTruthy();
+    expect(within(usageRegion).getByText('Web links and URL records')).toBeTruthy();
+    expect(within(usageRegion).getByText('Email address records')).toBeTruthy();
+    expect(within(usageRegion).getByText('Color value records')).toBeTruthy();
 
-    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: By Type' }));
+    fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: By Type' }));
     fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
-    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(within(historyRegion).getByText('Unpinned and unbookmarked history items')).toBeTruthy();
-    expect(within(historyRegion).getByText('Bookmarked items; kept during auto-retention')).toBeTruthy();
-    expect(within(historyRegion).getByText('Pinned to the top; kept during auto-retention')).toBeTruthy();
+    expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(4);
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(within(usageRegion).getByText('Unpinned and unbookmarked history items')).toBeTruthy();
+    expect(within(usageRegion).getByText('Bookmarked items; kept during auto-retention')).toBeTruthy();
+    expect(within(usageRegion).getByText('Pinned to the top; kept during auto-retention')).toBeTruthy();
 
-    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: By Status' }));
+    fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: By Status' }));
     fireEvent.click(screen.getByRole('option', { name: 'Overview' }));
-    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
+    expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(4);
 
     // Live storage updates sync total count, total size, and breakdown live.
     await emit('records_storage_changed', {
@@ -1436,15 +1461,17 @@ describe('clipboard privacy, retention and behavior', () => {
         files: { bytes: 1_000_000, count: 1 },
       },
     });
-    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('24 items');
-    expect(within(historyRegion).getByText('12.4 MB')).toBeTruthy();
-    expect(within(historyRegion).getByText('20 items')).toBeTruthy();
-    expect(within(historyRegion).getByText('9 MB')).toBeTruthy();
+    expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('24 items');
+    expect(within(usageRegion).getByText('12.4 MB')).toBeTruthy();
+    expect(within(usageRegion).getByText('20 items')).toBeTruthy();
+    expect(within(usageRegion).getByText('9 MB')).toBeTruthy();
 
-    // General, Translation, Shortcuts, and Ignore share the same rules; General also shows direct permission subtitles.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    // System & Network shows permission subtitles cleanly, while General handles Launch at Login.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     expect(screen.getByText('Used for auto-paste, selected-text autofill, and cursor positioning')).toBeTruthy();
     expect(screen.getByText('Used for capturing screen regions in Screenshot Translate')).toBeTruthy();
+    expect(screen.getByText('Runtime logs for troubleshooting')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
     const launch = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
     fireEvent.click(screen.getByText('Launch at Login'));
     expect(launch.checked).toBe(true);
@@ -1461,12 +1488,12 @@ describe('clipboard privacy, retention and behavior', () => {
       return invoke(name, args);
     });
     await mount('settings');
-    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Storage & Backup' })).toBeTruthy();
     await screen.findByText('4 KB');
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
     await emit('settings_page_requested', 'storage');
-    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Storage & Backup' })).toBeTruthy();
   });
 
   it('manages storage data directory and log directory with clear feedback and error handling', async () => {
@@ -1493,34 +1520,26 @@ describe('clipboard privacy, retention and behavior', () => {
       return invoke(name, args);
     });
 
-    const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
+    const dataFolderRegion = screen.getByRole('region', { name: 'Data Folder' });
     const retentionRegion = screen.getByRole('region', { name: 'Retention Rules' });
-    expect(locationRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
+    expect(dataFolderRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
     expect(retentionRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
-    expect(locationRegion.querySelectorAll('.settings-field')).toHaveLength(2);
-    expect(within(locationRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
-    const locationItems = locationRegion.querySelectorAll('.storage-location-item');
-    expect(locationItems).toHaveLength(2);
-    expect(locationItems[0].querySelector('.storage-location-detail .storage-location-path')?.textContent).toBe('/Users/synthetic/Library/Application Support/dev.local.nami');
-    expect(locationItems[0].querySelectorAll('.storage-location-detail .storage-location-actions button')).toHaveLength(3);
-    expect(locationItems[1].querySelector('.storage-location-detail .storage-location-path')?.textContent).toBe('/Users/synthetic/Library/Logs/dev.local.nami');
-    expect(locationItems[1].querySelectorAll('.storage-location-detail .storage-location-actions button')).toHaveLength(1);
-    const resetBtn = within(locationRegion).getByRole<HTMLButtonElement>('button', { name: 'Reset to Default' });
+    expect(dataFolderRegion.querySelectorAll('.settings-field')).toHaveLength(1);
+    expect(within(dataFolderRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
+    expect(dataFolderRegion.querySelectorAll('.storage-location-item')).toHaveLength(1);
+    expect(dataFolderRegion.querySelector('.storage-location-detail .storage-location-path')?.textContent).toBe('/Users/synthetic/Library/Application Support/dev.local.nami');
+    expect(dataFolderRegion.querySelectorAll('.storage-location-detail .storage-location-actions button')).toHaveLength(3);
+    const resetBtn = within(dataFolderRegion).getByRole<HTMLButtonElement>('button', { name: 'Reset to Default' });
     expect(resetBtn.disabled).toBe(true);
 
-    // Open data & log folders via icon buttons.
-    fireEvent.click(within(locationRegion).getByRole('button', { name: 'Open Folder' }));
+    // Open data folder via icon button; open log folder in System & Network -> Diagnostics.
+    fireEvent.click(within(dataFolderRegion).getByRole('button', { name: 'Open Folder' }));
     await waitFor(() => expect(calls('storage_open_data_dir')).toHaveLength(1));
-    const openLogBtn = within(locationRegion).getByRole('button', { name: 'Open Log Folder' });
-    expect(openLogBtn.textContent).toBe('');
-    expect(openLogBtn.querySelector('svg')).toBeTruthy();
-    fireEvent.click(openLogBtn);
-    await waitFor(() => expect(calls('storage_open_log_dir')).toHaveLength(1));
 
     // Change data folder -> enables Reset to Default, updates displayed path, and shows floating toast.
-    fireEvent.click(within(locationRegion).getByRole('button', { name: 'Change Folder' }));
-    await within(locationRegion).findByText('/Users/synthetic/NamiData');
-    expect(within(locationRegion).queryByRole('status')).toBeNull();
+    fireEvent.click(within(dataFolderRegion).getByRole('button', { name: 'Change Folder' }));
+    await within(dataFolderRegion).findByText('/Users/synthetic/NamiData');
+    expect(within(dataFolderRegion).queryByRole('status')).toBeNull();
     expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Data folder updated and migrated'))).toBe(true);
     expect(resetBtn.disabled).toBe(false);
 
@@ -1529,18 +1548,27 @@ describe('clipboard privacy, retention and behavior', () => {
     const resetDirDialog = await screen.findByRole('alertdialog', { name: 'Restore Default Data Folder?' });
     expect(document.activeElement).toBe(within(resetDirDialog).getByRole('button', { name: /Cancel/ }));
     fireEvent.click(within(resetDirDialog).getByRole('button', { name: /Move & Restore/ }));
-    await within(locationRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
+    await within(dataFolderRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
     expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Restored default data folder'))).toBe(true);
     expect(resetBtn.disabled).toBe(true);
     expect(calls('records_storage_info').every(([, args]) => args === undefined)).toBe(true);
 
     // Migration error surfaces specific alert in floating toast.
     bridge.invoke.mockImplementationOnce(() => Promise.reject('storage_dir_not_empty'));
-    fireEvent.click(within(locationRegion).getByRole('button', { name: 'Change Folder' }));
+    fireEvent.click(within(dataFolderRegion).getByRole('button', { name: 'Change Folder' }));
     const migrationAlert = await screen.findByRole('alert');
     expect(migrationAlert.classList.contains('settings-toast')).toBe(true);
     expect(migrationAlert.textContent).toContain('already contains Nami data files');
-    expect(within(locationRegion).queryByRole('alert')).toBeNull();
+    expect(within(dataFolderRegion).queryByRole('alert')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
+    const diagnosticsRegion = await screen.findByRole('region', { name: 'Diagnostics' });
+    expect(diagnosticsRegion.querySelector('.storage-location-detail .storage-location-path')?.textContent).toBe('/Users/synthetic/Library/Logs/dev.local.nami');
+    const openLogBtn = within(diagnosticsRegion).getByRole('button', { name: 'Open Log Folder' });
+    expect(openLogBtn.textContent).toBe('');
+    expect(openLogBtn.querySelector('svg')).toBeTruthy();
+    fireEvent.click(openLogBtn);
+    await waitFor(() => expect(calls('storage_open_log_dir')).toHaveLength(1));
   });
 
   it('prevents Enter on Cancel from deleting in policy cleanup dialog, merges sibling retention drafts on submit, and flushes valid preview delay on blur', async () => {
@@ -1608,8 +1636,8 @@ describe('clipboard privacy, retention and behavior', () => {
     const dialog2 = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     fireEvent.click(within(dialog2).getByRole('button', { name: 'Cancel' }));
 
-    // Proxy (under General): typing host/port and clicking Cloud Translation saves both atomically without premature blur save.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    // Proxy (under System & Network): typing host/port and clicking Cloud Translation saves both atomically without premature blur save.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyHost = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
     const proxyPort = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
     const microsoftScope = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
@@ -1625,23 +1653,23 @@ describe('clipboard privacy, retention and behavior', () => {
       proxyScopes: { microsoft: true, google: false, linkPreview: false },
     }));
 
-    // When storageError is active, Network, Translation, Clipboard, and Backup show "Storage unavailable" instead of "Not available on this platform yet".
+    // When storageError is active, System & Network, Translation, Clipboard, and Storage & Backup show "Storage unavailable" instead of "Not available on this platform yet".
     await emit('storage_error', 'storage_unavailable');
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
+    const openLog = screen.getByRole<HTMLButtonElement>('button', { name: 'Open Log Folder' });
+    expect(openLog.disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(4);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(4);
-    expect(screen.queryByText('Not available on this platform yet')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
-    // Even under storageError, Storage Location paths remain readable and Open Folder / Open Log Folder stay enabled for troubleshooting.
-    const openLog = screen.getByRole<HTMLButtonElement>('button', { name: 'Open Log Folder' });
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
+    expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Not available on this platform yet')).toBeNull();
+    // Even under storageError, Data Folder path remains readable and Change Folder is disabled.
     const changeDir = screen.getByRole<HTMLButtonElement>('button', { name: 'Change Folder' });
-    expect(openLog.disabled).toBe(false);
     expect(changeDir.disabled).toBe(true);
   });
 
@@ -1674,7 +1702,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.change(age, { target: { value: '14' } });
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     const blockedSwitchDialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
-    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Storage & Backup' })).toBeTruthy();
     fireEvent.click(within(blockedSwitchDialog).getByRole('button', { name: 'Cancel' }));
 
     // In-flight Enter -> immediate settings_before_close awaits the pending preview instead of prematurely closing.
@@ -1696,8 +1724,8 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.invoke.mockImplementation(prevInvoke);
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
 
-    // Proxy (under General): filling host/port and toggling scope via WKWebView null-relatedTarget click probes and saves atomically without premature blur save.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    // Proxy (under System & Network): filling host/port and toggling scope via WKWebView null-relatedTarget click probes and saves atomically without premature blur save.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyHost = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Proxy Host' });
     const proxyPort = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
     const microsoftScope = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
@@ -1728,8 +1756,8 @@ describe('clipboard privacy, retention and behavior', () => {
     }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
-    // Switching to Storage prepares the encrypted backup unlock failure assertion below.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    // Switching to Storage & Backup prepares the encrypted backup unlock failure assertion below.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
 
     // Encrypted backup unlock failure preserves focus on password input via readOnly instead of disabled.
@@ -1764,7 +1792,8 @@ describe('clipboard privacy, retention and behavior', () => {
       }
       return clipPrevInvoke(name, args);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const typeChip = await screen.findByRole('button', { name: 'Edit com.agilebits.onepassword' });
     fireEvent.click(typeChip);
     const chipEditor = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
@@ -1829,6 +1858,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const textInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     const imageInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
     expect(textInput.value).toBe('4');
@@ -1891,7 +1921,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(savedLimits.maxImageSizeMb).toBe(1));
     expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
 
-    // Switching back to Clipboard shows the saved 1 MB value and surfaces save errors cleanly.
+    // Switching back to Clipboard -> Capture & Ignore shows the saved 1 MB value and surfaces save errors cleanly.
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     const reloadedImage = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
     expect(reloadedImage.value).toBe('1');
@@ -1908,6 +1938,7 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.snapshot.capabilities.clipboardWrite = false;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: '剪贴板' }));
+    fireEvent.click(screen.getByRole('tab', { name: '采集与忽略' }));
     expect(screen.getByText('文本最大收录大小')).toBeTruthy();
     expect(screen.getByText('图片最大收录大小')).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
@@ -1932,7 +1963,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await waitFor(() => expect(infoCalls).toBe(1));
 
     // A live storage update arrives before the slow initial records_storage_info resolves.
@@ -1988,8 +2019,8 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('settings_before_close', undefined);
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
 
-    // Returning to Storage still displays Exporting… and prevents re-entry.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    // Returning to Storage & Backup still displays Exporting… and prevents re-entry.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const exportingBtn = await screen.findByRole('button', { name: 'Exporting…' });
     expect(exportingBtn.getAttribute('aria-disabled')).toBe('true');
     fireEvent.click(exportingBtn);
@@ -2078,7 +2109,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(heightInput, { key: 'Escape' });
 
     // S9: Editing proxy port resets enabled scopes and toggling re-probes and saves atomically (no late save on page switch).
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyPort = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
     const proxyScopeToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
     expect(proxyScopeToggle.checked).toBe(true);
@@ -2091,12 +2122,13 @@ describe('clipboard privacy, retention and behavior', () => {
       proxyScopes: { microsoft: true, google: false, linkPreview: false },
     }));
     const savesBeforeSwitch = calls('translation_preferences_set').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
-    await screen.findByRole('heading', { level: 1, name: 'Ignore' });
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    await screen.findByRole('heading', { level: 1, name: 'Clipboard' });
     expect(calls('translation_preferences_set')).toHaveLength(savesBeforeSwitch);
 
     // S7/S9: Proxy async save completion preserves a newer in-progress draft edited while saving.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     const savesBeforeAsyncEdit = calls('translation_preferences_set').length;
     let resolveProxySave!: () => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
@@ -2154,11 +2186,11 @@ describe('clipboard privacy, retention and behavior', () => {
     await act(async () => { rejectApply('clipboard_cleanup_failed'); });
     const cleanupAlert = await screen.findByRole('alert');
     expect(cleanupAlert.classList.contains('settings-toast')).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('separates History totals from standalone Cache section and updates live on records_storage_changed', async () => {
+  it('merges Cache into Usage & Cleanup and updates live on records_storage_changed', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -2179,21 +2211,20 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // Reload storage page by toggling tabs so the new mock response hydrates.
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
 
-    const historyRegion = await screen.findByRole('region', { name: 'History' });
-    const cacheRegion = await screen.findByRole('region', { name: 'Cache' });
-    await waitFor(() => expect(cacheRegion.querySelector('.storage-usage-size')?.textContent).toBe('12 KB'));
+    const usageRegion = await screen.findByRole('region', { name: 'Usage & Cleanup' });
+    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"] .storage-usage-size')?.textContent).toBe('12 KB'));
     // History total reflects pure history records (4 KB / 15 items), excluding Cache (12 KB).
-    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
-    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(historyRegion.querySelector('.storage-usage-segment[data-kind="cache"]')).toBeNull();
-    const cacheRow = cacheRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')!;
+    expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(usageRegion.querySelector('.storage-usage-segment[data-kind="cache"]')).toBeNull();
+    const cacheRow = usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')!;
     expect(cacheRow).toBeTruthy();
     expect(cacheRow.querySelector('.storage-usage-count')).toBeNull();
 
-    // Live storage event with cleared cacheBytes updates Cache card to 0 B while keeping History totals intact.
+    // Live storage event with cleared cacheBytes updates Cache row to 0 B while keeping History totals intact.
     await emit('records_storage_changed', {
       bytes: 4_000,
       cacheBytes: 0,
@@ -2204,8 +2235,8 @@ describe('clipboard privacy, retention and behavior', () => {
       },
     });
     await waitFor(() => expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('0 B'));
-    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
 
     // By Status shows true Bookmarks count even when all bookmarked items are also pinned, keeping row subtitle clean and showing pinned overlap in the cleanup dialog.
     await emit('records_storage_changed', {
@@ -2223,18 +2254,18 @@ describe('clipboard privacy, retention and behavior', () => {
         },
       },
     });
-    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
     fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
-    const bmRow = historyRegion.querySelector('.storage-usage-row[data-storage-kind="bookmarked"]')!;
+    const bmRow = usageRegion.querySelector('.storage-usage-row[data-storage-kind="bookmarked"]')!;
     expect(bmRow.querySelector('.storage-usage-count')?.textContent).toBe('3 items');
     expect(bmRow.querySelector('.storage-usage-size')?.textContent).toBe('1 KB');
     expect(bmRow.textContent).toContain('Bookmarked items; kept during auto-retention');
     expect(bmRow.textContent).not.toContain('includes 3 pinned');
     expect((bmRow.querySelector('.storage-usage-delete') as HTMLButtonElement).disabled).toBe(false);
     // Deduplicated bar keeps 100% total (ordinary 3 KB + pinned 1 KB; bookmarked-only segment is 0 B).
-    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(2);
-    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
-    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(2);
+    expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
 
     // Opening Bookmarks cleanup shows true group counts/sizes directly (including pinned items) with no verbose paragraph and aligned count/size columns.
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -2310,10 +2341,10 @@ describe('clipboard privacy, retention and behavior', () => {
         return baseInvoke(name, args);
       });
 
-      const historyRegion = screen.getByRole('region', { name: 'History' });
+      const usageRegion = screen.getByRole('region', { name: 'Usage & Cleanup' });
 
       // 1. Overview Total trash requests target='ordinary' (protects pinned/bookmarked, no checkboxes).
-      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Clean up History' }));
+      fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean up History' }));
       const overviewDialog = await screen.findByRole('alertdialog', { name: 'Clean up History?' });
       expect(overviewDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are unaffected');
       expect(within(overviewDialog).queryByRole('checkbox')).toBeNull();
@@ -2324,13 +2355,13 @@ describe('clipboard privacy, retention and behavior', () => {
       const callsBeforeSwitch = calls('records_storage_info').length;
       currentCount = 22;
       currentBytes = 7_000;
-      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+      fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
       fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
       await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeSwitch));
-      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('22 items'));
+      await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('22 items'));
 
       // 3. By Status Total trash requests target='all' and offers "Also delete bookmark groups" checkbox.
-      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Clean up History' }));
+      fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean up History' }));
       const statusDialog = await screen.findByRole('alertdialog', { name: 'Clean up All History?' });
       expect(statusDialog.querySelector('p')?.textContent).toContain('including pinned and bookmarked items');
       const deleteGroupsBox = within(statusDialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also delete bookmark groups' });
@@ -2350,7 +2381,7 @@ describe('clipboard privacy, retention and behavior', () => {
       await vi.advanceTimersByTimeAsync(1_500);
       fireEvent(window, new Event('focus'));
       await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeFocus));
-      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('25 items'));
+      await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('25 items'));
 
       // 5. 5-minute fallback interval triggers silent refresh while mounted on Storage page.
       const callsBeforeInterval = calls('records_storage_info').length;
@@ -2358,7 +2389,7 @@ describe('clipboard privacy, retention and behavior', () => {
       currentBytes = 9_000;
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeInterval));
-      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('30 items'));
+      await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('30 items'));
     } finally {
       vi.useRealTimers();
     }
@@ -2414,8 +2445,7 @@ describe('clipboard privacy, retention and behavior', () => {
       token: '',
     });
     await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent === 'Cleared cache, freed ~12.4 MB')).toBe(true));
-    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('status')).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Cache' })).queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Usage & Cleanup' })).queryByRole('status')).toBeNull();
   });
 
   it('shows top-edge ActivityBeam on SettingsDialog during backup/cleanup without duplicating the main window beam and resumes on tab switch', async () => {
@@ -2442,7 +2472,7 @@ describe('clipboard privacy, retention and behavior', () => {
       return baseInvoke(name, args);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await waitFor(() => expect(calls('records_storage_info')).toHaveLength(1));
 
     // 1. Slow storage stats load activates the main settings window ActivityBeam.
@@ -2486,7 +2516,8 @@ describe('clipboard privacy, retention and behavior', () => {
 
   it('marks invalid capture size limits and storage retention fields with red border only and silently restores saved values on blur (UX-06)', async () => {
     await openSettings();
-    const textInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    const textInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     const imageInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
 
     // CaptureSizeLimitRow: out-of-range text size marks aria-invalid only (no alert/status), blur silently restores saved value.
@@ -2507,7 +2538,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(imageInput.getAttribute('aria-invalid')).toBeNull();
 
     // Storage retention fields: invalid range marks red border only, blur silently restores saved value.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const age = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
     const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
     const storageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
@@ -2572,28 +2603,28 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
 
-    const historyRegion = screen.getByRole('region', { name: 'History' });
-    const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
+    const usageRegion = screen.getByRole('region', { name: 'Usage & Cleanup' });
+    const dataFolderRegion = screen.getByRole('region', { name: 'Data Folder' });
 
-    const usageAlert = await within(historyRegion).findByRole('alert');
+    const usageAlert = await within(usageRegion).findByRole('alert');
     expect(usageAlert.textContent).toContain('The operation did not complete. Please try again.');
-    const locationAlert = await within(locationRegion).findByRole('alert');
+    const locationAlert = await within(dataFolderRegion).findByRole('alert');
     expect(locationAlert.textContent).toContain('The operation did not complete. Please try again.');
 
-    // Retrying history stats recovers stats and clears the alert without affecting location alert.
+    // Retrying usage stats recovers stats and clears the alert without affecting Data Folder alert.
     failStorageInfo = false;
     fireEvent.click(within(usageAlert).getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
-    expect(within(historyRegion).queryByRole('alert')).toBeNull();
-    expect(within(locationRegion).getByRole('alert')).toBeTruthy();
+    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
+    expect(within(usageRegion).queryByRole('alert')).toBeNull();
+    expect(within(dataFolderRegion).getByRole('alert')).toBeTruthy();
 
-    // Retrying storage location recovers paths and clears the location alert.
+    // Retrying storage location recovers paths and clears the Data Folder alert.
     failLocationInfo = false;
     fireEvent.click(within(locationAlert).getByRole('button', { name: 'Retry' }));
-    await within(locationRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
-    expect(within(locationRegion).queryByRole('alert')).toBeNull();
+    await within(dataFolderRegion).findByText('/Users/synthetic/Library/Application Support/dev.local.nami');
+    expect(within(dataFolderRegion).queryByRole('alert')).toBeNull();
   });
 
   it('configures promoteOnPaste, deleteConfirmPolicy, quick-paste slots under Paste & Actions and hide retention under Window & Search', async () => {
@@ -2758,19 +2789,15 @@ describe('clipboard privacy, retention and behavior', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
 
-    const captureSection = screen.getByRole('region', { name: 'Capture' });
     const pasteActionsSection = screen.getByRole('region', { name: 'Paste & Actions' });
     const displayPreviewSection = screen.getByRole('region', { name: 'Display & Preview' });
     const windowSearchSection = screen.getByRole('region', { name: 'Window & Search' });
-    expect(within(captureSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
-    const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
-    const windowPositionPicker = within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i });
+    const windowPositionPicker = within(windowSearchSection).getByRole('button', { name: /^Window Position:/i });
     const imageHeightInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
-    const initialDelayInput = within(displayPreviewSection).getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    const initialDelayInput = await within(displayPreviewSection).findByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
     expect(initialDelayInput.disabled).toBe(false);
     expect(initialDelayInput.closest<HTMLElement>('.settings-field')?.dataset.dimmed).toBe('true');
-    expect(maxTextInput.value).toBe('12');
     expect(windowPositionPicker.textContent).toContain('Follow Mouse');
     expect(imageHeightInput.value).toBe('140');
 
@@ -2806,13 +2833,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' }).checked).toBe(false);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).checked).toBe(true);
 
-    // Display & Preview reset button is now disabled; changing window position or typing a non-default draft re-enables it.
-    await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
-    fireEvent.click(within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i }));
-    fireEvent.click(screen.getByRole('option', { name: 'Screen Center' }));
-    await waitFor(() => expect(displayResetBtn.disabled).toBe(false));
-    fireEvent.click(within(displayPreviewSection).getByRole('button', { name: /^Window Position:/i }));
-    fireEvent.click(screen.getByRole('option', { name: 'Follow Mouse' }));
+    // Display & Preview reset button is now disabled; editing imageHeight re-enables it while Window Position belongs to Window & Search.
     await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
     fireEvent.change(imageHeightInput, { target: { value: '96' } });
     expect(displayResetBtn.disabled).toBe(false);
@@ -2839,25 +2860,33 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(pasteActionsSection).getByRole('button', { name: 'Delete Confirmation: Pinned & Bookmarked Only' })).toBeTruthy();
     expect(within(pasteActionsSection).getByRole<HTMLInputElement>('checkbox', { name: 'Move Pasted Item to Top' }).checked).toBe(true);
 
-    // Clicking Restore Defaults on Window & Search resets focus, search rule, and hide retention immediately with no dialog.
+    // Changing Window Position in Window & Search enables its Restore Defaults button; clicking Restore Defaults resets focus, window position, search rule, and hide retention.
+    fireEvent.click(windowPositionPicker);
+    fireEvent.click(screen.getByRole('option', { name: 'Screen Center' }));
+    await waitFor(() => expect(within(windowSearchSection).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Screen Center'));
     fireEvent.click(windowSearchResetBtn);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(3));
     expect(calls('settings_section_reset')[2][1]).toEqual({ section: 'clipboardWindowSearch' });
     await waitFor(() => expect(windowSearchResetBtn.disabled).toBe(true));
     expect(within(windowSearchSection).getByRole('button', { name: 'Focus When Opening Window: Search Field' })).toBeTruthy();
+    expect(within(windowSearchSection).getByRole('button', { name: 'Window Position: Follow Mouse' })).toBeTruthy();
     expect(within(windowSearchSection).getByRole('button', { name: 'Search Rule: Mixed Match' })).toBeTruthy();
     expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep Search Query on Hide' }).checked).toBe(true);
     expect(within(windowSearchSection).getByRole<HTMLInputElement>('checkbox', { name: 'Keep Active Filter on Hide' }).checked).toBe(true);
 
-    // Capture and privacy ignore lists remained completely untouched.
+    // Switching to Capture & Ignore: Capture omits Restore Defaults, and capture/ignore lists remained completely untouched.
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    const captureSection = await screen.findByRole('region', { name: 'Capture' });
+    expect(within(captureSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    const maxTextInput = await within(captureSection).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     expect(maxTextInput.value).toBe('12');
     expect(optionsState.excludedApps).toHaveLength(1);
     expect(optionsState.ignoredPasteboardTypes).toEqual(['com.custom.rule']);
     expect(optionsState.ignoredRegexps).toEqual(['^secret-']);
   });
 
-  it('resets storageRetention directly without confirmation dialog across default, count=0, and count>0 policies', async () => {
+  it('resets storageRetention including clearOnQuit without confirmation when preview=0 and confirms when count>0', async () => {
     let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number } = {
       limit: 500,
     };
@@ -2885,10 +2914,10 @@ describe('clipboard privacy, retention and behavior', () => {
       return baseInvoke(name, args);
     });
 
-    // Case 0: When policy is already at defaults, Restore Defaults stays disabled regardless of General -> App clearOnQuit.
-    bridge.snapshot.clipboardControls.clearOnQuit = true;
+    // Case 0: When policy and clearOnQuit are already at defaults, Restore Defaults stays disabled; setting clearOnQuit=true enables it.
+    bridge.snapshot.clipboardControls.clearOnQuit = false;
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const retentionSection = await screen.findByRole('region', { name: 'Retention Rules' });
     const limitInput = await within(retentionSection).findByDisplayValue<HTMLInputElement>('500');
     const resetBtn = within(retentionSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
@@ -2901,18 +2930,17 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(limitInput, { key: 'Escape', code: 'Escape' });
     expect(resetBtn.disabled).toBe(true);
 
-    // Non-eligible Storage sections never expose Restore Defaults.
-    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Cache' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    // Non-eligible Storage & Backup sections never expose Restore Defaults.
+    expect(within(screen.getByRole('region', { name: 'Usage & Cleanup' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Data Folder' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
-    // Case 1: Policy differs from defaults and preview count === 0 -> resets immediately without dialog while leaving clearOnQuit untouched.
+    // Case 1: Policy differs from defaults and preview count === 0 -> resets immediately without dialog and resets clearOnQuit to false.
     policy = { limit: 200, maxAgeDays: 14 };
     previewCount = 0;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const retention2 = await screen.findByRole('region', { name: 'Retention Rules' });
     await within(retention2).findByDisplayValue('200');
     const resetBtn2 = within(retention2).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
@@ -2923,17 +2951,18 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500 } });
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
     expect(policy).toEqual({ limit: 500 });
-    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' }).value).toBe('0');
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('500');
+    expect(within(retention2).getByRole<HTMLInputElement>('checkbox', { name: 'Clear History on Quit' }).checked).toBe(false);
     await waitFor(() => expect(resetBtn2.disabled).toBe(true));
 
-    // Case 2: Policy differs from defaults and preview count > 0 -> opens safe confirmation dialog (Cancel focused) before applying reset with cleanupToken.
+    // Case 2: Policy differs from defaults and preview count > 0 -> opens safe confirmation dialog (Cancel focused) before applying reset with cleanupToken and resetting clearOnQuit.
     policy = { limit: 100, maxAgeDays: 7 };
     previewCount = 3;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const retention3 = await screen.findByRole('region', { name: 'Retention Rules' });
     await within(retention3).findByDisplayValue('100');
     const resetBtn3 = within(retention3).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
@@ -2949,7 +2978,7 @@ describe('clipboard privacy, retention and behavior', () => {
       cleanupToken: 'e'.repeat(64),
     });
     expect(policy).toEqual({ limit: 500 });
-    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
+    expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(false);
     await waitFor(() => expect(resetBtn3.disabled).toBe(true));
   });
 
@@ -2977,6 +3006,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-Extract Image Text' });
     expect(toggle.checked).toBe(true);
     fireEvent.click(toggle);
@@ -2993,6 +3023,7 @@ describe('clipboard privacy, retention and behavior', () => {
   it('shows capture-specific descriptions for Text, Images, and Files under Capture', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
 
     const captureGroup = await screen.findByRole('group', { name: 'Content Types' });
     expect(within(captureGroup).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();

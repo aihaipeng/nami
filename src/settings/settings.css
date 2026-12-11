@@ -523,11 +523,29 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   color: var(--s-text-primary);
 }
 
+.settings-search-result-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .settings-search-result-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
   line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-search-result-hint {
+  min-width: 0;
+  color: var(--s-text-secondary);
+  font-size: 11px;
+  line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -549,6 +567,18 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   gap: 2px;
   overflow-y: auto;
   scrollbar-width: none;
+}
+
+.settings-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-nav-divider {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--s-divider);
 }
 
 .settings-sidebar nav::-webkit-scrollbar {
@@ -861,6 +891,102 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 :where(:root:not([data-window-moving=true])) .settings-shell .settings-section-reset:not(:disabled, [aria-disabled=true]):hover {
   background: var(--s-fg-5);
   color: var(--s-text-primary);
+}
+
+/* ==========================================================================
+ * Segmented Sub-Tabs & Collapsible Disclosure Cards
+ * ========================================================================== */
+
+.settings-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--s-card-border);
+  border-radius: 10px;
+  background: var(--s-fg-5);
+}
+
+.settings-segmented-tab {
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--s-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+:where(:root:not([data-window-moving=true])) .settings-segmented-tab:not([aria-selected=true]):hover {
+  color: var(--s-text-primary);
+  background: var(--s-fg-5);
+}
+
+.settings-segmented-tab[aria-selected=true] {
+  background: var(--s-card-bg);
+  color: var(--s-text-primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.settings-disclosure {
+  padding: 0;
+}
+
+.settings-disclosure-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px var(--settings-group-inset);
+  border: 0;
+  background: transparent;
+  color: var(--s-text-primary);
+  text-align: start;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+:where(:root:not([data-window-moving=true])) .settings-disclosure-trigger:hover {
+  background: var(--s-fg-5);
+}
+
+.settings-disclosure-chevron {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--s-text-secondary);
+}
+
+.settings-disclosure-chevron[data-open=true] {
+  transform: rotate(90deg);
+}
+
+.settings-disclosure-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-disclosure-count {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--s-fg-5);
+  color: var(--s-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-disclosure-body {
+  padding: 0 var(--settings-group-inset);
+  border-top: 1px solid var(--s-divider);
 }
 
 /* ==========================================================================
@@ -1201,7 +1327,7 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 /* Restraint-first surface-luminance keyboard focus feedback (zero outlines; icon buttons show background on hover/active only) */
-.settings-shell :is(.settings-action:not(.clipboard-icon-button), .settings-dropdown, .settings-recorder):not(:disabled):not([aria-disabled=true]):focus-visible,
+.settings-shell :is(.settings-action:not(.clipboard-icon-button), .settings-dropdown, .settings-recorder, .settings-segmented-tab, .settings-disclosure-trigger):not(:disabled):not([aria-disabled=true]):focus-visible,
 .settings-dialog .settings-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: var(--s-control-bg-active);
 }
@@ -2563,6 +2689,9 @@ html:root[data-window="settings"] *:focus-visible {
   }
   .settings-toast-host {
     transition: top 160ms ease-out;
+  }
+  .settings-disclosure-chevron {
+    transition: transform 150ms ease;
   }
   .settings-theme-swatch-dot {
     transition: transform 120ms ease-out, box-shadow 120ms ease-out;

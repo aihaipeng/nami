@@ -42,10 +42,10 @@ pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
     match page {
         Some(
             value @ ("general" | "clipboard" | "translation" | "shortcuts" | "hotkey" | "ignore"
-            | "storage"),
+            | "storage" | "system"),
         ) => Some(value.to_owned()),
         Some("privacy") => Some("ignore".to_owned()),
-        Some("network") => Some("general".to_owned()),
+        Some("network" | "permissions") => Some("system".to_owned()),
         _ => None,
     }
 }
@@ -194,6 +194,7 @@ mod tests {
             "hotkey",
             "ignore",
             "storage",
+            "system",
         ] {
             assert_eq!(normalize_settings_page(Some(valid)).as_deref(), Some(valid));
         }
@@ -203,7 +204,11 @@ mod tests {
         );
         assert_eq!(
             normalize_settings_page(Some("network")).as_deref(),
-            Some("general")
+            Some("system")
+        );
+        assert_eq!(
+            normalize_settings_page(Some("permissions")).as_deref(),
+            Some("system")
         );
         assert_eq!(normalize_settings_page(None), None);
         assert_eq!(normalize_settings_page(Some("")), None);

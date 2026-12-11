@@ -16,11 +16,10 @@ describe('Settings', () => {
     expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
       'App',
       'Appearance',
-      'System Permissions',
-      'Proxy',
-      'Updates',
+      'About',
     ]);
-    for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Ignore', 'Storage']) {
+    expect(document.querySelectorAll('.settings-nav-divider[role="separator"]')).toHaveLength(2);
+    for (const page of ['General', 'Clipboard', 'Translation', 'Shortcuts', 'Storage & Backup', 'System & Network']) {
       fireEvent.click(screen.getByRole('button', { name: page }));
       const region = screen.getByRole('region', { name: page });
       const title = within(region).getByRole('heading', { level: 1 });
@@ -29,24 +28,26 @@ describe('Settings', () => {
       expect(within(region).getAllByRole('heading', { level: 2 }).length).toBeGreaterThan(0);
       expect(region.querySelector('.settings-group')).not.toBeNull();
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
-    expect(screen.queryByRole('region', { name: 'System Permissions' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Network & Data' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
+    expect(screen.getByRole('region', { name: 'System Permissions' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Proxy' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Diagnostics' })).toBeTruthy();
   });
 
-  it('categorizes Accessibility and Screen Recording permissions under General, requests each independently, auto-refreshes until granted, and maps legacy routes', async () => {
+  it('categorizes Accessibility and Screen Recording permissions under System & Network, requests each independently, auto-refreshes until granted, and maps legacy routes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       bridge.snapshot.accessibility = true;
       bridge.snapshot.screenRecording = false;
       await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
 
       const permissions = screen.getByRole('region', { name: 'System Permissions' });
       expect(within(permissions).queryByRole('button', { name: 'Refresh permission status' })).toBeNull();
       const rows = permissions.querySelectorAll<HTMLElement>('[data-setting-key]');
       expect(Array.from(rows, (row) => row.dataset.settingKey)).toEqual([
-        'general.accessibility',
-        'general.screenRecording',
+        'system.accessibility',
+        'system.screenRecording',
       ]);
       expect(within(rows[0]).getByText('Accessibility')).toBeTruthy();
       expect(within(rows[0]).queryByText('Recommended')).toBeNull();
@@ -80,10 +81,18 @@ describe('Settings', () => {
       await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsAfterAllGranted + 1));
 
       await emit('settings_page_requested', 'privacy');
-      expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Capture & Ignore' }).getAttribute('aria-selected')).toBe('true');
 
       await emit('settings_page_requested', 'network');
-      expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'System & Network' })).toBeTruthy();
+
+      await emit('settings_page_requested', 'ignore');
+      expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
+      expect(screen.getByRole('tab', { name: 'Capture & Ignore' }).getAttribute('aria-selected')).toBe('true');
+
+      await emit('settings_page_requested', 'permissions');
+      expect(await screen.findByRole('heading', { level: 1, name: 'System & Network' })).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }
@@ -145,29 +154,29 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: /^Interface language:/i })).toBeNull();
   });
 
-  it('moves window position to Clipboard Display & Preview as first item, persists via window_position_mode_set, and syncs events', async () => {
+  it('places window position in Clipboard Window & Search as first item, persists via window_position_mode_set, and syncs events', async () => {
     bridge.snapshot.windowPositionMode = 'mouse';
     const view = await mount('settings');
     expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const displayPreview = screen.getByRole('region', { name: 'Display & Preview' });
-    const rows = Array.from(displayPreview.querySelectorAll<HTMLElement>('.settings-search-row'));
+    const windowSearch = screen.getByRole('region', { name: 'Window & Search' });
+    const rows = Array.from(windowSearch.querySelectorAll<HTMLElement>('.settings-search-row'));
     expect(rows[0]?.dataset.settingKey).toBe('clipboard.windowPosition');
 
-    const picker = within(displayPreview).getByRole('button', { name: /^Window Position:/i });
+    const picker = within(windowSearch).getByRole('button', { name: /^Window Position:/i });
     expect(picker.textContent).toContain('Follow Mouse');
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole('option', { name: 'Follow Text Cursor' }));
     expect(calls('window_position_mode_set').at(-1)?.[1]).toEqual({ mode: 'cursor' });
     await emit('window_position_mode_changed', 'center');
-    expect(within(displayPreview).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Screen Center');
+    expect(within(windowSearch).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Screen Center');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const unavailableSection = screen.getByRole('region', { name: 'Display & Preview' });
+    const unavailableSection = screen.getByRole('region', { name: 'Window & Search' });
     expect(within(unavailableSection).queryByRole('button', { name: /^Window Position:/i })).toBeNull();
   });
 
@@ -251,7 +260,7 @@ describe('Settings', () => {
     });
 
     const view = await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export…' }));
@@ -288,7 +297,7 @@ describe('Settings', () => {
     // Unsupported platform disables backup actions cleanly.
     bridge.snapshot.capabilities.localBackup = false;
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).getByRole<HTMLButtonElement>('button', { name: 'Export…' }).disabled).toBe(true);
   });
 
@@ -319,7 +328,7 @@ describe('Settings', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
 
     // Export with password: Enter on password input advances focus to confirm input; mismatch shows red border + toast.
@@ -457,8 +466,9 @@ describe('Settings', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('keeps persistent labels and supports unified single-card proxy controls in General settings (UX-08)', async () => {
+  it('keeps persistent labels and supports unified single-card proxy controls in System & Network settings (UX-08)', async () => {
     await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
     expect(within(proxyRegion).queryByRole('checkbox', { name: 'Use Custom Proxy' })).toBeNull();
     expect(proxyRegion.querySelectorAll('.settings-group')).toHaveLength(1);
@@ -543,7 +553,7 @@ describe('Settings', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     const cleanTextBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Clean up Text' });
     await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
     fireEvent.click(cleanTextBtn);
@@ -607,7 +617,7 @@ describe('Settings', () => {
     });
 
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
     // 1) Bookmark Cleanup: switch to By Status -> open Bookmarks dialog -> focuses first enabled checkbox -> Space selects -> bare Enter on checkbox does not trigger destructive delete -> Enter on Clean Up applies.
@@ -679,52 +689,64 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
   });
 
-  it('places clear-on-quit under General App, removes system clipboard clearing, and renders the Updates section with GitHub opener', async () => {
+  it('places clear-on-quit under Storage Retention Rules, removes Updates section, and renders About with GitHub opener', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_info') return { bytes: 0, limit: 500 };
+      if (name === 'records_cleanup_preview') return { count: 0, token: 't'.repeat(64) };
+      return baseInvoke(name, args);
+    });
     const view = await mount('settings');
     const appSection = screen.getByRole('region', { name: 'App' });
-    const clearOnQuitToggle = within(appSection).getByRole<HTMLInputElement>('checkbox', { name: 'Clear History on Quit' });
+    expect(within(appSection).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Updates' })).toBeNull();
+
+    const aboutSection = screen.getByRole('region', { name: 'About' });
+    expect(within(aboutSection).getByText('Nami 0.1.0')).toBeTruthy();
+    expect(within(aboutSection).queryByRole('button', { name: 'Check for Updates' })).toBeNull();
+    expect(within(aboutSection).queryByRole('checkbox', { name: 'Automatic Updates' })).toBeNull();
+    expect(within(aboutSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
+    const openGithubButton = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
+    expect(openGithubButton.disabled).toBe(false);
+    fireEvent.click(openGithubButton);
+    await waitFor(() => expect(calls('settings_open_github')).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
+    const retention = screen.getByRole('region', { name: 'Retention Rules' });
+    const clearOnQuitToggle = within(retention).getByRole<HTMLInputElement>('checkbox', { name: 'Clear History on Quit' });
     expect(clearOnQuitToggle.checked).toBe(false);
 
     fireEvent.click(clearOnQuitToggle);
     await waitFor(() => expect(clearOnQuitToggle.checked).toBe(true));
     expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ clearOnQuit: true });
 
-    const updatesSection = screen.getByRole('region', { name: 'Updates' });
-    expect(within(updatesSection).getByText('Current version 0.1.0')).toBeTruthy();
-    const checkUpdatesButton = within(updatesSection).getByRole<HTMLButtonElement>('button', { name: 'Check for Updates' });
-    expect(checkUpdatesButton.disabled).toBe(true);
-    const autoUpdatesToggle = within(updatesSection).getByRole<HTMLInputElement>('checkbox', { name: 'Automatic Updates' });
-    expect(autoUpdatesToggle.checked).toBe(false);
-    expect(autoUpdatesToggle.disabled).toBe(true);
-    expect(within(updatesSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
-    const openGithubButton = within(updatesSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
-    expect(openGithubButton.disabled).toBe(false);
-    fireEvent.click(openGithubButton);
-    await waitFor(() => expect(calls('settings_open_github')).toHaveLength(1));
+    // Restore Defaults in Retention Rules resets clearOnQuit back to false.
+    const resetRetentionBtn = within(retention).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    await waitFor(() => expect(resetRetentionBtn.disabled).toBe(false));
+    fireEvent.click(resetRetentionBtn);
+    await waitFor(() => expect(clearOnQuitToggle.checked).toBe(false));
 
     // Verify synchronized zh-CN copy.
     await emit('locale_changed', 'zh-CN');
-    expect(within(screen.getByRole('region', { name: '应用' })).getByRole<HTMLInputElement>('checkbox', { name: '退出时清理历史' }).checked).toBe(true);
-    const zhUpdates = screen.getByRole('region', { name: '更新' });
-    expect(within(zhUpdates).getByText('当前版本 0.1.0')).toBeTruthy();
-    expect(within(zhUpdates).getByRole<HTMLButtonElement>('button', { name: '检查更新' }).disabled).toBe(true);
-    expect(within(zhUpdates).getByRole<HTMLInputElement>('checkbox', { name: '自动更新' }).disabled).toBe(true);
-    expect(within(zhUpdates).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '保留规则' })).getByRole<HTMLInputElement>('checkbox', { name: '退出时清理历史' }).checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '通用' }));
+    const zhAbout = screen.getByRole('region', { name: '关于' });
+    expect(within(zhAbout).getByText('Nami 0.1.0')).toBeTruthy();
+    expect(within(zhAbout).queryByRole('button', { name: '检查更新' })).toBeNull();
+    expect(within(zhAbout).queryByRole('checkbox', { name: '自动更新' })).toBeNull();
+    expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '系统与网络' }));
     expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译截取屏幕区域')).toBeTruthy();
     await emit('locale_changed', 'en');
-
-    // Storage Retention Rules no longer renders clear-on-quit or system clipboard clearing toggles.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retention = screen.getByRole('region', { name: 'Retention Rules' });
-    expect(within(retention).queryByRole('checkbox')).toBeNull();
     view.unmount();
 
-    // When storageError is set, clear-on-quit under General -> App reports Storage unavailable.
+    // When storageError is set, clear-on-quit under Storage & Backup -> Retention Rules reports Storage unavailable.
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    const appSectionErr = screen.getByRole('region', { name: 'App' });
-    expect(within(appSectionErr).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
-    expect(within(appSectionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
+    const retentionErr = screen.getByRole('region', { name: 'Retention Rules' });
+    expect(within(retentionErr).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
+    expect(within(retentionErr).getByText('Storage unavailable')).toBeTruthy();
   });
 
   it('focuses sidebar search with Cmd/Ctrl+F, guards against IME/dialogs/ShortcutCapture, and jumps to and highlights settings across languages', async () => {
@@ -805,7 +827,7 @@ describe('Settings', () => {
       fireEvent.change(searchInput, { target: { value: '自定义代理' } });
       const zhOption = within(screen.getByRole('listbox', { name: '搜索结果' })).getByRole('option', { name: /服务器/ });
       fireEvent.click(zhOption);
-      expect(await screen.findByRole('heading', { level: 1, name: '通用' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: '系统与网络' })).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole('button', { name: /代理协议/ }));
       await emit('locale_changed', 'en');
 
@@ -814,7 +836,7 @@ describe('Settings', () => {
       expect(searchInput.value).toBe('');
 
       // Open dialog blocks Cmd+F from stealing focus.
-      await user.click(screen.getByRole('button', { name: 'Storage' }));
+      await user.click(screen.getByRole('button', { name: 'Storage & Backup' }));
       fireEvent.click(screen.getByRole('button', { name: 'Export…' }));
       await screen.findByRole('dialog');
       const blockedByDialog = new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', metaKey: true, bubbles: true, cancelable: true });
@@ -850,11 +872,16 @@ describe('Settings', () => {
   it('omits Restore Defaults buttons from simple and protected settings pages while keeping existing local resets', async () => {
     await mount('settings');
 
-    // General sections (App, Appearance, System Permissions, Proxy) do not expose Restore Defaults.
+    // General sections (App, Appearance, About) do not expose Restore Defaults.
     expect(within(screen.getByRole('region', { name: 'App' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Appearance' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'About' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+
+    // System & Network sections do not expose Restore Defaults.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     expect(within(screen.getByRole('region', { name: 'System Permissions' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Proxy' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Diagnostics' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     // Translation sections do not expose Restore Defaults.
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
@@ -867,9 +894,10 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Restore Default Shortcuts' })).toHaveLength(1);
 
-    // Ignore never exposes section-level Restore Defaults.
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
-    expect(screen.queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    // Clipboard Capture & Ignore never exposes section-level Restore Defaults.
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
+    expect(within(screen.getByRole('region', { name: 'Ignore Rules' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
   });
 
   it('defaults interface language to English without Follow system and toggles Show in Menu Bar under General App', async () => {
@@ -930,7 +958,7 @@ describe('Settings', () => {
     await mount('settings');
     const storageErrApp = screen.getByRole('region', { name: 'App' });
     expect(within(storageErrApp).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
-    expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(2);
+    expect(within(storageErrApp).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
   });
 
   it('isolates settings window theme scope, omits back/forward buttons, supports scroll header title, delayed search hotkeys, Escape close, unfocused state, and shortcut warning indicators', async () => {
@@ -973,7 +1001,7 @@ describe('Settings', () => {
       fireEvent(window, new FocusEvent('focus'));
       expect(shell.dataset.windowFocused).toBe('true');
 
-      // Search replaces sidebar nav with tree groups (Page -> Section -> Items), omits Cmd+digit hotkeys, and navigates with Arrow/Enter only.
+      // Search replaces sidebar nav with tree groups (Page -> Section -> Items), omits Cmd+digit hotkeys, and navigates with Home/End/Arrow/Enter.
       const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
       fireEvent.change(searchInput, { target: { value: 'Storage' } });
       expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
@@ -981,14 +1009,19 @@ describe('Settings', () => {
       expect(document.querySelector('.settings-search-group')).not.toBeNull();
       expect(document.querySelector('.settings-search-section-title')).not.toBeNull();
 
-      // Cmd+1 does not jump; ArrowDown + ArrowUp + Enter selects the target item.
+      // Cmd+1 does not jump; Home/End/ArrowDown/ArrowUp + Enter selects the target item.
       fireEvent.keyDown(window, { key: '1', code: 'Digit1', metaKey: true });
       expect(screen.getByRole('heading', { level: 1, name: 'Translation' })).toBeTruthy();
 
+      const searchOptions = within(screen.getByRole('listbox', { name: 'Search results' })).getAllByRole('option');
+      fireEvent.keyDown(searchInput, { key: 'End', code: 'End' });
+      expect(searchOptions.at(-1)?.getAttribute('aria-selected')).toBe('true');
+      fireEvent.keyDown(searchInput, { key: 'Home', code: 'Home' });
+      expect(searchOptions[0].getAttribute('aria-selected')).toBe('true');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown', code: 'ArrowDown' });
       fireEvent.keyDown(searchInput, { key: 'ArrowUp', code: 'ArrowUp' });
       fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
-      expect(await screen.findByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+      expect(await screen.findByRole('heading', { level: 1, name: 'Storage & Backup' })).toBeTruthy();
 
       // Escape clears search first without closing window; second Escape with empty search closes window.
       expect(bridge.close).not.toHaveBeenCalled();
@@ -1017,24 +1050,22 @@ describe('Settings', () => {
     try {
       const launchToggle = screen.getByRole('checkbox', { name: 'Launch at Login' });
       const menuToggle = screen.getByRole('checkbox', { name: 'Show in Menu Bar' });
-      const importBtn = screen.getByRole('button', { name: 'Import from System' });
 
-      // Trigger three toasts sequentially; they stack downward in insertion order.
+      // Trigger three toasts sequentially on the same page; they stack downward in insertion order.
       fireEvent.click(launchToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       fireEvent.click(menuToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-      fireEvent.click(importBtn);
+      fireEvent.click(launchToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
       const stacked = Array.from(document.querySelectorAll<HTMLElement>('.settings-toast'));
       expect(stacked).toHaveLength(3);
       expect(stacked[0].dataset.tone).toBe('error');
-      expect(stacked[2].textContent).toBe('No system proxy detected');
 
       // Queue stays capped at 5 when more toasts arrive rapidly.
       for (let i = 0; i < 4; i += 1) {
-        fireEvent.click(importBtn);
+        fireEvent.click(launchToggle);
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       }
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(5);
@@ -1044,10 +1075,11 @@ describe('Settings', () => {
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(0);
 
       // A toast stays visible for 3000ms, enters exiting state, and is removed after 160ms exit animation.
-      fireEvent.click(screen.getByRole('button', { name: 'General' }));
+      fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
       fireEvent.click(screen.getByRole('button', { name: 'Import from System' }));
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
+      expect(document.querySelector<HTMLElement>('.settings-toast')?.textContent).toBe('No system proxy detected');
       await act(async () => { await vi.advanceTimersByTimeAsync(2900); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
@@ -1059,7 +1091,7 @@ describe('Settings', () => {
     }
   });
 
-  it('jumps directly to same-page proxy row on search Enter, moves focus to port on colon key, and surfaces toast when ignore rules are full', async () => {
+  it('jumps directly to System & Network proxy row on search Enter, moves focus to port on colon key, and surfaces toast when ignore rules are full', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
@@ -1071,10 +1103,10 @@ describe('Settings', () => {
 
     await mount('settings');
     const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
-    fireEvent.change(searchInput, { target: { value: 'proxy' } });
+    fireEvent.change(searchInput, { target: { value: 'custom proxy' } });
     fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
 
-    const proxyRow = document.querySelector<HTMLElement>('[data-setting-key="general.proxyServer"]')!;
+    const proxyRow = document.querySelector<HTMLElement>('[data-setting-key="system.proxyServer"]')!;
     expect(proxyRow.dataset.searchHighlight).toBe('true');
 
     const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
@@ -1087,7 +1119,8 @@ describe('Settings', () => {
 
     // Ignore rules full surfaces an explicit floating toast instead of silent red border only.
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Capture & Ignore' }));
     const addRegex = await screen.findByRole<HTMLButtonElement>('button', { name: 'Add Text Regex' });
     await waitFor(() => expect(addRegex.disabled).toBe(false));
     fireEvent.click(addRegex);
@@ -1116,5 +1149,107 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Reopen Nami to access Settings.');
+  });
+
+  it('supports Clipboard segmented sub-tab navigation and flushes pending edits on sub-tab switch', async () => {
+    const user = userEvent.setup();
+    await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'Clipboard' }));
+
+    const tablist = screen.getByRole('tablist', { name: 'Clipboard settings sections' });
+    const behaviorTab = within(tablist).getByRole('tab', { name: 'Behavior & Display' });
+    const captureTab = within(tablist).getByRole('tab', { name: 'Capture & Ignore' });
+    expect(behaviorTab.getAttribute('aria-selected')).toBe('true');
+    expect(captureTab.getAttribute('aria-selected')).toBe('false');
+
+    // Edit Thumbnail Height without blurring, then switch to Capture & Ignore via keyboard ArrowRight -> flushes before switching.
+    const heightInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
+    fireEvent.change(heightInput, { target: { value: '88' } });
+    behaviorTab.focus();
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 88 }));
+    expect(captureTab.getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('region', { name: 'Capture' })).toBeTruthy();
+
+    await user.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(behaviorTab.getAttribute('aria-selected')).toBe('true'));
+    expect(screen.getByRole('region', { name: 'Display & Preview' })).toBeTruthy();
+
+    // Jumping via Sidebar Search to the opposite Clipboard sub-tab also flushes pending edits first.
+    const heightAfterReturn = screen.getByRole<HTMLInputElement>('textbox', { name: 'Thumbnail Height' });
+    fireEvent.change(heightAfterReturn, { target: { value: '92' } });
+    const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
+    fireEvent.change(searchInput, { target: { value: 'Ignore Sensitive Credentials' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 92 }));
+    expect(await screen.findByRole('region', { name: 'Ignore Rules' })).toBeTruthy();
+  });
+
+  it('collapses Shortcuts In-App Reference by default, toggles groups, and auto-expands matched group from search', async () => {
+    const user = userEvent.setup();
+    await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.queryByRole('group', { name: 'Clipboard' })).toBeNull();
+
+    const clipboardToggle = screen.getByRole('button', { name: 'Clipboard13' });
+    expect(clipboardToggle.getAttribute('aria-expanded')).toBe('false');
+    await user.click(clipboardToggle);
+    expect(clipboardToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('group', { name: 'Clipboard' })).toBeTruthy();
+
+    // Jumping from search to Window shortcut auto-expands the Window disclosure group.
+    const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
+    fireEvent.change(searchInput, { target: { value: 'Close Window' } });
+    fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
+    const windowGroup = await within(screen.getByRole('region', { name: 'In-App Reference' })).findByRole('group', { name: 'Window' });
+    const closeRow = windowGroup.querySelector<HTMLElement>('[data-setting-key="shortcuts.closeWindow"]')!;
+    expect(closeRow.dataset.searchHighlight).toBe('true');
+  });
+
+  it('filters hidden platform/permission items dynamically in Search, shows matchHint, and scopes Escape between dirty proxy input and search clear', async () => {
+    bridge.snapshot.accessibility = true;
+    bridge.snapshot.screenRecording = true;
+    bridge.snapshot.translationPreferences.engine = 'edge';
+    bridge.snapshot.capabilities.platform = 'windows';
+    const view = await mount('settings');
+    const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (Ctrl+F)' });
+
+    // Granted permissions hide translation.* permission warning rows while keeping system.* rows.
+    fireEvent.change(searchInput, { target: { value: 'Screen Recording' } });
+    const screenRecordingOpts = within(screen.getByRole('listbox', { name: 'Search results' }))
+      .getAllByRole('option')
+      .map((el) => el.textContent);
+    expect(screenRecordingOpts).toEqual(['System & Network', 'Screen Recording']);
+
+    // Non-Apple engine hides Apple Offline Languages from search.
+    fireEvent.change(searchInput, { target: { value: 'Offline Languages' } });
+    expect(screen.getByRole('status').textContent).toBe('No matching settings');
+
+    // Non-macOS hides macOS-only Quick Paste Top 10 shortcut from search.
+    fireEvent.change(searchInput, { target: { value: 'Quick Paste Top 10' } });
+    expect(screen.getByRole('status').textContent).toBe('No matching settings');
+
+    // Non-title match surfaces subtle matchHint text.
+    fireEvent.change(searchInput, { target: { value: 'socks5' } });
+    const hint = document.querySelector('.settings-search-result-hint');
+    expect(hint?.textContent).toBe('socks5');
+
+    // Escape from a non-dirty focused control clears active search instead of requiring searchInput focus.
+    const launchToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
+    launchToggle.focus();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    expect(searchInput.value).toBe('');
+    expect(bridge.close).not.toHaveBeenCalled();
+
+    // Dirty Proxy input captures Escape to revert its draft without clearing an active search query.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
+    fireEvent.change(searchInput, { target: { value: 'proxy' } });
+    const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
+    hostInput.focus();
+    fireEvent.change(hostInput, { target: { value: '127.0.0.1' } });
+    fireEvent.keyDown(hostInput, { key: 'Escape', code: 'Escape' });
+    expect(hostInput.value).toBe('');
+    expect(searchInput.value).toBe('proxy');
+    view.unmount();
   });
 });

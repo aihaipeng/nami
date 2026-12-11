@@ -15,7 +15,7 @@ export function SystemPermissionsSection({
       id: 'accessibility' as const,
       available: snapshot.capabilities.accessibilityPermission,
       granted: snapshot.accessibility,
-      settingKey: 'general.accessibility',
+      settingKey: 'system.accessibility',
       label: t('accessibility'),
       subtitle: t('accessibilityPermissionSubtitle'),
     },
@@ -23,7 +23,7 @@ export function SystemPermissionsSection({
       id: 'screenRecording' as const,
       available: snapshot.capabilities.screenRecordingPermission,
       granted: snapshot.screenRecording,
-      settingKey: 'general.screenRecording',
+      settingKey: 'system.screenRecording',
       label: t('screenRecording'),
       subtitle: t('screenRecordingPermissionSubtitle'),
     },
@@ -55,6 +55,6 @@ export function SystemPermissionsSection({
           </div>
         </SettingsField>
       </div>)}
-    </div> : <p className="settings-callout" data-setting-key="general.accessibility">{t('settingsPermissionUnavailable')}</p>}
+    </div> : <p className="settings-callout" data-setting-key="system.accessibility">{t('settingsPermissionUnavailable')}</p>}
   </section>;
 }
