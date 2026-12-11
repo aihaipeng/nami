@@ -1,6 +1,6 @@
-use super::text::{ChunkBudget, ProtectionMode};
+use super::text::{self, ChunkBudget, ProtectionMode};
 use super::{
-    network_error, response_bytes, run_target_pipeline, translate_targets, BatchError,
+    network_error, response_bytes, run_target_pipeline_with_units, translate_targets, BatchError,
     EngineProfile, Language, SegmentResult, TranslationResult, TRANSLATION_BUDGET,
 };
 use crate::model::LanguageDetection;
@@ -388,16 +388,20 @@ async fn fetch_batch(
 pub(super) async fn translate(
     client: &Client,
     input: &str,
+    base_units: &[text::Unit<'_>],
     source: &str,
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
 ) -> TranslationResult {
+    let units = text::units_for_budget_from_base(base_units, PROFILE.protection, CHUNK_BUDGET);
+    let units_ref = units.as_ref();
     translate_targets(source, targets.len(), |index| {
         let ctx = (client, source, targets[index].as_str());
         async move {
-            run_target_pipeline(
+            run_target_pipeline_with_units(
                 input,
+                units_ref,
                 source,
                 PROFILE.protection,
                 CHUNK_BUDGET,

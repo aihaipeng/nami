@@ -2,7 +2,7 @@ use tokio::time::Instant;
 
 use super::text::{self, ChunkBudget, ProtectionMode};
 use super::{
-    run_target_pipeline, translate_targets, EngineProfile, Language, TranslationResult,
+    run_target_pipeline_with_units, translate_targets, EngineProfile, Language, TranslationResult,
     APPLE_TRANSLATION_BUDGET,
 };
 
@@ -833,12 +833,12 @@ pub fn is_available() -> bool {
 
 pub(super) async fn translate(
     input: &str,
+    base_units: &[text::Unit<'_>],
     source: &str,
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
 ) -> TranslationResult {
-    let base_units = text::units_with_mode(input, source == "auto", PROFILE.protection);
     let translatable_units = base_units.iter().filter(|unit| unit.translate).count();
     let total_utf16: usize = base_units
         .iter()
@@ -855,10 +855,12 @@ pub(super) async fn translate(
         let target = targets[index].as_str();
         let strategy = choose_strategy(source, target, total_utf16, cjk_chars, translatable_units);
         let budget = strategy.chunk_budget();
+        let units = text::units_for_budget_from_base(base_units, PROFILE.protection, budget);
         let ctx = (source, target, strategy);
         async move {
-            run_target_pipeline(
+            run_target_pipeline_with_units(
                 input,
+                units.as_ref(),
                 source,
                 PROFILE.protection,
                 budget,

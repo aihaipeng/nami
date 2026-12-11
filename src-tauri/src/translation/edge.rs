@@ -4,7 +4,7 @@ use tokio::time::Instant;
 
 use super::text::{self, ChunkBudget, ProtectionMode};
 use super::{
-    collect_columns, context_groups, network_error, response_bytes, run_target_pipeline,
+    collect_columns, context_groups, network_error, response_bytes, run_target_pipeline_with_units,
     translate_targets, with_translation_retries, BatchError, EngineProfile, Language,
     SegmentResult, TranslationResult, CONTEXT_REFINEMENT_BUDGET, TRANSLATION_BUDGET,
     TRANSLATION_RETRY_DELAY,
@@ -1207,13 +1207,14 @@ async fn fetch_multi_batch(
 async fn translate_merged_pair(
     client: &Client,
     input: &str,
+    base_units: &[text::Unit<'_>],
     source: &str,
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
 ) -> Result<TranslationResult, (String, bool)> {
     let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
-    let units = text::units_for_budget(input, source == "auto", PROFILE.protection, MULTI_BUDGET);
+    let units = text::units_for_budget_from_base(base_units, PROFILE.protection, MULTI_BUDGET);
     let prepared: Vec<&str> = units
         .iter()
         .map(|unit| {
@@ -1334,16 +1335,20 @@ async fn translate_merged_pair(
 async fn translate_per_target(
     client: &Client,
     input: &str,
+    base_units: &[text::Unit<'_>],
     source: &str,
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
 ) -> TranslationResult {
+    let units = text::units_for_budget_from_base(base_units, PROFILE.protection, SINGLE_BUDGET);
+    let units_ref = units.as_ref();
     translate_targets(source, targets.len(), |index| {
         let ctx = (client, source, targets[index].as_str());
         async move {
-            run_target_pipeline(
+            run_target_pipeline_with_units(
                 input,
+                units_ref,
                 source,
                 PROFILE.protection,
                 SINGLE_BUDGET,
@@ -1364,13 +1369,24 @@ async fn translate_per_target(
 pub(super) async fn translate(
     client: &Client,
     input: &str,
+    base_units: &[text::Unit<'_>],
     source: &str,
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
 ) -> TranslationResult {
     if targets.len() == 2 {
-        match translate_merged_pair(client, input, source, targets, deadline, retry_limit).await {
+        match translate_merged_pair(
+            client,
+            input,
+            base_units,
+            source,
+            targets,
+            deadline,
+            retry_limit,
+        )
+        .await
+        {
             Ok(result) => return result,
             Err((message, true)) => {
                 return collect_columns(source, vec![Err(message.clone()), Err(message)]);
@@ -1381,7 +1397,16 @@ pub(super) async fn translate(
             }
         }
     }
-    translate_per_target(client, input, source, targets, deadline, retry_limit).await
+    translate_per_target(
+        client,
+        input,
+        base_units,
+        source,
+        targets,
+        deadline,
+        retry_limit,
+    )
+    .await
 }
 
 #[cfg(test)]

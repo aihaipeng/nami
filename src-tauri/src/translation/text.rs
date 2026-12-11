@@ -61,6 +61,7 @@ pub(super) fn json_string_utf8_bytes(text: &str) -> usize {
     2 + text.chars().map(json_char_utf8_len).sum::<usize>()
 }
 
+#[derive(Clone)]
 pub(super) struct Unit<'a> {
     pub original: &'a str,
     pub prepared: String,
@@ -144,6 +145,7 @@ pub(super) fn unit_within_budget(unit: &Unit<'_>, budget: ChunkBudget) -> bool {
     true
 }
 
+#[cfg(test)]
 pub(super) fn units_for_budget(
     text: &str,
     auto: bool,
@@ -151,18 +153,26 @@ pub(super) fn units_for_budget(
     budget: ChunkBudget,
 ) -> Vec<Unit<'_>> {
     let base = units_with_mode(text, auto, mode);
+    units_for_budget_from_base(&base, mode, budget).into_owned()
+}
+
+pub(super) fn units_for_budget_from_base<'base, 'text>(
+    base: &'base [Unit<'text>],
+    mode: ProtectionMode,
+    budget: ChunkBudget,
+) -> std::borrow::Cow<'base, [Unit<'text>]> {
     if base.iter().all(|unit| unit_within_budget(unit, budget)) {
-        return base;
+        return std::borrow::Cow::Borrowed(base);
     }
     let mut output = Vec::with_capacity(base.len());
     for unit in base {
-        if unit_within_budget(&unit, budget) {
-            output.push(unit);
+        if unit_within_budget(unit, budget) {
+            output.push(unit.clone());
         } else {
             split_oversized_segment(&mut output, unit.original, mode, budget);
         }
     }
-    output
+    std::borrow::Cow::Owned(output)
 }
 
 fn decimal_digits(mut value: usize) -> usize {

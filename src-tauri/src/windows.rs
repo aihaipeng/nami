@@ -3729,7 +3729,8 @@ fn maybe_reclaim_when_all_hidden(app: &AppHandle) {
     let any_visible = nami::lock_or_recover(&app.state::<AppState>().windows).any_visible();
     if !any_visible {
         platform::clear_url_cache();
-        nami::translation::clear_idle_clients();
+        // Keep HTTP TLS pools warm across quick back-to-back translations; Stage 1
+        // warm idle reclaim (10s) clears idle translation clients automatically.
         schedule_idle_memory_reclaim(app);
         platform::release_allocator_memory();
     }
