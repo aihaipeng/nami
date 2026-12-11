@@ -2972,7 +2972,7 @@ pub fn secure_input() -> bool {
 }
 
 pub fn request_accessibility() -> bool {
-    unsafe {
+    let trusted = unsafe {
         let key = kAXTrustedCheckOptionPrompt;
         let value = kCFBooleanTrue;
         let options = CFDictionaryCreate(
@@ -2989,7 +2989,19 @@ pub fn request_accessibility() -> bool {
         let trusted = AXIsProcessTrustedWithOptions(options);
         CFRelease(options);
         trusted
+    };
+    #[cfg(not(feature = "ui-tests"))]
+    if !trusted {
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if let Some(url) = NSURL::URLWithString(ns_string!(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            )) {
+                let _: bool = msg_send![workspace, openURL: &*url];
+            }
+        }
     }
+    trusted
 }
 
 pub fn request_screen_recording(open_settings_if_denied: bool) -> bool {
