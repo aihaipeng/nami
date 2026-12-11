@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
 import { ClipboardNotePreview, NOTE_COLLAPSE_MS, NOTE_REVEAL_DELAY_MS } from '../../src/clipboard/ClipboardNotePreview';
-import { classifyRecordTextSubtype, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
+import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
 import { isEditableOutsideTarget } from '../../src/shared/FloatingPanel';
@@ -7268,5 +7268,43 @@ describe('clipboard open target', () => {
     fireEvent.click(imgSave);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'img-note', action: 'edit', title: '' });
+  });
+
+  it('prunes oversized inactive filter buckets while keeping active and shallow buckets warm', () => {
+    const makePage = (prefix: string, count: number): ClipboardPage => ({
+      records: Array.from({ length: count }, (_, i) => ({
+        id: `${prefix}-${i}`,
+        kind: 'text',
+        text: `entry ${i}`,
+        date: '2026-11-16T12:00:00Z',
+        isFavorite: false,
+        bookmarkId: null,
+        isPinned: false,
+      })),
+      cursor: null,
+      hasMore: count >= 50,
+      totalRecords: count,
+    });
+    const pages = new Map<string, ClipboardPage>([
+      ['all:', makePage('all', 1000)],
+      ['image:', makePage('img', 1000)],
+      ['files:', makePage('file', 1000)],
+      ['text:', makePage('txt', INACTIVE_BUCKET_MAX_RECORDS)],
+    ]);
+    const invalidPages = new Map<string, number>([
+      ['image:', 1000],
+      ['files:', 1000],
+      ['text:', INACTIVE_BUCKET_MAX_RECORDS],
+    ]);
+
+    pruneInactiveFilterBuckets(pages, invalidPages, 'all:');
+
+    // Active deep bucket (1000) and shallow inactive bucket (<=100) stay cached; deep inactive buckets are evicted.
+    expect([...pages.keys()]).toEqual(['all:', 'text:']);
+    expect(pages.get('all:')?.records).toHaveLength(1000);
+    expect(pages.get('text:')?.records).toHaveLength(INACTIVE_BUCKET_MAX_RECORDS);
+    expect(invalidPages.has('image:')).toBe(false);
+    expect(invalidPages.has('files:')).toBe(false);
+    expect(invalidPages.has('text:')).toBe(true);
   });
 });

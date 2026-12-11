@@ -34,8 +34,35 @@ export function recordFilterKind(record: Pick<ClipboardRecord, 'kind' | 'textSub
 }
 export const classifyRecordTextSubtype = classifyClipboardTextSubtype;
 const MAX_CACHED_FILTER_BUCKETS = 4;
+// Keep up to 2 pages (~200 rows) warm across inactive filter buckets so recent
+// category switches retain scroll position, while evicting deeply scrolled inactive buckets.
+export const INACTIVE_BUCKET_MAX_RECORDS = 200;
 const HIBERNATE_RETAINED_RECORDS = 50;
 const HIBERNATE_DELAY_MS = 3_000;
+
+export function pruneInactiveFilterBuckets(
+  pages: Map<string, ClipboardPage>,
+  invalidPages: Map<string, number>,
+  activeKey: string,
+  pinnedKey?: string,
+  maxBuckets = MAX_CACHED_FILTER_BUCKETS,
+  maxInactiveRecords = INACTIVE_BUCKET_MAX_RECORDS,
+) {
+  for (const [candidate, cached] of pages) {
+    if (candidate === activeKey || candidate === pinnedKey) continue;
+    if (cached.records.length > maxInactiveRecords) {
+      pages.delete(candidate);
+      invalidPages.delete(candidate);
+    }
+  }
+  if (pages.size <= maxBuckets) return;
+  for (const candidate of pages.keys()) {
+    if (pages.size <= maxBuckets) break;
+    if (candidate === activeKey || candidate === pinnedKey) continue;
+    pages.delete(candidate);
+    invalidPages.delete(candidate);
+  }
+}
 const cacheKey = (kind: ClipboardKind | null, bookmarkId: string | null) => `${kind ?? 'all'}:${bookmarkId ?? ''}`;
 const keyHasBookmark = (key: string) => {
   const colon = key.indexOf(':');
@@ -220,14 +247,8 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const setCachedPage = useCallback((key: string, value: ClipboardPage) => {
     pages.current.delete(key);
     pages.current.set(key, value);
-    if (pages.current.size <= MAX_CACHED_FILTER_BUCKETS) return;
     const activeKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
-    for (const candidate of pages.current.keys()) {
-      if (pages.current.size <= MAX_CACHED_FILTER_BUCKETS) break;
-      if (candidate === activeKey || candidate === key) continue;
-      pages.current.delete(candidate);
-      invalidPages.current.delete(candidate);
-    }
+    pruneInactiveFilterBuckets(pages.current, invalidPages.current, activeKey, key);
   }, []);
   const defaultPage = useRef<{ page: ClipboardPage; revision: number } | null>(null);
   const defaultRevision = useRef(0);
@@ -446,6 +467,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         : latest.current;
       const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && (!kind || recordFilterKind(record) === kind));
       const preview = { ...latest.current, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
+      pruneInactiveFilterBuckets(pages.current, invalidPages.current, targetKey);
       latest.current = preview;
       setPage(preview);
       void fetchPage(false, false);
