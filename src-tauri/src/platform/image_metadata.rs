@@ -435,7 +435,12 @@ fn looks_like_text_svg_prefix(prefix: &[u8]) -> bool {
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    use objc2::{
+        class, msg_send,
+        rc::{autoreleasepool, Retained},
+    };
     use objc2_core_foundation::CFData;
+    use objc2_foundation::NSData;
     use objc2_image_io::CGImageSource;
     if bytes.is_empty() || bytes.len() > nami::clipboard::MAX_IMAGE_BYTES {
         return Err("clipboard_image_invalid".into());
@@ -447,10 +452,24 @@ pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
             return Ok(dims);
         }
     }
-    let data = CFData::from_bytes(bytes);
-    let source =
-        unsafe { CGImageSource::with_data(&data, None) }.ok_or("clipboard_image_invalid")?;
-    source_dimensions(&source)
+    autoreleasepool(|_| {
+        // Zero-copy view into `bytes`; `source` and `data` drop inside this pool before `bytes` ends.
+        let data: Retained<NSData> = unsafe {
+            msg_send![
+                class!(NSData),
+                dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+                length: bytes.len(),
+                freeWhenDone: false
+            ]
+        };
+        let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
+        let source =
+            unsafe { CGImageSource::with_data(cf_data, None) }.ok_or("clipboard_image_invalid")?;
+        let dims = source_dimensions(&source);
+        drop(source);
+        drop(data);
+        dims
+    })
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]

@@ -1424,6 +1424,14 @@ fn persist_capture_with_blobs(
             if !types.image {
                 return Ok(false);
             }
+            let (bytes, extension) = if extension.eq_ignore_ascii_case("tiff") {
+                match platform::transcode_tiff_to_png(&bytes) {
+                    Some(png) => (png, "png".to_owned()),
+                    None => (bytes, extension),
+                }
+            } else {
+                (bytes, extension)
+            };
             let fingerprint = clipboard::fingerprint("image", &bytes);
             let (path, created) =
                 clipboard::store_image_with_hash_status(root, &bytes, &extension, &fingerprint)?;
