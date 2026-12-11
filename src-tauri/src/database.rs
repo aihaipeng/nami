@@ -9,9 +9,10 @@ pub use backup::{
     MAX_BACKUP_PASSWORD_BYTES,
 };
 pub use clipboard::{
-    orphan_clipboard_blob_bytes, unlink_orphan_clipboard_blobs, unlink_orphan_clipboard_images,
-    unlink_pending_clipboard_images, BookmarkStorageBucket, ClipboardStorageBreakdown,
-    DetailedTextBreakdown, StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview,
+    orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,
+    unlink_orphan_clipboard_images, unlink_pending_clipboard_images, BookmarkStorageBucket,
+    ClipboardEditOutcome, ClipboardRecordMeta, ClipboardStorageBreakdown, DetailedTextBreakdown,
+    PreparedExternalBlobs, StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview,
     StorageCleanupTarget, StorageStatusBucket,
 };
 

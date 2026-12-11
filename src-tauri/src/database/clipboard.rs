@@ -613,20 +613,122 @@ pub(super) fn migrate_v18(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipboardRecordMeta {
+    pub id: String,
+    pub kind: String,
+    pub text_subtype: Option<String>,
+    pub is_favorite: bool,
+    pub is_pinned: bool,
+    pub image_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardEditOutcome {
+    pub text_changed: bool,
+    pub removed_link_text: Option<String>,
+    pub unreferenced_blobs: Vec<String>,
+}
+
+/// Pre-persisted external blob references computed outside SQLite transactions
+/// and database mutexes so multi-megabyte hashing and `fsync` never block readers.
+#[derive(Clone, Debug, Default)]
+pub struct PreparedExternalBlobs {
+    pub(super) text_blob_path: Option<String>,
+    pub(super) text_blob_bytes: i64,
+    pub(super) text_blob_created: bool,
+    pub(super) html_blob_path: Option<String>,
+    pub(super) html_blob_bytes: i64,
+    pub(super) html_blob_created: bool,
+    pub(super) rtf_blob_path: Option<String>,
+    pub(super) rtf_blob_bytes: i64,
+    pub(super) rtf_blob_created: bool,
+}
+
+impl PreparedExternalBlobs {
+    /// Removes only blob files freshly created by this preparation pass.
+    /// Callers must hold `clipboard_writes` (or otherwise serialize blob writers/GC)
+    /// so no concurrent writer can link a reference to the newly created hash first.
+    pub fn cleanup_created(&self, blob_root: Option<&std::path::Path>) {
+        let Some(root) = blob_root else {
+            return;
+        };
+        for (created, path) in [
+            (self.text_blob_created, self.text_blob_path.as_deref()),
+            (self.html_blob_created, self.html_blob_path.as_deref()),
+            (self.rtf_blob_created, self.rtf_blob_path.as_deref()),
+        ] {
+            if created {
+                if let Some(rel) = path {
+                    let _ = crate::clipboard::remove_blob(root, rel);
+                }
+            }
+        }
+    }
+}
+
+pub fn prepare_external_blobs(
+    blob_root: Option<&std::path::Path>,
+    text: &str,
+    formatting: Option<&ClipboardTextFormatting>,
+) -> Result<PreparedExternalBlobs, String> {
+    let mut prepared = PreparedExternalBlobs::default();
+    let (_, text_blob_path, text_blob_bytes, text_blob_created) =
+        prepare_text_storage_with_status(blob_root, text)?;
+    prepared.text_blob_path = text_blob_path;
+    prepared.text_blob_bytes = text_blob_bytes;
+    prepared.text_blob_created = text_blob_created;
+
+    let html = formatting.and_then(|value| value.html.as_deref());
+    let rtf = formatting.and_then(|value| value.rtf.as_deref());
+    match prepare_binary_storage_with_status(blob_root, html) {
+        Ok((_, path, bytes, created)) => {
+            prepared.html_blob_path = path;
+            prepared.html_blob_bytes = bytes;
+            prepared.html_blob_created = created;
+        }
+        Err(error) => {
+            prepared.cleanup_created(blob_root);
+            return Err(error);
+        }
+    }
+    match prepare_binary_storage_with_status(blob_root, rtf) {
+        Ok((_, path, bytes, created)) => {
+            prepared.rtf_blob_path = path;
+            prepared.rtf_blob_bytes = bytes;
+            prepared.rtf_blob_created = created;
+        }
+        Err(error) => {
+            prepared.cleanup_created(blob_root);
+            return Err(error);
+        }
+    }
+    Ok(prepared)
+}
+
 pub(super) fn prepare_text_storage<'a>(
     blob_root: Option<&std::path::Path>,
     text: &'a str,
 ) -> Result<(&'a str, Option<String>, i64), String> {
+    let (stored, blob, bytes, _) = prepare_text_storage_with_status(blob_root, text)?;
+    Ok((stored, blob, bytes))
+}
+
+fn prepare_text_storage_with_status<'a>(
+    blob_root: Option<&std::path::Path>,
+    text: &'a str,
+) -> Result<(&'a str, Option<String>, i64, bool), String> {
     if let Some(root) = blob_root {
         if text.len() > crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES {
-            let rel = crate::clipboard::store_blob(root, text.as_bytes())?;
-            return Ok(("", Some(rel), text.len() as i64));
+            let (rel, created) = crate::clipboard::store_blob_with_status(root, text.as_bytes())?;
+            return Ok(("", Some(rel), text.len() as i64, created));
         }
     }
-    Ok((text, None, 0))
+    Ok((text, None, 0, false))
 }
 
 pub(super) type BinaryStoragePlan<'a> = (Option<&'a [u8]>, Option<String>, i64);
+type BinaryStoragePlanWithStatus<'a> = (Option<&'a [u8]>, Option<String>, i64, bool);
 type FormattingMigrationRow = (i64, Option<Vec<u8>>, Option<Vec<u8>>);
 type FormattingQueryRow = (
     Option<Vec<u8>>,
@@ -639,16 +741,24 @@ pub(super) fn prepare_binary_storage<'a>(
     blob_root: Option<&std::path::Path>,
     bytes: Option<&'a [u8]>,
 ) -> Result<BinaryStoragePlan<'a>, String> {
+    let (stored, blob, len, _) = prepare_binary_storage_with_status(blob_root, bytes)?;
+    Ok((stored, blob, len))
+}
+
+fn prepare_binary_storage_with_status<'a>(
+    blob_root: Option<&std::path::Path>,
+    bytes: Option<&'a [u8]>,
+) -> Result<BinaryStoragePlanWithStatus<'a>, String> {
     let Some(data) = bytes else {
-        return Ok((None, None, 0));
+        return Ok((None, None, 0, false));
     };
     if let Some(root) = blob_root {
         if data.len() > crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES {
-            let rel = crate::clipboard::store_blob(root, data)?;
-            return Ok((None, Some(rel), data.len() as i64));
+            let (rel, created) = crate::clipboard::store_blob_with_status(root, data)?;
+            return Ok((None, Some(rel), data.len() as i64, created));
         }
     }
-    Ok((Some(data), None, 0))
+    Ok((Some(data), None, 0, false))
 }
 
 pub(super) fn hydrate_text(
@@ -836,15 +946,17 @@ fn serialize_directory_paths(
     if directory_paths.len() > MAX_FILE_COUNT {
         return Err("invalid_argument".into());
     }
+    let path_set: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::with_capacity(directory_paths.len());
     let mut normalized = Vec::new();
     for dir in directory_paths {
         if !std::path::Path::new(dir).is_absolute()
             || dir.contains('\0')
-            || !paths.iter().any(|path| path == dir)
+            || !path_set.contains(dir.as_str())
         {
             return Err("invalid_argument".into());
         }
-        if !normalized.iter().any(|existing| existing == dir) {
+        if seen.insert(dir.as_str()) {
             normalized.push(dir.clone());
         }
     }
@@ -2118,6 +2230,51 @@ impl HistoryDatabase {
         Ok(record)
     }
 
+    /// Reads lightweight record metadata without touching `clipboard_contents` or external blobs.
+    pub fn clipboard_record_meta(&self, id: &str) -> Result<ClipboardRecordMeta, String> {
+        let has_text_subtype = self.schema_flags()?.has_text_subtype;
+        let sql = if has_text_subtype {
+            "SELECT id,kind,text_subtype,is_favorite,is_pinned,image_path FROM clipboard_records WHERE id=?1"
+        } else {
+            "SELECT id,kind,'',is_favorite,is_pinned,image_path FROM clipboard_records WHERE id=?1"
+        };
+        self.connection
+            .query_row(sql, [id], |row| {
+                let raw_subtype: String = row.get(2)?;
+                Ok(ClipboardRecordMeta {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    text_subtype: (!raw_subtype.is_empty()).then_some(raw_subtype),
+                    is_favorite: row.get(3)?,
+                    is_pinned: row.get(4)?,
+                    image_path: row.get(5)?,
+                })
+            })
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| "not_found".to_owned())
+    }
+
+    fn clipboard_record_with_known_text(
+        &self,
+        id: &str,
+        known_text: String,
+    ) -> Result<ClipboardRecord, String> {
+        let mut record = self
+            .connection
+            .query_row(
+                "SELECT r.sequence,r.id,r.kind,'',r.date,r.is_favorite,r.is_pinned,a.payload,r.image_path,r.fingerprint \
+                 FROM clipboard_records r LEFT JOIN source_apps a ON a.id=r.source_app_id WHERE r.id=?1",
+                [id],
+                decode,
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| "not_found".to_owned())?;
+        record.text = known_text;
+        Ok(record)
+    }
+
     pub fn clipboard_insert(
         &mut self,
         record: &ClipboardRecord,
@@ -2157,6 +2314,26 @@ impl HistoryDatabase {
             true,
             false,
             None,
+        )
+    }
+
+    pub fn clipboard_insert_capture_meta_prepared(
+        &mut self,
+        record: &ClipboardRecord,
+        representation: Option<&ClipboardFileRepresentation>,
+        formatting: Option<&ClipboardTextFormatting>,
+        directory_paths: Option<&[String]>,
+        prepared_blobs: Option<&PreparedExternalBlobs>,
+    ) -> Result<ClipboardRecordMeta, String> {
+        self.insert_clipboard_record_meta(
+            record,
+            representation,
+            formatting,
+            directory_paths,
+            true,
+            false,
+            None,
+            prepared_blobs,
         )
     }
 
@@ -2391,6 +2568,35 @@ impl HistoryDatabase {
         preserve_duplicate_source: bool,
         ocr_source_id: Option<&str>,
     ) -> Result<ClipboardRecord, String> {
+        let meta = self.insert_clipboard_record_meta(
+            record,
+            representation,
+            formatting,
+            directory_paths,
+            deduplicate,
+            preserve_duplicate_source,
+            ocr_source_id,
+            None,
+        )?;
+        if record.kind == "image" {
+            self.clipboard_record(&meta.id)
+        } else {
+            self.clipboard_record_with_known_text(&meta.id, record.text.clone())
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_clipboard_record_meta(
+        &mut self,
+        record: &ClipboardRecord,
+        representation: Option<&ClipboardFileRepresentation>,
+        formatting: Option<&ClipboardTextFormatting>,
+        directory_paths: Option<&[String]>,
+        deduplicate: bool,
+        preserve_duplicate_source: bool,
+        ocr_source_id: Option<&str>,
+        prepared_blobs: Option<&PreparedExternalBlobs>,
+    ) -> Result<ClipboardRecordMeta, String> {
         if record.id.is_empty()
             || !["text", "image", "files"].contains(&record.kind.as_str())
             || record.text.len() > MAX_TEXT_BYTES
@@ -2456,202 +2662,282 @@ impl HistoryDatabase {
             .map_err(|_| "invalid_argument")?
             .timestamp_millis();
         let schema = self.schema_flags()?;
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        if let Some(ocr_source_id) = ocr_source_id {
-            if !save_ocr(&transaction, ocr_source_id, None, &record.text)? {
-                return Err("invalid_argument".into());
-            }
-        }
-        let source_id = if let Some(source) = source {
-            transaction
-                .execute(
-                    "INSERT OR IGNORE INTO source_apps(payload) VALUES(?1)",
-                    [&source],
-                )
-                .map_err(storage_error)?;
-            Some(
-                transaction
-                    .query_row(
-                        "SELECT id FROM source_apps WHERE payload=?1",
-                        [&source],
-                        |row| row.get::<_, i64>(0),
-                    )
-                    .map_err(storage_error)?,
-            )
-        } else {
-            None
-        };
-        let html = formatting.and_then(|value| value.html.as_deref());
-        let rtf = formatting.and_then(|value| value.rtf.as_deref());
         let has_blobs = schema.has_external_blobs;
         let blob_root = has_blobs.then_some(self.blob_root.as_deref()).flatten();
-        let (stored_text, text_blob_path, text_blob_bytes) =
-            prepare_text_storage(blob_root, &record.text)?;
-        let (stored_html, html_blob_path, html_blob_bytes) =
-            prepare_binary_storage(blob_root, html)?;
-        let (stored_rtf, rtf_blob_path, rtf_blob_bytes) = prepare_binary_storage(blob_root, rtf)?;
-        let duplicate: Option<String> = if deduplicate {
-            if has_blobs {
-                transaction
-                    .query_row(
-                        "SELECT r.id FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence)
-                         WHERE r.fingerprint=?1 AND r.kind=?2
-                           AND ((r.kind='image' AND r.image_path IS ?4)
-                             OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3 AND c.text_blob_path IS ?7)))
-                           AND f.html IS ?5 AND f.html_blob_path IS ?8
-                           AND f.rtf IS ?6 AND f.rtf_blob_path IS ?9
-                         ORDER BY r.sequence DESC LIMIT 1",
-                        params![
-                            record.fingerprint,
-                            record.kind,
-                            stored_text,
-                            record.image_path,
-                            stored_html,
-                            stored_rtf,
-                            text_blob_path,
-                            html_blob_path,
-                            rtf_blob_path
-                        ],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(storage_error)?
-            } else {
-                transaction
-                    .query_row(
-                        "SELECT r.id FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence) WHERE r.fingerprint=?1 AND r.kind=?2 AND ((r.kind='image' AND r.image_path IS ?4) OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3))) AND f.html IS ?5 AND f.rtf IS ?6 ORDER BY r.sequence DESC LIMIT 1",
-                        params![record.fingerprint, record.kind, record.text, record.image_path, html, rtf],
-                        |row| row.get(0),
-                    )
-                    .optional()
-                    .map_err(storage_error)?
-            }
+        let html = formatting.and_then(|value| value.html.as_deref());
+        let rtf = formatting.and_then(|value| value.rtf.as_deref());
+        // Persist external blobs before opening `BEGIN IMMEDIATE` so SHA-256 and `fsync`
+        // never hold the SQLite write lock. Clean up newly created files if the tx fails.
+        let owned_prepared = if prepared_blobs.is_none() {
+            Some(prepare_external_blobs(blob_root, &record.text, formatting)?)
         } else {
             None
         };
+        let blobs = prepared_blobs.unwrap_or_else(|| owned_prepared.as_ref().unwrap());
+        let stored_text = if blobs.text_blob_path.is_some() {
+            ""
+        } else {
+            record.text.as_str()
+        };
+        let stored_html = if blobs.html_blob_path.is_some() {
+            None
+        } else {
+            html
+        };
+        let stored_rtf = if blobs.rtf_blob_path.is_some() {
+            None
+        } else {
+            rtf
+        };
+        let text_blob_path = blobs.text_blob_path.as_deref();
+        let text_blob_bytes = blobs.text_blob_bytes;
+        let html_blob_path = blobs.html_blob_path.as_deref();
+        let html_blob_bytes = blobs.html_blob_bytes;
+        let rtf_blob_path = blobs.rtf_blob_path.as_deref();
+        let rtf_blob_bytes = blobs.rtf_blob_bytes;
         let has_dir_paths = schema.has_directory_paths;
         let has_text_subtype = schema.has_text_subtype;
-        let text_subtype = (record.kind == "text")
+        let text_subtype_opt = (record.kind == "text")
             .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
-            .flatten()
-            .unwrap_or("");
-        let inserted = duplicate.is_none();
-        let id = if let Some(id) = duplicate {
-            let update_sql = if preserve_duplicate_source {
-                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(source_app_id,?2),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
-            } else {
-                "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
-            };
-            transaction
-                .execute(update_sql, params![record.date, source_id, id, created])
+            .flatten();
+        let text_subtype = text_subtype_opt.unwrap_or("");
+
+        let tx_result = (|| -> Result<(ClipboardRecordMeta, bool), String> {
+            let transaction = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
-            if record.kind == "image" {
-                transaction.execute("UPDATE clipboard_contents SET search_folded=?2 WHERE sequence=(SELECT sequence FROM clipboard_records WHERE id=?1) AND search_folded<>?2", params![id,search_text.to_lowercase()]).map_err(storage_error)?;
-            } else if record.kind == "files" && has_dir_paths {
-                if let Some(dirs_json) = &directory_paths_json {
+            if let Some(ocr_source_id) = ocr_source_id {
+                if !save_ocr(&transaction, ocr_source_id, None, &record.text)? {
+                    return Err("invalid_argument".into());
+                }
+            }
+            let source_id = if let Some(source) = source {
+                transaction
+                    .execute(
+                        "INSERT OR IGNORE INTO source_apps(payload) VALUES(?1)",
+                        [&source],
+                    )
+                    .map_err(storage_error)?;
+                Some(
+                    transaction
+                        .query_row(
+                            "SELECT id FROM source_apps WHERE payload=?1",
+                            [&source],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .map_err(storage_error)?,
+                )
+            } else {
+                None
+            };
+            let duplicate: Option<(String, i64, bool, bool)> = if deduplicate {
+                if has_blobs {
+                    transaction
+                        .query_row(
+                            "SELECT r.id,r.sequence,r.is_favorite,r.is_pinned FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence)
+                             WHERE r.fingerprint=?1 AND r.kind=?2
+                               AND ((r.kind='image' AND r.image_path IS ?4)
+                                 OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3 AND c.text_blob_path IS ?7)))
+                               AND f.html IS ?5 AND f.html_blob_path IS ?8
+                               AND f.rtf IS ?6 AND f.rtf_blob_path IS ?9
+                             ORDER BY r.sequence DESC LIMIT 1",
+                            params![
+                                record.fingerprint,
+                                record.kind,
+                                stored_text,
+                                record.image_path,
+                                stored_html,
+                                stored_rtf,
+                                text_blob_path,
+                                html_blob_path,
+                                rtf_blob_path
+                            ],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .optional()
+                        .map_err(storage_error)?
+                } else {
+                    transaction
+                        .query_row(
+                            "SELECT r.id,r.sequence,r.is_favorite,r.is_pinned FROM clipboard_records r LEFT JOIN clipboard_text_formatting f USING(sequence) WHERE r.fingerprint=?1 AND r.kind=?2 AND ((r.kind='image' AND r.image_path IS ?4) OR (r.kind!='image' AND EXISTS (SELECT 1 FROM clipboard_contents c WHERE c.sequence=r.sequence AND c.text=?3))) AND f.html IS ?5 AND f.rtf IS ?6 ORDER BY r.sequence DESC LIMIT 1",
+                            params![record.fingerprint, record.kind, record.text, record.image_path, html, rtf],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .optional()
+                        .map_err(storage_error)?
+                }
+            } else {
+                None
+            };
+            let inserted = duplicate.is_none();
+            let (id, sequence, is_favorite, is_pinned) = if let Some((
+                id,
+                sequence,
+                is_favorite,
+                is_pinned,
+            )) = duplicate
+            {
+                let update_sql = if preserve_duplicate_source {
+                    "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(source_app_id,?2),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+                } else {
+                    "UPDATE clipboard_records SET date=?1,source_app_id=COALESCE(?2,source_app_id),created_at=CASE WHEN is_pinned THEN created_at ELSE MAX(?4,COALESCE((SELECT MAX(created_at) FROM clipboard_records WHERE is_pinned=0 AND id<>?3),0)+1) END WHERE id=?3"
+                };
+                transaction
+                    .execute(update_sql, params![record.date, source_id, id, created])
+                    .map_err(storage_error)?;
+                if record.kind == "image" {
                     transaction
                         .execute(
-                            "UPDATE clipboard_contents SET directory_paths=?2 WHERE sequence=(SELECT sequence FROM clipboard_records WHERE id=?1) AND directory_paths IS NOT ?2",
-                            params![id, dirs_json],
+                            "UPDATE clipboard_contents SET search_folded=?2 WHERE sequence=?1 AND search_folded<>?2",
+                            params![sequence, search_text.to_lowercase()],
+                        )
+                        .map_err(storage_error)?;
+                } else if record.kind == "files" && has_dir_paths {
+                    if let Some(dirs_json) = &directory_paths_json {
+                        transaction
+                            .execute(
+                                "UPDATE clipboard_contents SET directory_paths=?2 WHERE sequence=?1 AND directory_paths IS NOT ?2",
+                                params![sequence, dirs_json],
+                            )
+                            .map_err(storage_error)?;
+                    }
+                }
+                (id, sequence, is_favorite, is_pinned)
+            } else {
+                let summary = if let Some(paths) = file_paths.as_deref() {
+                    build_files_summary(paths)
+                } else if record.kind == "text" {
+                    build_text_summary(&record.text)
+                } else {
+                    record.text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect()
+                };
+                let fav_order = if record.is_favorite { created } else { 0 };
+                if schema.has_favorite_order {
+                    if has_text_subtype {
+                        transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![record.id,record.kind,text_subtype,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                    } else {
+                        transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                    }
+                } else if has_text_subtype {
+                    transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                } else {
+                    transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                }
+                let sequence = transaction.last_insert_rowid();
+                if has_blobs && has_dir_paths {
+                    let dirs_json = directory_paths_json
+                        .as_ref()
+                        .and_then(|value| value.as_deref());
+                    transaction
+                        .execute(
+                            "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5,?6)",
+                            params![
+                                sequence,
+                                stored_text,
+                                search_text.to_lowercase(),
+                                dirs_json,
+                                text_blob_path,
+                                text_blob_bytes
+                            ],
+                        )
+                        .map_err(storage_error)?;
+                } else if has_dir_paths {
+                    let dirs_json = directory_paths_json
+                        .as_ref()
+                        .and_then(|value| value.as_deref());
+                    transaction
+                        .execute(
+                            "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths) VALUES(?1,?2,?3,?4)",
+                            params![sequence, record.text, search_text.to_lowercase(), dirs_json],
+                        )
+                        .map_err(storage_error)?;
+                } else {
+                    transaction
+                        .execute(
+                            "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
+                            params![sequence, record.text, search_text.to_lowercase()],
+                        )
+                        .map_err(storage_error)?;
+                }
+                (
+                    record.id.clone(),
+                    sequence,
+                    record.is_favorite,
+                    record.is_pinned,
+                )
+            };
+            if let (Some(representation), Some(paths)) = (representation, paths) {
+                transaction
+                    .execute(
+                        "INSERT INTO clipboard_file_representations(sequence,paths,image_path) VALUES(?1,?2,?3) ON CONFLICT(sequence) DO UPDATE SET paths=excluded.paths,image_path=excluded.image_path",
+                        params![sequence, paths, representation.image_path],
+                    )
+                    .map_err(storage_error)?;
+            } else if !inserted {
+                transaction
+                    .execute(
+                        "DELETE FROM clipboard_file_representations WHERE sequence=?1",
+                        [sequence],
+                    )
+                    .map_err(storage_error)?;
+            }
+            if formatting.is_some() && inserted {
+                if has_blobs {
+                    transaction
+                        .execute(
+                            "INSERT INTO clipboard_text_formatting(sequence,html,rtf,html_blob_path,html_blob_bytes,rtf_blob_path,rtf_blob_bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                            params![
+                                sequence,
+                                stored_html,
+                                stored_rtf,
+                                html_blob_path,
+                                html_blob_bytes,
+                                rtf_blob_path,
+                                rtf_blob_bytes
+                            ],
+                        )
+                        .map_err(storage_error)?;
+                } else {
+                    transaction
+                        .execute(
+                            "INSERT INTO clipboard_text_formatting(sequence,html,rtf) VALUES(?1,?2,?3)",
+                            params![sequence, html, rtf],
                         )
                         .map_err(storage_error)?;
                 }
             }
-            id
-        } else {
-            let summary = if let Some(paths) = file_paths.as_deref() {
-                build_files_summary(paths)
-            } else if record.kind == "text" {
-                build_text_summary(&record.text)
-            } else {
-                record.text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect()
-            };
-            let fav_order = if record.is_favorite { created } else { 0 };
-            if schema.has_favorite_order {
-                if has_text_subtype {
-                    transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![record.id,record.kind,text_subtype,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
-                } else {
-                    transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+            if inserted && record.is_pinned {
+                sync_pin_paste_keys(&transaction)?;
+            }
+            transaction.commit().map_err(storage_error)?;
+            Ok((
+                ClipboardRecordMeta {
+                    id,
+                    kind: record.kind.clone(),
+                    text_subtype: text_subtype_opt.map(str::to_owned),
+                    is_favorite,
+                    is_pinned,
+                    image_path: record.image_path.clone(),
+                },
+                inserted,
+            ))
+        })();
+
+        match tx_result {
+            Ok((meta, inserted)) => {
+                if inserted {
+                    self.clipboard_total_records += 1;
                 }
-            } else if has_text_subtype {
-                transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
-            } else {
-                transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                Ok(meta)
             }
-            let sequence = transaction.last_insert_rowid();
-            if has_blobs && has_dir_paths {
-                let dirs_json = directory_paths_json
-                    .as_ref()
-                    .and_then(|value| value.as_deref());
-                transaction
-                    .execute(
-                        "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5,?6)",
-                        params![
-                            sequence,
-                            stored_text,
-                            search_text.to_lowercase(),
-                            dirs_json,
-                            text_blob_path,
-                            text_blob_bytes
-                        ],
-                    )
-                    .map_err(storage_error)?;
-            } else if has_dir_paths {
-                let dirs_json = directory_paths_json
-                    .as_ref()
-                    .and_then(|value| value.as_deref());
-                transaction
-                    .execute(
-                        "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths) VALUES(?1,?2,?3,?4)",
-                        params![sequence, record.text, search_text.to_lowercase(), dirs_json],
-                    )
-                    .map_err(storage_error)?;
-            } else {
-                transaction
-                    .execute(
-                        "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
-                        params![sequence, record.text, search_text.to_lowercase()],
-                    )
-                    .map_err(storage_error)?;
-            }
-            record.id.clone()
-        };
-        if let (Some(representation), Some(paths)) = (representation, paths) {
-            transaction.execute("INSERT INTO clipboard_file_representations(sequence,paths,image_path) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3) ON CONFLICT(sequence) DO UPDATE SET paths=excluded.paths,image_path=excluded.image_path", params![id,paths,representation.image_path]).map_err(storage_error)?;
-        } else {
-            transaction.execute("DELETE FROM clipboard_file_representations WHERE sequence=(SELECT sequence FROM clipboard_records WHERE id=?1)", [&id]).map_err(storage_error)?;
-        }
-        if formatting.is_some() && inserted {
-            if has_blobs {
-                transaction
-                    .execute(
-                        "INSERT INTO clipboard_text_formatting(sequence,html,rtf,html_blob_path,html_blob_bytes,rtf_blob_path,rtf_blob_bytes) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3,?4,?5,?6,?7)",
-                        params![
-                            id,
-                            stored_html,
-                            stored_rtf,
-                            html_blob_path,
-                            html_blob_bytes,
-                            rtf_blob_path,
-                            rtf_blob_bytes
-                        ],
-                    )
-                    .map_err(storage_error)?;
-            } else {
-                transaction.execute("INSERT INTO clipboard_text_formatting(sequence,html,rtf) VALUES((SELECT sequence FROM clipboard_records WHERE id=?1),?2,?3)", params![id,html,rtf]).map_err(storage_error)?;
+            Err(error) => {
+                if let Some(owned) = &owned_prepared {
+                    owned.cleanup_created(blob_root);
+                }
+                Err(error)
             }
         }
-        if inserted && record.is_pinned {
-            sync_pin_paste_keys(&transaction)?;
-        }
-        transaction.commit().map_err(storage_error)?;
-        if inserted {
-            self.clipboard_total_records += 1;
-        }
-        self.clipboard_record(&id)
     }
 
     pub fn clipboard_file_representation(
@@ -2871,6 +3157,16 @@ impl HistoryDatabase {
         title: &str,
         text: Option<&str>,
     ) -> Result<(), String> {
+        self.clipboard_edit_with_outcome(id, title, text)
+            .map(|_| ())
+    }
+
+    pub fn clipboard_edit_with_outcome(
+        &mut self,
+        id: &str,
+        title: &str,
+        text: Option<&str>,
+    ) -> Result<ClipboardEditOutcome, String> {
         if title.chars().count() > 200
             || title.contains('\0')
             || text.is_some_and(|text| text.trim().is_empty() || text.len() > MAX_TEXT_BYTES)
@@ -2881,102 +3177,210 @@ impl HistoryDatabase {
         let has_text_subtype = schema.has_text_subtype;
         let has_blobs = schema.has_external_blobs;
         let blob_root = has_blobs.then_some(self.blob_root.as_deref()).flatten();
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        let (sequence, kind): (i64, String) = tx
-            .query_row(
-                "SELECT sequence,kind FROM clipboard_records WHERE id=?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(storage_error)?
-            .ok_or("not_found")?;
-        if text.is_some() && kind != "text" {
-            return Err("invalid_argument".into());
-        }
-        let same_text = if let Some(text) = text {
-            let (existing_inline, existing_blob): (String, Option<String>) = if has_blobs {
-                tx.query_row(
-                    "SELECT text, text_blob_path FROM clipboard_contents WHERE sequence=?1",
-                    [sequence],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(storage_error)?
-            } else {
-                tx.query_row(
-                    "SELECT text, NULL FROM clipboard_contents WHERE sequence=?1",
-                    [sequence],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(storage_error)?
-            };
-            hydrate_text(self.blob_root.as_deref(), existing_inline, existing_blob)? == text
+        // Pre-persist external blob outside `BEGIN IMMEDIATE` when editing into a large body.
+        let prepared_new_text = if let Some(next_text) = text {
+            Some(prepare_text_storage_with_status(blob_root, next_text)?)
         } else {
-            false
+            None
         };
-        if let Some(text) = text.filter(|_| !same_text) {
-            let (stored_text, text_blob_path, text_blob_bytes) =
-                prepare_text_storage(blob_root, text)?;
+        let tx_result = (|| -> Result<ClipboardEditOutcome, String> {
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            let (sequence, kind, old_subtype): (i64, String, String) = if has_text_subtype {
+                tx.query_row(
+                    "SELECT sequence,kind,text_subtype FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .ok_or("not_found")?
+            } else {
+                tx.query_row(
+                    "SELECT sequence,kind,'' FROM clipboard_records WHERE id=?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .ok_or("not_found")?
+            };
+            if text.is_some() && kind != "text" {
+                return Err("invalid_argument".into());
+            }
+            let mut old_blobs: Vec<String> = Vec::new();
+            let mut removed_link_text = None;
+            let mut text_changed = false;
+            if let Some(next_text) = text {
+                let (existing_inline, existing_blob, existing_blob_bytes): (
+                    String,
+                    Option<String>,
+                    i64,
+                ) = if has_blobs {
+                    tx.query_row(
+                        "SELECT text, text_blob_path, text_blob_bytes FROM clipboard_contents WHERE sequence=?1",
+                        [sequence],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(storage_error)?
+                } else {
+                    tx.query_row(
+                        "SELECT text, NULL, 0 FROM clipboard_contents WHERE sequence=?1",
+                        [sequence],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .map_err(storage_error)?
+                };
+                let same_text = if let Some(ref existing_rel) = existing_blob {
+                    // External blobs are always >100 KiB and never a previewable link; skip
+                    // disk read + SHA-256 when byte length already differs.
+                    if existing_blob_bytes as usize != next_text.len() {
+                        false
+                    } else if let Some((_, Some(ref next_rel), _, _)) = prepared_new_text {
+                        existing_rel == next_rel
+                    } else {
+                        hydrate_text(
+                            self.blob_root.as_deref(),
+                            existing_inline,
+                            Some(existing_rel.clone()),
+                        )? == next_text
+                    }
+                } else {
+                    let same = existing_inline == next_text;
+                    if !same && (!has_text_subtype || old_subtype == "link") {
+                        removed_link_text = Some(existing_inline);
+                    }
+                    same
+                };
+                if !same_text {
+                    text_changed = true;
+                    if let Some(rel) = existing_blob {
+                        old_blobs.push(rel);
+                    }
+                    if has_blobs {
+                        if let Some((html_b, rtf_b)) = tx
+                            .query_row(
+                                "SELECT html_blob_path, rtf_blob_path FROM clipboard_text_formatting WHERE sequence=?1",
+                                [sequence],
+                                |row| {
+                                    Ok((
+                                        row.get::<_, Option<String>>(0)?,
+                                        row.get::<_, Option<String>>(1)?,
+                                    ))
+                                },
+                            )
+                            .optional()
+                            .map_err(storage_error)?
+                        {
+                            for rel in [html_b, rtf_b].into_iter().flatten() {
+                                old_blobs.push(rel);
+                            }
+                        }
+                    }
+                    let (stored_text, text_blob_path, text_blob_bytes, _) =
+                        prepared_new_text.as_ref().unwrap();
+                    tx.execute(
+                        "DELETE FROM clipboard_text_formatting WHERE sequence=?1",
+                        [sequence],
+                    )
+                    .map_err(storage_error)?;
+                    // Delete/insert fires the existing external-content FTS triggers atomically.
+                    tx.execute(
+                        "DELETE FROM clipboard_contents WHERE sequence=?1",
+                        [sequence],
+                    )
+                    .map_err(storage_error)?;
+                    if has_blobs {
+                        tx.execute(
+                            "INSERT INTO clipboard_contents(sequence,text,search_folded,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5)",
+                            params![
+                                sequence,
+                                *stored_text,
+                                next_text.to_lowercase(),
+                                text_blob_path.as_deref(),
+                                *text_blob_bytes
+                            ],
+                        )
+                        .map_err(storage_error)?;
+                    } else {
+                        tx.execute(
+                            "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
+                            params![sequence, next_text, next_text.to_lowercase()],
+                        )
+                        .map_err(storage_error)?;
+                    }
+                    let summary = build_text_summary(next_text);
+                    let fingerprint = crate::clipboard::fingerprint("text", next_text.as_bytes());
+                    if has_text_subtype {
+                        let text_subtype =
+                            crate::clipboard::classify::classify_text_subtype(next_text)
+                                .unwrap_or("");
+                        tx.execute(
+                            "UPDATE clipboard_records SET summary=?2,fingerprint=?3,text_subtype=?4 WHERE id=?1",
+                            params![id, summary, fingerprint, text_subtype],
+                        )
+                        .map_err(storage_error)?;
+                    } else {
+                        tx.execute(
+                            "UPDATE clipboard_records SET summary=?2,fingerprint=?3 WHERE id=?1",
+                            params![id, summary, fingerprint],
+                        )
+                        .map_err(storage_error)?;
+                    }
+                }
+            }
+            tx.execute("DELETE FROM clipboard_titles WHERE sequence=?1", [sequence])
+                .map_err(storage_error)?;
+            if !title.is_empty() {
+                tx.execute(
+                    "INSERT INTO clipboard_titles(sequence,search_folded) VALUES(?1,?2)",
+                    params![sequence, title.to_lowercase()],
+                )
+                .map_err(storage_error)?;
+            }
             tx.execute(
-                "DELETE FROM clipboard_text_formatting WHERE sequence=?1",
-                [sequence],
+                "UPDATE clipboard_records SET title=?2 WHERE id=?1",
+                params![id, title],
             )
             .map_err(storage_error)?;
-            // Delete/insert fires the existing external-content FTS triggers atomically.
-            tx.execute(
-                "DELETE FROM clipboard_contents WHERE sequence=?1",
-                [sequence],
-            )
-            .map_err(storage_error)?;
+            let mut unreferenced_blobs = Vec::new();
             if has_blobs {
-                tx.execute(
-                    "INSERT INTO clipboard_contents(sequence,text,search_folded,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5)",
-                    params![sequence, stored_text, text.to_lowercase(), text_blob_path, text_blob_bytes],
-                )
-                .map_err(storage_error)?;
-            } else {
-                tx.execute(
-                    "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
-                    params![sequence, text, text.to_lowercase()],
-                )
-                .map_err(storage_error)?;
+                for blob in old_blobs {
+                    if !blob_referenced(&tx, &blob)? {
+                        unreferenced_blobs.push(blob);
+                    }
+                }
             }
-            let summary = build_text_summary(text);
-            let fingerprint = crate::clipboard::fingerprint("text", text.as_bytes());
-            if has_text_subtype {
-                let text_subtype =
-                    crate::clipboard::classify::classify_text_subtype(text).unwrap_or("");
-                tx.execute(
-                    "UPDATE clipboard_records SET summary=?2,fingerprint=?3,text_subtype=?4 WHERE id=?1",
-                    params![id, summary, fingerprint, text_subtype],
-                )
-                .map_err(storage_error)?;
-            } else {
-                tx.execute(
-                    "UPDATE clipboard_records SET summary=?2,fingerprint=?3 WHERE id=?1",
-                    params![id, summary, fingerprint],
-                )
-                .map_err(storage_error)?;
+            tx.commit().map_err(storage_error)?;
+            Ok(ClipboardEditOutcome {
+                text_changed,
+                removed_link_text,
+                unreferenced_blobs,
+            })
+        })();
+
+        match tx_result {
+            Ok(outcome) => {
+                // If text didn't change, clean up any speculatively created blob file.
+                if !outcome.text_changed {
+                    if let (Some(root), Some((_, Some(rel), _, true))) =
+                        (blob_root, &prepared_new_text)
+                    {
+                        let _ = crate::clipboard::remove_blob(root, rel);
+                    }
+                }
+                Ok(outcome)
+            }
+            Err(error) => {
+                if let (Some(root), Some((_, Some(rel), _, true))) = (blob_root, &prepared_new_text)
+                {
+                    let _ = crate::clipboard::remove_blob(root, rel);
+                }
+                Err(error)
             }
         }
-        tx.execute("DELETE FROM clipboard_titles WHERE sequence=?1", [sequence])
-            .map_err(storage_error)?;
-        if !title.is_empty() {
-            tx.execute(
-                "INSERT INTO clipboard_titles(sequence,search_folded) VALUES(?1,?2)",
-                params![sequence, title.to_lowercase()],
-            )
-            .map_err(storage_error)?;
-        }
-        tx.execute(
-            "UPDATE clipboard_records SET title=?2 WHERE id=?1",
-            params![id, title],
-        )
-        .map_err(storage_error)?;
-        tx.commit().map_err(storage_error)
     }
 
     pub fn reconcile_pin_paste_keys(&mut self) -> Result<bool, String> {
@@ -4623,22 +5027,24 @@ fn delete_sequences_in_tx(
     let mut images = std::collections::HashSet::new();
     let mut blobs = std::collections::HashSet::new();
     let mut removed_files = false;
+    let mut deleted_pinned = false;
     {
         let mut image_query = transaction
             .prepare_cached(
-                "SELECT r.kind, r.image_path, f.image_path
+                "SELECT r.kind, r.is_pinned, r.image_path, f.image_path
                 FROM clipboard_records r
                 LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
                 WHERE r.sequence = ?1",
             )
             .map_err(storage_error)?;
         for &seq in sequences {
-            if let Some((kind, primary, file_rep)) = image_query
+            if let Some((kind, is_pinned, primary, file_rep)) = image_query
                 .query_row([seq], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, bool>(1)?,
                         row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
                     ))
                 })
                 .optional()
@@ -4646,6 +5052,9 @@ fn delete_sequences_in_tx(
             {
                 if kind == "files" {
                     removed_files = true;
+                }
+                if is_pinned {
+                    deleted_pinned = true;
                 }
                 if let Some(path) = primary {
                     images.insert(path);
@@ -4693,7 +5102,7 @@ fn delete_sequences_in_tx(
             removed += delete_stmt.execute([seq]).map_err(storage_error)?;
         }
     }
-    if removed > 0 {
+    if removed > 0 && deleted_pinned {
         sync_pin_paste_keys(transaction)?;
     }
     let mut unreferenced = Vec::new();
@@ -9637,6 +10046,115 @@ mod tests {
         assert!(db.clipboard_record("t-pin").is_err());
         assert!(db.clipboard_record("t-ord").is_err());
         assert!(db.bookmark_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn large_text_meta_and_edit_skip_redundant_blob_rehydration() {
+        let root =
+            std::env::temp_dir().join(format!("nami_p1_meta_skip_blob_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("nami.sqlite3");
+        let mut db = HistoryDatabase::open(&db_path).unwrap();
+        let large = "a".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 4096);
+        let rec = record("big-1", &large);
+        let prepared = prepare_external_blobs(db.blob_root(), &rec.text, None).unwrap();
+        let blob_rel = prepared.text_blob_path.clone().unwrap();
+        let meta = db
+            .clipboard_insert_capture_meta_prepared(&rec, None, None, None, Some(&prepared))
+            .unwrap();
+        assert_eq!(meta.id, "big-1");
+        assert_eq!(meta.kind, "text");
+
+        // Remove the external blob on disk to prove metadata reads, pin, favorite, and
+        // different-length edits never touch the external blob file.
+        let blob_file = db.blob_root().unwrap().join(&blob_rel);
+        assert!(blob_file.exists());
+        std::fs::remove_file(&blob_file).unwrap();
+
+        let fetched_meta = db.clipboard_record_meta("big-1").unwrap();
+        assert!(!fetched_meta.is_pinned);
+        assert!(!fetched_meta.is_favorite);
+        db.clipboard_update("big-1", "pin").unwrap();
+        db.clipboard_update("big-1", "favorite").unwrap();
+        let updated_meta = db.clipboard_record_meta("big-1").unwrap();
+        assert!(updated_meta.is_pinned);
+        assert!(updated_meta.is_favorite);
+
+        // Editing to a shorter inline text skips hydrating the missing old blob and reports it unreferenced.
+        let edit = db
+            .clipboard_edit_with_outcome("big-1", "Note", Some("short replacement"))
+            .unwrap();
+        assert!(edit.text_changed);
+        assert_eq!(edit.unreferenced_blobs, vec![blob_rel]);
+        assert_eq!(
+            db.clipboard_record("big-1").unwrap().text,
+            "short replacement"
+        );
+
+        // Deleting a large record whose blob is already absent still succeeds via metadata path
+        // and reports the unreferenced blob path accurately; deleting a non-pinned record keeps
+        // existing pinned shortcut keys intact.
+        let large_del = "d".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 2048);
+        let rec_del = record("big-del", &large_del);
+        let prepared_del = prepare_external_blobs(db.blob_root(), &rec_del.text, None).unwrap();
+        let del_blob_rel = prepared_del.text_blob_path.clone().unwrap();
+        db.clipboard_insert_capture_meta_prepared(&rec_del, None, None, None, Some(&prepared_del))
+            .unwrap();
+        std::fs::remove_file(db.blob_root().unwrap().join(&del_blob_rel)).unwrap();
+        let meta_del = db.clipboard_record_meta("big-del").unwrap();
+        assert_eq!(meta_del.kind, "text");
+        assert_eq!(meta_del.text_subtype, None);
+        let candidate_blobs = db.clipboard_record_blobs("big-del").unwrap();
+        db.clipboard_update("big-del", "delete").unwrap();
+        let unref = db.filter_unreferenced_blobs(candidate_blobs).unwrap();
+        assert_eq!(unref, vec![del_blob_rel]);
+        let pin_keys = db.clipboard_pin_paste_keys().unwrap();
+        assert_eq!(pin_keys.len(), 1);
+        assert_eq!(pin_keys[0].id, "big-1");
+
+        // Verify rollback cleanup removes freshly created blobs while preserving pre-existing deduped blobs.
+        let large_b = "b".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 4096);
+        let prepared_new = prepare_external_blobs(db.blob_root(), &large_b, None).unwrap();
+        let rel_b = prepared_new.text_blob_path.clone().unwrap();
+        let path_b = db.blob_root().unwrap().join(&rel_b);
+        assert!(prepared_new.text_blob_created);
+        assert!(path_b.is_file());
+        prepared_new.cleanup_created(db.blob_root());
+        assert!(!path_b.exists());
+
+        // Pre-existing blob must NOT be deleted when a second caller rolls back.
+        let existing_prep = prepare_external_blobs(db.blob_root(), &large_b, None).unwrap();
+        assert!(existing_prep.text_blob_created);
+        let dup_prep = prepare_external_blobs(db.blob_root(), &large_b, None).unwrap();
+        assert!(!dup_prep.text_blob_created);
+        dup_prep.cleanup_created(db.blob_root());
+        assert!(path_b.is_file());
+
+        // Internal insert failure AFTER blob preparation (missing ocr_source_id) cleans up newly created blobs.
+        let large_c = "c".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 4096);
+        let rec_c = record("bad-ocr", &large_c);
+        let expected_hash = crate::clipboard::fingerprint("blob", large_c.as_bytes());
+        let expected_path_c = db
+            .blob_root()
+            .unwrap()
+            .join(&expected_hash[..2])
+            .join(format!("{expected_hash}.blob"));
+        assert!(db
+            .insert_clipboard_record_meta(
+                &rec_c,
+                None,
+                None,
+                None,
+                true,
+                false,
+                Some("nonexistent-ocr-source"),
+                None,
+            )
+            .is_err());
+        assert!(!expected_path_c.exists());
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     use std::path::Path;
