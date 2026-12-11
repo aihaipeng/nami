@@ -250,14 +250,14 @@ describe('translation engine settings', () => {
     await user.click(screen.getByRole('button', { name: 'Translation Service: Google Translate' }));
     await user.click(screen.getByRole('option', { name: 'Microsoft Translate' }));
     expect(screen.getByRole('button', { name: 'Primary Language: Esperanto (unavailable)' })).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('automatically fall back to another service');
+    expect(screen.getByRole('status').textContent).toContain('will fall back to another service');
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'edge' });
     expect(bridge.snapshot.translationPreferences.primaryLanguage).toBe('eo');
     // Turning off Auto Fallback switches the notice to the blocking unsupported-language warning.
     await user.click(screen.getByRole('checkbox', { name: 'Auto Fallback' }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Choose supported languages to translate'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Choose others'));
     await user.click(screen.getByRole('checkbox', { name: 'Auto Fallback' }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('automatically fall back to another service'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('will fall back to another service'));
     await user.click(screen.getByRole('button', { name: 'Primary Language: Esperanto (unavailable)' }));
     expect(screen.queryByRole('option', { name: 'Esperanto' })).toBeNull();
     expect(screen.getByRole('option', { name: 'English' })).toBeTruthy();
@@ -424,7 +424,7 @@ describe('translation engine settings', () => {
     fireEvent.change(portInput, { target: { value: 'abc' } });
     expect(hostInput.closest('.settings-proxy-bar')?.getAttribute('data-invalid')).toBe('true');
     expect(portInput.getAttribute('aria-invalid')).toBe('true');
-    expect(within(proxyRegion).getByText('Invalid proxy port. Enter a port between 1 and 65535.')).toBeTruthy();
+    expect(within(proxyRegion).getByText('Proxy port must be 1–65535.')).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(microsoftScope.disabled).toBe(true);
     expect(googleScope.disabled).toBe(true);

@@ -284,7 +284,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const confirm1 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
     expect(confirm1.querySelector('.bookmark-dialog-title [data-symbol="bookmark.slash"]')).toBeTruthy();
     expect(confirm1.textContent).toContain('1 record');
-    expect(confirm1.textContent).toContain('keep the record');
+    expect(confirm1.textContent).toContain('It’ll be kept');
     const deleteButtons = confirm1.querySelectorAll('.bookmark-delete-actions button');
     expect(deleteButtons).toHaveLength(2);
     expect(document.activeElement).toBe(within(confirm1).getByRole('button', { name: /Delete/i }));
