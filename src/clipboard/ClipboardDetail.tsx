@@ -62,10 +62,20 @@ export interface ClipboardDetailData extends ClipboardRecord {
   size: number | null;
   characterCount: number | null;
   files: FileEntry[];
+  filesTotalCount?: number;
+  hasExistingFile?: boolean;
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: TextOpenTargetKind | null;
 }
+
+interface FileEntriesPagePayload {
+  entries: FileEntry[];
+  totalCount: number;
+  hasMore: boolean;
+}
+
+const DETAIL_FILES_PAGE_SIZE = 80;
 
 const QR_PREVIEW_DWELL_MS = 150;
 const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
@@ -112,7 +122,7 @@ function resolveDetailTypeLabel(
 ): string | null {
   if (!record) return null;
   if (record.kind === 'image') return t('clipboardImage');
-  if (record.kind === 'files') return t(record.files.length > 1 ? 'clipboardFiles' : 'clipboardFile');
+  if (record.kind === 'files') return t((record.filesTotalCount ?? record.files.length) > 1 ? 'clipboardFiles' : 'clipboardFile');
   if (subtype === 'link') return t('clipboardFormatLink');
   if (subtype === 'email') return resolveEmailProviderLabel(emailDomain, t.locale) ?? t('clipboardFormatEmail');
   if (subtype === 'color') return t('clipboardFormatColor');
@@ -177,6 +187,8 @@ function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.height === b.height
     && a.sourceApp?.name === b.sourceApp?.name
     && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
+    && a.filesTotalCount === b.filesTotalCount
+    && a.hasExistingFile === b.hasExistingFile
     && sameFileEntries(a.files, b.files);
 }
 
@@ -220,6 +232,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [fileTextPreview, setFileTextPreview] = useState<{ key: string; text: string; isCode: boolean } | null>(null);
   const [fileTextPreviewLoading, setFileTextPreviewLoading] = useState(false);
   const [fileTextPreviewUnavailableKey, setFileTextPreviewUnavailableKey] = useState<string | null>(null);
+  const [extraFiles, setExtraFiles] = useState<{ recordId: string; entries: FileEntry[] } | null>(null);
+  const [loadingMoreFiles, setLoadingMoreFiles] = useState(false);
+  const [loadMoreFilesError, setLoadMoreFilesError] = useState(false);
   const [qrCodes, setQrCodes] = useState<string[]>([]);
   const [imagePalette, setImagePalette] = useState<string[]>([]);
   const [localImageFailed, setLocalImageFailed] = useState(false);
@@ -249,6 +264,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const fileTextPreviewCacheBytesRef = useRef(0);
   const fileTextPreviewRequestRef = useRef(0);
   const fileTextPreviewLoadingRef = useRef(false);
+  const filesPageRequestRef = useRef(0);
+  const loadingMoreFilesRef = useRef(false);
+  const detailRef = useRef<ClipboardDetailData | null>(detail);
+  detailRef.current = detail;
   const imageOcrRequestRef = useRef(0);
   const paletteCacheRef = useRef(new Map<string, string[]>());
   const retainedActionsRef = useRef<{
@@ -501,9 +520,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
     fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
+    filesPageRequestRef.current += 1; loadingMoreFilesRef.current = false;
     imageOcrRequestRef.current += 1;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -522,9 +542,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id });
         if (!disposed && current === request) {
           cachePut(value);
-          setDetail((prev) => {
-            if (prev && sameDetail(prev, value)) return prev;
-            if (prev && (prev.kind !== value.kind || prev.size !== value.size)) {
+          const prev = detailRef.current;
+          if (!prev || prev.id !== value.id || !sameFileEntries(prev.files, value.files) || prev.filesTotalCount !== value.filesTotalCount) {
+            filesPageRequestRef.current += 1;
+            loadingMoreFilesRef.current = false;
+            setExtraFiles(null);
+            setLoadingMoreFiles(false);
+            setLoadMoreFilesError(false);
+          }
+          setDetail((existing) => {
+            if (existing && sameDetail(existing, value)) return existing;
+            if (existing && (existing.kind !== value.kind || existing.size !== value.size)) {
               paletteCacheRef.current.delete(value.id);
               paletteRecord.current = null;
             }
@@ -989,13 +1017,59 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview, showingFileTextPreview]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
+  const displayedFiles = useMemo(
+    () => {
+      if (!current) return [];
+      if (extraFiles?.recordId === current.id && extraFiles.entries.length > 0) {
+        return [...current.files, ...extraFiles.entries];
+      }
+      return current.files;
+    },
+    [current, extraFiles],
+  );
+  const totalFilesCount = current ? Math.max(displayedFiles.length, current.filesTotalCount ?? current.files.length) : 0;
+  const hasMoreFiles = Boolean(current && displayedFiles.length < totalFilesCount);
+  const loadMoreFiles = async () => {
+    if (!native || !current || !hasMoreFiles || loadingMoreFilesRef.current) return;
+    const targetId = current.id;
+    const offset = displayedFiles.length;
+    const requestToken = ++filesPageRequestRef.current;
+    const revision = operation.current;
+    loadingMoreFilesRef.current = true;
+    setLoadingMoreFiles(true);
+    setLoadMoreFilesError(false);
+    try {
+      const page = await invoke<FileEntriesPagePayload>('clipboard_record_files_page', {
+        recordId: targetId,
+        offset,
+        limit: DETAIL_FILES_PAGE_SIZE,
+      });
+      if (filesPageRequestRef.current !== requestToken || operation.current !== revision || activeIdRef.current !== targetId) return;
+      if (page.entries.length > 0) {
+        setExtraFiles((prev) => {
+          const base = prev?.recordId === targetId ? prev.entries : [];
+          if (current.files.length + base.length !== offset) return prev;
+          return { recordId: targetId, entries: [...base, ...page.entries] };
+        });
+      }
+    } catch {
+      if (filesPageRequestRef.current === requestToken && operation.current === revision && activeIdRef.current === targetId) {
+        setLoadMoreFilesError(true);
+      }
+    } finally {
+      if (filesPageRequestRef.current === requestToken) {
+        loadingMoreFilesRef.current = false;
+        setLoadingMoreFiles(false);
+      }
+    }
+  };
   let effectiveOpenTarget: TextOpenTargetKind | null = null;
   if (snapshot.capabilities.clipboardOpenTarget && current) {
     if (current.kind === 'text') {
       effectiveOpenTarget = current.openTargetKind !== undefined
         ? normalizeTextOpenTargetKind(current.openTargetKind)
         : openTargetKind;
-    } else if (current.files.some((entry) => entry.exists)) {
+    } else if (current.hasExistingFile ?? displayedFiles.some((entry) => entry.exists)) {
       effectiveOpenTarget = 'file';
     }
   }
@@ -1202,7 +1276,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const activeLinkPreviewFinalUrl = activeLinkPreview?.finalUrl ?? null;
   const emailDomain = recognizedText?.match.kind === 'email' ? recognizedText.match.domain : null;
   const detailTypeLabel = resolveDetailTypeLabel(current, effectiveTextSubtype, emailDomain, t);
-  const isMultiFile = current?.kind === 'files' && current.files.length > 1;
+  const isMultiFile = current?.kind === 'files' && totalFilesCount > 1;
   const detailSizeLabel = resolveDetailSizeLabel(current, showingImageText || isMultiFile);
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
   const toolbarModeKey = current?.id ?? '';
@@ -1256,6 +1330,20 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return enlargeRecordImage(current.id);
   };
   const isSingleImageFile = Boolean(current?.kind === 'files' && isSingleImage(current.files) && !localImageFailed);
+  const renderFilesCard = () => (
+    <ClipboardFilesCard
+      entries={displayedFiles}
+      totalCount={totalFilesCount}
+      loadingMore={loadingMoreFiles}
+      loadMoreError={loadMoreFilesError}
+      onLoadMore={hasMoreFiles ? () => { void loadMoreFiles(); } : undefined}
+      canCopy={canCopyDerived}
+      onCopy={copyDerivedText}
+      onOpenFile={snapshot.capabilities.clipboardOpenTarget ? (index) => openFile(index) : undefined}
+      openLabel={t('clipboardOpenFile')}
+      t={t}
+    />
+  );
   const renderImagePreviewContent = () => current ? <>
     <ImagePreview
       key={current.id}
@@ -1278,9 +1366,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     />
     <ClipboardImagePalette colors={imagePalette} reserveSlot={isSingleImageFile} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
     {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
-    {current.files.length > 0 && <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-      onOpenFile={snapshot.capabilities.clipboardOpenTarget ? (index) => openFile(index) : undefined}
-      openLabel={t('clipboardOpenFile')} t={t} />}
+    {displayedFiles.length > 0 && renderFilesCard()}
   </> : null;
   const shownBookmarkGroup = shown?.bookmarkId
     ? snapshot.bookmarkGroups.find((group) => group.id === shown.bookmarkId) ?? null
@@ -1346,12 +1432,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${current?.files.length ?? 0}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}
         pinned={[]}
-        onNearEnd={() => {}}
+        onNearEnd={() => { if (hasMoreFiles && !loadMoreFilesError) void loadMoreFiles(); }}
       >
         {current && inImageTextMode && !showingImageText ? (
           imageOcrLoading
@@ -1410,16 +1496,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                   className="clipboard-detail-text"
                   data-tauri-drag-region="false"
                 />
-                : <ClipboardFilesCard entries={current.files} canCopy={canCopyDerived} onCopy={copyDerivedText}
-                  onOpenFile={snapshot.capabilities.clipboardOpenTarget ? (index) => openFile(index) : undefined}
-                  openLabel={t('clipboardOpenFile')} t={t} />}
+                : renderFilesCard()}
         </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} decorativeIcon /></div>
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
         {isMultiFile || (current.kind === 'files' && detailSizeLabel === null)
-          ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{current.files.length.toLocaleString('en')}</span></div>
+          ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{totalFilesCount.toLocaleString('en')}</span></div>
           : current.kind === 'text' || showingImageText
             ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
             : <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel ?? '—'}</span></div>}

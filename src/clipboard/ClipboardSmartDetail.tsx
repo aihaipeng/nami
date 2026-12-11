@@ -179,8 +179,15 @@ function FilePathIcon({ className }: { className?: string }) {
   </svg>;
 }
 
-export function ClipboardFilesCard({ entries, canCopy, onCopy, onOpenFile, openLabel, t }: {
+const FILE_LIST_CHUNK_THRESHOLD = 80;
+const FILE_LIST_CHUNK_SIZE = 40;
+
+export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, loadMoreError = false, onLoadMore, canCopy, onCopy, onOpenFile, openLabel, t }: {
   entries: ReadonlyArray<FileEntry>;
+  totalCount?: number;
+  loadingMore?: boolean;
+  loadMoreError?: boolean;
+  onLoadMore?: () => void;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
   onOpenFile?: (index: number) => boolean | void | Promise<boolean | void>;
@@ -189,40 +196,85 @@ export function ClipboardFilesCard({ entries, canCopy, onCopy, onOpenFile, openL
 }) {
   const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
   if (entries.length === 0) return null;
-  return <div className="clipboard-smart-files-list" data-tauri-drag-region="false">
-    {entries.map((entry, index) => {
-      const key = `file-${index}`;
-      const openKey = `open-${index}`;
-      const openDone = copied === openKey;
-      return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
-        <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
-          <span className="clipboard-file" data-missing={!entry.exists}>
-            <FileIcon entry={entry} />
-            <span className="clipboard-file-name">{entry.name}</span>
-          </span>
-          {onOpenFile && <button
-            type="button"
-            className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
-            data-action="open-file"
-            aria-label={`${openLabel}: ${entry.name}`}
-            disabled={!entry.exists}
-            onClick={() => { void runAction(openKey, () => onOpenFile(index)); }}
+  const resolvedTotal = Math.max(entries.length, totalCount ?? entries.length);
+  const hasMore = entries.length < resolvedTotal;
+
+  const renderItem = (entry: FileEntry, index: number) => {
+    const key = `file-${index}`;
+    const openKey = `open-${index}`;
+    const openDone = copied === openKey;
+    return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
+      <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
+        <span className="clipboard-file" data-missing={!entry.exists}>
+          <FileIcon entry={entry} />
+          <span className="clipboard-file-name">{entry.name}</span>
+        </span>
+        {onOpenFile && <button
+          type="button"
+          className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
+          data-action="open-file"
+          aria-label={`${openLabel}: ${entry.name}`}
+          disabled={!entry.exists}
+          onClick={() => { void runAction(openKey, () => onOpenFile(index)); }}
+        >
+          {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
+        </button>}
+      </div>
+      <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
+        <FilePathIcon className="clipboard-smart-file-path-icon" />
+        <code className={`clipboard-smart-value clipboard-smart-value-wrap${entry.exists ? '' : ' clipboard-smart-value-missing'}`}>{entry.path}</code>
+        <SmartCopyButton
+          active={copied === key}
+          disabled={!canCopy}
+          label={`${t('copy')} ${entry.name}`}
+          onClick={() => { void copyValue(key, entry.path, onCopy); }}
+        />
+      </div>
+    </div>;
+  };
+
+  let body: ReactNode;
+  if (entries.length <= FILE_LIST_CHUNK_THRESHOLD) {
+    body = entries.map(renderItem);
+  } else {
+    const chunks: ReactNode[] = [];
+    for (let start = 0; start < entries.length; start += FILE_LIST_CHUNK_SIZE) {
+      const end = Math.min(entries.length, start + FILE_LIST_CHUNK_SIZE);
+      const slice = entries.slice(start, end);
+      const items = slice.map((entry, offset) => renderItem(entry, start + offset));
+      if (start === 0) {
+        chunks.push(<div className="clipboard-smart-files-group" key={`chunk-${start}`}>{items}</div>);
+      } else {
+        chunks.push(
+          <div
+            className="clipboard-smart-files-group clipboard-smart-files-chunk"
+            key={`chunk-${start}`}
+            style={{ '--chunk-items': slice.length } as CSSProperties}
           >
-            {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
-          </button>}
-        </div>
-        <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
-          <FilePathIcon className="clipboard-smart-file-path-icon" />
-          <code className={`clipboard-smart-value clipboard-smart-value-wrap${entry.exists ? '' : ' clipboard-smart-value-missing'}`}>{entry.path}</code>
-          <SmartCopyButton
-            active={copied === key}
-            disabled={!canCopy}
-            label={`${t('copy')} ${entry.name}`}
-            onClick={() => { void copyValue(key, entry.path, onCopy); }}
-          />
-        </div>
-      </div>;
-    })}
+            {items}
+          </div>,
+        );
+      }
+    }
+    body = chunks;
+  }
+
+  return <div className="clipboard-smart-files-list" data-tauri-drag-region="false">
+    {body}
+    {hasMore && onLoadMore && <div className="clipboard-smart-files-more">
+      <button
+        type="button"
+        className="clipboard-smart-files-more-button"
+        data-action="load-more-files"
+        disabled={loadingMore}
+        aria-busy={loadingMore || undefined}
+        onClick={onLoadMore}
+      >
+        {loadMoreError
+          ? t('retry')
+          : `${t('loadMore')} (${entries.length.toLocaleString('en')} / ${resolvedTotal.toLocaleString('en')})`}
+      </button>
+    </div>}
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }

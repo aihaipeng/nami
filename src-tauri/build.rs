@@ -50,6 +50,7 @@ fn main() {
             "clipboard_record_copy",
             "clipboard_query",
             "clipboard_record_detail",
+            "clipboard_record_files_page",
             "clipboard_file_text_preview",
             "clipboard_image_qr_codes",
             "clipboard_image_text_extract",

@@ -4921,3 +4921,75 @@ it('renders invisible whitespace markers only in detail plain-text view without 
   expect(chunks[1].querySelectorAll('.clipboard-invis-space')).toHaveLength(20 * 2);
   expect(chunks[1].querySelectorAll('.clipboard-invis-newline')).toHaveLength(19);
 });
+
+it('paginates large file lists incrementally, preserves total count and open-target availability, and supports retry', async () => {
+  const totalCount = 130;
+  const pageSize = 80;
+  const allEntries = Array.from({ length: totalCount }, (_, i) => ({
+    path: `/tmp/nami-batch/file-${String(i).padStart(4, '0')}.txt`,
+    name: `file-${String(i).padStart(4, '0')}.txt`,
+    // First page entries all missing; later entries exist so top Open stays available via hasExistingFile.
+    exists: i >= pageSize,
+    isDir: false,
+    isImage: false,
+    iconDataUrl: null,
+  }));
+  records[1] = {
+    ...first(),
+    kind: 'files',
+    text: JSON.stringify(allEntries.map((entry) => entry.path)),
+    characterCount: null,
+    files: allEntries.slice(0, pageSize),
+    filesTotalCount: totalCount,
+    hasExistingFile: true,
+  };
+
+  let failNextPage = true;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_record_files_page') {
+      const { offset, limit } = args as { recordId: string; offset: number; limit?: number };
+      if (failNextPage) {
+        failNextPage = false;
+        throw new Error('storage_worker');
+      }
+      const slice = allEntries.slice(offset, offset + (limit ?? pageSize));
+      return {
+        entries: slice,
+        totalCount,
+        hasMore: offset + slice.length < totalCount,
+      };
+    }
+    return baseInvoke(name, args);
+  });
+
+  await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+  await waitFor(() => expect(pane().querySelectorAll('.clipboard-smart-file-item')).toHaveLength(pageSize));
+  // Metadata shows true total count (130), not just loaded page length (80).
+  expect(pane().querySelector('.clipboard-detail-metadata [data-meta="count"] > span:last-child')?.textContent).toBe('130');
+  // Top toolbar Open stays available because backend reported hasExistingFile: true.
+  expect(within(pane()).getByRole('button', { name: 'Open' })).toBeTruthy();
+
+  const loadMoreBtn = pane().querySelector<HTMLButtonElement>('[data-action="load-more-files"]')!;
+  expect(loadMoreBtn.textContent).toContain('80 / 130');
+
+  // First page request fails -> switches button to Retry.
+  fireEvent.click(loadMoreBtn);
+  await waitFor(() => expect(pane().querySelector<HTMLButtonElement>('[data-action="load-more-files"]')?.textContent).toBe('Retry'));
+  expect(pane().querySelectorAll('.clipboard-smart-file-item')).toHaveLength(pageSize);
+
+  // Retry succeeds -> appends remaining 50 entries, chunks list via content-visibility, removes Load more button.
+  fireEvent.click(pane().querySelector<HTMLButtonElement>('[data-action="load-more-files"]')!);
+  await waitFor(() => expect(pane().querySelectorAll('.clipboard-smart-file-item')).toHaveLength(totalCount));
+  expect(pane().querySelector('[data-action="load-more-files"]')).toBeNull();
+  expect(pane().querySelectorAll('.clipboard-smart-files-chunk').length).toBeGreaterThanOrEqual(2);
+
+  // Opening an item from the second page passes its exact 0-based index (81).
+  const openButtons = pane().querySelectorAll<HTMLButtonElement>('[data-action="open-file"]');
+  expect(openButtons[0].disabled).toBe(true);
+  expect(openButtons[81].disabled).toBe(false);
+  fireEvent.click(openButtons[81]);
+  await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', fileIndex: 81, execute: true }));
+});

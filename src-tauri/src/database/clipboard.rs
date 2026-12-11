@@ -2860,6 +2860,8 @@ impl HistoryDatabase {
             height: None,
             size: None,
             files: Vec::new(),
+            files_total_count: None,
+            has_existing_file: None,
         })
     }
 
