@@ -261,9 +261,42 @@ unsafe fn create_downsampled_cg_image(
     (!img.is_null()).then_some(OwnedCgImage(img))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImageTextOrQr {
+    pub text: String,
+    pub qr_codes: Vec<String>,
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[derive(Clone, Copy)]
+enum ImageInput<'a> {
+    Bytes(&'a [u8]),
+    Path(&'a std::path::Path),
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn validate_worker_image_path(path: &std::path::Path) -> Result<u64, String> {
+    let raw = path.to_str().ok_or("ocr_invalid_image")?;
+    if raw.is_empty() || raw.contains('\0') || !path.is_absolute() {
+        return Err("ocr_invalid_image".into());
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "ocr_invalid_image")?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("ocr_invalid_image".into());
+    }
+    let len = meta.len();
+    if len == 0 {
+        return Err("ocr_invalid_image".into());
+    }
+    if len > MAX_ENCODED_BYTES as u64 {
+        return Err("ocr_image_limit".into());
+    }
+    Ok(len)
+}
+
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn with_vision_handler<T>(
-    bytes: &[u8],
+    input: ImageInput<'_>,
     run: impl FnOnce(&objc2_vision::VNImageRequestHandler) -> Result<T, String>,
 ) -> Result<T, String> {
     use objc2::{
@@ -272,8 +305,10 @@ fn with_vision_handler<T>(
         runtime::AnyObject,
         AnyThread,
     };
-    use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
-    use objc2_foundation::{NSData, NSDictionary};
+    use objc2_core_foundation::{
+        CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
+    };
+    use objc2_foundation::{NSData, NSDictionary, NSString, NSURL};
     use objc2_image_io::{
         kCGImagePropertyDepth, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight,
         kCGImagePropertyPixelWidth, kCGImageSourceShouldCache, CGImagePropertyOrientation,
@@ -281,25 +316,21 @@ fn with_vision_handler<T>(
     };
     use objc2_vision::VNImageRequestHandler;
 
-    if bytes.is_empty() {
-        return Err("ocr_invalid_image".into());
-    }
-    if bytes.len() > MAX_ENCODED_BYTES {
-        return Err("ocr_image_limit".into());
+    match input {
+        ImageInput::Bytes(bytes) => {
+            if bytes.is_empty() {
+                return Err("ocr_invalid_image".into());
+            }
+            if bytes.len() > MAX_ENCODED_BYTES {
+                return Err("ocr_image_limit".into());
+            }
+        }
+        ImageInput::Path(path) => {
+            validate_worker_image_path(path)?;
+        }
     }
 
     autoreleasepool(|_| {
-        // Zero-copy view into `bytes`; `source`, `handler`, and `data` all drop strictly inside
-        // this autoreleasepool before `bytes` can be mutated or freed.
-        let data: Retained<NSData> = unsafe {
-            msg_send![
-                class!(NSData),
-                dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
-                length: bytes.len(),
-                freeWhenDone: false
-            ]
-        };
-        let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
         // Disable ImageIO caching while probing metadata so no decoded pixel buffer is retained.
         let source_options: Retained<AnyObject> =
             unsafe { msg_send![class!(NSMutableDictionary), dictionary] };
@@ -310,8 +341,32 @@ fn with_vision_handler<T>(
         }
         let options_cf: &CFDictionary =
             unsafe { &*(&*source_options as *const AnyObject).cast::<CFDictionary>() };
-        let source = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
-            .ok_or("ocr_invalid_image")?;
+
+        let mut retained_data: Option<Retained<NSData>> = None;
+        let source = match input {
+            ImageInput::Bytes(bytes) => {
+                // Zero-copy view into `bytes`; `source`, `handler`, and `data` all drop strictly inside
+                // this autoreleasepool before `bytes` can be mutated or freed.
+                let data: Retained<NSData> = unsafe {
+                    msg_send![
+                        class!(NSData),
+                        dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+                        length: bytes.len(),
+                        freeWhenDone: false
+                    ]
+                };
+                let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
+                let src = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
+                    .ok_or("ocr_invalid_image")?;
+                retained_data = Some(data);
+                src
+            }
+            ImageInput::Path(path) => {
+                let url = CFURL::from_file_path(path).ok_or("ocr_invalid_image")?;
+                unsafe { CGImageSource::with_url(&url, Some(options_cf)) }
+                    .ok_or("ocr_invalid_image")?
+            }
+        };
         if unsafe { source.status() } != CGImageSourceStatus::StatusComplete
             || unsafe { source.count() } == 0
         {
@@ -359,29 +414,49 @@ fn with_vision_handler<T>(
                 ]
             }
         } else {
-            unsafe {
-                VNImageRequestHandler::initWithData_orientation_options(
-                    VNImageRequestHandler::alloc(),
-                    &data,
-                    orientation,
-                    &NSDictionary::new(),
-                )
+            match input {
+                ImageInput::Bytes(_) => {
+                    let data = retained_data.as_ref().ok_or("ocr_invalid_image")?;
+                    unsafe {
+                        VNImageRequestHandler::initWithData_orientation_options(
+                            VNImageRequestHandler::alloc(),
+                            data,
+                            orientation,
+                            &NSDictionary::new(),
+                        )
+                    }
+                }
+                ImageInput::Path(path) => {
+                    let path_str = path.to_str().ok_or("ocr_invalid_image")?;
+                    let ns_url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
+                    unsafe {
+                        let empty_opts: Retained<AnyObject> =
+                            msg_send![class!(NSDictionary), dictionary];
+                        msg_send![
+                            VNImageRequestHandler::alloc(),
+                            initWithURL: &*ns_url,
+                            orientation: orientation,
+                            options: &*empty_opts
+                        ]
+                    }
+                }
             }
         };
         let result = run(&handler);
         drop(handler);
         drop(downsampled);
+        drop(retained_data);
         result
     })
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 // Vision performs synchronously; callers must use their bounded background worker.
-fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
+fn recognize_image_text_in_process_input(input: ImageInput<'_>) -> Result<String, String> {
     use objc2_foundation::{NSArray, NSString};
     use objc2_vision::{VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    let recognized = with_vision_handler(bytes, |handler| {
+    let recognized = with_vision_handler(input, |handler| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
         request.setUsesLanguageCorrection(false);
@@ -412,36 +487,46 @@ fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
+    recognize_image_text_in_process_input(ImageInput::Bytes(bytes))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String> {
+    detect_image_qr_codes_in_process_input(ImageInput::Bytes(bytes))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn detect_image_qr_codes_in_process_input(input: ImageInput<'_>) -> Result<Vec<String>, String> {
     use objc2::{
         class, msg_send,
         rc::{autoreleasepool, Retained},
         runtime::AnyObject,
     };
-    use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+    use objc2_core_foundation::{
+        CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFURL,
+    };
     use objc2_foundation::{ns_string, NSData, NSString};
     use objc2_image_io::{
         kCGImagePropertyDepth, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
         kCGImageSourceShouldCache, CGImageSource, CGImageSourceStatus,
     };
 
-    if bytes.is_empty() {
-        return Err("ocr_invalid_image".into());
-    }
-    if bytes.len() > MAX_ENCODED_BYTES {
-        return Err("ocr_image_limit".into());
+    match input {
+        ImageInput::Bytes(bytes) => {
+            if bytes.is_empty() {
+                return Err("ocr_invalid_image".into());
+            }
+            if bytes.len() > MAX_ENCODED_BYTES {
+                return Err("ocr_image_limit".into());
+            }
+        }
+        ImageInput::Path(path) => {
+            validate_worker_image_path(path)?;
+        }
     }
 
     let result = autoreleasepool(|_| {
-        let data: Retained<NSData> = unsafe {
-            msg_send![
-                class!(NSData),
-                dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
-                length: bytes.len(),
-                freeWhenDone: false
-            ]
-        };
-        let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
         let source_options: Retained<AnyObject> =
             unsafe { msg_send![class!(NSMutableDictionary), dictionary] };
         let no: Retained<AnyObject> = unsafe { msg_send![class!(NSNumber), numberWithBool: false] };
@@ -451,8 +536,29 @@ fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String>
         }
         let options_cf: &CFDictionary =
             unsafe { &*(&*source_options as *const AnyObject).cast::<CFDictionary>() };
-        let source = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
-            .ok_or("ocr_invalid_image")?;
+        let mut retained_data: Option<Retained<NSData>> = None;
+        let source = match input {
+            ImageInput::Bytes(bytes) => {
+                let data: Retained<NSData> = unsafe {
+                    msg_send![
+                        class!(NSData),
+                        dataWithBytesNoCopy: bytes.as_ptr() as *mut std::ffi::c_void,
+                        length: bytes.len(),
+                        freeWhenDone: false
+                    ]
+                };
+                let cf_data: &CFData = unsafe { &*(&*data as *const NSData).cast::<CFData>() };
+                let src = unsafe { CGImageSource::with_data(cf_data, Some(options_cf)) }
+                    .ok_or("ocr_invalid_image")?;
+                retained_data = Some(data);
+                src
+            }
+            ImageInput::Path(path) => {
+                let url = CFURL::from_file_path(path).ok_or("ocr_invalid_image")?;
+                unsafe { CGImageSource::with_url(&url, Some(options_cf)) }
+                    .ok_or("ocr_invalid_image")?
+            }
+        };
         if unsafe { source.status() } != CGImageSourceStatus::StatusComplete
             || unsafe { source.count() } == 0
         {
@@ -477,9 +583,14 @@ fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String>
         drop(properties);
         drop(source);
         drop(source_options);
+        drop(retained_data);
 
-        // Use CPU-only CoreImage CIDetector inside the ephemeral worker so QR checks never
-        // initialize Metal / MTLCompilerService or pollute the Host process.
+        // Reuse one CPU-only CoreImage CIDetector per short-lived worker thread so QR checks
+        // never initialize Metal or reallocate CIContext/CIDetector on every invocation.
+        thread_local! {
+            static QR_DETECTOR: std::cell::OnceCell<Option<Retained<AnyObject>>> =
+                const { std::cell::OnceCell::new() };
+        }
         unsafe {
             let ci_image: Option<Retained<AnyObject>> = msg_send![
                 class!(CIImage),
@@ -488,72 +599,80 @@ fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String>
             let Some(ci_image) = ci_image else {
                 return Ok(Vec::new());
             };
-            let ctx_opts: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
-            let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
-            let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
-            let ns_null: Retained<AnyObject> = msg_send![class!(NSNull), null];
-            let _: () = msg_send![
-                &*ctx_opts,
-                setObject: &*yes,
-                forKey: ns_string!("use_software_renderer")
-            ];
-            let _: () = msg_send![
-                &*ctx_opts,
-                setObject: &*no,
-                forKey: ns_string!("cache_intermediates")
-            ];
-            let _: () = msg_send![
-                &*ctx_opts,
-                setObject: &*ns_null,
-                forKey: ns_string!("working_color_space")
-            ];
-            let ci_context: Option<Retained<AnyObject>> = msg_send![
-                class!(CIContext),
-                contextWithOptions: &*ctx_opts
-            ];
-            let detector_opts: Retained<AnyObject> =
-                msg_send![class!(NSMutableDictionary), dictionary];
-            let _: () = msg_send![
-                &*detector_opts,
-                setObject: ns_string!("CIDetectorAccuracyHigh"),
-                forKey: ns_string!("CIDetectorAccuracy")
-            ];
-            let ctx_ptr: *const AnyObject = ci_context
-                .as_deref()
-                .map_or(std::ptr::null(), |ctx| ctx as *const AnyObject);
-            let detector: Option<Retained<AnyObject>> = msg_send![
-                class!(CIDetector),
-                detectorOfType: ns_string!("CIDetectorTypeQRCode"),
-                context: ctx_ptr,
-                options: &*detector_opts
-            ];
-            let Some(detector) = detector else {
-                return Ok(Vec::new());
-            };
-            let features: Option<Retained<AnyObject>> =
-                msg_send![&*detector, featuresInImage: &*ci_image];
-            let Some(features) = features else {
-                return Ok(Vec::new());
-            };
-            let count: usize = msg_send![&*features, count];
-            let mut results = Vec::new();
-            for index in 0..count {
-                let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: index];
-                if feature.is_null() {
-                    continue;
-                }
-                let payload: Option<Retained<NSString>> = msg_send![feature, messageString];
-                let Some(payload) = payload else {
-                    continue;
+            let results = QR_DETECTOR.with(|cell| {
+                let detector = cell.get_or_init(|| {
+                    let ctx_opts: Retained<AnyObject> =
+                        msg_send![class!(NSMutableDictionary), dictionary];
+                    let yes: Retained<AnyObject> =
+                        msg_send![class!(NSNumber), numberWithBool: true];
+                    let no: Retained<AnyObject> =
+                        msg_send![class!(NSNumber), numberWithBool: false];
+                    let ns_null: Retained<AnyObject> = msg_send![class!(NSNull), null];
+                    let _: () = msg_send![
+                        &*ctx_opts,
+                        setObject: &*yes,
+                        forKey: ns_string!("use_software_renderer")
+                    ];
+                    let _: () = msg_send![
+                        &*ctx_opts,
+                        setObject: &*no,
+                        forKey: ns_string!("cache_intermediates")
+                    ];
+                    let _: () = msg_send![
+                        &*ctx_opts,
+                        setObject: &*ns_null,
+                        forKey: ns_string!("working_color_space")
+                    ];
+                    let ci_context: Option<Retained<AnyObject>> = msg_send![
+                        class!(CIContext),
+                        contextWithOptions: &*ctx_opts
+                    ];
+                    let detector_opts: Retained<AnyObject> =
+                        msg_send![class!(NSMutableDictionary), dictionary];
+                    let _: () = msg_send![
+                        &*detector_opts,
+                        setObject: ns_string!("CIDetectorAccuracyHigh"),
+                        forKey: ns_string!("CIDetectorAccuracy")
+                    ];
+                    let ctx_ptr: *const AnyObject = ci_context
+                        .as_deref()
+                        .map_or(std::ptr::null(), |ctx| ctx as *const AnyObject);
+                    msg_send![
+                        class!(CIDetector),
+                        detectorOfType: ns_string!("CIDetectorTypeQRCode"),
+                        context: ctx_ptr,
+                        options: &*detector_opts
+                    ]
+                });
+                let Some(detector) = detector.as_deref() else {
+                    return Vec::new();
                 };
-                let text = payload.to_string();
-                if !text.trim().is_empty() && !results.contains(&text) {
-                    results.push(text);
-                    if results.len() >= 8 {
-                        break;
+                let features: Option<Retained<AnyObject>> =
+                    msg_send![detector, featuresInImage: &*ci_image];
+                let Some(features) = features else {
+                    return Vec::new();
+                };
+                let count: usize = msg_send![&*features, count];
+                let mut results = Vec::new();
+                for index in 0..count {
+                    let feature: *mut AnyObject = msg_send![&*features, objectAtIndex: index];
+                    if feature.is_null() {
+                        continue;
+                    }
+                    let payload: Option<Retained<NSString>> = msg_send![feature, messageString];
+                    let Some(payload) = payload else {
+                        continue;
+                    };
+                    let text = payload.to_string();
+                    if !text.trim().is_empty() && !results.contains(&text) {
+                        results.push(text);
+                        if results.len() >= 8 {
+                            break;
+                        }
                     }
                 }
-            }
+                results
+            });
             Ok(results)
         }
     });
@@ -562,14 +681,32 @@ fn detect_image_qr_codes_in_process(bytes: &[u8]) -> Result<Vec<String>, String>
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn recognize_image_text_or_qr_in_process_input(
+    input: ImageInput<'_>,
+) -> Result<ImageTextOrQr, String> {
+    let text = recognize_image_text_in_process_input(input)?;
+    if !text.trim().is_empty() {
+        return Ok(ImageTextOrQr {
+            text,
+            qr_codes: Vec::new(),
+        });
+    }
+    let qr_codes = detect_image_qr_codes_in_process_input(input).unwrap_or_default();
+    Ok(ImageTextOrQr { text, qr_codes })
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod worker {
     use super::{
-        detect_image_qr_codes_in_process, recognize_image_text_in_process, MAX_ENCODED_BYTES,
+        detect_image_qr_codes_in_process, detect_image_qr_codes_in_process_input,
+        recognize_image_text_in_process, recognize_image_text_in_process_input,
+        recognize_image_text_or_qr_in_process_input, ImageInput, MAX_ENCODED_BYTES,
     };
     use std::io::{self, Read, Write};
     #[cfg(not(test))]
     use std::sync::OnceLock;
     use std::{
+        path::Path,
         process::{Child, ChildStdin, Command, Stdio},
         sync::{mpsc, Arc, Condvar, Mutex, PoisonError},
         time::Duration,
@@ -578,8 +715,13 @@ mod worker {
     pub(super) const WORKER_ARG: &str = "--nami-vision-worker";
     pub(super) const OP_OCR: u8 = 1;
     pub(super) const OP_QR: u8 = 2;
+    pub(super) const OP_OCR_PATH: u8 = 3;
+    pub(super) const OP_QR_PATH: u8 = 4;
+    pub(super) const OP_OCR_OR_QR_PATH: u8 = 5;
     const STATUS_OK: u8 = 0;
     const STATUS_ERR: u8 = 1;
+    const STATUS_OK_WILL_EXIT: u8 = 2;
+    const STATUS_ERR_WILL_EXIT: u8 = 3;
     const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
     const IDLE_TIMEOUT: Duration = Duration::from_millis(1500);
     #[cfg(not(test))]
@@ -686,7 +828,11 @@ mod worker {
             op: u8,
             bytes: &[u8],
             timeout: Duration,
-        ) -> Result<Result<Vec<u8>, String>, CallError> {
+        ) -> Result<(Result<Vec<u8>, String>, bool), CallError> {
+            // Check liveness before piping up to 64 MiB into a child that already exited.
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return Err(CallError::Io);
+            }
             let stdin = self.stdin.as_mut().ok_or(CallError::Io)?;
             write_frame(stdin, op, bytes).map_err(|_| CallError::Io)?;
             stdin.flush().map_err(|_| CallError::Io)?;
@@ -699,12 +845,13 @@ mod worker {
             let Some((status, body)) = frame else {
                 return Err(CallError::Io);
             };
-            if status == STATUS_OK {
-                Ok(Ok(body))
+            let will_exit = matches!(status, STATUS_OK_WILL_EXIT | STATUS_ERR_WILL_EXIT);
+            if matches!(status, STATUS_OK | STATUS_OK_WILL_EXIT) {
+                Ok((Ok(body), will_exit))
             } else {
                 let code =
                     String::from_utf8(body).unwrap_or_else(|_| "ocr_recognition_failed".into());
-                Ok(Err(code))
+                Ok((Err(code), will_exit))
             }
         }
 
@@ -872,8 +1019,12 @@ mod worker {
                     },
                 };
                 match process.call_with_timeout(op, bytes, timeout) {
-                    Ok(response) => {
-                        active = Some(process);
+                    Ok((response, will_exit)) => {
+                        if will_exit {
+                            process.shutdown();
+                        } else {
+                            active = Some(process);
+                        }
                         result = Some(response);
                         break;
                     }
@@ -1066,6 +1217,15 @@ mod worker {
         pool().execute(op, bytes)
     }
 
+    #[cfg(not(test))]
+    pub(super) fn call_worker_path(op: u8, path: &Path) -> Result<Vec<u8>, String> {
+        let raw = path.to_str().ok_or("ocr_invalid_image")?;
+        if raw.is_empty() || raw.contains('\0') || !path.is_absolute() {
+            return Err("ocr_invalid_image".into());
+        }
+        pool().execute(op, raw.as_bytes())
+    }
+
     pub(super) fn shutdown() {
         #[cfg(not(test))]
         pool().shutdown();
@@ -1083,21 +1243,65 @@ mod worker {
                 OP_QR => detect_image_qr_codes_in_process(&bytes).and_then(|codes| {
                     serde_json::to_vec(&codes).map_err(|_| "ocr_recognition_failed".into())
                 }),
+                OP_OCR_PATH => std::str::from_utf8(&bytes)
+                    .map_err(|_| "ocr_invalid_image".to_owned())
+                    .and_then(|path| {
+                        recognize_image_text_in_process_input(ImageInput::Path(Path::new(path)))
+                    })
+                    .and_then(|text| {
+                        serde_json::to_vec(&text).map_err(|_| "ocr_recognition_failed".into())
+                    }),
+                OP_QR_PATH => std::str::from_utf8(&bytes)
+                    .map_err(|_| "ocr_invalid_image".to_owned())
+                    .and_then(|path| {
+                        detect_image_qr_codes_in_process_input(ImageInput::Path(Path::new(path)))
+                    })
+                    .and_then(|codes| {
+                        serde_json::to_vec(&codes).map_err(|_| "ocr_recognition_failed".into())
+                    }),
+                OP_OCR_OR_QR_PATH => std::str::from_utf8(&bytes)
+                    .map_err(|_| "ocr_invalid_image".to_owned())
+                    .and_then(|path| {
+                        recognize_image_text_or_qr_in_process_input(ImageInput::Path(Path::new(
+                            path,
+                        )))
+                    })
+                    .and_then(|combined| {
+                        serde_json::to_vec(&combined).map_err(|_| "ocr_recognition_failed".into())
+                    }),
                 _ => Err("ocr_recognition_failed".into()),
             };
             drop(bytes);
             // Always ask libmalloc to return empty pages after every Vision invocation, not only
             // for >1 MB inputs, so Vision's internal temporary buffers do not accumulate.
             super::super::release_allocator_memory();
+            #[cfg(not(test))]
+            let will_exit = current_process_phys_footprint()
+                .is_some_and(|bytes| bytes > super::WORKER_MEMORY_RECYCLE_BYTES);
+            #[cfg(test)]
+            let will_exit = false;
             match outcome {
-                Ok(body) => write_frame(writer, STATUS_OK, &body)?,
-                Err(code) => write_frame(writer, STATUS_ERR, code.as_bytes())?,
+                Ok(body) => write_frame(
+                    writer,
+                    if will_exit {
+                        STATUS_OK_WILL_EXIT
+                    } else {
+                        STATUS_OK
+                    },
+                    &body,
+                )?,
+                Err(code) => write_frame(
+                    writer,
+                    if will_exit {
+                        STATUS_ERR_WILL_EXIT
+                    } else {
+                        STATUS_ERR
+                    },
+                    code.as_bytes(),
+                )?,
             }
             writer.flush()?;
-            #[cfg(not(test))]
-            if current_process_phys_footprint()
-                .is_some_and(|bytes| bytes > super::WORKER_MEMORY_RECYCLE_BYTES)
-            {
+            if will_exit {
                 break;
             }
         }
@@ -1140,15 +1344,48 @@ pub fn recognize_image_text(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(test, target_os = "macos", not(feature = "portable-ui")))]
 pub fn detect_image_qr_codes(bytes: &[u8]) -> Result<Vec<String>, String> {
+    detect_image_qr_codes_in_process(bytes)
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn recognize_image_text_from_path(path: &std::path::Path) -> Result<String, String> {
     #[cfg(test)]
     {
-        detect_image_qr_codes_in_process(bytes)
+        recognize_image_text_in_process_input(ImageInput::Path(path))
     }
     #[cfg(not(test))]
     {
-        let body = worker::call_worker(worker::OP_QR, bytes)?;
+        let body = worker::call_worker_path(worker::OP_OCR_PATH, path)?;
+        serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn detect_image_qr_codes_from_path(path: &std::path::Path) -> Result<Vec<String>, String> {
+    #[cfg(test)]
+    {
+        detect_image_qr_codes_in_process_input(ImageInput::Path(path))
+    }
+    #[cfg(not(test))]
+    {
+        let body = worker::call_worker_path(worker::OP_QR_PATH, path)?;
+        serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn recognize_image_text_or_qr_from_path(
+    path: &std::path::Path,
+) -> Result<ImageTextOrQr, String> {
+    #[cfg(test)]
+    {
+        recognize_image_text_or_qr_in_process_input(ImageInput::Path(path))
+    }
+    #[cfg(not(test))]
+    {
+        let body = worker::call_worker_path(worker::OP_OCR_OR_QR_PATH, path)?;
         serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
     }
 }
@@ -1166,8 +1403,25 @@ pub fn recognize_image_text(_bytes: &[u8]) -> Result<String, String> {
     Err("platform_unavailable".into())
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(all(test, any(not(target_os = "macos"), feature = "portable-ui")))]
 pub fn detect_image_qr_codes(_bytes: &[u8]) -> Result<Vec<String>, String> {
+    Err("platform_unavailable".into())
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn recognize_image_text_from_path(_path: &std::path::Path) -> Result<String, String> {
+    Err("platform_unavailable".into())
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn detect_image_qr_codes_from_path(_path: &std::path::Path) -> Result<Vec<String>, String> {
+    Err("platform_unavailable".into())
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn recognize_image_text_or_qr_from_path(
+    _path: &std::path::Path,
+) -> Result<ImageTextOrQr, String> {
     Err("platform_unavailable".into())
 }
 
@@ -1614,5 +1868,47 @@ mod tests {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     fn bitmap_with_text(text: &str) -> Vec<u8> {
         render_text_png(text, (1200, 300), (48.0, 120.0), 48.0, false)
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[test]
+    fn worker_image_path_validation_rejects_relative_symlink_and_empty_files() {
+        assert_eq!(
+            validate_worker_image_path(std::path::Path::new("relative.png")).unwrap_err(),
+            "ocr_invalid_image"
+        );
+        let root = std::env::temp_dir().join(format!("nami_p3_ocr_path_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let empty = root.join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        assert_eq!(
+            validate_worker_image_path(&empty).unwrap_err(),
+            "ocr_invalid_image"
+        );
+        let real = root.join("real.png");
+        let png = bitmap_with_text("Hello Nami");
+        std::fs::write(&real, &png).unwrap();
+        assert_eq!(validate_worker_image_path(&real).unwrap(), png.len() as u64);
+
+        let link = root.join("link.png");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            validate_worker_image_path(&link).unwrap_err(),
+            "ocr_invalid_image"
+        );
+
+        let text = recognize_image_text_from_path(&real).unwrap();
+        assert!(text.contains("Hello"), "unexpected OCR text: {text:?}");
+
+        let qr_path = root.join("qr.png");
+        let qr_png = synthetic_qr_png("https://nami.example/qr-path");
+        std::fs::write(&qr_path, &qr_png).unwrap();
+        let combined = recognize_image_text_or_qr_from_path(&qr_path).unwrap();
+        assert_eq!(
+            combined.qr_codes,
+            vec!["https://nami.example/qr-path".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

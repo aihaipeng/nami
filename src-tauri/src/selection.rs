@@ -649,8 +649,9 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
         drop(_guard);
         let ocr_app = app_handle.clone();
         tauri::async_runtime::spawn(async move {
-            let vision_work = Arc::clone(&ocr_app.state::<AppState>().vision_work);
-            let _vision_lock = vision_work.lock().await;
+            let state = ocr_app.state::<AppState>();
+            let (_explicit_guard, _vision_lock) =
+                crate::clipboard_text::acquire_explicit_vision_work(&state).await;
             let still_current = {
                 let state = ocr_app.state::<AppState>();
                 let guard = nami::lock_or_recover(&state.translation_screenshot);

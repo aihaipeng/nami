@@ -7,13 +7,16 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(test)]
 const RELEASE_ALLOCATOR_THRESHOLD_BYTES: usize = 1024 * 1024;
 
 /// Owns an encoded image buffer and triggers allocator page relief on drop for large payloads.
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 #[repr(transparent)]
 struct ManagedImageBytes(Vec<u8>);
 
+#[cfg(test)]
 impl std::ops::Deref for ManagedImageBytes {
     type Target = [u8];
 
@@ -22,6 +25,7 @@ impl std::ops::Deref for ManagedImageBytes {
     }
 }
 
+#[cfg(test)]
 impl Drop for ManagedImageBytes {
     fn drop(&mut self) {
         let large = self.0.len() >= RELEASE_ALLOCATOR_THRESHOLD_BYTES;
@@ -151,6 +155,7 @@ fn revalidate(record: &ClipboardRecord, kind: &str, fingerprint: &str) -> Result
     Ok(())
 }
 
+#[cfg(test)]
 fn image_bytes(
     record: &ClipboardRecord,
     root: &std::path::Path,
@@ -162,16 +167,29 @@ fn image_bytes(
         .map(ManagedImageBytes)
 }
 
-async fn load_image_with_fingerprint(
+fn verified_image_path_and_fingerprint(
+    record: &ClipboardRecord,
+    root: &std::path::Path,
+    verified_cache: &crate::clipboard_detail::VerifiedImageCache,
+) -> Result<(std::path::PathBuf, String), String> {
+    if record.kind != "image" {
+        return Err("invalid_argument".into());
+    }
+    let relative = record.image_path.as_deref().ok_or("storage_corrupt")?;
+    let path = verified_cache.verify_and_cache_path(root, relative)?;
+    let filename = relative.rsplit('/').next().ok_or("storage_path")?;
+    let fingerprint = filename.split('.').next().ok_or("storage_path")?.to_owned();
+    Ok((path, fingerprint))
+}
+
+async fn load_image_path_with_fingerprint(
     app: &AppHandle,
     record: ClipboardRecord,
-) -> Result<(ManagedImageBytes, String), String> {
+) -> Result<(std::path::PathBuf, String), String> {
     let root = clipboard_runtime::image_root(app)?;
+    let verified_cache = std::sync::Arc::clone(&app.state::<AppState>().verified_image_cache);
     tauri::async_runtime::spawn_blocking(move || {
-        image_bytes(&record, &root).map(|bytes| {
-            let fingerprint = nami::clipboard::fingerprint("image", &bytes);
-            (bytes, fingerprint)
-        })
+        verified_image_path_and_fingerprint(&record, &root, &verified_cache)
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -224,6 +242,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let id = request.id.clone();
     let record = clipboard_runtime::database(app, move |db| db.clipboard_record(&id)).await?;
     let root = clipboard_runtime::image_root(app)?;
+    let verified_cache = std::sync::Arc::clone(&state.verified_image_cache);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         // Keep the Vision execution permit with the actual work even if the IPC waiter goes away.
@@ -233,18 +252,18 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
         if !request.is_current(&state) || record.kind != "image" {
             return Ok(Vec::new());
         }
-        let Ok(bytes) = image_bytes(&record, &root) else {
+        let Ok((path, fingerprint)) =
+            verified_image_path_and_fingerprint(&record, &root, &verified_cache)
+        else {
             return Ok(Vec::new());
         };
         if !request.is_current(&state) {
             return Ok(Vec::new());
         }
-        let fingerprint = nami::clipboard::fingerprint("image", &bytes);
         if let Some(cached) = cache_get_qr(&fingerprint) {
             return Ok(cached);
         }
-        let detected = platform::detect_image_qr_codes(&bytes);
-        drop(bytes);
+        let detected = platform::detect_image_qr_codes_from_path(&path);
         match detected {
             Ok(codes) => {
                 cache_insert_qr(fingerprint, codes.clone());
@@ -263,7 +282,7 @@ static ACTIVE_EXPLICIT_VISION: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 static EXPLICIT_VISION_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-struct ExplicitVisionGuard;
+pub(crate) struct ExplicitVisionGuard;
 
 impl ExplicitVisionGuard {
     fn enter() -> Self {
@@ -293,6 +312,14 @@ async fn wait_for_explicit_vision_to_drain() {
         }
         notified.await;
     }
+}
+
+pub(crate) async fn acquire_explicit_vision_work(
+    state: &AppState,
+) -> (ExplicitVisionGuard, tokio::sync::MutexGuard<'_, ()>) {
+    let explicit = ExplicitVisionGuard::enter();
+    let guard = state.vision_work.lock().await;
+    (explicit, guard)
 }
 
 async fn acquire_vision_work(
@@ -460,12 +487,11 @@ async fn text(
                     return Ok(text);
                 }
             }
-            let (bytes, fingerprint) = load_image_with_fingerprint(app, record_for_ocr).await?;
+            let (path, fingerprint) = load_image_path_with_fingerprint(app, record_for_ocr).await?;
             if !background_epoch_active(app, expected_epoch) {
                 return Err("cancelled".into());
             }
             if let Some(text) = cache_get_ocr(&fingerprint) {
-                drop(bytes);
                 return Ok(text);
             }
             let result = tauri::async_runtime::spawn_blocking(move || {
@@ -475,7 +501,7 @@ async fn text(
                     not(feature = "portable-ui")
                 ))]
                 VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                platform::recognize_image_text(&bytes)
+                platform::recognize_image_text_from_path(&path)
             })
             .await
             .map_err(|_| "storage_worker")??;
@@ -522,9 +548,8 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     {
         return Ok(text);
     }
-    let (bytes, fingerprint) = load_image_with_fingerprint(app, record.clone()).await?;
+    let (path, fingerprint) = load_image_path_with_fingerprint(app, record.clone()).await?;
     let ocr_text = if let Some(cached) = cache_get_ocr(&fingerprint) {
-        drop(bytes);
         cached
     } else {
         let recognized = tauri::async_runtime::spawn_blocking(move || {
@@ -534,7 +559,7 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
                 not(feature = "portable-ui")
             ))]
             VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-            platform::recognize_image_text(&bytes)
+            platform::recognize_image_text_from_path(&path)
         })
         .await
         .map_err(|_| "storage_worker")??;
@@ -650,32 +675,48 @@ pub(crate) async fn extract_for_paste(
         return Ok(Some(text.clone()));
     }
     let already_indexed_empty = persisted_now.is_some();
-    let (bytes, fingerprint) = load_image_with_fingerprint(app, record.clone()).await?;
-    let mut bytes = Some(bytes);
+    let (path, fingerprint) = load_image_path_with_fingerprint(app, record.clone()).await?;
+    let mut qr_codes_from_combined: Option<Vec<String>> = None;
     if !already_indexed_empty {
         let ocr_text = if let Some(text) = cache_get_ocr(&fingerprint) {
             text
-        } else {
-            let image_data = bytes.take().unwrap();
-            let (image_data, recognized) = tauri::async_runtime::spawn_blocking(move || {
+        } else if cache_get_qr(&fingerprint).is_some() {
+            let path_for_ocr = path.clone();
+            let recognized = tauri::async_runtime::spawn_blocking(move || {
                 #[cfg(all(
                     feature = "ui-tests",
                     target_os = "macos",
                     not(feature = "portable-ui")
                 ))]
                 VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                let result = platform::recognize_image_text(&image_data);
-                (image_data, result)
+                platform::recognize_image_text_from_path(&path_for_ocr)
             })
             .await
-            .map_err(|_| "storage_worker")?;
-            bytes = Some(image_data);
-            let recognized = recognized?;
+            .map_err(|_| "storage_worker")??;
             cache_insert_ocr(fingerprint.clone(), recognized.clone());
             recognized
+        } else {
+            // Single worker round-trip performs OCR and falls back to QR in-process when empty.
+            let path_for_vision = path.clone();
+            let combined = tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(all(
+                    feature = "ui-tests",
+                    target_os = "macos",
+                    not(feature = "portable-ui")
+                ))]
+                VISION_CALLS.fetch_add(1, Ordering::SeqCst);
+                platform::recognize_image_text_or_qr_from_path(&path_for_vision)
+            })
+            .await
+            .map_err(|_| "storage_worker")??;
+            cache_insert_ocr(fingerprint.clone(), combined.text.clone());
+            if combined.text.trim().is_empty() {
+                cache_insert_qr(fingerprint.clone(), combined.qr_codes.clone());
+                qr_codes_from_combined = Some(combined.qr_codes);
+            }
+            combined.text
         };
         if !ocr_text.trim().is_empty() {
-            bytes.take();
             drop(vision_turn);
             drop(explicit_guard);
             if auto_image_ocr_enabled(app) {
@@ -696,13 +737,13 @@ pub(crate) async fn extract_for_paste(
     if !is_paste_current(app, operation, session, started_visible) {
         return Err("cancelled".into());
     }
-    let qr_codes = if let Some(cached) = cache_get_qr(&fingerprint) {
-        bytes.take();
+    let qr_codes = if let Some(codes) = qr_codes_from_combined {
+        codes
+    } else if let Some(cached) = cache_get_qr(&fingerprint) {
         cached
     } else {
-        let image_data = bytes.take().unwrap();
         let detected = tauri::async_runtime::spawn_blocking(move || {
-            platform::detect_image_qr_codes(&image_data)
+            platform::detect_image_qr_codes_from_path(&path)
         })
         .await
         .map_err(|_| "storage_worker")?;
