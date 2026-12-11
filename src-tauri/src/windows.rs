@@ -4478,6 +4478,7 @@ pub fn close_clipboard_translation(app: &AppHandle) -> Result<(), String> {
 }
 
 pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
+    app.state::<AppState>().capture_suspend.resume();
     show_entry(app, target, true)
 }
 

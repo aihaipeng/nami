@@ -7,8 +7,59 @@ use nami::{
     database::HistoryDatabase,
 };
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// Coordinates display/system sleep suspension for the 120ms clipboard capture loop.
+/// Eliminates periodic timer wakeups while suspended and probes immediately upon resume.
+#[derive(Default)]
+pub(crate) struct CaptureSuspendGate {
+    suspended: AtomicBool,
+    wake: tokio::sync::Notify,
+}
+
+impl CaptureSuspendGate {
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "portable-ui"),
+        allow(dead_code)
+    )]
+    pub(crate) fn suspend(&self) {
+        self.suspended.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn resume(&self) {
+        if self.suspended.swap(false, Ordering::SeqCst) {
+            self.wake.notify_waiters();
+        }
+    }
+
+    /// Waits for `interval` when active, or parks with zero timer wakeups while suspended.
+    /// Returns `true` when woken from suspension so the caller can probe immediately.
+    pub(crate) async fn wait_next_poll(&self, interval: std::time::Duration) -> bool {
+        if !self.is_suspended() {
+            tokio::time::sleep(interval).await;
+            if !self.is_suspended() {
+                return false;
+            }
+        }
+        loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_suspended() {
+                return true;
+            }
+            notified.await;
+            if !self.is_suspended() {
+                return true;
+            }
+        }
+    }
+}
 
 pub(crate) fn sync_bookmark_groups(
     app: &AppHandle,
@@ -798,7 +849,15 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 let mut retry_state = CaptureRetryState::default();
                 let mut pending_rich: Option<RichSettleTracker> = None;
                 loop {
-                    tokio::time::sleep(interval).await;
+                    let resumed_from_sleep = app
+                        .state::<AppState>()
+                        .capture_suspend
+                        .wait_next_poll(interval)
+                        .await;
+                    if resumed_from_sleep {
+                        retry_state.reset();
+                        pending_rich = None;
+                    }
                     if !app
                         .state::<AppState>()
                         .clipboard_enabled
@@ -3120,6 +3179,57 @@ mod tests {
         )
         .await;
         assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn capture_suspend_gate_parks_with_zero_wakeups_and_probes_immediately_on_resume() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::{Duration, Instant};
+
+        let gate = Arc::new(CaptureSuspendGate::default());
+        assert!(!gate.is_suspended());
+        // Active mode sleeps for the interval and reports normal poll (`false`).
+        assert!(!gate.wait_next_poll(Duration::from_millis(5)).await);
+
+        // Suspend before spawning a simulated poll loop and ensure zero wakeups occur while parked.
+        gate.suspend();
+        assert!(gate.is_suspended());
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let resumed_count = Arc::new(AtomicUsize::new(0));
+        let loop_gate = Arc::clone(&gate);
+        let loop_ticks = Arc::clone(&ticks);
+        let loop_resumed = Arc::clone(&resumed_count);
+        let handle = tokio::spawn(async move {
+            loop {
+                let from_sleep = loop_gate.wait_next_poll(Duration::from_millis(10)).await;
+                loop_ticks.fetch_add(1, Ordering::SeqCst);
+                if from_sleep {
+                    loop_resumed.fetch_add(1, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+
+        // Stay parked for 80ms (would be ~8 polls if active); verify 0 wakeups.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(ticks.load(Ordering::SeqCst), 0);
+
+        // Resume and verify immediate wakeup (well under the poll interval).
+        let wake_at = Instant::now();
+        gate.resume();
+        tokio::time::timeout(Duration::from_millis(200), handle)
+            .await
+            .expect("capture loop did not wake on resume")
+            .unwrap();
+        assert!(wake_at.elapsed() < Duration::from_millis(50));
+        assert_eq!(ticks.load(Ordering::SeqCst), 1);
+        assert_eq!(resumed_count.load(Ordering::SeqCst), 1);
+        // Repeated resume calls are idempotent and harmless.
+        gate.resume();
+        assert!(!gate.is_suspended());
     }
 
     #[test]

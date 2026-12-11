@@ -253,6 +253,7 @@ pub struct AppState {
     cache_cleanup_revision: AtomicU64,
     cache_cleanup_dirty: AtomicBool,
     clipboard_dragging: AtomicBool,
+    capture_suspend: clipboard_runtime::CaptureSuspendGate,
     clipboard_writes: tokio::sync::Mutex<()>,
     verified_image_cache: std::sync::Arc<clipboard_detail::VerifiedImageCache>,
     link_preview: link_preview::LinkPreviewRuntime,
@@ -446,6 +447,7 @@ impl Default for AppState {
             cache_cleanup_revision: AtomicU64::new(u64::MAX),
             cache_cleanup_dirty: AtomicBool::new(true),
             clipboard_dragging: AtomicBool::new(false),
+            capture_suspend: clipboard_runtime::CaptureSuspendGate::default(),
             clipboard_writes: tokio::sync::Mutex::new(()),
             verified_image_cache: std::sync::Arc::new(
                 clipboard_detail::VerifiedImageCache::default(),
@@ -1020,6 +1022,16 @@ fn main() {
                     let state = pressure_app.state::<AppState>();
                     windows::purge_memory_pressure(&state);
                 });
+                let sleep_app = app.handle().clone();
+                let wake_app = app.handle().clone();
+                platform::install_display_sleep_observer(
+                    move || {
+                        sleep_app.state::<AppState>().capture_suspend.suspend();
+                    },
+                    move || {
+                        wake_app.state::<AppState>().capture_suspend.resume();
+                    },
+                );
             }
             #[cfg(feature = "ui-tests")]
             if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
