@@ -10,7 +10,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Manager, Webview};
 
@@ -97,23 +97,159 @@ fn remove_db_files(dir: &Path) {
     let _ = fs::remove_file(dir.join(format!("{DB_FILENAME}-shm")));
 }
 
-fn remove_migrated_trash_entries(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
+const MAX_TRASH_WALK_DEPTH: usize = 16;
+
+fn path_regular_bytes_depth(path: &Path, depth: usize) -> u64 {
+    if depth > MAX_TRASH_WALK_DEPTH {
+        return 0;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
     };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().contains(".migrated-trash-") {
-            remove_non_symlink_path(&entry.path());
+        total = total.saturating_add(path_regular_bytes_depth(&entry.path(), depth + 1));
+    }
+    total
+}
+
+fn path_regular_bytes(path: &Path) -> u64 {
+    path_regular_bytes_depth(path, 0)
+}
+
+fn is_migrated_trash_name(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().contains(".migrated-trash-")
+}
+
+fn migrated_trash_entries_bytes(parent: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        if is_migrated_trash_name(&entry.file_name()) {
+            total = total.saturating_add(path_regular_bytes(&entry.path()));
         }
     }
+    total
+}
+
+pub(crate) fn migrated_trash_bytes_in(dir: &Path) -> u64 {
+    migrated_trash_entries_bytes(dir)
+        .saturating_add(migrated_trash_entries_bytes(&dir.join("resources")))
+}
+
+fn migrated_trash_roots(app: &AppHandle) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(2);
+    if let Ok(default_dir) = default_data_dir(app) {
+        roots.push(default_dir);
+    }
+    if let Ok(active_dir) = active_data_dir(app) {
+        if !roots
+            .iter()
+            .any(|existing| same_directory(existing, &active_dir))
+        {
+            roots.push(active_dir);
+        }
+    }
+    roots
+}
+
+pub(crate) fn migrated_trash_bytes(app: &AppHandle) -> u64 {
+    migrated_trash_roots(app)
+        .into_iter()
+        .fold(0u64, |acc, dir| {
+            acc.saturating_add(migrated_trash_bytes_in(&dir))
+        })
+}
+
+fn remove_migrated_trash_entries_with_age(
+    parent: &Path,
+    min_age: Option<Duration>,
+) -> (usize, u64) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return (0, 0);
+    };
+    let now = SystemTime::now();
+    let mut removed = 0usize;
+    let mut reclaimed = 0u64;
+    for entry in entries.flatten() {
+        if !is_migrated_trash_name(&entry.file_name()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if let Some(age) = min_age {
+            let expired = meta
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|elapsed| elapsed >= age);
+            if !expired {
+                continue;
+            }
+        }
+        let bytes = path_regular_bytes(&path);
+        remove_non_symlink_path(&path);
+        if fs::symlink_metadata(&path).is_err() {
+            removed += 1;
+            reclaimed = reclaimed.saturating_add(bytes);
+        }
+    }
+    (removed, reclaimed)
+}
+
+pub(crate) fn cleanup_migrated_trash_in_with_age(
+    dir: &Path,
+    min_age: Option<Duration>,
+) -> (usize, u64) {
+    let (root_removed, root_bytes) = remove_migrated_trash_entries_with_age(dir, min_age);
+    let resources = dir.join("resources");
+    let (res_removed, res_bytes) = remove_migrated_trash_entries_with_age(&resources, min_age);
+    remove_dir_if_empty(&resources);
+    (
+        root_removed + res_removed,
+        root_bytes.saturating_add(res_bytes),
+    )
 }
 
 pub(crate) fn cleanup_migrated_trash_in(dir: &Path) {
-    remove_migrated_trash_entries(dir);
-    let resources = dir.join("resources");
-    remove_migrated_trash_entries(&resources);
-    remove_dir_if_empty(&resources);
+    let _ = cleanup_migrated_trash_in_with_age(dir, None);
+}
+
+pub(crate) fn cleanup_all_migrated_trash(app: &AppHandle) -> (usize, u64) {
+    migrated_trash_roots(app)
+        .into_iter()
+        .fold((0usize, 0u64), |(count, bytes), dir| {
+            let (removed, reclaimed) = cleanup_migrated_trash_in_with_age(&dir, None);
+            (count + removed, bytes.saturating_add(reclaimed))
+        })
+}
+
+pub(crate) fn cleanup_stale_migrated_trash(app: &AppHandle, min_age: Duration) -> (usize, u64) {
+    migrated_trash_roots(app)
+        .into_iter()
+        .fold((0usize, 0u64), |(count, bytes), dir| {
+            let (removed, reclaimed) = cleanup_migrated_trash_in_with_age(&dir, Some(min_age));
+            (count + removed, bytes.saturating_add(reclaimed))
+        })
 }
 
 pub(crate) fn resolve_startup_data_dir(default_dir: &Path) -> PathBuf {
@@ -826,6 +962,7 @@ pub async fn storage_data_dir_reset(
 }
 
 const AUTO_CACHE_DRAG_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+const AUTO_CACHE_STAGING_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Lossless background cache maintenance (caller holds `clipboard_writes`).
 /// Preserves hot thumbnails of live records and skips completely when nothing changed.
@@ -836,11 +973,27 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     crate::clipboard_text::prune_expired_image_text_cache();
     platform::trim_icon_caches_idle();
     state.link_preview.prune_expired_memory_status();
+    let cache_root_for_staging = app.path().app_cache_dir().ok();
+    let app_for_trash = app.clone();
+    let (staging_removed, trash_removed) = tauri::async_runtime::spawn_blocking(move || {
+        let staging = cache_root_for_staging.map_or(0, |cache_root| {
+            crate::backup_runtime::cleanup_stale_backup_staging(
+                &cache_root,
+                Some(AUTO_CACHE_STAGING_MAX_AGE),
+            )
+            .0
+        });
+        let trash = cleanup_stale_migrated_trash(&app_for_trash, AUTO_CACHE_STAGING_MAX_AGE).0;
+        (staging, trash)
+    })
+    .await
+    .unwrap_or((0, 0));
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
     let link_preview_dirty = crate::link_preview::take_cache_dirty();
     let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
     if !dirty && last_rev == current_rev {
+        let mut refreshed = staging_removed > 0 || trash_removed > 0;
         if link_preview_dirty {
             let app_for_lp = app.clone();
             let (lp_removed, _) = tauri::async_runtime::spawn_blocking(move || {
@@ -849,8 +1002,11 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
             .await
             .unwrap_or((0, 0));
             if lp_removed > 0 {
-                crate::tray_menu::refresh_disk_usage(app, 0);
+                refreshed = true;
             }
+        }
+        if refreshed {
+            crate::tray_menu::refresh_disk_usage(app, 0);
         }
         return;
     }
@@ -888,23 +1044,26 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let referenced_for_orphans = referenced.clone();
     let root_for_orphans = root.clone();
     let orphan_outcome = tauri::async_runtime::spawn_blocking(move || {
-        let images = nami::database::unlink_orphan_clipboard_images(
+        let (img_files, _img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
             &root_for_orphans,
             &referenced_for_orphans,
             Duration::from_secs(60),
         );
-        if let Some(blob_dir) = blob_root {
-            let _ = nami::database::unlink_orphan_clipboard_blobs(
+        let blob_files = if let Some(blob_dir) = blob_root {
+            nami::database::unlink_orphan_clipboard_blobs(
                 &blob_dir,
                 &referenced_blobs,
                 Duration::from_secs(60),
-            );
-        }
-        images
+            )
+            .0
+        } else {
+            0
+        };
+        (img_files + blob_files, paths)
     })
     .await;
     let (orphan_files, orphan_paths) = match orphan_outcome {
-        Ok((files, _bytes, paths)) => (files, paths),
+        Ok((files, paths)) => (files, paths),
         Err(_) => (0, Vec::new()),
     };
     if !orphan_paths.is_empty() {
@@ -919,17 +1078,27 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     .await
     .unwrap_or((0, 0));
 
-    // 4. Reclaim unreferenced source_apps icon rows and truncate WAL.
-    let (removed_sources, _) =
-        clipboard_runtime::database(app, |db| db.reclaim_unreferenced_source_apps())
-            .await
-            .unwrap_or((0, 0));
+    // 4. Reclaim unreferenced source_apps icon rows, truncate WAL, and compact SQLite above debounce floor.
+    let (removed_sources, compacted_bytes) = clipboard_runtime::database(app, |db| {
+        let (sources, _) = db.reclaim_unreferenced_source_apps()?;
+        let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::DEBOUNCED)?;
+        Ok((sources, compacted))
+    })
+    .await
+    .unwrap_or((0, 0));
 
     state
         .cache_cleanup_revision
         .store(current_rev, Ordering::SeqCst);
 
-    if pending_unlinked > 0 || orphan_files > 0 || stale_files > 0 || removed_sources > 0 {
+    if staging_removed > 0
+        || trash_removed > 0
+        || pending_unlinked > 0
+        || orphan_files > 0
+        || stale_files > 0
+        || removed_sources > 0
+        || compacted_bytes > 0
+    {
         crate::tray_menu::refresh_disk_usage(app, 0);
     }
 }
@@ -1418,5 +1587,58 @@ mod tests {
         assert!(new_db.clipboard_record("toctou-2").is_ok());
         assert_eq!(clipboard::read_image(&target_images, &rel1).unwrap(), png1);
         assert_eq!(clipboard::read_image(&target_images, &rel2).unwrap(), png2);
+    }
+
+    #[test]
+    fn migrated_trash_accounting_and_age_filtered_cleanup_reclaim_exact_bytes() {
+        let root = TempRoot::new("migrated-trash-bytes");
+        let dir = root.0.join("data");
+        let resources = dir.join("resources");
+        fs::create_dir_all(&resources).unwrap();
+
+        let trash_file = dir.join("nami.sqlite3.migrated-trash-111");
+        fs::write(&trash_file, vec![b'a'; 1200]).unwrap();
+
+        let trash_dir = dir.join("clipboard-images.migrated-trash-222");
+        fs::create_dir_all(trash_dir.join("origin").join("ab")).unwrap();
+        fs::write(
+            trash_dir.join("origin").join("ab").join("sample.png"),
+            vec![b'b'; 3400],
+        )
+        .unwrap();
+
+        let nested_trash = resources.join("clipboard-blobs.migrated-trash-333");
+        fs::create_dir_all(&nested_trash).unwrap();
+        fs::write(nested_trash.join("blob.bin"), vec![b'c'; 560]).unwrap();
+
+        // Live file must never be counted or removed.
+        let live_file = dir.join("nami.sqlite3");
+        fs::write(&live_file, vec![b'z'; 900]).unwrap();
+
+        // Symlinked trash entry must be ignored for both accounting and deletion.
+        #[cfg(unix)]
+        {
+            let external = root.0.join("external.txt");
+            fs::write(&external, vec![b'x'; 777]).unwrap();
+            std::os::unix::fs::symlink(&external, dir.join("link.migrated-trash-444")).unwrap();
+        }
+
+        let expected = 1200 + 3400 + 560;
+        assert_eq!(migrated_trash_bytes_in(&dir), expected);
+
+        // Fresh entries within the grace window are skipped by age-filtered background cleanup.
+        let (skipped_count, skipped_bytes) =
+            cleanup_migrated_trash_in_with_age(&dir, Some(Duration::from_secs(600)));
+        assert_eq!((skipped_count, skipped_bytes), (0, 0));
+        assert_eq!(migrated_trash_bytes_in(&dir), expected);
+
+        // Immediate cleanup (min_age = None) removes all real trash entries and reports exact bytes.
+        let (removed_count, removed_bytes) = cleanup_migrated_trash_in_with_age(&dir, None);
+        assert_eq!(removed_count, 3);
+        assert_eq!(removed_bytes, expected);
+        assert_eq!(migrated_trash_bytes_in(&dir), 0);
+        assert!(live_file.exists());
+        #[cfg(unix)]
+        assert!(root.0.join("external.txt").exists());
     }
 }

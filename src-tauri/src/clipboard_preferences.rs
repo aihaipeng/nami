@@ -5,7 +5,10 @@ use crate::{
 };
 use nami::{
     clipboard::{CleanupPreview, ClipboardSearchOptions, HistoryPolicy},
-    database::{ClipboardStorageBreakdown, HistoryDatabase},
+    database::{
+        ClipboardStorageBreakdown, HistoryDatabase, StorageCleanupPreview, StorageCleanupTarget,
+        StorageStatusBucket,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -1332,39 +1335,69 @@ pub(crate) struct StorageInfo {
     max_age_days: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_storage_mb: Option<u32>,
-    auto_cleanup_interval_hours: u32,
 }
 
-// Size of the image store, including files left behind by a failed cleanup. No external file paths.
-fn image_bytes(root: &Path) -> Result<u64, String> {
+// Split stored image bytes into referenced images (counted under Images) and orphan files (counted under Cache).
+fn split_image_bytes_by_status(
+    root: &Path,
+    referenced: &std::collections::HashMap<String, StorageStatusBucket>,
+) -> Result<(u64, [u64; 4], u64), String> {
     use std::fs::{read_dir, symlink_metadata};
     use std::io::ErrorKind;
     for directory in [root.to_path_buf(), root.join("origin")] {
         match symlink_metadata(directory) {
             Ok(info) if info.is_dir() => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok((0, [0; 4], 0)),
             _ => return Err("storage_path".into()),
         }
     }
     let read_error = |_| "storage_unavailable";
-    let mut bytes = 0u64;
+    let mut referenced_bytes = 0u64;
+    let mut status_bytes = [0u64; 4];
+    let mut orphan_bytes = 0u64;
     for bucket in read_dir(root.join("origin")).map_err(read_error)? {
         let bucket = bucket.map_err(read_error)?;
         if !bucket.file_type().map_err(read_error)?.is_dir() {
             continue;
         }
+        let bucket_name = bucket.file_name();
+        let bucket_name = bucket_name.to_str();
         for file in read_dir(bucket.path()).map_err(read_error)? {
             let file = file.map_err(read_error)?;
             if file.file_type().map_err(read_error)?.is_file() {
-                match file.metadata() {
-                    Ok(info) => bytes = bytes.saturating_add(info.len()),
-                    Err(error) if error.kind() == ErrorKind::NotFound => (),
+                let len = match file.metadata() {
+                    Ok(info) => info.len(),
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
                     Err(error) => return Err(read_error(error).into()),
+                };
+                let status = bucket_name
+                    .zip(file.file_name().to_str())
+                    .and_then(|(b, f)| referenced.get(&format!("origin/{b}/{f}")).copied());
+                if let Some(status) = status {
+                    referenced_bytes = referenced_bytes.saturating_add(len);
+                    status_bytes[status as usize] =
+                        status_bytes[status as usize].saturating_add(len);
+                } else {
+                    orphan_bytes = orphan_bytes.saturating_add(len);
                 }
             }
         }
     }
-    Ok(bytes)
+    Ok((referenced_bytes, status_bytes, orphan_bytes))
+}
+
+#[cfg(test)]
+fn split_image_bytes(
+    root: &Path,
+    referenced: &std::collections::HashSet<String>,
+) -> Result<(u64, u64), String> {
+    let map: std::collections::HashMap<String, StorageStatusBucket> = referenced
+        .iter()
+        .cloned()
+        .map(|path| (path, StorageStatusBucket::Ordinary))
+        .collect();
+    let (referenced_bytes, _, orphan_bytes) = split_image_bytes_by_status(root, &map)?;
+    Ok((referenced_bytes, orphan_bytes))
 }
 
 impl StorageInfo {
@@ -1376,26 +1409,92 @@ impl StorageInfo {
             limit: policy.limit,
             max_age_days: policy.max_age_days,
             max_storage_mb: policy.max_storage_mb,
-            auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
         }
     }
+}
+
+struct StorageRefs {
+    referenced_images: std::collections::HashMap<String, StorageStatusBucket>,
+    referenced_blobs: std::collections::HashSet<String>,
+    blob_root: Option<PathBuf>,
+    sqlite_freelist_bytes: u64,
+}
+
+fn collect_storage_refs(db: &HistoryDatabase) -> Result<StorageRefs, String> {
+    Ok(StorageRefs {
+        referenced_images: db.referenced_image_status_buckets()?,
+        referenced_blobs: db.referenced_clipboard_blobs()?,
+        blob_root: db.blob_root().map(Path::to_path_buf),
+        sqlite_freelist_bytes: db.sqlite_freelist_bytes()?,
+    })
+}
+
+fn sum_cache_bytes_blocking(app: &AppHandle, refs: &StorageRefs, orphan_images: u64) -> u64 {
+    let orphan_blobs = refs.blob_root.as_deref().map_or(0, |dir| {
+        nami::database::orphan_clipboard_blob_bytes(dir, &refs.referenced_blobs)
+    });
+    let migrated_trash = crate::storage_location::migrated_trash_bytes(app);
+    crate::media::app_cache_bytes(app)
+        .saturating_add(orphan_images)
+        .saturating_add(orphan_blobs)
+        .saturating_add(migrated_trash)
+        .saturating_add(refs.sqlite_freelist_bytes)
+}
+
+async fn compute_total_cache_bytes(app: &AppHandle, refs: StorageRefs) -> u64 {
+    let root = image_root(app).ok();
+    let app_for_cache = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let orphan_images = root
+            .as_deref()
+            .and_then(|dir| split_image_bytes_by_status(dir, &refs.referenced_images).ok())
+            .map_or(0, |(_, _, orphan)| orphan);
+        sum_cache_bytes_blocking(&app_for_cache, &refs, orphan_images)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 async fn build_storage_usage(
     app: &AppHandle,
     mut breakdown: ClipboardStorageBreakdown,
+    refs: StorageRefs,
 ) -> Result<StorageUsageSnapshot, String> {
     let root = image_root(app)?;
     let app_for_cache = app.clone();
-    let (media, cache_bytes) = tauri::async_runtime::spawn_blocking(move || {
-        Ok::<_, String>((
-            image_bytes(&root)?,
-            crate::media::app_cache_bytes(&app_for_cache),
-        ))
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
-    breakdown.image.bytes = breakdown.image.bytes.saturating_add(media);
+    let (referenced_media, status_media, cache_bytes) =
+        tauri::async_runtime::spawn_blocking(move || {
+            let (referenced_media, status_media, orphan_images) =
+                split_image_bytes_by_status(&root, &refs.referenced_images)?;
+            let cache_bytes = sum_cache_bytes_blocking(&app_for_cache, &refs, orphan_images);
+            Ok::<_, String>((referenced_media, status_media, cache_bytes))
+        })
+        .await
+        .map_err(|_| "storage_worker")??;
+    let both_media = status_media[StorageStatusBucket::PinnedBookmarked as usize];
+    breakdown.image.bytes = breakdown.image.bytes.saturating_add(referenced_media);
+    breakdown.status.ordinary.bytes = breakdown
+        .status
+        .ordinary
+        .bytes
+        .saturating_add(status_media[StorageStatusBucket::Ordinary as usize]);
+    breakdown.status.bookmarked.bytes = breakdown
+        .status
+        .bookmarked
+        .bytes
+        .saturating_add(status_media[StorageStatusBucket::Bookmarked as usize])
+        .saturating_add(both_media);
+    breakdown.status.pinned.bytes = breakdown
+        .status
+        .pinned
+        .bytes
+        .saturating_add(status_media[StorageStatusBucket::Pinned as usize])
+        .saturating_add(both_media);
+    breakdown.status.pinned_bookmarked.bytes = breakdown
+        .status
+        .pinned_bookmarked
+        .bytes
+        .saturating_add(both_media);
     Ok(StorageUsageSnapshot {
         bytes: breakdown.total_bytes().saturating_add(cache_bytes),
         breakdown,
@@ -1406,8 +1505,11 @@ async fn build_storage_usage(
 pub(crate) async fn storage_usage_snapshot(
     app: &AppHandle,
 ) -> Result<StorageUsageSnapshot, String> {
-    let breakdown = database(app, |db| db.clipboard_storage_breakdown()).await?;
-    build_storage_usage(app, breakdown).await
+    let (breakdown, refs) = database(app, |db| {
+        Ok((db.clipboard_storage_breakdown()?, collect_storage_refs(db)?))
+    })
+    .await?;
+    build_storage_usage(app, breakdown, refs).await
 }
 
 async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
@@ -1429,18 +1531,11 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         None
     };
     if let Some(mut usage) = cached {
-        let app_for_cache = app.clone();
-        let (policy, cache_bytes) = tokio::join!(
-            database(&app, |db| db.clipboard_history_policy()),
-            async move {
-                tauri::async_runtime::spawn_blocking(move || {
-                    crate::media::app_cache_bytes(&app_for_cache)
-                })
-                .await
-                .unwrap_or(usage.cache_bytes)
-            }
-        );
-        let policy = policy?;
+        let (policy, refs) = database(&app, |db| {
+            Ok((db.clipboard_history_policy()?, collect_storage_refs(db)?))
+        })
+        .await?;
+        let cache_bytes = compute_total_cache_bytes(&app, refs).await;
         let cache_changed = cache_bytes != usage.cache_bytes;
         usage.cache_bytes = cache_bytes;
         usage.bytes = usage.breakdown.total_bytes().saturating_add(cache_bytes);
@@ -1454,14 +1549,15 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     let revision = state.clipboard_revision.load(Ordering::SeqCst);
-    let (breakdown, policy) = database(&app, move |db| {
+    let (breakdown, policy, refs) = database(&app, move |db| {
         Ok((
             db.clipboard_storage_breakdown()?,
             db.clipboard_history_policy()?,
+            collect_storage_refs(db)?,
         ))
     })
     .await?;
-    let usage = build_storage_usage(&app, breakdown).await?;
+    let usage = build_storage_usage(&app, breakdown, refs).await?;
     if state.tray_disk_refresh_generation.load(Ordering::SeqCst) == generation
         && state.clipboard_revision.load(Ordering::SeqCst) == revision
     {
@@ -1478,6 +1574,7 @@ pub(crate) struct CleanupResult {
     reclaimed_bytes: u64,
     cache_cleared: bool,
     media_cleanup_failed: bool,
+    deleted_groups: usize,
 }
 
 #[tauri::command]
@@ -1489,17 +1586,18 @@ pub async fn records_cleanup_preview(
     authorize(&window, &["settings"])?;
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let root = image_root(&app).ok();
-    let mut preview = database(&app, move |db| {
-        db.records_cleanup_preview_with_media(policy, root.as_deref())
+    let (mut preview, refs) = database(&app, move |db| {
+        let preview = db.records_cleanup_preview_with_media(policy, root.as_deref())?;
+        let refs = if policy.is_none() {
+            Some(collect_storage_refs(db)?)
+        } else {
+            None
+        };
+        Ok((preview, refs))
     })
     .await?;
-    if policy.is_none() {
-        let app_for_cache = app.clone();
-        let cache_bytes = tauri::async_runtime::spawn_blocking(move || {
-            crate::media::app_cache_bytes(&app_for_cache)
-        })
-        .await
-        .unwrap_or(0);
+    if let Some(refs) = refs {
+        let cache_bytes = compute_total_cache_bytes(&app, refs).await;
         preview.cache_bytes = Some(cache_bytes);
     }
     Ok(preview)
@@ -1528,8 +1626,10 @@ pub async fn records_cleanup_apply(
         return Err("invalid_argument".into());
     }
     let _task_guard = crate::StorageTaskGuard::new(&app);
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
     if policy.is_none() && categories == 0 && clear_cache {
-        let cleared_bytes = crate::media::clear_all_app_caches(&app).await;
+        let cleared_bytes = clear_caches_and_orphans_locked(&app).await;
         if let Ok(after_usage) = storage_usage_snapshot(&app).await {
             publish_storage_usage(&app, after_usage).await;
         } else {
@@ -1540,15 +1640,91 @@ pub async fn records_cleanup_apply(
             reclaimed_bytes: cleared_bytes,
             cache_cleared: true,
             media_cleanup_failed: false,
+            deleted_groups: 0,
         });
     }
-    let state = app.state::<AppState>();
-    let _write = state.clipboard_writes.lock().await;
     let result = cleanup_locked(&app, policy, categories, clear_cache, Some(token), true).await?;
     if let Some(policy) = policy {
         nami::lock_or_recover(&state.clipboard_options).history_policy = policy;
         *nami::lock_or_recover(&state.last_heavy_retention_sweep) = None;
-        state.cleanup_schedule_notify.notify_one();
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn records_storage_cleanup_preview(
+    window: Webview,
+    app: AppHandle,
+    target: StorageCleanupTarget,
+) -> Result<StorageCleanupPreview, String> {
+    authorize(&window, &["settings"])?;
+    let _task_guard = crate::StorageTaskGuard::new(&app);
+    let root = image_root(&app).ok();
+    database(&app, move |db| {
+        db.storage_cleanup_preview(target, root.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn records_storage_cleanup_apply(
+    window: Webview,
+    app: AppHandle,
+    target: StorageCleanupTarget,
+    delete_groups: Option<bool>,
+    bookmark_ids: Option<Vec<Option<String>>>,
+    token: String,
+) -> Result<CleanupResult, String> {
+    authorize(&window, &["settings"])?;
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid_argument".into());
+    }
+    let delete_groups = delete_groups.unwrap_or(false);
+    let _task_guard = crate::StorageTaskGuard::new(&app);
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let before_bytes = storage_usage_snapshot(&app)
+        .await
+        .ok()
+        .map(|usage| usage.bytes);
+    let root = image_root(&app)?;
+    let root_for_db = root.clone();
+    let (outcome, updated_groups) = database(&app, move |db| {
+        let outcome = db.storage_cleanup_apply(
+            target,
+            delete_groups,
+            bookmark_ids.as_deref(),
+            &token,
+            Some(&root_for_db),
+        )?;
+        let updated_groups = if outcome.deleted_groups > 0 {
+            Some(db.bookmark_groups()?)
+        } else {
+            None
+        };
+        Ok((outcome, updated_groups))
+    })
+    .await?;
+    let mut result = finish_deleted_records_locked(
+        &app,
+        root,
+        DeletedRecordsBatch {
+            removed: outcome.removed,
+            images: outcome.unreferenced_images,
+            removed_files: outcome.removed_files,
+            unreferenced_blobs: outcome.unreferenced_blobs,
+        },
+        false,
+        true,
+        before_bytes,
+    )
+    .await?;
+    result.deleted_groups = outcome.deleted_groups;
+    if let Some(groups) = updated_groups {
+        let _ = crate::clipboard_runtime::sync_bookmark_groups(&app, groups);
+        if outcome.removed == 0 {
+            let _ = changed_immediate(&app);
+        }
     }
     Ok(result)
 }
@@ -1586,21 +1762,40 @@ pub(crate) fn run_quit_history_cleanup(
     if backup_image_gate.defer_pending_deletion_if_exporting() {
         return Ok(0);
     }
-    let (removed, removed_files, pending) = {
+    let (removed, removed_files, pending, unreferenced_blobs, blob_root) = {
         let mut guard = nami::lock_or_recover(database);
         let Some(db) = guard.as_mut() else {
             return Ok(0);
         };
         let preview = db.records_cleanup_preview_with_media(None, Some(image_root))?;
-        let (removed, images, removed_files) =
-            db.clipboard_cleanup_with_media_info(None, 1, Some(&preview.token), Some(image_root))?;
+        let (removed, images, removed_files, unreferenced_blobs) = db
+            .clipboard_cleanup_with_media_and_blobs(
+                None,
+                1,
+                Some(&preview.token),
+                Some(image_root),
+            )?;
         let pending = if removed > 0 || !images.is_empty() {
             db.pending_clipboard_image_deletions()?
         } else {
             Vec::new()
         };
-        (removed, removed_files, pending)
+        let blob_root = db.blob_root().map(Path::to_path_buf);
+        (
+            removed,
+            removed_files,
+            pending,
+            unreferenced_blobs,
+            blob_root,
+        )
     };
+    if !unreferenced_blobs.is_empty() && !backup_image_gate.defer_orphan_cleanup_if_exporting() {
+        if let Some(blob_dir) = blob_root {
+            for rel in unreferenced_blobs {
+                let _ = nami::clipboard::remove_blob(&blob_dir, &rel);
+            }
+        }
+    }
     if !pending.is_empty() && !backup_image_gate.defer_pending_deletion_if_exporting() {
         let (complete, _failed) =
             nami::database::unlink_pending_clipboard_images(image_root, pending);
@@ -1622,6 +1817,95 @@ pub(crate) fn run_quit_history_cleanup(
     Ok(removed)
 }
 
+/// Immediately unlink unreferenced external text/HTML/RTF blobs (caller holds `clipboard_writes`).
+/// Defers safely to background orphan sweep if a backup export/migration is active.
+pub(crate) async fn unlink_blobs_locked(app: &AppHandle, blobs: Vec<String>) {
+    if blobs.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if state.backup_image_gate.defer_orphan_cleanup_if_exporting() {
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+        return;
+    }
+    let Ok(Some(blob_root)) = database(app, |db| Ok(db.blob_root().map(Path::to_path_buf))).await
+    else {
+        return;
+    };
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        for rel in blobs {
+            let _ = nami::clipboard::remove_blob(&blob_root, &rel);
+        }
+    })
+    .await;
+}
+
+/// Lossless full cache & orphan sweep (caller holds `clipboard_writes`).
+/// Clears all rebuildable caches, stale backup staging files, orphan images/blobs, migrated trash,
+/// unreferenced source_apps, and compacts SQLite freelist when needed.
+pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
+    let mut reclaimed = crate::media::clear_all_app_caches(app).await;
+    let state = app.state::<AppState>();
+    if state.backup_image_gate.defer_orphan_cleanup_if_exporting() {
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+        return reclaimed;
+    }
+    if let Ok(root) = image_root(app) {
+        if let Ok(retry) = retry_image_deletions_detailed_locked(app, root.clone()).await {
+            reclaimed = reclaimed.saturating_add(retry.reclaimed_bytes);
+        }
+        if let Ok((referenced_images, referenced_blobs, blob_root)) = database(app, |db| {
+            Ok((
+                db.referenced_clipboard_images()?,
+                db.referenced_clipboard_blobs()?,
+                db.blob_root().map(Path::to_path_buf),
+            ))
+        })
+        .await
+        {
+            let app_for_trash = app.clone();
+            let (orphan_bytes, orphan_paths) = tauri::async_runtime::spawn_blocking(move || {
+                let (_img_files, img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
+                    &root,
+                    &referenced_images,
+                    std::time::Duration::ZERO,
+                );
+                let blob_bytes = blob_root.as_deref().map_or(0, |dir| {
+                    nami::database::unlink_orphan_clipboard_blobs(
+                        dir,
+                        &referenced_blobs,
+                        std::time::Duration::ZERO,
+                    )
+                    .1
+                });
+                let (_trash_files, trash_bytes) =
+                    crate::storage_location::cleanup_all_migrated_trash(&app_for_trash);
+                (
+                    img_bytes
+                        .saturating_add(blob_bytes)
+                        .saturating_add(trash_bytes),
+                    paths,
+                )
+            })
+            .await
+            .unwrap_or((0, Vec::new()));
+            reclaimed = reclaimed.saturating_add(orphan_bytes);
+            if !orphan_paths.is_empty() {
+                crate::media::remove_thumbs_for_image_paths_async(app, orphan_paths).await;
+            }
+        }
+    }
+    if let Ok(compacted_bytes) = database(app, |db| {
+        let _ = db.reclaim_unreferenced_source_apps()?;
+        db.compact_if_needed(nami::database::SqliteCompactPolicy::FORCE)
+    })
+    .await
+    {
+        reclaimed = reclaimed.saturating_add(compacted_bytes);
+    }
+    reclaimed
+}
+
 pub(crate) async fn cleanup_locked(
     app: &AppHandle,
     policy: Option<HistoryPolicy>,
@@ -1631,7 +1915,7 @@ pub(crate) async fn cleanup_locked(
     notify: bool,
 ) -> Result<CleanupResult, String> {
     if policy.is_none() && categories == 0 && clear_cache {
-        let cleared_bytes = crate::media::clear_all_app_caches(app).await;
+        let cleared_bytes = clear_caches_and_orphans_locked(app).await;
         if notify {
             if let Ok(after_usage) = storage_usage_snapshot(app).await {
                 publish_storage_usage(app, after_usage).await;
@@ -1644,6 +1928,7 @@ pub(crate) async fn cleanup_locked(
             reclaimed_bytes: cleared_bytes,
             cache_cleared: true,
             media_cleanup_failed: false,
+            deleted_groups: 0,
         });
     }
 
@@ -1657,8 +1942,8 @@ pub(crate) async fn cleanup_locked(
     };
     let root = image_root(app)?;
     let root_for_db = root.clone();
-    let (removed, images, removed_files) = database(app, move |db| {
-        db.clipboard_cleanup_with_media_info(
+    let (removed, images, removed_files, unreferenced_blobs) = database(app, move |db| {
+        db.clipboard_cleanup_with_media_and_blobs(
             policy,
             categories,
             token.as_deref(),
@@ -1666,27 +1951,54 @@ pub(crate) async fn cleanup_locked(
         )
     })
     .await?;
+    finish_deleted_records_locked(
+        app,
+        root,
+        DeletedRecordsBatch {
+            removed,
+            images,
+            removed_files,
+            unreferenced_blobs,
+        },
+        clear_cache,
+        notify,
+        before_bytes,
+    )
+    .await
+}
+
+struct DeletedRecordsBatch {
+    removed: usize,
+    images: Vec<String>,
+    removed_files: bool,
+    unreferenced_blobs: Vec<String>,
+}
+
+async fn finish_deleted_records_locked(
+    app: &AppHandle,
+    root: PathBuf,
+    batch: DeletedRecordsBatch,
+    clear_cache: bool,
+    notify: bool,
+    before_bytes: Option<u64>,
+) -> Result<CleanupResult, String> {
+    let DeletedRecordsBatch {
+        removed,
+        images,
+        removed_files,
+        unreferenced_blobs,
+    } = batch;
+    // Immediately unlink newly unreferenced external text/HTML/RTF blobs (backup-gate protected).
+    unlink_blobs_locked(app, unreferenced_blobs).await;
     // The transaction is committed. Notify records even if the filesystem is temporarily inaccessible.
     let cleared_cache_bytes = if clear_cache {
-        crate::media::clear_all_app_caches(app).await
+        clear_caches_and_orphans_locked(app).await
     } else {
         if !images.is_empty() {
             app.state::<AppState>().verified_image_cache.clear();
         }
         if removed_files {
             crate::media::remove_file_thumbs_async(app).await;
-        }
-        if notify && removed > 0 {
-            let root = crate::link_preview::cache_root(app);
-            let app_for_lp = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                app_for_lp
-                    .state::<AppState>()
-                    .link_preview
-                    .clear_all_caches(root.as_deref())
-            })
-            .await;
-            crate::link_preview::emit_cache_cleared(app);
         }
         0
     };
@@ -1709,6 +2021,13 @@ pub(crate) async fn cleanup_locked(
     } else {
         false
     };
+    if notify && removed > 0 && !clear_cache {
+        let _ = database(app, |db| {
+            let _ = db.compact_if_needed(nami::database::SqliteCompactPolicy::DEBOUNCED)?;
+            Ok(())
+        })
+        .await;
+    }
     let reclaimed_bytes = finalize_cleanup_usage(
         notify,
         removed,
@@ -1733,12 +2052,14 @@ pub(crate) async fn cleanup_locked(
         reclaimed_bytes,
         cache_cleared: clear_cache,
         media_cleanup_failed,
+        deleted_groups: 0,
     })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ImageDeletionRetry {
     pub(crate) unlinked: usize,
+    pub(crate) reclaimed_bytes: u64,
     pub(crate) failed: bool,
     pub(crate) deferred: bool,
 }
@@ -1755,6 +2076,7 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
     {
         return Ok(ImageDeletionRetry {
             unlinked: 0,
+            reclaimed_bytes: 0,
             failed: false,
             deferred: true,
         });
@@ -1763,8 +2085,22 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
     if pending.is_empty() {
         return Ok(ImageDeletionRetry::default());
     }
-    let (complete, failed) = tauri::async_runtime::spawn_blocking(move || {
-        nami::database::unlink_pending_clipboard_images(&root, pending)
+    let (complete, reclaimed_bytes, failed) = tauri::async_runtime::spawn_blocking(move || {
+        let sizes: std::collections::HashMap<String, u64> = pending
+            .iter()
+            .filter_map(|(rel, _)| {
+                let len = std::fs::symlink_metadata(root.join(rel))
+                    .ok()
+                    .filter(|meta| meta.is_file())
+                    .map(|meta| meta.len())?;
+                Some((rel.clone(), len))
+            })
+            .collect();
+        let (complete, failed) = nami::database::unlink_pending_clipboard_images(&root, pending);
+        let reclaimed_bytes = complete.iter().fold(0u64, |acc, rel| {
+            acc.saturating_add(sizes.get(rel).copied().unwrap_or(0))
+        });
+        (complete, reclaimed_bytes, failed)
     })
     .await
     .map_err(|_| "storage_worker")?;
@@ -1778,6 +2114,7 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
     }
     Ok(ImageDeletionRetry {
         unlinked,
+        reclaimed_bytes,
         failed,
         deferred: false,
     })
@@ -1813,7 +2150,6 @@ pub(crate) async fn enforce_history_live_capture_locked(app: &AppHandle) {
                 limit: policy.limit,
                 max_age_days: None,
                 max_storage_mb: None,
-                auto_cleanup_interval_hours: policy.auto_cleanup_interval_hours,
             }
         } else {
             return;
@@ -2902,5 +3238,24 @@ mod tests {
         assert!(db.clipboard_record("rec-1").is_ok());
         assert_eq!(db.bookmark_groups().unwrap().len(), 1);
         assert_eq!(db.bookmark_groups().unwrap()[0].id, group.id);
+    }
+
+    #[test]
+    fn split_image_bytes_separates_referenced_and_orphan_images_without_double_counting() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-split-img-bytes-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let bucket = root.join("origin").join("ab");
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(bucket.join("live.png"), vec![1u8; 1200]).unwrap();
+        std::fs::write(bucket.join("orphan.png"), vec![2u8; 3400]).unwrap();
+
+        let referenced = std::collections::HashSet::from(["origin/ab/live.png".to_string()]);
+        let (referenced_bytes, orphan_bytes) = split_image_bytes(&root, &referenced).unwrap();
+        assert_eq!(referenced_bytes, 1200);
+        assert_eq!(orphan_bytes, 3400);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

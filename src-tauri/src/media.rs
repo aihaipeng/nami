@@ -447,7 +447,7 @@ pub(crate) fn clear_dir_regular_files(directory: &Path) -> u64 {
 
 pub(crate) fn app_cache_bytes_in(cache_root: &Path) -> u64 {
     let lp = cache_root.join("link-previews");
-    [
+    let bucket_bytes = [
         cache_root.join("clipboard-thumbs"),
         cache_root.join("drag-exports"),
         lp.join("meta"),
@@ -455,7 +455,10 @@ pub(crate) fn app_cache_bytes_in(cache_root: &Path) -> u64 {
         lp.join("images"),
     ]
     .iter()
-    .fold(0u64, |acc, dir| acc.saturating_add(dir_regular_bytes(dir)))
+    .fold(0u64, |acc, dir| acc.saturating_add(dir_regular_bytes(dir)));
+    bucket_bytes.saturating_add(crate::backup_runtime::stale_backup_staging_bytes(
+        cache_root,
+    ))
 }
 
 pub(crate) fn app_cache_bytes(app: &AppHandle) -> u64 {
@@ -473,8 +476,11 @@ pub(crate) async fn clear_all_app_caches(app: &AppHandle) -> u64 {
         let state = app_for_clear.state::<AppState>();
         let lp_bytes = state.link_preview.clear_all_caches(lp_root.as_deref());
         let media_bytes = if let Some(root) = cache_root {
+            let (_, staging_bytes) =
+                crate::backup_runtime::cleanup_stale_backup_staging(&root, None);
             clear_dir_regular_files(&root.join("clipboard-thumbs"))
                 .saturating_add(clear_dir_regular_files(&root.join("drag-exports")))
+                .saturating_add(staging_bytes)
         } else {
             0
         };
@@ -1969,12 +1975,14 @@ mod tests {
         let thumbs = root.join("clipboard-thumbs");
         let drags = root.join("drag-exports");
         let lp = root.join("link-previews");
+        let staging = root.join("backup-staging");
         for dir in [
             &thumbs,
             &drags,
             &lp.join("meta"),
             &lp.join("favicons"),
             &lp.join("images"),
+            &staging,
         ] {
             std::fs::create_dir_all(dir).unwrap();
         }
@@ -1983,6 +1991,7 @@ mod tests {
         std::fs::write(lp.join("meta").join("m.json"), vec![3u8; 50]).unwrap();
         std::fs::write(lp.join("favicons").join("f.png"), vec![4u8; 75]).unwrap();
         std::fs::write(lp.join("images").join("i.img"), vec![5u8; 300]).unwrap();
+        std::fs::write(staging.join("abandoned.namibak"), vec![6u8; 400]).unwrap();
         std::fs::create_dir_all(thumbs.join("nested-dir")).unwrap();
 
         #[cfg(unix)]
@@ -1992,12 +2001,16 @@ mod tests {
             std::os::unix::fs::symlink(&outside, thumbs.join("link.png")).unwrap();
         }
 
-        assert_eq!(app_cache_bytes_in(&root), 100 + 200 + 50 + 75 + 300);
+        assert_eq!(app_cache_bytes_in(&root), 100 + 200 + 50 + 75 + 300 + 400);
 
         let cleared_thumbs = clear_dir_regular_files(&thumbs);
         let cleared_drags = clear_dir_regular_files(&drags);
+        let (cleared_staging_count, cleared_staging_bytes) =
+            crate::backup_runtime::cleanup_stale_backup_staging(&root, None);
         assert_eq!(cleared_thumbs, 100);
         assert_eq!(cleared_drags, 200);
+        assert_eq!(cleared_staging_count, 1);
+        assert_eq!(cleared_staging_bytes, 400);
         assert_eq!(app_cache_bytes_in(&root), 50 + 75 + 300);
 
         std::fs::remove_dir_all(root).unwrap();

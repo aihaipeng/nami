@@ -2781,7 +2781,7 @@ const rows=[...document.querySelectorAll('.storage-usage-row')];
 const locationItems=[...(locationSection?.querySelectorAll('.storage-location-item')??[])];
 const retentionInputs=[...(retentionSection?.querySelectorAll('.settings-history-limit .settings-text-input')??[])];
 const retentionUnits=[...(retentionSection?.querySelectorAll('.settings-history-limit .settings-input-unit')??[])];
-if(!heading||!usageSection||!locationSection||!retentionSection||!locationIcon||rows.length!==3||locationItems.length!==2||retentionInputs.length!==4||retentionUnits.length!==4)return {ready:false};
+if(!heading||!usageSection||!locationSection||!retentionSection||!locationIcon||rows.length!==4||locationItems.length!==2||retentionInputs.length!==3||retentionUnits.length!==3)return {ready:false};
 if(locationSection.querySelectorAll('.settings-field').length!==2)throw Error('storage location must show only Data Directory and Log Directory');
 if(usageSection.querySelector('.clipboard-icon-button'))throw Error('storage usage must not render a manual refresh button');
 if(locationSection.querySelector('.clipboard-setting-icon')||retentionSection.querySelector('.clipboard-setting-icon'))throw Error('storage location and retention rows must omit left title icons');
@@ -2814,7 +2814,7 @@ return {ready:true,textCount};
         evaluate_view_dom(
             app,
             "settings",
-            "const trigger=document.querySelector('.clipboard-clear-records');if(!trigger.parentElement.contains(document.querySelector('#clipboard-storage-heading')))throw Error('clear action is outside the title row');trigger.click();return true;",
+            "const trigger=document.querySelector('.storage-usage-row[data-storage-kind=\"text\"] .storage-usage-delete');if(!trigger)throw Error('text row cleanup trigger missing');trigger.click();return true;",
         )?;
         let mut confirmation = serde_json::Value::Null;
         for _ in 0..80 {
@@ -2843,19 +2843,16 @@ return {ready:true,textCount};
         evaluate_view_dom(
             app,
             "settings",
-            "const trigger=document.querySelector('.clipboard-clear-records');trigger.focus();const style=getComputedStyle(trigger);if(style.outlineStyle!=='none'||style.textDecorationLine!=='none')throw Error('clear action still draws a border or underline');trigger.click();return true;",
+            "const trigger=document.querySelector('.storage-usage-row[data-storage-kind=\"text\"] .storage-usage-delete');trigger.focus();const style=getComputedStyle(trigger);if(style.outlineStyle!=='none'||style.textDecorationLine!=='none')throw Error('clear action still draws a border or underline');trigger.click();return true;",
         )?;
         wait_view_dom(
             app,
             "settings",
             r#"
 const dialog=document.querySelector('dialog[open]');if(!dialog)return {ready:false};
-const options=[...dialog.querySelectorAll('input[type=checkbox]')], confirm=dialog.querySelector('.clipboard-confirm-action');
-if(options.length!==3||options.some(option=>option.checked)||!confirm.disabled||dialog.querySelector('p'))throw Error('manual cleanup must show three unselected record categories');
-if(dialog.getBoundingClientRect().width>330||dialog.getBoundingClientRect().height>185||confirm.querySelector('kbd')?.textContent!=='↵')throw Error('cleanup dialog should be compact and show Enter');
-const counts=[...dialog.querySelectorAll('.clipboard-cleanup-count')].map(node=>Number(node.textContent));
-if(counts.join(',')!=='1,2,2')throw Error('favorite and pinned rows must count in both categories');
-options[2].click();return {ready:true};
+const confirm=dialog.querySelector('.clipboard-confirm-action');
+if(!confirm||confirm.disabled||confirm.querySelector('kbd')?.textContent!=='↵')throw Error('cleanup dialog should show Enter confirm');
+return {ready:true};
 "#,
         )?;
         wait_view_dom(
@@ -3020,11 +3017,10 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   if(excluded.some(app=>app.bundleId==='com.apple.Passwords'))throw Error('exclusion was not removed');
   window.clipboardSettingsProbe.stage='storage';
   const storage=await invoke('records_storage_info');
-  if(!storage.breakdown||storage.bytes!==storage.breakdown.text.bytes+storage.breakdown.image.bytes+storage.breakdown.files.bytes)throw Error('storage breakdown does not match total bytes');
-  if(storage.autoCleanupIntervalHours!==1)throw Error('expected default 1 hour auto cleanup interval');
+  if(!storage.breakdown||storage.bytes!==storage.breakdown.text.bytes+storage.breakdown.image.bytes+storage.breakdown.files.bytes+(storage.cacheBytes??0))throw Error('storage breakdown does not match total bytes');
   const loc=await invoke('storage_location_info');
   if(!loc.dataDir||!loc.logDir||loc.isCustomDataDir!==false)throw Error('unexpected storage_location_info');
-  const policy={limit:1,maxStorageMb:256,autoCleanupIntervalHours:6};
+  const policy={limit:1,maxStorageMb:256};
   window.clipboardSettingsProbe.stage='preview';
   const preview=await invoke('records_cleanup_preview',{policy});
   if(preview.count!==0||storage.limit!==500||storage.bytes<1)throw Error('clipboard count-only default or old row is missing');
@@ -3035,7 +3031,7 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   const result=await invoke('records_cleanup_apply',{policy,token:preview.token});
   if(result.removed!==preview.count||typeof result.reclaimedBytes!=='number'||result.mediaCleanupFailed)throw Error('cleanup did not match the preview');
   const saved=await invoke('clipboard_options_get');
-  if(saved.historyPolicy.limit!==1||saved.historyPolicy.maxStorageMb!==256||saved.historyPolicy.autoCleanupIntervalHours!==6)throw Error('confirmed retention policy was not saved');
+  if(saved.historyPolicy.limit!==1||saved.historyPolicy.maxStorageMb!==256)throw Error('confirmed retention policy was not saved');
   window.clipboardSettingsProbe={done:true,conflict,afterConflict:snapshot.clipboardBinding,removed:result.removed};
 })().catch(error=>window.clipboardSettingsProbe={...window.clipboardSettingsProbe,done:true,error:String(error)});
 return {paused:true};
@@ -11837,7 +11833,7 @@ return {ready:!!input&&inputWidth>=240&&chipHeight<=36,inputWidth,chipHeight};
 const title=document.querySelector('#settings-page-title')?.textContent;
 const total=document.querySelector('.storage-usage-total')?.textContent;
 const counts=[...document.querySelectorAll('.storage-usage-count')].map(el=>el.getBoundingClientRect().right);
-const spread=counts.length===3?(Math.max(...counts)-Math.min(...counts)):999;
+const spread=counts.length===4?(Math.max(...counts)-Math.min(...counts)):999;
 return {ready:title==='Storage'&&total&&total!=='—'&&spread<1.5,total,spread};
 "#,
         )?;

@@ -9,6 +9,7 @@ use crate::clipboard::{
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OptionalExtension, Row, TransactionBehavior,
 };
+use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     cell::OnceCell,
@@ -913,6 +914,71 @@ fn image_referenced(connection: &Connection, path: &str) -> Result<bool, String>
     ).map_err(storage_error)?.query_row([path], |row| row.get(0)).map_err(storage_error)
 }
 
+fn blob_referenced(connection: &Connection, path: &str) -> Result<bool, String> {
+    connection
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM clipboard_contents WHERE text_blob_path=?1
+                UNION ALL
+                SELECT 1 FROM clipboard_text_formatting WHERE html_blob_path=?1 OR rtf_blob_path=?1
+            )",
+        )
+        .map_err(storage_error)?
+        .query_row([path], |row| row.get(0))
+        .map_err(storage_error)
+}
+
+pub fn orphan_clipboard_blob_bytes(
+    root: &std::path::Path,
+    referenced: &std::collections::HashSet<String>,
+) -> u64 {
+    use std::fs::{read_dir, symlink_metadata};
+    let Ok(root_meta) = symlink_metadata(root) else {
+        return 0;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return 0;
+    }
+    let Ok(buckets) = read_dir(root) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for bucket in buckets.flatten() {
+        let bucket_path = bucket.path();
+        let Ok(bucket_meta) = symlink_metadata(&bucket_path) else {
+            continue;
+        };
+        if bucket_meta.file_type().is_symlink() || !bucket_meta.is_dir() {
+            continue;
+        }
+        let bucket_name = bucket.file_name();
+        let Some(bucket_name) = bucket_name.to_str() else {
+            continue;
+        };
+        let Ok(entries) = read_dir(&bucket_path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            let relative = format!("{bucket_name}/{file_name}");
+            if !referenced.contains(&relative) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 pub fn unlink_pending_clipboard_images(
     root: &std::path::Path,
     pending: Vec<(String, bool)>,
@@ -1193,12 +1259,176 @@ pub struct StorageCategoryUsage {
     pub count: u64,
 }
 
+impl StorageCategoryUsage {
+    pub fn add(&mut self, count: u64, bytes: u64) {
+        self.count = self.count.saturating_add(count);
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailedTextBreakdown {
+    pub plain_text: StorageCategoryUsage,
+    pub link: StorageCategoryUsage,
+    pub email: StorageCategoryUsage,
+    pub color: StorageCategoryUsage,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusStorageBreakdown {
+    pub ordinary: StorageCategoryUsage,
+    pub bookmarked: StorageCategoryUsage,
+    pub pinned: StorageCategoryUsage,
+    pub pinned_bookmarked: StorageCategoryUsage,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardStorageBreakdown {
     pub text: StorageCategoryUsage,
     pub image: StorageCategoryUsage,
     pub files: StorageCategoryUsage,
+    pub detailed: DetailedTextBreakdown,
+    pub status: StatusStorageBreakdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageStatusBucket {
+    Ordinary = 0,
+    Bookmarked = 1,
+    Pinned = 2,
+    PinnedBookmarked = 3,
+}
+
+impl StorageStatusBucket {
+    pub const fn merge(self, is_pinned: bool, is_favorite: bool) -> Self {
+        let bits = (self as u8) | if is_favorite { 1 } else { 0 } | if is_pinned { 2 } else { 0 };
+        match bits {
+            0 => Self::Ordinary,
+            1 => Self::Bookmarked,
+            2 => Self::Pinned,
+            _ => Self::PinnedBookmarked,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageCleanupTarget {
+    All,
+    Text,
+    PlainText,
+    Image,
+    Files,
+    Link,
+    Email,
+    Color,
+    Ordinary,
+    Pinned,
+    Bookmarks,
+}
+
+impl StorageCleanupTarget {
+    fn tag(self) -> u8 {
+        match self {
+            Self::All => 11,
+            Self::Text => 1,
+            Self::PlainText => 2,
+            Self::Image => 3,
+            Self::Files => 4,
+            Self::Link => 5,
+            Self::Email => 6,
+            Self::Color => 7,
+            Self::Ordinary => 8,
+            Self::Pinned => 9,
+            Self::Bookmarks => 10,
+        }
+    }
+
+    fn is_content_type(self) -> bool {
+        matches!(
+            self,
+            Self::Text
+                | Self::PlainText
+                | Self::Image
+                | Self::Files
+                | Self::Link
+                | Self::Email
+                | Self::Color
+        )
+    }
+
+    fn where_sql(self, has_text_subtype: bool) -> &'static str {
+        match self {
+            Self::All => "1=1",
+            Self::Text => "r.kind = 'text'",
+            Self::PlainText => {
+                if has_text_subtype {
+                    "r.kind = 'text' AND (r.text_subtype IS NULL OR r.text_subtype = '')"
+                } else {
+                    "r.kind = 'text'"
+                }
+            }
+            Self::Image => "r.kind = 'image'",
+            Self::Files => "r.kind = 'files'",
+            Self::Link => {
+                if has_text_subtype {
+                    "r.kind = 'text' AND r.text_subtype = 'link'"
+                } else {
+                    "0"
+                }
+            }
+            Self::Email => {
+                if has_text_subtype {
+                    "r.kind = 'text' AND r.text_subtype = 'email'"
+                } else {
+                    "0"
+                }
+            }
+            Self::Color => {
+                if has_text_subtype {
+                    "r.kind = 'text' AND r.text_subtype = 'color'"
+                } else {
+                    "0"
+                }
+            }
+            Self::Ordinary => "r.is_pinned = 0 AND r.is_favorite = 0",
+            Self::Pinned => "r.is_pinned = 1",
+            Self::Bookmarks => "r.is_favorite = 1",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookmarkStorageBucket {
+    pub id: Option<String>,
+    pub name: String,
+    pub color: Option<String>,
+    pub count: u64,
+    pub bytes: u64,
+}
+
+pub struct StorageCleanupApplyOutcome {
+    pub removed: usize,
+    pub unreferenced_images: Vec<String>,
+    pub removed_files: bool,
+    pub unreferenced_blobs: Vec<String>,
+    pub deleted_groups: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageCleanupPreview {
+    pub token: String,
+    pub count: usize,
+    pub bytes: u64,
+    pub protected_count: usize,
+    pub protected_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmarks: Option<Vec<BookmarkStorageBucket>>,
 }
 
 impl ClipboardStorageBreakdown {
@@ -3456,7 +3686,7 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>), String> {
-        let (removed, images, _) =
+        let (removed, images, _, _) =
             self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
         Ok((removed, images))
     }
@@ -3468,7 +3698,96 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>, bool), String> {
+        let (removed, images, removed_files, _) =
+            self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
+        Ok((removed, images, removed_files))
+    }
+
+    pub fn clipboard_cleanup_with_media_and_blobs(
+        &mut self,
+        policy: Option<HistoryPolicy>,
+        categories: u8,
+        expected: Option<&str>,
+        image_root: Option<&std::path::Path>,
+    ) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
         self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)
+    }
+
+    pub fn clipboard_record_blobs(&self, id: &str) -> Result<Vec<String>, String> {
+        if !self.schema_flags()?.has_external_blobs {
+            return Ok(Vec::new());
+        }
+        let mut blobs = Vec::new();
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT c.text_blob_path, fmt.html_blob_path, fmt.rtf_blob_path
+                 FROM clipboard_records r
+                 LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
+                 LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
+                 WHERE r.id = ?1",
+            )
+            .map_err(storage_error)?;
+        if let Some((text_b, html_b, rtf_b)) = stmt
+            .query_row([id], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(storage_error)?
+        {
+            for rel in [text_b, html_b, rtf_b].into_iter().flatten() {
+                if !blobs.contains(&rel) {
+                    blobs.push(rel);
+                }
+            }
+        }
+        Ok(blobs)
+    }
+
+    pub fn bookmark_group_blobs(&self, bookmark_id: &str) -> Result<Vec<String>, String> {
+        if !self.schema_flags()?.has_external_blobs {
+            return Ok(Vec::new());
+        }
+        let mut blobs = std::collections::HashSet::new();
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT c.text_blob_path, fmt.html_blob_path, fmt.rtf_blob_path
+                 FROM clipboard_records r
+                 LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
+                 LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
+                 WHERE r.bookmark_id = ?1",
+            )
+            .map_err(storage_error)?;
+        let mut rows = stmt.query([bookmark_id]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            for col in 0..3 {
+                if let Some(rel) = row.get::<_, Option<String>>(col).map_err(storage_error)? {
+                    blobs.insert(rel);
+                }
+            }
+        }
+        Ok(blobs.into_iter().collect())
+    }
+
+    pub fn filter_unreferenced_blobs(
+        &self,
+        candidates: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        if candidates.is_empty() || !self.schema_flags()?.has_external_blobs {
+            return Ok(Vec::new());
+        }
+        let mut unreferenced = Vec::new();
+        for blob in candidates {
+            if !blob_referenced(&self.connection, &blob)? {
+                unreferenced.push(blob);
+            }
+        }
+        Ok(unreferenced)
     }
 
     #[cfg(test)]
@@ -3479,7 +3798,7 @@ impl HistoryDatabase {
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
     ) -> Result<(usize, Vec<String>), String> {
-        let (removed, images, _) = self.clipboard_cleanup_internal(
+        let (removed, images, _, _) = self.clipboard_cleanup_internal(
             policy,
             0,
             expected,
@@ -3496,7 +3815,7 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
-    ) -> Result<(usize, Vec<String>, bool), String> {
+    ) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
         if let (Some(policy), 0, None) = (policy, categories, expected) {
             if policy.valid()
                 && policy.max_age_days.is_none()
@@ -3504,9 +3823,10 @@ impl HistoryDatabase {
                 && storage_budget_override.is_none()
                 && (policy.limit == 0 || self.clipboard_total_records <= policy.limit as usize)
             {
-                return Ok((0, vec![], false));
+                return Ok((0, vec![], false, vec![]));
             }
         }
+        let has_blobs = self.schema_flags()?.has_external_blobs;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -3524,67 +3844,124 @@ impl HistoryDatabase {
             Some(sequences) => sequences,
             None => clipboard_cleanup_sequences(&transaction, ctx)?,
         };
-        let mut images = std::collections::HashSet::new();
-        let mut removed_files = false;
+        let (removed, unreferenced, removed_files, unreferenced_blobs) =
+            delete_sequences_in_tx(&transaction, &sequences, has_blobs)?;
+        persist_limit(&transaction, policy, expected)?;
+        transaction.commit().map_err(storage_error)?;
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
+        Ok((removed, unreferenced, removed_files, unreferenced_blobs))
+    }
+
+    pub fn storage_cleanup_preview(
+        &self,
+        target: StorageCleanupTarget,
+        image_root: Option<&std::path::Path>,
+    ) -> Result<StorageCleanupPreview, String> {
+        let schema = self.schema_flags()?;
+        let (preview, _) =
+            query_storage_cleanup_candidates(&self.connection, schema, target, image_root)?;
+        Ok(preview)
+    }
+
+    pub fn storage_cleanup_apply(
+        &mut self,
+        target: StorageCleanupTarget,
+        delete_groups: bool,
+        bookmark_ids: Option<&[Option<String>]>,
+        expected_token: &str,
+        image_root: Option<&std::path::Path>,
+    ) -> Result<StorageCleanupApplyOutcome, String> {
+        if expected_token.len() != 64
+            || !expected_token.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
-            let mut image_query = transaction
-                .prepare_cached(
-                    "SELECT r.kind, r.image_path, f.image_path
-                    FROM clipboard_records r
-                    LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
-                    WHERE r.sequence = ?1",
-                )
-                .map_err(storage_error)?;
-            for &seq in &sequences {
-                if let Some((kind, primary, file_rep)) = image_query
-                    .query_row([seq], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<String>>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                        ))
-                    })
-                    .optional()
-                    .map_err(storage_error)?
-                {
-                    if kind == "files" {
-                        removed_files = true;
-                    }
-                    if let Some(path) = primary {
-                        images.insert(path);
-                    }
-                    if let Some(path) = file_rep {
-                        images.insert(path);
+            return Err("invalid_argument".into());
+        }
+        if target == StorageCleanupTarget::Bookmarks
+            && bookmark_ids.is_none_or(|ids| ids.is_empty())
+        {
+            return Err("invalid_argument".into());
+        }
+        if target != StorageCleanupTarget::Bookmarks && bookmark_ids.is_some() {
+            return Err("invalid_argument".into());
+        }
+        if delete_groups
+            && !matches!(
+                target,
+                StorageCleanupTarget::Bookmarks | StorageCleanupTarget::All
+            )
+        {
+            return Err("invalid_argument".into());
+        }
+        let schema = self.schema_flags()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let (preview, candidates) =
+            query_storage_cleanup_candidates(&transaction, schema, target, image_root)?;
+        if preview.token != expected_token {
+            return Err("clipboard_cleanup_changed".into());
+        }
+        let selected_bookmarks: Option<std::collections::HashSet<Option<&str>>> =
+            bookmark_ids.map(|ids| ids.iter().map(|id| id.as_deref()).collect());
+        let known_group_ids: std::collections::HashSet<String> = preview
+            .bookmarks
+            .as_ref()
+            .map(|list| list.iter().filter_map(|item| item.id.clone()).collect())
+            .unwrap_or_default();
+        let sequences: Vec<i64> = candidates
+            .into_iter()
+            .filter(|row| match target {
+                StorageCleanupTarget::All
+                | StorageCleanupTarget::Ordinary
+                | StorageCleanupTarget::Pinned => true,
+                StorageCleanupTarget::Bookmarks => {
+                    let normalized_id = row
+                        .bookmark_id
+                        .as_deref()
+                        .filter(|id| known_group_ids.contains(*id));
+                    selected_bookmarks
+                        .as_ref()
+                        .is_some_and(|set| set.contains(&normalized_id))
+                }
+                _ => !row.is_pinned && !row.is_favorite,
+            })
+            .map(|row| row.sequence)
+            .collect();
+        let (removed, unreferenced, removed_files, unreferenced_blobs) =
+            delete_sequences_in_tx(&transaction, &sequences, schema.has_external_blobs)?;
+        let mut deleted_groups = 0usize;
+        if delete_groups && schema.has_bookmark_groups {
+            match target {
+                StorageCleanupTarget::All => {
+                    deleted_groups = transaction
+                        .execute("DELETE FROM bookmark_groups", [])
+                        .map_err(storage_error)?;
+                }
+                StorageCleanupTarget::Bookmarks => {
+                    if let Some(selected) = selected_bookmarks.as_ref() {
+                        let mut del_stmt = transaction
+                            .prepare_cached("DELETE FROM bookmark_groups WHERE id=?1")
+                            .map_err(storage_error)?;
+                        for gid in selected.iter().flatten() {
+                            if known_group_ids.contains(*gid) {
+                                deleted_groups += del_stmt.execute([gid]).map_err(storage_error)?;
+                            }
+                        }
                     }
                 }
-            }
-        }
-        let mut removed = 0usize;
-        {
-            let mut delete_stmt = transaction
-                .prepare_cached("DELETE FROM clipboard_records WHERE sequence = ?1")
-                .map_err(storage_error)?;
-            for &seq in &sequences {
-                removed += delete_stmt.execute([seq]).map_err(storage_error)?;
-            }
-        }
-        if removed > 0 {
-            sync_pin_paste_keys(&transaction)?;
-        }
-        persist_limit(&transaction, policy, expected)?;
-        let mut unreferenced = Vec::new();
-        for image in images {
-            if !image_referenced(&transaction, &image)? {
-                transaction.execute(
-                    "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path) VALUES(?1)",
-                    [&image],
-                ).map_err(storage_error)?;
-                unreferenced.push(image);
+                _ => {}
             }
         }
         transaction.commit().map_err(storage_error)?;
         self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
-        Ok((removed, unreferenced, removed_files))
+        Ok(StorageCleanupApplyOutcome {
+            removed,
+            unreferenced_images: unreferenced,
+            removed_files,
+            unreferenced_blobs,
+            deleted_groups,
+        })
     }
 
     pub fn clipboard_unprotected_count(&self) -> Result<usize, String> {
@@ -3600,44 +3977,18 @@ impl HistoryDatabase {
 
     pub fn clipboard_storage_breakdown(&self) -> Result<ClipboardStorageBreakdown, String> {
         let schema = self.schema_flags()?;
-        let has_files = schema.has_file_representations;
-        let has_formatting = schema.has_text_formatting;
-        let has_ocr_original = schema.has_ocr_original;
-        let has_dir_paths = schema.has_directory_paths;
-        let has_blobs = schema.has_external_blobs;
-        let dir_paths_expr = if has_dir_paths {
-            "COALESCE(octet_length(c.directory_paths), 0)"
+        let row_bytes_expr = storage_row_bytes_expr(schema);
+        let subtype_expr = if schema.has_text_subtype {
+            "COALESCE(r.text_subtype, '')"
         } else {
-            "0"
+            "''"
         };
-        let text_blob_expr = if has_blobs {
-            "COALESCE(c.text_blob_bytes, 0)"
-        } else {
-            "0"
-        };
-        let ocr_expr = if has_ocr_original {
-            "COALESCE(octet_length(o.search_folded) + COALESCE(octet_length(o.original_text), 0), 0)"
-        } else {
-            "COALESCE(octet_length(o.search_folded), 0)"
-        };
-        let files_expr = if has_files {
-            "COALESCE(octet_length(f.paths) + octet_length(f.image_path), 0)"
-        } else {
-            "0"
-        };
-        let fmt_expr = if has_formatting && has_blobs {
-            "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(fmt.html_blob_bytes, 0) + COALESCE(length(fmt.rtf), 0) + COALESCE(fmt.rtf_blob_bytes, 0), 0)"
-        } else if has_formatting {
-            "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)"
-        } else {
-            "0"
-        };
-        let files_join = if has_files {
+        let files_join = if schema.has_file_representations {
             "LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence"
         } else {
             ""
         };
-        let fmt_join = if has_formatting {
+        let fmt_join = if schema.has_text_formatting {
             "LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence"
         } else {
             ""
@@ -3645,45 +3996,113 @@ impl HistoryDatabase {
         let sql = format!(
             "SELECT
                 r.kind,
+                {subtype_expr},
+                r.is_pinned,
+                r.is_favorite,
                 COUNT(*),
-                COALESCE(SUM(
-                    octet_length(r.id) + octet_length(r.kind) + octet_length(r.summary)
-                    + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
-                    + COALESCE(octet_length(r.image_path), 0)
-                    + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
-                    + {text_blob_expr}
-                    + {dir_paths_expr}
-                    + COALESCE(octet_length(t.search_folded), 0)
-                    + {ocr_expr}
-                    + {files_expr}
-                    + {fmt_expr}
-                ), 0)
+                COALESCE(SUM({row_bytes_expr}), 0)
             FROM clipboard_records r
             LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
             LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
             LEFT JOIN clipboard_ocr o ON o.sequence = r.sequence
             {files_join}
             {fmt_join}
-            GROUP BY r.kind"
+            GROUP BY r.kind, {subtype_expr}, r.is_pinned, r.is_favorite"
         );
         let mut statement = self.connection.prepare(&sql).map_err(storage_error)?;
         let mut rows = statement.query([]).map_err(storage_error)?;
         let mut breakdown = ClipboardStorageBreakdown::default();
         while let Some(row) = rows.next().map_err(storage_error)? {
             let kind: String = row.get(0).map_err(storage_error)?;
-            let count = u64::try_from(row.get::<_, i64>(1).map_err(storage_error)?)
+            let subtype: String = row.get(1).map_err(storage_error)?;
+            let is_pinned: bool = row.get(2).map_err(storage_error)?;
+            let is_favorite: bool = row.get(3).map_err(storage_error)?;
+            let count = u64::try_from(row.get::<_, i64>(4).map_err(storage_error)?)
                 .map_err(|_| "storage_corrupt")?;
-            let bytes = u64::try_from(row.get::<_, i64>(2).map_err(storage_error)?)
+            let bytes = u64::try_from(row.get::<_, i64>(5).map_err(storage_error)?)
                 .map_err(|_| "storage_corrupt")?;
-            let usage = StorageCategoryUsage { bytes, count };
-            match kind.as_str() {
-                "text" => breakdown.text = usage,
-                "image" => breakdown.image = usage,
-                "files" => breakdown.files = usage,
-                _ => (),
+            let known_kind = match kind.as_str() {
+                "text" => {
+                    breakdown.text.add(count, bytes);
+                    match subtype.as_str() {
+                        "link" => breakdown.detailed.link.add(count, bytes),
+                        "email" => breakdown.detailed.email.add(count, bytes),
+                        "color" => breakdown.detailed.color.add(count, bytes),
+                        _ => breakdown.detailed.plain_text.add(count, bytes),
+                    }
+                    true
+                }
+                "image" => {
+                    breakdown.image.add(count, bytes);
+                    true
+                }
+                "files" => {
+                    breakdown.files.add(count, bytes);
+                    true
+                }
+                _ => false,
+            };
+            if known_kind {
+                match (is_pinned, is_favorite) {
+                    (true, true) => {
+                        breakdown.status.pinned.add(count, bytes);
+                        breakdown.status.bookmarked.add(count, bytes);
+                        breakdown.status.pinned_bookmarked.add(count, bytes);
+                    }
+                    (true, false) => breakdown.status.pinned.add(count, bytes),
+                    (false, true) => breakdown.status.bookmarked.add(count, bytes),
+                    (false, false) => breakdown.status.ordinary.add(count, bytes),
+                }
             }
         }
         Ok(breakdown)
+    }
+
+    pub fn referenced_image_status_buckets(
+        &self,
+    ) -> Result<std::collections::HashMap<String, StorageStatusBucket>, String> {
+        let mut map = std::collections::HashMap::<String, StorageStatusBucket>::new();
+        let mut record_entry = |path: String, is_pinned: bool, is_favorite: bool| {
+            map.entry(path)
+                .and_modify(|existing| *existing = existing.merge(is_pinned, is_favorite))
+                .or_insert_with(|| StorageStatusBucket::Ordinary.merge(is_pinned, is_favorite));
+        };
+        {
+            let mut stmt = self
+                .connection
+                .prepare_cached(
+                    "SELECT image_path, is_pinned, is_favorite
+                     FROM clipboard_records
+                     WHERE image_path IS NOT NULL",
+                )
+                .map_err(storage_error)?;
+            let mut rows = stmt.query([]).map_err(storage_error)?;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let path: String = row.get(0).map_err(storage_error)?;
+                let is_pinned: bool = row.get(1).map_err(storage_error)?;
+                let is_favorite: bool = row.get(2).map_err(storage_error)?;
+                record_entry(path, is_pinned, is_favorite);
+            }
+        }
+        if self.schema_flags()?.has_file_representations {
+            let mut stmt = self
+                .connection
+                .prepare_cached(
+                    "SELECT f.image_path, r.is_pinned, r.is_favorite
+                     FROM clipboard_file_representations f
+                     JOIN clipboard_records r ON r.sequence = f.sequence
+                     WHERE f.image_path IS NOT NULL",
+                )
+                .map_err(storage_error)?;
+            let mut rows = stmt.query([]).map_err(storage_error)?;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let path: String = row.get(0).map_err(storage_error)?;
+                let is_pinned: bool = row.get(1).map_err(storage_error)?;
+                let is_favorite: bool = row.get(2).map_err(storage_error)?;
+                record_entry(path, is_pinned, is_favorite);
+            }
+        }
+        Ok(map)
     }
 
     pub fn clipboard_storage_bytes(&self) -> Result<u64, String> {
@@ -3894,6 +4313,408 @@ impl HistoryDatabase {
         tx.commit().map_err(storage_error)?;
         Ok(())
     }
+}
+
+struct StorageCleanupRow {
+    sequence: i64,
+    is_pinned: bool,
+    is_favorite: bool,
+    bookmark_id: Option<String>,
+    db_bytes: u64,
+    images: Vec<String>,
+}
+
+fn storage_row_bytes_expr(schema: super::SchemaFlags) -> String {
+    let dir_paths_expr = if schema.has_directory_paths {
+        "COALESCE(octet_length(c.directory_paths), 0)"
+    } else {
+        "0"
+    };
+    let text_blob_expr = if schema.has_external_blobs {
+        "COALESCE(c.text_blob_bytes, 0)"
+    } else {
+        "0"
+    };
+    let ocr_expr = if schema.has_ocr_original {
+        "COALESCE(octet_length(o.search_folded) + COALESCE(octet_length(o.original_text), 0), 0)"
+    } else {
+        "COALESCE(octet_length(o.search_folded), 0)"
+    };
+    let files_expr = if schema.has_file_representations {
+        "COALESCE(octet_length(f.paths) + octet_length(f.image_path), 0)"
+    } else {
+        "0"
+    };
+    let fmt_expr = if schema.has_text_formatting && schema.has_external_blobs {
+        "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(fmt.html_blob_bytes, 0) + COALESCE(length(fmt.rtf), 0) + COALESCE(fmt.rtf_blob_bytes, 0), 0)"
+    } else if schema.has_text_formatting {
+        "COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)"
+    } else {
+        "0"
+    };
+    format!(
+        "octet_length(r.id) + octet_length(r.kind) + octet_length(r.summary)
+        + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
+        + COALESCE(octet_length(r.image_path), 0)
+        + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
+        + {text_blob_expr}
+        + {dir_paths_expr}
+        + COALESCE(octet_length(t.search_folded), 0)
+        + {ocr_expr}
+        + {files_expr}
+        + {fmt_expr}"
+    )
+}
+
+fn disk_image_bytes(
+    image_root: Option<&std::path::Path>,
+    cache: &mut std::collections::HashMap<String, u64>,
+    relative: &str,
+) -> u64 {
+    let Some(root) = image_root else {
+        return 0;
+    };
+    if let Some(&len) = cache.get(relative) {
+        return len;
+    }
+    let len = if valid_image_name(relative) {
+        std::fs::symlink_metadata(root.join(relative))
+            .ok()
+            .filter(|meta| meta.is_file())
+            .map_or(0, |meta| meta.len())
+    } else {
+        0
+    };
+    cache.insert(relative.to_owned(), len);
+    len
+}
+
+fn query_storage_cleanup_candidates(
+    connection: &Connection,
+    schema: super::SchemaFlags,
+    target: StorageCleanupTarget,
+    image_root: Option<&std::path::Path>,
+) -> Result<(StorageCleanupPreview, Vec<StorageCleanupRow>), String> {
+    let row_bytes_expr = storage_row_bytes_expr(schema);
+    let bookmark_col = if schema.has_bookmark_groups {
+        "r.bookmark_id"
+    } else {
+        "NULL"
+    };
+    let file_image_col = if schema.has_file_representations {
+        "f.image_path"
+    } else {
+        "NULL"
+    };
+    let files_join = if schema.has_file_representations {
+        "LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence"
+    } else {
+        ""
+    };
+    let fmt_join = if schema.has_text_formatting {
+        "LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence"
+    } else {
+        ""
+    };
+    let where_clause = target.where_sql(schema.has_text_subtype);
+    let sql = format!(
+        "SELECT
+            r.sequence,
+            r.is_pinned,
+            r.is_favorite,
+            {bookmark_col},
+            ({row_bytes_expr}) AS db_bytes,
+            r.image_path,
+            {file_image_col}
+        FROM clipboard_records r
+        LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
+        LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
+        LEFT JOIN clipboard_ocr o ON o.sequence = r.sequence
+        {files_join}
+        {fmt_join}
+        WHERE {where_clause}
+        ORDER BY r.sequence ASC"
+    );
+    let mut stmt = connection.prepare(&sql).map_err(storage_error)?;
+    let mut rows = stmt.query([]).map_err(storage_error)?;
+    let mut candidates = Vec::new();
+    let mut hash = Sha256::new();
+    hash.update(b"storage-target");
+    hash.update([target.tag()]);
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let sequence: i64 = row.get(0).map_err(storage_error)?;
+        let is_pinned: bool = row.get(1).map_err(storage_error)?;
+        let is_favorite: bool = row.get(2).map_err(storage_error)?;
+        let bookmark_id: Option<String> = row.get(3).map_err(storage_error)?;
+        let db_bytes = u64::try_from(row.get::<_, i64>(4).map_err(storage_error)?)
+            .map_err(|_| "storage_corrupt")?;
+        let primary_image: Option<String> = row.get(5).map_err(storage_error)?;
+        let file_image: Option<String> = row.get(6).map_err(storage_error)?;
+        hash.update(sequence.to_le_bytes());
+        hash.update([u8::from(is_pinned) | (u8::from(is_favorite) << 1)]);
+        if let Some(ref bid) = bookmark_id {
+            hash.update((bid.len() as u32).to_le_bytes());
+            hash.update(bid.as_bytes());
+        } else {
+            hash.update(0u32.to_le_bytes());
+        }
+        let mut images = Vec::new();
+        if let Some(path) = primary_image {
+            images.push(path);
+        }
+        if let Some(path) = file_image {
+            if !images.iter().any(|existing| existing == &path) {
+                images.push(path);
+            }
+        }
+        candidates.push(StorageCleanupRow {
+            sequence,
+            is_pinned,
+            is_favorite,
+            bookmark_id,
+            db_bytes,
+            images,
+        });
+    }
+    let mut image_size_cache = std::collections::HashMap::new();
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut protected_count = 0usize;
+    let mut protected_bytes = 0u64;
+    let mut bookmarks = None;
+
+    if target == StorageCleanupTarget::Bookmarks {
+        let mut groups: Vec<BookmarkStorageBucket> = Vec::new();
+        let mut group_index: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        if schema.has_bookmark_groups {
+            let mut gstmt = connection
+                .prepare_cached(
+                    "SELECT id, name, color FROM bookmark_groups ORDER BY position ASC, created_at ASC",
+                )
+                .map_err(storage_error)?;
+            let mut grows = gstmt.query([]).map_err(storage_error)?;
+            while let Some(row) = grows.next().map_err(storage_error)? {
+                let id: String = row.get(0).map_err(storage_error)?;
+                let name: String = row.get(1).map_err(storage_error)?;
+                let color: String = row.get(2).map_err(storage_error)?;
+                hash.update(b"group");
+                hash.update((id.len() as u32).to_le_bytes());
+                hash.update(id.as_bytes());
+                group_index.insert(id.clone(), groups.len());
+                groups.push(BookmarkStorageBucket {
+                    id: Some(id),
+                    name,
+                    color: Some(color),
+                    count: 0,
+                    bytes: 0,
+                });
+            }
+        }
+        let mut group_seen_images: Vec<std::collections::HashSet<String>> =
+            vec![std::collections::HashSet::new(); groups.len()];
+        let mut ungrouped = BookmarkStorageBucket {
+            id: None,
+            name: String::new(),
+            color: None,
+            count: 0,
+            bytes: 0,
+        };
+        let mut ungrouped_seen_images = std::collections::HashSet::new();
+        let mut total_seen_images = std::collections::HashSet::new();
+
+        for row in &candidates {
+            let bucket_idx = row
+                .bookmark_id
+                .as_deref()
+                .and_then(|id| group_index.get(id).copied());
+            let (bucket, seen_images) = match bucket_idx {
+                Some(idx) => (&mut groups[idx], &mut group_seen_images[idx]),
+                None => (&mut ungrouped, &mut ungrouped_seen_images),
+            };
+            count += 1;
+            bytes = bytes.saturating_add(row.db_bytes);
+            bucket.count = bucket.count.saturating_add(1);
+            bucket.bytes = bucket.bytes.saturating_add(row.db_bytes);
+            for img in &row.images {
+                let len = disk_image_bytes(image_root, &mut image_size_cache, img);
+                if seen_images.insert(img.clone()) {
+                    bucket.bytes = bucket.bytes.saturating_add(len);
+                }
+                if total_seen_images.insert(img.clone()) {
+                    bytes = bytes.saturating_add(len);
+                }
+            }
+        }
+        if ungrouped.count > 0 {
+            groups.push(ungrouped);
+        }
+        bookmarks = Some(groups);
+    } else {
+        if target == StorageCleanupTarget::All && schema.has_bookmark_groups {
+            let mut groups: Vec<BookmarkStorageBucket> = Vec::new();
+            let mut gstmt = connection
+                .prepare_cached(
+                    "SELECT id, name, color FROM bookmark_groups ORDER BY position ASC, created_at ASC",
+                )
+                .map_err(storage_error)?;
+            let mut grows = gstmt.query([]).map_err(storage_error)?;
+            while let Some(row) = grows.next().map_err(storage_error)? {
+                let id: String = row.get(0).map_err(storage_error)?;
+                let name: String = row.get(1).map_err(storage_error)?;
+                let color: String = row.get(2).map_err(storage_error)?;
+                hash.update(b"group");
+                hash.update((id.len() as u32).to_le_bytes());
+                hash.update(id.as_bytes());
+                groups.push(BookmarkStorageBucket {
+                    id: Some(id),
+                    name,
+                    color: Some(color),
+                    count: 0,
+                    bytes: 0,
+                });
+            }
+            bookmarks = Some(groups);
+        }
+        let mut seen_primary_images = std::collections::HashSet::new();
+        let mut seen_protected_images = std::collections::HashSet::new();
+        for row in &candidates {
+            let is_protected_split = target.is_content_type() && (row.is_pinned || row.is_favorite);
+            if is_protected_split {
+                protected_count += 1;
+                protected_bytes = protected_bytes.saturating_add(row.db_bytes);
+                for img in &row.images {
+                    if seen_protected_images.insert(img.clone()) {
+                        let len = disk_image_bytes(image_root, &mut image_size_cache, img);
+                        protected_bytes = protected_bytes.saturating_add(len);
+                    }
+                }
+            } else {
+                count += 1;
+                bytes = bytes.saturating_add(row.db_bytes);
+                for img in &row.images {
+                    if seen_primary_images.insert(img.clone()) {
+                        let len = disk_image_bytes(image_root, &mut image_size_cache, img);
+                        bytes = bytes.saturating_add(len);
+                    }
+                }
+            }
+        }
+    }
+
+    let preview = StorageCleanupPreview {
+        token: format!("{:x}", hash.finalize()),
+        count,
+        bytes,
+        protected_count,
+        protected_bytes,
+        bookmarks,
+    };
+    Ok((preview, candidates))
+}
+
+fn delete_sequences_in_tx(
+    transaction: &rusqlite::Transaction<'_>,
+    sequences: &[i64],
+    has_blobs: bool,
+) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
+    let mut images = std::collections::HashSet::new();
+    let mut blobs = std::collections::HashSet::new();
+    let mut removed_files = false;
+    {
+        let mut image_query = transaction
+            .prepare_cached(
+                "SELECT r.kind, r.image_path, f.image_path
+                FROM clipboard_records r
+                LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
+                WHERE r.sequence = ?1",
+            )
+            .map_err(storage_error)?;
+        for &seq in sequences {
+            if let Some((kind, primary, file_rep)) = image_query
+                .query_row([seq], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(storage_error)?
+            {
+                if kind == "files" {
+                    removed_files = true;
+                }
+                if let Some(path) = primary {
+                    images.insert(path);
+                }
+                if let Some(path) = file_rep {
+                    images.insert(path);
+                }
+            }
+        }
+    }
+    if has_blobs && !sequences.is_empty() {
+        let mut blob_query = transaction
+            .prepare_cached(
+                "SELECT c.text_blob_path, fmt.html_blob_path, fmt.rtf_blob_path
+                 FROM clipboard_records r
+                 LEFT JOIN clipboard_contents c ON c.sequence = r.sequence
+                 LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
+                 WHERE r.sequence = ?1",
+            )
+            .map_err(storage_error)?;
+        for &seq in sequences {
+            if let Some((text_b, html_b, rtf_b)) = blob_query
+                .query_row([seq], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(storage_error)?
+            {
+                for rel in [text_b, html_b, rtf_b].into_iter().flatten() {
+                    blobs.insert(rel);
+                }
+            }
+        }
+    }
+    let mut removed = 0usize;
+    {
+        let mut delete_stmt = transaction
+            .prepare_cached("DELETE FROM clipboard_records WHERE sequence = ?1")
+            .map_err(storage_error)?;
+        for &seq in sequences {
+            removed += delete_stmt.execute([seq]).map_err(storage_error)?;
+        }
+    }
+    if removed > 0 {
+        sync_pin_paste_keys(transaction)?;
+    }
+    let mut unreferenced = Vec::new();
+    for image in images {
+        if !image_referenced(transaction, &image)? {
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path) VALUES(?1)",
+                    [&image],
+                )
+                .map_err(storage_error)?;
+            unreferenced.push(image);
+        }
+    }
+    let mut unreferenced_blobs = Vec::new();
+    if has_blobs {
+        for blob in blobs {
+            if !blob_referenced(transaction, &blob)? {
+                unreferenced_blobs.push(blob);
+            }
+        }
+    }
+    Ok((removed, unreferenced, removed_files, unreferenced_blobs))
 }
 
 pub(super) fn ensure_translation_preferences(
@@ -4156,7 +4977,6 @@ mod tests {
             limit: 500,
             max_age_days: Some(7),
             max_storage_mb: None,
-            ..Default::default()
         });
         let mut expired = record("expired", "synthetic expired searchable body");
         expired.date = "2001-01-01T00:00:00.000Z".into();
@@ -7120,7 +7940,6 @@ mod tests {
             limit: 500,
             max_age_days: None,
             max_storage_mb: Some(500),
-            ..Default::default()
         };
 
         // Budget fits shared image (4096) + remaining DB rows (~600B), but NOT solo image (6144).
@@ -7210,7 +8029,7 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_retention_supports_unlimited_zero_limit_custom_days_and_cleanup_interval() {
+    fn clipboard_retention_supports_unlimited_zero_limit_custom_days_and_legacy_json() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let now = chrono::Utc::now();
         let mut recent = record("recent-1", "recent item");
@@ -7229,7 +8048,6 @@ mod tests {
             limit: 0,
             max_age_days: None,
             max_storage_mb: None,
-            auto_cleanup_interval_hours: 0,
         };
         assert!(unlimited.valid());
         let preview = db.records_cleanup_preview(Some(unlimited)).unwrap();
@@ -7253,7 +8071,6 @@ mod tests {
             limit: 0,
             max_age_days: Some(14),
             max_storage_mb: None,
-            auto_cleanup_interval_hours: 6,
         };
         assert!(custom_days.valid());
         let preview = db.records_cleanup_preview(Some(custom_days)).unwrap();
@@ -7269,18 +8086,18 @@ mod tests {
         assert!(db.clipboard_record("pinned-old").is_ok());
         assert_eq!(db.clipboard_history_policy().unwrap(), custom_days);
 
-        // Legacy stored JSON without autoCleanupIntervalHours defaults to 1 hour.
-        let legacy = HistoryPolicy::from_store(Some(r#"{"limit":250,"maxAgeDays":7}"#.into()));
+        // Legacy stored JSON with deprecated autoCleanupIntervalHours is ignored cleanly.
+        let legacy = HistoryPolicy::from_store(Some(
+            r#"{"limit":250,"maxAgeDays":7,"autoCleanupIntervalHours":6}"#.into(),
+        ));
         assert_eq!(legacy.limit, 250);
         assert_eq!(legacy.max_age_days, Some(7));
-        assert_eq!(legacy.auto_cleanup_interval_hours, 1);
 
         // Custom MB storage limit (1..=100_000) is accepted; 0 and out-of-range are rejected.
         let custom_mb = HistoryPolicy {
             limit: 500,
             max_age_days: None,
             max_storage_mb: Some(256),
-            auto_cleanup_interval_hours: 1,
         };
         assert!(custom_mb.valid());
         assert_eq!(custom_mb.max_storage_bytes(), Some(256 * 1_000_000));
@@ -7297,6 +8114,136 @@ mod tests {
         let restored_mb =
             HistoryPolicy::from_store(Some(r#"{"limit":500,"maxStorageMb":256}"#.into()));
         assert_eq!(restored_mb.max_storage_mb, Some(256));
+    }
+
+    #[test]
+    fn clipboard_cleanup_identifies_unreferenced_blobs_and_compact_reclaims_disk_freelist() {
+        let dir = std::env::temp_dir().join(format!("nami-blob-compact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&db_path).unwrap();
+        let blob_root = db.blob_root().unwrap().to_path_buf();
+
+        // Two records share one large externalized blob; one record has a unique externalized blob.
+        let shared_large = "S".repeat(120 * 1024);
+        let unique_large = "U".repeat(120 * 1024);
+        let mut shared_pinned = record("shared-pinned", &shared_large);
+        shared_pinned.is_pinned = true;
+        shared_pinned.fingerprint = "fp-shared-pinned".into();
+        db.clipboard_insert(&shared_pinned).unwrap();
+
+        let mut shared_ordinary = record("shared-ordinary", &shared_large);
+        shared_ordinary.fingerprint = "fp-shared-ordinary".into();
+        db.clipboard_insert(&shared_ordinary).unwrap();
+
+        let mut unique_ordinary = record("unique-ordinary", &unique_large);
+        unique_ordinary.fingerprint = "fp-unique-ordinary".into();
+        db.clipboard_insert(&unique_ordinary).unwrap();
+
+        // Also seed medium inline records so deleting them leaves a sizable SQLite freelist (> 512 KB).
+        for idx in 0..80 {
+            let body = format!("row-{idx:03}-{}", "X".repeat(12 * 1024));
+            let mut item = record(&format!("inline-{idx}"), &body);
+            item.fingerprint = format!("fp-inline-{idx}");
+            db.clipboard_insert(&item).unwrap();
+        }
+        // Establish a clean freelist baseline after seeding FTS5 segments.
+        let _ = db
+            .compact_if_needed(crate::database::SqliteCompactPolicy::FORCE)
+            .unwrap();
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), 0);
+
+        // Deleting a single small record leaves negligible freelist (< 256 KB), so DEBOUNCED is a no-op.
+        let mut tiny = record("tiny-row", "short text");
+        tiny.fingerprint = "fp-tiny-row".into();
+        db.clipboard_insert(&tiny).unwrap();
+        db.clipboard_update("tiny-row", "delete").unwrap();
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::DEBOUNCED)
+                .unwrap(),
+            0
+        );
+
+        // Deleting a modest medium record (~32 KB) creates a sub-256 KB freelist:
+        // DEBOUNCED skips it, while FORCE reclaims it all the way back to 0 B.
+        let medium_body = "M".repeat(32 * 1024);
+        let mut medium = record("medium-row", &medium_body);
+        medium.fingerprint = "fp-medium-row".into();
+        db.clipboard_insert(&medium).unwrap();
+        db.clipboard_update("medium-row", "delete").unwrap();
+        let small_freelist = db.sqlite_freelist_bytes().unwrap();
+        assert!(
+            small_freelist > 0 && small_freelist < 256 * 1024,
+            "expected small freelist > 0 and < 256 KB, got {small_freelist}"
+        );
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::DEBOUNCED)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::FORCE)
+                .unwrap(),
+            small_freelist
+        );
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), 0);
+        // FORCE when already clean is a safe no-op returning 0.
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::FORCE)
+                .unwrap(),
+            0
+        );
+
+        let _ = db
+            .connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let size_before = std::fs::metadata(&db_path).unwrap().len();
+
+        let preview = db.records_cleanup_preview(None).unwrap();
+        let (removed, _images, _files, unreferenced_blobs) = db
+            .clipboard_cleanup_with_media_and_blobs(None, 1, Some(&preview.token), None)
+            .unwrap();
+        assert_eq!(removed, 82);
+        // Only unique_ordinary's blob is unreferenced; shared_pinned keeps the shared blob referenced.
+        assert_eq!(unreferenced_blobs.len(), 1);
+        let referenced_after = db.referenced_clipboard_blobs().unwrap();
+        assert_eq!(referenced_after.len(), 1);
+        assert!(!referenced_after.contains(&unreferenced_blobs[0]));
+        assert_eq!(
+            orphan_clipboard_blob_bytes(&blob_root, &referenced_after),
+            unique_large.len() as u64
+        );
+        crate::clipboard::remove_blob(&blob_root, &unreferenced_blobs[0]).unwrap();
+        assert_eq!(
+            orphan_clipboard_blob_bytes(&blob_root, &referenced_after),
+            0
+        );
+
+        // Bulk deletion leaves >= 256 KB freelist, so DEBOUNCED reclaims disk space cleanly.
+        let bulk_freelist = db.sqlite_freelist_bytes().unwrap();
+        assert!(
+            bulk_freelist >= 256 * 1024,
+            "expected bulk deletion freelist >= 256 KB, got {bulk_freelist}"
+        );
+        let reclaimed = db
+            .compact_if_needed(crate::database::SqliteCompactPolicy::DEBOUNCED)
+            .unwrap();
+        assert_eq!(reclaimed, bulk_freelist);
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), 0);
+        let size_after = std::fs::metadata(&db_path).unwrap().len();
+        assert!(
+            size_after < size_before / 2,
+            "expected compacted DB ({size_after}) to be significantly smaller than before ({size_before})"
+        );
+        // Second compact immediately after is a no-op.
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::DEBOUNCED)
+                .unwrap(),
+            0
+        );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7783,7 +8730,6 @@ mod tests {
             limit: 0,
             max_age_days: Some(1),
             max_storage_mb: None,
-            ..HistoryPolicy::default()
         });
         let preview = db.records_cleanup_preview(policy).unwrap();
         assert_eq!(preview.count, 2);
@@ -8485,6 +9431,210 @@ mod tests {
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn storage_breakdown_conserves_totals_across_overview_detailed_and_status_views() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let g1 = db.bookmark_group_create("Work", "azure").unwrap();
+
+        db.clipboard_insert(&record("plain-1", "hello world"))
+            .unwrap();
+        db.clipboard_insert(&record("link-1", "https://example.com/docs"))
+            .unwrap();
+        db.clipboard_insert(&record("email-1", "team@example.com"))
+            .unwrap();
+        db.clipboard_insert(&record("color-1", "#138af2")).unwrap();
+
+        let mut img_ord = image_record("img-ord");
+        img_ord.image_path = Some("origin/aa/ord.png".into());
+        db.clipboard_insert(&img_ord).unwrap();
+
+        let mut img_pin = image_record("img-pin");
+        img_pin.image_path = Some("origin/bb/pin.png".into());
+        img_pin.fingerprint = crate::clipboard::fingerprint("image", b"pinned-img");
+        db.clipboard_insert(&img_pin).unwrap();
+
+        let sample_file = std::env::temp_dir().join("nami-storage-breakdown-sample.txt");
+        let files_json =
+            serde_json::to_string(&vec![sample_file.to_string_lossy().into_owned()]).unwrap();
+        let mut files = record("files-1", &files_json);
+        files.kind = "files".into();
+        files.fingerprint = crate::clipboard::fingerprint("files", files.text.as_bytes());
+        db.clipboard_insert(&files).unwrap();
+
+        // Mark link-1 bookmarked, email-1 pinned+bookmarked (must count under Pinned only in status), img-pin pinned.
+        db.clipboard_set_bookmark("link-1", Some(&g1.id)).unwrap();
+        db.clipboard_set_bookmark("email-1", Some(&g1.id)).unwrap();
+        db.clipboard_update("email-1", "pin").unwrap();
+        db.clipboard_update("img-pin", "pin").unwrap();
+
+        let b = db.clipboard_storage_breakdown().unwrap();
+        assert_eq!(b.text.count, 4);
+        assert_eq!(b.image.count, 2);
+        assert_eq!(b.files.count, 1);
+
+        // Detailed text subtypes strictly sum to Text.
+        assert_eq!(b.detailed.plain_text.count, 1);
+        assert_eq!(b.detailed.link.count, 1);
+        assert_eq!(b.detailed.email.count, 1);
+        assert_eq!(b.detailed.color.count, 1);
+        assert_eq!(
+            b.detailed.plain_text.bytes
+                + b.detailed.link.bytes
+                + b.detailed.email.bytes
+                + b.detailed.color.bytes,
+            b.text.bytes
+        );
+
+        // Status buckets reflect true per-status counts (email-1 is both pinned & bookmarked -> counted in both + tracked in pinned_bookmarked).
+        assert_eq!(b.status.ordinary.count, 4); // plain-1, color-1, img-ord, files-1
+        assert_eq!(b.status.bookmarked.count, 2); // link-1, email-1
+        assert_eq!(b.status.pinned.count, 2); // email-1, img-pin
+        assert_eq!(b.status.pinned_bookmarked.count, 1); // email-1
+        assert_eq!(
+            b.status.ordinary.count + b.status.bookmarked.count + b.status.pinned.count
+                - b.status.pinned_bookmarked.count,
+            b.text.count + b.image.count + b.files.count
+        );
+        assert_eq!(
+            b.status.ordinary.bytes + b.status.bookmarked.bytes + b.status.pinned.bytes
+                - b.status.pinned_bookmarked.bytes,
+            b.total_bytes()
+        );
+
+        let image_buckets = db.referenced_image_status_buckets().unwrap();
+        assert_eq!(
+            image_buckets.get("origin/aa/ord.png"),
+            Some(&StorageStatusBucket::Ordinary)
+        );
+        assert_eq!(
+            image_buckets.get("origin/bb/pin.png"),
+            Some(&StorageStatusBucket::Pinned)
+        );
+    }
+
+    #[test]
+    fn storage_cleanup_targets_enforce_protection_bookmark_group_preservation_and_tokens() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let g_work = db.bookmark_group_create("Work", "azure").unwrap();
+        let g_empty = db.bookmark_group_create("Empty", "slate").unwrap();
+
+        db.clipboard_insert(&record("t-ord", "ordinary text"))
+            .unwrap();
+        db.clipboard_insert(&record("t-pin", "pinned text"))
+            .unwrap();
+        db.clipboard_insert(&record("l-ord", "https://ordinary.example"))
+            .unwrap();
+        db.clipboard_insert(&record("l-bm", "https://work.example"))
+            .unwrap();
+        db.clipboard_insert(&record("l-bm-pin", "https://pinned-work.example"))
+            .unwrap();
+
+        db.clipboard_update("t-pin", "pin").unwrap();
+        db.clipboard_set_bookmark("l-bm", Some(&g_work.id)).unwrap();
+        db.clipboard_set_bookmark("l-bm-pin", Some(&g_work.id))
+            .unwrap();
+        db.clipboard_update("l-bm-pin", "pin").unwrap();
+
+        // 1. Link preview splits ordinary (1) vs protected (2).
+        let link_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        assert_eq!(link_preview.count, 1);
+        assert_eq!(link_preview.protected_count, 2);
+
+        // Content-type cleanup always protects pinned & bookmarked items (deletes only ordinary link).
+        let link_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &link_preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((link_out.removed, link_out.deleted_groups), (1, 0));
+        assert!(db.clipboard_record("l-ord").is_err());
+        assert!(db.clipboard_record("l-bm").is_ok());
+        assert!(db.clipboard_record("l-bm-pin").is_ok());
+
+        // Reusing stale token must fail with clipboard_cleanup_changed.
+        assert_eq!(
+            db.storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &link_preview.token,
+                None,
+            )
+            .err()
+            .as_deref(),
+            Some("clipboard_cleanup_changed")
+        );
+
+        // 2. Bookmarks preview lists all bookmark groups (including empty) with true total counts (including pinned items).
+        let bm_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Bookmarks, None)
+            .unwrap();
+        assert_eq!(bm_preview.count, 2);
+        let buckets = bm_preview.bookmarks.as_ref().unwrap();
+        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets[0].id.as_deref(), Some(g_work.id.as_str()));
+        assert_eq!(buckets[0].count, 2);
+        assert_eq!(buckets[1].id.as_deref(), Some(g_empty.id.as_str()));
+        assert_eq!(buckets[1].count, 0);
+
+        // Clearing selected bookmark with delete_groups=false deletes all records in that group (including pinned l-bm-pin) while keeping bookmark_groups.
+        let bm_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Bookmarks,
+                false,
+                Some(&[Some(g_work.id)]),
+                &bm_preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((bm_out.removed, bm_out.deleted_groups), (2, 0));
+        assert!(db.clipboard_record("l-bm").is_err());
+        assert!(db.clipboard_record("l-bm-pin").is_err());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 2);
+
+        // Clearing empty bookmark group with delete_groups=true removes the group itself cleanly.
+        let bm_preview_empty = db
+            .storage_cleanup_preview(StorageCleanupTarget::Bookmarks, None)
+            .unwrap();
+        let empty_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Bookmarks,
+                true,
+                Some(&[Some(g_empty.id)]),
+                &bm_preview_empty.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((empty_out.removed, empty_out.deleted_groups), (0, 1));
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+
+        // 3. All target deletes every remaining record (pinned + ordinary) and optionally deletes remaining bookmark groups.
+        let all_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::All, None)
+            .unwrap();
+        assert_eq!(all_preview.count, 2); // t-ord + t-pin
+        assert_eq!(all_preview.bookmarks.as_ref().unwrap().len(), 1);
+        let all_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::All,
+                true,
+                None,
+                &all_preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((all_out.removed, all_out.deleted_groups), (2, 1));
+        assert!(db.clipboard_record("t-pin").is_err());
+        assert!(db.clipboard_record("t-ord").is_err());
+        assert!(db.bookmark_groups().unwrap().is_empty());
     }
 
     use std::path::Path;

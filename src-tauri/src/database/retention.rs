@@ -295,11 +295,6 @@ fn cleanup_preview_with_sequences(
             .unwrap_or(0)
             .to_le_bytes(),
     );
-    hash.update(
-        ctx.policy
-            .map_or(0, |value| value.auto_cleanup_interval_hours)
-            .to_le_bytes(),
-    );
     let mut counts = [0; 3];
     let mut count = 0;
     let mut scoped_sequences = None;
@@ -416,7 +411,6 @@ mod tests {
             limit: 500,
             max_age_days: Some(7),
             max_storage_mb: Some(100),
-            auto_cleanup_interval_hours: 1,
         };
         assert_eq!(policy.max_storage_bytes(), Some(100_000_000));
 
