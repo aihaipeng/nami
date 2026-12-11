@@ -147,7 +147,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let snap = snapshot(&state);
     let (clipboard_text, quick_translate_text, screenshot_translate_text, settings_text, quit_text) =
         if snap.is_zh {
-            ("拷贝记录", "快速翻译", "截图翻译", "偏好设置", "退出 Nami")
+            ("剪贴板记录", "快速翻译", "截图翻译", "设置", "退出 Nami")
         } else {
             (
                 "Clipboard History",
@@ -236,7 +236,7 @@ pub(crate) fn sync(app: &AppHandle) {
     let snap = snapshot(&state);
     let (clipboard_text, quick_translate_text, screenshot_translate_text, settings_text, quit_text) =
         if snap.is_zh {
-            ("拷贝记录", "快速翻译", "截图翻译", "偏好设置", "退出 Nami")
+            ("剪贴板记录", "快速翻译", "截图翻译", "设置", "退出 Nami")
         } else {
             (
                 "Clipboard History",

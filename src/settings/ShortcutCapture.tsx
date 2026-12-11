@@ -65,7 +65,7 @@ export function ShortcutRow({ title, unavailable, label, binding, macos, recordi
         <button
           type="button"
           className="settings-shortcut-delete"
-          aria-label={`${title} ${t('clearShortcut')}`}
+          aria-label={t('clearShortcutActionAriaLabel').replace('{action}', title)}
           title={t('clearShortcut')}
           disabled={saving}
           onClick={() => { if (!saving) onClear(); }}

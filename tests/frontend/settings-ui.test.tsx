@@ -96,7 +96,7 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
     // Clear existing binding first via trash button (bound keycaps are not clickable).
-    const deleteBtn = screen.getByRole('button', { name: `${label} Clear shortcut` });
+    const deleteBtn = screen.getByRole('button', { name: `Clear ${label} shortcut` });
     fireEvent.click(deleteBtn);
     const recorder = await screen.findByRole('button', { name: `${label} shortcut` });
     expect(recorder.textContent).toBe('Add Shortcut');
@@ -269,6 +269,7 @@ describe('Settings', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(dialog.textContent).toContain('Nami_Backup_2026-11-24.namibak');
+    expect(dialog.textContent).toContain('Merge adds missing items, images, and bookmarks while keeping your current settings');
     fireEvent.click(within(dialog).getByRole('button', { name: /Merge/ }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-backup-1', mode: 'merge' });
     await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete') && node.textContent?.includes('2 duplicates skipped'))).toBe(true));
@@ -824,7 +825,7 @@ describe('Settings', () => {
 
       // Active ShortcutCapture blocks Cmd+F from stealing focus.
       await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Quick Translate Clear shortcut' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Quick Translate shortcut' }));
       const quickRecorder = await screen.findByRole('button', { name: 'Quick Translate shortcut' });
       fireEvent.click(quickRecorder);
       expect(document.querySelector('[data-recording]')).toBeTruthy();
@@ -1101,5 +1102,19 @@ describe('Settings', () => {
     expect(document.documentElement.dataset.window).toBe('settings');
     expect(document.documentElement.dataset.appearance).toBe('system');
     await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
+  });
+
+  it('formats shortcut registration error tokens and adapts fallback hint when menu bar icon is hidden', async () => {
+    bridge.snapshot.shortcutErrors = ['control+Backquote'];
+    bridge.snapshot.showInMenuBar = true;
+    const view = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Open the window from the menu bar.');
+    view.unmount();
+
+    bridge.snapshot.showInMenuBar = false;
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Reopen Nami to access Settings.');
   });
 });

@@ -7,7 +7,7 @@ import {
   defaultClipboardShortcuts,
 } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
-import { defaultClipboardBinding, defaultTranslationShortcuts, keycapLabels, sameBinding, shortcutTitles, type KeyBinding } from '../shared/shortcuts';
+import { defaultClipboardBinding, defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, sameBinding, shortcutTitles, type KeyBinding } from '../shared/shortcuts';
 import { SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { ReadOnlyShortcutRow, ShortcutCapture, ShortcutRow, errorCode, shortcutMessage } from './ShortcutCapture';
@@ -19,6 +19,21 @@ function equalBinding(left: KeyBinding | null | undefined, right: KeyBinding | n
   if (!left && !right) return true;
   if (!left || !right) return false;
   return sameBinding(left, right);
+}
+
+function formatShortcutErrorMessage(
+  errors: readonly string[],
+  showInMenuBar: boolean,
+  macos: boolean,
+  t: ViewProps['t'],
+): string {
+  if (errors.length === 0) return '';
+  const items = formatShortcutErrorList(errors, macos, t);
+  if (items.length > 0) {
+    return t(showInMenuBar ? 'shortcutFailedWithItems' : 'shortcutFailedWithItemsNoMenuBar')
+      .replace('{items}', items);
+  }
+  return t(showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
 }
 
 export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {
@@ -52,12 +67,12 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     && equalBinding(preferences.shortcuts.openTranslation, fixedWindowDefaults.openTranslation)
     && equalBinding(preferences.shortcuts.screenshotTranslation, fixedWindowDefaults.screenshotTranslation);
   const hasShortcutErrors = snapshot.shortcutErrors.length > 0;
-  const nonEmptyShortcutErrors = snapshot.shortcutErrors.filter((item) => item.trim().length > 0);
-  const shortcutErrorMessage = !hasShortcutErrors
-    ? ''
-    : nonEmptyShortcutErrors.length > 0
-      ? t('shortcutFailedWithItems').replace('{items}', nonEmptyShortcutErrors.join(', '))
-      : t('shortcutFailed');
+  const shortcutErrorMessage = formatShortcutErrorMessage(
+    snapshot.shortcutErrors,
+    snapshot.showInMenuBar,
+    macos,
+    t,
+  );
 
   useEffect(() => { setRecording(null); }, [snapshot.locale]);
 
@@ -118,7 +133,7 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
     return <div className="settings-search-row" key={action} data-setting-key={`shortcuts.${action}`}>
       <ShortcutRow
         title={title}
-        label={`${title} ${t('clipboardShortcutLabel')}`}
+        label={t('shortcutActionAriaLabel').replace('{action}', title)}
         binding={preferences.shortcuts[action]}
         macos={macos}
         unavailable={unavailable}
@@ -167,7 +182,7 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
         <div className="settings-search-row" data-setting-key="shortcuts.globalClipboard">
           <ShortcutRow
             title={t('clipboardOpenHistory')}
-            label={`${t('clipboardOpenHistory')} ${t('clipboardShortcutLabel')}`}
+            label={t('shortcutActionAriaLabel').replace('{action}', t('clipboardOpenHistory'))}
             unavailable={canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable')}
             binding={snapshot.clipboardBinding}
             macos={macos}

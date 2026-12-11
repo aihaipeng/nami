@@ -89,6 +89,87 @@ export function commandKeyLabel(binding: KeyBinding | null, macos: boolean, t: T
   return key && [...key].length === 1 ? key : undefined;
 }
 
+const ERROR_MODIFIER_MAP: Readonly<Record<string, ShortcutModifier>> = {
+  control: 'control',
+  ctrl: 'control',
+  alt: 'alt',
+  option: 'alt',
+  shift: 'shift',
+  super: 'meta',
+  meta: 'meta',
+  cmd: 'meta',
+  command: 'meta',
+  win: 'meta',
+};
+
+const ERROR_KEY_CODE_MAP: Readonly<Record<string, string>> = {
+  backquote: 'Backquote',
+  minus: 'Minus',
+  equal: 'Equal',
+  bracketleft: 'BracketLeft',
+  bracketright: 'BracketRight',
+  backslash: 'Backslash',
+  semicolon: 'Semicolon',
+  quote: 'Quote',
+  comma: 'Comma',
+  period: 'Period',
+  slash: 'Slash',
+  space: 'Space',
+  tab: 'Tab',
+  enter: 'Enter',
+  return: 'Enter',
+  escape: 'Escape',
+  esc: 'Escape',
+  backspace: 'Backspace',
+  arrowup: 'ArrowUp',
+  arrowdown: 'ArrowDown',
+  arrowleft: 'ArrowLeft',
+  arrowright: 'ArrowRight',
+};
+
+function parseShortcutErrorToken(raw: string): KeyBinding | null {
+  const parts = raw.split('+').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const modifiers: ShortcutModifier[] = [];
+  for (const part of parts.slice(0, -1)) {
+    const mod = ERROR_MODIFIER_MAP[part.toLowerCase()];
+    if (!mod) return null;
+    modifiers.push(mod);
+  }
+  const rawKey = parts[parts.length - 1];
+  const lower = rawKey.toLowerCase();
+  let code = ERROR_KEY_CODE_MAP[lower];
+  if (!code) {
+    if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(rawKey)) {
+      code = rawKey.toUpperCase();
+    } else if (/^key[a-z]$/i.test(rawKey)) {
+      code = `Key${rawKey.slice(3).toUpperCase()}`;
+    } else if (/^digit[0-9]$/i.test(rawKey)) {
+      code = `Digit${rawKey.slice(5)}`;
+    } else if (/^[a-z]$/i.test(rawKey)) {
+      code = `Key${rawKey.toUpperCase()}`;
+    } else if (/^[0-9]$/.test(rawKey)) {
+      code = `Digit${rawKey}`;
+    } else {
+      return null;
+    }
+  }
+  return normalizeBinding({ code, modifiers });
+}
+
+export function formatShortcutErrorList(errors: readonly string[], macos: boolean, t: Translate): string {
+  return errors
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const binding = parseShortcutErrorToken(entry);
+      if (!binding) return entry;
+      const labels = keycapLabels(binding, macos, t);
+      return macos ? labels.join('') : labels.join('+');
+    })
+    .join(', ');
+}
+
 export function keycapLabels(binding: KeyBinding, macos: boolean, t: Translate) {
   const symbols = macos
     ? { control: '⌃', alt: '⌥', shift: '⇧', meta: '⌘' }

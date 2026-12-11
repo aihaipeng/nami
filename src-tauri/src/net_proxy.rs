@@ -15,30 +15,47 @@ fn bracket_ipv6_host(host: &str) -> String {
     }
 }
 
-fn format_static_proxy(scheme: &str, host: &str, port: i64) -> Option<String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProxyCandidate {
+    Valid(String),
+    CredentialsUnsupported,
+    Invalid,
+}
+
+fn format_static_proxy_candidate(scheme: &str, host: &str, port: i64) -> ProxyCandidate {
     let trimmed = host.trim();
+    if trimmed.contains('@') {
+        return ProxyCandidate::CredentialsUnsupported;
+    }
     if trimmed.is_empty()
         || !(1..=65535).contains(&port)
         || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains('@')
         || trimmed.contains('/')
         || trimmed.contains('?')
         || trimmed.contains('#')
     {
-        return None;
+        return ProxyCandidate::Invalid;
     }
     let formatted_host = bracket_ipv6_host(trimmed);
     let candidate = format!("{scheme}://{formatted_host}:{port}");
-    crate::translation::configured_proxy(&candidate, true)
-        .ok()
-        .flatten()
-        .map(|_| candidate)
+    match crate::translation::configured_proxy(&candidate, true) {
+        Ok(Some(_)) => ProxyCandidate::Valid(candidate),
+        _ => ProxyCandidate::Invalid,
+    }
 }
 
-fn normalize_env_proxy(raw: &str) -> Option<String> {
+#[cfg(test)]
+fn format_static_proxy(scheme: &str, host: &str, port: i64) -> Option<String> {
+    match format_static_proxy_candidate(scheme, host, port) {
+        ProxyCandidate::Valid(url) => Some(url),
+        ProxyCandidate::CredentialsUnsupported | ProxyCandidate::Invalid => None,
+    }
+}
+
+fn normalize_env_proxy_candidate(raw: &str) -> ProxyCandidate {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 2_048 {
-        return None;
+        return ProxyCandidate::Invalid;
     }
     let candidate = if trimmed.contains("://") {
         trimmed.to_owned()
@@ -46,36 +63,69 @@ fn normalize_env_proxy(raw: &str) -> Option<String> {
         format!("http://{trimmed}")
     };
     if crate::translation::proxy_contains_credentials(&candidate) {
-        return None;
+        return ProxyCandidate::CredentialsUnsupported;
     }
-    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    let Ok(parsed) = reqwest::Url::parse(&candidate) else {
+        return ProxyCandidate::Invalid;
+    };
     let scheme = match parsed.scheme() {
         "http" => "http",
         "https" => "https",
         "socks5" | "socks5h" => "socks5",
-        _ => return None,
+        _ => return ProxyCandidate::Invalid,
     };
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return ProxyCandidate::CredentialsUnsupported;
+    }
+    if parsed.query().is_some()
         || parsed.fragment().is_some()
         || (parsed.path() != "" && parsed.path() != "/")
     {
-        return None;
+        return ProxyCandidate::Invalid;
     }
-    let formatted_host = bracket_ipv6_host(parsed.host_str()?);
+    let Some(host) = parsed.host_str() else {
+        return ProxyCandidate::Invalid;
+    };
+    let formatted_host = bracket_ipv6_host(host);
     let normalized = match parsed.port() {
         Some(port) => format!("{scheme}://{formatted_host}:{port}"),
         None => format!("{scheme}://{formatted_host}"),
     };
-    crate::translation::configured_proxy(&normalized, true)
-        .ok()
-        .flatten()
-        .map(|_| normalized)
+    match crate::translation::configured_proxy(&normalized, true) {
+        Ok(Some(_)) => ProxyCandidate::Valid(normalized),
+        _ => ProxyCandidate::Invalid,
+    }
+}
+
+#[cfg(test)]
+fn normalize_env_proxy(raw: &str) -> Option<String> {
+    match normalize_env_proxy_candidate(raw) {
+        ProxyCandidate::Valid(url) => Some(url),
+        ProxyCandidate::CredentialsUnsupported | ProxyCandidate::Invalid => None,
+    }
+}
+
+fn first_valid_candidate<I>(candidates: I) -> ProxyCandidate
+where
+    I: IntoIterator<Item = ProxyCandidate>,
+{
+    let mut saw_credentials = false;
+    for candidate in candidates {
+        match candidate {
+            ProxyCandidate::Valid(url) => return ProxyCandidate::Valid(url),
+            ProxyCandidate::CredentialsUnsupported => saw_credentials = true,
+            ProxyCandidate::Invalid => {}
+        }
+    }
+    if saw_credentials {
+        ProxyCandidate::CredentialsUnsupported
+    } else {
+        ProxyCandidate::Invalid
+    }
 }
 
 #[cfg(target_os = "macos")]
-fn detect_macos_static_proxy() -> Option<String> {
+fn detect_macos_static_proxy_candidate() -> ProxyCandidate {
     use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
     use std::{ffi::c_void, ptr::NonNull};
 
@@ -84,7 +134,10 @@ fn detect_macos_static_proxy() -> Option<String> {
         fn SCDynamicStoreCopyProxies(store: *const c_void) -> *const CFDictionary;
     }
 
-    let ptr = NonNull::new(unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) }.cast_mut())?;
+    let Some(ptr) = NonNull::new(unsafe { SCDynamicStoreCopyProxies(std::ptr::null()) }.cast_mut())
+    else {
+        return ProxyCandidate::Invalid;
+    };
     let dict: CFRetained<CFDictionary> = unsafe { CFRetained::from_raw(ptr) };
     let dict: CFRetained<CFDictionary<CFString, CFType>> =
         unsafe { CFRetained::cast_unchecked(dict) };
@@ -92,56 +145,92 @@ fn detect_macos_static_proxy() -> Option<String> {
     // On macOS, "Secure Web Proxy (HTTPS)" is a plain HTTP CONNECT proxy for HTTPS traffic,
     // so both HTTPS and HTTP system proxy entries map to the `http` scheme.
     let entries = [
-        ("HTTPSEnable", "HTTPSProxy", "HTTPSPort", "http"),
-        ("HTTPEnable", "HTTPProxy", "HTTPPort", "http"),
-        ("SOCKSEnable", "SOCKSProxy", "SOCKSPort", "socks5"),
+        (
+            "HTTPSEnable",
+            "HTTPSProxy",
+            "HTTPSPort",
+            "HTTPSUser",
+            "http",
+        ),
+        ("HTTPEnable", "HTTPProxy", "HTTPPort", "HTTPUser", "http"),
+        (
+            "SOCKSEnable",
+            "SOCKSProxy",
+            "SOCKSPort",
+            "SOCKSUser",
+            "socks5",
+        ),
     ];
 
     let cf_i64 = |key: &str| {
         dict.get(&CFString::from_str(key))
             .and_then(|v| v.downcast_ref::<CFNumber>().and_then(CFNumber::as_i64))
     };
-
-    for (enable_key, host_key, port_key, scheme) in entries {
-        if cf_i64(enable_key) != Some(1) {
-            continue;
-        }
-        let Some(host) = dict
-            .get(&CFString::from_str(host_key))
+    let cf_str = |key: &str| {
+        dict.get(&CFString::from_str(key))
             .and_then(|v| v.downcast_ref::<CFString>().map(ToString::to_string))
-        else {
-            continue;
-        };
-        let Some(port) = cf_i64(port_key) else {
-            continue;
-        };
-        if let Some(url) = format_static_proxy(scheme, &host, port) {
-            return Some(url);
-        }
-    }
-    None
+    };
+
+    first_valid_candidate(entries.into_iter().filter_map(
+        |(enable_key, host_key, port_key, user_key, scheme)| {
+            if cf_i64(enable_key) != Some(1) {
+                return None;
+            }
+            let host = cf_str(host_key)?;
+            let port = cf_i64(port_key)?;
+            if cf_str(user_key).is_some_and(|user| !user.trim().is_empty()) {
+                return Some(ProxyCandidate::CredentialsUnsupported);
+            }
+            Some(format_static_proxy_candidate(scheme, &host, port))
+        },
+    ))
 }
 
-fn detect_env_proxy() -> Option<String> {
-    PROXY_ENV_KEYS
-        .into_iter()
-        .find_map(|key| std::env::var_os(key).and_then(|val| normalize_env_proxy(val.to_str()?)))
+fn detect_env_proxy_from<I, S>(values: I) -> ProxyCandidate
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    first_valid_candidate(
+        values
+            .into_iter()
+            .map(|raw| normalize_env_proxy_candidate(raw.as_ref())),
+    )
+}
+
+fn detect_env_proxy_candidate() -> ProxyCandidate {
+    detect_env_proxy_from(
+        PROXY_ENV_KEYS
+            .into_iter()
+            .filter_map(|key| std::env::var_os(key).and_then(|val| val.into_string().ok())),
+    )
 }
 
 /// Detects the active OS static proxy (or process proxy environment variable as fallback)
-/// for one-shot import in Settings. PAC scripts and credentialed URLs are ignored.
-pub fn detect_system_proxy() -> Option<String> {
+/// for one-shot import in Settings. PAC scripts are ignored, and credentialed URLs report
+/// `Err("proxy_credentials_unsupported")` when no non-credentialed proxy is available.
+pub fn detect_system_proxy_status() -> Result<Option<String>, &'static str> {
     #[cfg(target_os = "macos")]
-    if let Some(url) = detect_macos_static_proxy() {
-        return Some(url);
-    }
+    let candidates = [
+        detect_macos_static_proxy_candidate(),
+        detect_env_proxy_candidate(),
+    ];
+    #[cfg(not(target_os = "macos"))]
+    let candidates = [detect_env_proxy_candidate()];
 
-    detect_env_proxy()
+    match first_valid_candidate(candidates) {
+        ProxyCandidate::Valid(url) => Ok(Some(url)),
+        ProxyCandidate::CredentialsUnsupported => Err("proxy_credentials_unsupported"),
+        ProxyCandidate::Invalid => Ok(None),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_static_proxy, normalize_env_proxy};
+    use super::{
+        detect_env_proxy_from, format_static_proxy, format_static_proxy_candidate,
+        normalize_env_proxy, normalize_env_proxy_candidate, ProxyCandidate,
+    };
 
     #[test]
     fn format_static_proxy_formats_valid_hosts_and_rejects_invalid_entries() {
@@ -189,5 +278,21 @@ mod tests {
         assert_eq!(normalize_env_proxy("http://user:pass@127.0.0.1:7890"), None);
         assert_eq!(normalize_env_proxy("ftp://127.0.0.1:21"), None);
         assert_eq!(normalize_env_proxy("http://127.0.0.1:7890/sub"), None);
+        assert_eq!(
+            format_static_proxy_candidate("http", "user:pass@127.0.0.1", 7890),
+            ProxyCandidate::CredentialsUnsupported
+        );
+        assert_eq!(
+            normalize_env_proxy_candidate("http://user:pass@127.0.0.1:7890"),
+            ProxyCandidate::CredentialsUnsupported
+        );
+        assert_eq!(
+            detect_env_proxy_from(["http://user:pass@127.0.0.1:7890"]),
+            ProxyCandidate::CredentialsUnsupported
+        );
+        assert_eq!(
+            detect_env_proxy_from(["http://user:pass@127.0.0.1:7890", "socks5://127.0.0.1:1080"]),
+            ProxyCandidate::Valid("socks5://127.0.0.1:1080".into())
+        );
     }
 }

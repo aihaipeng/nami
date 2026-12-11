@@ -483,7 +483,14 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
     let detected: string | null = null;
     try {
       detected = native ? await invoke<string | null>('proxy_detect_system') : null;
-    } catch {
+    } catch (error) {
+      if (unmounted.current) return;
+      const code = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+      if (code === 'proxy_credentials_unsupported') {
+        setImporting(false);
+        toast.error(t('proxySystemCredentialsUnsupported'));
+        return;
+      }
       detected = null;
     }
     if (unmounted.current) return;
@@ -672,6 +679,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       <div className="settings-search-row" data-setting-key="general.proxyServer">
         <SettingsField
           label={t('proxyServer')}
+          subtitle={credentialsInvalid ? t('proxyManualCredentialsUnsupported') : undefined}
           htmlFor="network-proxy-host"
           className="settings-proxy-server-field"
           dimmed={storageUnavailable}

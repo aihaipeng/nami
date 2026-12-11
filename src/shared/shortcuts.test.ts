@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { translator } from './i18n';
-import { defaultTranslationShortcuts, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
+import { defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
 
 describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
@@ -35,5 +35,12 @@ describe('translation shortcuts', () => {
     expect(shortcutError('pin', { code: 'KeyF', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_conflict:focusSearch');
     expect(shortcutError('pin', { code: 'KeyP', modifiers: ['shift'] }, shortcuts)).toBeNull();
     expect(shortcutError('focusSearch', null, shortcuts)).toBeNull();
+  });
+
+  it('formats global shortcut registration errors into readable keycaps', () => {
+    const t = translator('en');
+    expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV', 'Alt+Space'], true, t)).toBe('⌃`, ⇧⌘V, ⌥Space');
+    expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV'], false, t)).toBe('Ctrl+`, Shift+Ctrl+V');
+    expect(formatShortcutErrorList(['', 'unknown+WeirdKey'], true, t)).toBe('unknown+WeirdKey');
   });
 });

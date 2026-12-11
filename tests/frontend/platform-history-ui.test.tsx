@@ -171,7 +171,7 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
     fireEvent.click(btn);
     let dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
-    expect(within(dialog).getByText('Quick Paste Top 10').nextElementSibling?.textContent).toBe('⌘ 1-0');
+    expect(within(dialog).getByText('Quick Paste Top 10 Unpinned').nextElementSibling?.textContent).toBe('⌘ 1-0');
 
     const ctrlSnapshot = structuredClone(macSnapshot);
     ctrlSnapshot.capabilities = { ...ctrlSnapshot.capabilities, primaryModifier: 'control' };
@@ -191,7 +191,7 @@ describe('shared clipboard host and platform capabilities', () => {
     );
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Control+K');
     dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
-    expect(within(dialog).getByText('Quick Paste Top 10').nextElementSibling?.textContent).toBe('Ctrl 1-0');
+    expect(within(dialog).getByText('Quick Paste Top 10 Unpinned').nextElementSibling?.textContent).toBe('Ctrl 1-0');
     expect(dialog.textContent).not.toContain('⌘');
     view.unmount();
   });

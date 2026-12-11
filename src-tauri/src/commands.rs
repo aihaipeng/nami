@@ -1804,7 +1804,7 @@ pub async fn proxy_probe(
 #[tauri::command]
 pub fn proxy_detect_system(window: Webview) -> Result<Option<String>, String> {
     authorize(&window, &["settings"])?;
-    Ok(nami::net_proxy::detect_system_proxy())
+    nami::net_proxy::detect_system_proxy_status().map_err(str::to_owned)
 }
 
 #[tauri::command]

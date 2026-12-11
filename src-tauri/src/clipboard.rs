@@ -17,6 +17,7 @@ pub const MAX_FILE_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
 pub const FILE_TEXT_PROBE_BYTES: usize = 4 * 1024;
 pub const MAX_LOCAL_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 pub const BYTES_PER_MIB: usize = 1024 * 1024;
+pub const BYTES_PER_MB: usize = 1_000_000;
 pub const MIN_TEXT_CAPTURE_MB: u32 = 1;
 pub const DEFAULT_MAX_TEXT_CAPTURE_MB: u32 = 16;
 pub const MAX_TEXT_CAPTURE_MB: u32 = (MAX_TEXT_BYTES / BYTES_PER_MIB) as u32;
@@ -48,12 +49,12 @@ impl CaptureSizeLimits {
             max_text_bytes: if max_text_mb == 0 {
                 None
             } else {
-                Some((max_text_mb as usize).saturating_mul(BYTES_PER_MIB))
+                Some((max_text_mb as usize).saturating_mul(BYTES_PER_MB))
             },
             max_image_bytes: if max_image_mb == 0 {
                 None
             } else {
-                Some((max_image_mb as usize).saturating_mul(BYTES_PER_MIB))
+                Some((max_image_mb as usize).saturating_mul(BYTES_PER_MB))
             },
             skip_over_hard_limit: true,
         }
@@ -2439,13 +2440,13 @@ mod file_display_tests {
     fn capture_size_limits_handle_zero_unlimited_and_exact_boundaries() {
         let defaults =
             CaptureSizeLimits::from_mb(DEFAULT_MAX_TEXT_CAPTURE_MB, DEFAULT_MAX_IMAGE_CAPTURE_MB);
-        assert_eq!(defaults.max_text_bytes, Some(16 * BYTES_PER_MIB));
-        assert_eq!(defaults.max_image_bytes, Some(64 * BYTES_PER_MIB));
+        assert_eq!(defaults.max_text_bytes, Some(16 * BYTES_PER_MB));
+        assert_eq!(defaults.max_image_bytes, Some(64 * BYTES_PER_MB));
         assert!(defaults.skip_over_hard_limit);
-        assert!(!defaults.exceeds_text(16 * BYTES_PER_MIB));
-        assert!(defaults.exceeds_text(16 * BYTES_PER_MIB + 1));
-        assert!(!defaults.exceeds_image(64 * BYTES_PER_MIB));
-        assert!(defaults.exceeds_image(64 * BYTES_PER_MIB + 1));
+        assert!(!defaults.exceeds_text(16 * BYTES_PER_MB));
+        assert!(defaults.exceeds_text(16 * BYTES_PER_MB + 1));
+        assert!(!defaults.exceeds_image(64 * BYTES_PER_MB));
+        assert!(defaults.exceeds_image(64 * BYTES_PER_MB + 1));
 
         let unlimited = CaptureSizeLimits::from_mb(0, 0);
         assert_eq!(unlimited.max_text_bytes, None);

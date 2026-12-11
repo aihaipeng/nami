@@ -10,7 +10,7 @@ import {
   type WindowPositionMode,
 } from '../shared/contracts';
 import { autoDetectOption, languageName, providerLanguages, supportsLanguage, supportsTranslation } from '../shared/languages';
-import { availableTranslationServices, translationServices } from '../shared/translationServices';
+import { availableTranslationServices, translationFallbackChain, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type MessageKey, type Translate } from '../shared/i18n';
 import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
@@ -63,6 +63,13 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const sourceItems = providerLanguages(preferences.engine, 'source', t);
   const targetItems = providerLanguages(preferences.engine, 'target', t);
   const languagesAvailable = supportsTranslation(preferences.engine, preferences.sourceLanguage, [preferences.primaryLanguage, preferences.secondaryLanguage]);
+  const fallbackLanguagesAvailable = !languagesAvailable
+    && autoFallback
+    && [preferences.primaryLanguage, preferences.secondaryLanguage].every((target) => (
+      translationFallbackChain(preferences.engine, appleAvailable).some((candidate) => (
+        supportsTranslation(candidate, preferences.sourceLanguage, [target])
+      ))
+    ));
   const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
   const needsAccessibilityPermission = quickTranslateEnabled
     && selectionAvailable
@@ -182,7 +189,12 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           </SettingsField>
         </div>}
         {appleSelected && !appleAvailable && <SettingsWarningBanner role="status" message={t('appleTranslateUnavailable')} />}
-        {!languagesAvailable && <SettingsWarningBanner role="status" message={t('languageNotSupported')} />}
+        {!languagesAvailable && (
+          <SettingsWarningBanner
+            role="status"
+            message={t(fallbackLanguagesAvailable ? 'languageFallbackNotice' : 'languageNotSupported')}
+          />
+        )}
       </div>
     </section>
 
