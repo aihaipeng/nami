@@ -15,6 +15,9 @@ html:root[data-window="settings"][data-theme] {
   --s-orange: #c75d07;
   --s-yellow: #f8a300;
   --s-green: #006b4f;
+  --s-teal: #008b9e;
+  --s-purple: #7c3aed;
+  --s-pink: #d61f7a;
   --s-check-mark: #ffffff;
   --s-toast-success-bg: #178046;
   --s-toast-error-bg: #c62828;
@@ -118,6 +121,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   --s-orange: #ff9217;
   --s-yellow: #ffc531;
   --s-green: #59d499;
+  --s-teal: #2bc4d8;
+  --s-purple: #a78bfa;
+  --s-pink: #f472b6;
   --s-check-mark: #0b1220;
   --s-toast-success-bg: #1e8e52;
   --s-toast-error-bg: #d93838;
@@ -405,8 +411,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   height: 18px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
-  background: var(--s-fg-15);
+  border-radius: 5px;
+  background: transparent;
   color: var(--s-text-secondary);
   cursor: pointer;
 }
@@ -417,12 +423,13 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 }
 
 :where(:root:not([data-window-moving=true])) .settings-search-clear:hover {
-  background: var(--s-fg-20);
+  background: var(--s-fg-10);
   color: var(--s-text-primary);
 }
 
 .settings-search-clear:active {
-  opacity: .8;
+  background: var(--s-fg-15);
+  color: var(--s-text-primary);
 }
 
 /* Sidebar tree search results (replaces navigation list while searching) */
@@ -836,6 +843,14 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   padding-inline-start: 12px;
 }
 
+.settings-section-subtitle {
+  margin: -2px 0 8px;
+  padding-inline: 12px;
+  color: var(--s-text-secondary);
+  font-size: 12px;
+  line-height: 17px;
+}
+
 .settings-shell .settings-section-reset {
   flex: none;
   font-size: 12px;
@@ -1086,14 +1101,14 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
  * Controls: Buttons, Dropdowns, Inputs, Theme Swatches (Spec 3.8)
  * ========================================================================== */
 
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-text-input, .settings-recorder, .settings-shortcut-delete) {
+.settings-shell :is(.settings-action, .settings-dropdown, .settings-text-input, .settings-recorder, .settings-shortcut-delete, .storage-usage-delete) {
   min-height: 28px;
   border: 1px solid transparent;
   color: var(--s-text-primary);
   font: inherit;
 }
 
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete) {
+.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete, .storage-usage-delete) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1120,7 +1135,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 }
 
 /* Tertiary transparent controls (Dropdown ghost, Recorder, Icon buttons, Reset) */
-.settings-shell :is(.settings-dropdown, .settings-recorder, .settings-shortcut-delete) {
+.settings-shell :is(.settings-dropdown, .settings-recorder, .settings-shortcut-delete, .storage-usage-delete) {
   padding: 3px 8px;
   border-radius: 8px;
   background: transparent;
@@ -1185,19 +1200,14 @@ html:root[data-window="settings"] *:focus-visible {
   background-color: var(--s-nav-selected);
 }
 
-/* Restraint-first surface-luminance keyboard focus feedback (zero outlines) */
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder):not(:disabled):not([aria-disabled=true]):focus-visible,
+/* Restraint-first surface-luminance keyboard focus feedback (zero outlines; icon buttons show background on hover/active only) */
+.settings-shell :is(.settings-action:not(.clipboard-icon-button), .settings-dropdown, .settings-recorder):not(:disabled):not([aria-disabled=true]):focus-visible,
 .settings-dialog .settings-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: var(--s-control-bg-active);
 }
 
 .settings-dialog .clipboard-confirm-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: color-mix(in srgb, var(--s-red) 18%, transparent);
-}
-
-.settings-shell .settings-shortcut-delete:not(:disabled):focus-visible {
-  background: color-mix(in srgb, var(--s-red) 14%, transparent);
-  color: var(--s-red);
 }
 
 .settings-shell .settings-checkbox:not(:disabled):not([aria-disabled=true]):focus-visible {
@@ -1858,9 +1868,11 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 .settings-shell .clipboard-icon-button {
+  width: 28px;
   min-width: 28px;
+  min-height: 28px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: 6px;
   background: transparent;
 }
 
@@ -1871,7 +1883,7 @@ html:root[data-window="settings"] *:focus-visible {
 
 .settings-shell .clipboard-icon-button:not(:disabled, [aria-disabled=true]):active {
   background: var(--s-fg-15);
-  opacity: .8;
+  color: var(--s-text-primary);
 }
 
 .clipboard-icon-button svg {
@@ -1969,7 +1981,7 @@ html:root[data-window="settings"] *:focus-visible {
   min-height: 20px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 5px;
   background: transparent;
 }
 
@@ -2246,47 +2258,61 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 .storage-usage-overview {
-  display: grid;
-  gap: 10px;
   padding: 12px 0;
 }
 
 .storage-usage-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
+  min-height: 28px;
 }
 
-.storage-usage-total {
+.storage-usage-label {
   flex: none;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .storage-usage-bar {
   display: flex;
-  gap: 2px;
-  height: 8px;
-  border-radius: 999px;
+  flex: 1;
+  min-width: 96px;
+  gap: 0;
+  height: 12px;
+  border-radius: 2px;
   overflow: hidden;
   background: var(--s-fg-10);
 }
 
 .storage-usage-segment {
-  min-width: 3px;
+  min-width: 2px;
   height: 100%;
+}
+
+.storage-usage-total {
+  flex: none;
+  min-width: 72px;
+  text-align: end;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .storage-usage-dot {
   flex: none;
+  align-self: flex-start;
   width: 8px;
   height: 8px;
+  margin-top: 6px;
   border-radius: 999px;
 }
 
 .storage-usage-segment[data-kind=text],
-.storage-usage-dot[data-kind=text] {
+.storage-usage-dot[data-kind=text],
+.storage-usage-segment[data-kind=plainText],
+.storage-usage-dot[data-kind=plainText],
+.storage-usage-segment[data-kind=ordinary],
+.storage-usage-dot[data-kind=ordinary] {
   background: var(--s-accent);
 }
 
@@ -2300,9 +2326,29 @@ html:root[data-window="settings"] *:focus-visible {
   background: var(--s-yellow);
 }
 
-.storage-usage-segment[data-kind=cache],
-.storage-usage-dot[data-kind=cache] {
-  background: var(--s-fg-40);
+.storage-usage-segment[data-kind=link],
+.storage-usage-dot[data-kind=link] {
+  background: var(--s-teal);
+}
+
+.storage-usage-segment[data-kind=email],
+.storage-usage-dot[data-kind=email] {
+  background: var(--s-purple);
+}
+
+.storage-usage-segment[data-kind=color],
+.storage-usage-dot[data-kind=color] {
+  background: var(--s-pink);
+}
+
+.storage-usage-segment[data-kind=bookmarked],
+.storage-usage-dot[data-kind=bookmarked] {
+  background: var(--s-orange);
+}
+
+.storage-usage-segment[data-kind=pinned],
+.storage-usage-dot[data-kind=pinned] {
+  background: var(--s-purple);
 }
 
 .storage-usage-row {
@@ -2311,37 +2357,121 @@ html:root[data-window="settings"] *:focus-visible {
 
 .storage-usage-meta {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .storage-usage-count {
+  min-width: 60px;
+  text-align: end;
   color: var(--s-text-secondary);
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .storage-usage-size {
-  min-width: 76px;
+  min-width: 72px;
   text-align: end;
+  white-space: nowrap;
+}
+
+.settings-shell .storage-usage-delete {
+  flex: none;
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--s-text-secondary);
+}
+
+:where(:root:not([data-window-moving=true])) .settings-shell .storage-usage-delete:not(:disabled, [aria-disabled=true]):hover {
+  color: var(--s-red);
+  background: color-mix(in srgb, var(--s-red) 12%, transparent);
+}
+
+.settings-shell .storage-usage-delete:not(:disabled, [aria-disabled=true]):active {
+  color: var(--s-red);
+  background: color-mix(in srgb, var(--s-red) 18%, transparent);
+}
+
+.settings-shell .storage-usage-delete:disabled {
+  opacity: .32;
+  cursor: default;
+}
+
+.storage-usage-delete svg {
+  width: 14px;
+  height: 14px;
 }
 
 .settings-cleanup-dialog {
-  width: min(330px, calc(100% - 32px));
+  width: min(400px, calc(100% - 32px));
   padding: 16px;
 }
 
 .settings-cleanup-dialog .clipboard-cleanup-categories {
-  margin-top: 6px;
+  margin-top: 8px;
 }
 
 .settings-cleanup-dialog .clipboard-cleanup-category {
-  min-height: 28px;
-  padding-block: 2px;
+  min-height: 30px;
+  padding-block: 3px;
+}
+
+.storage-cleanup-bookmark-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--s-orange);
+}
+
+.storage-cleanup-bookmark-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-cleanup-bookmark-count {
+  flex: none;
+  min-width: 58px;
+  margin-inline-start: 12px;
+  text-align: end;
+  color: var(--s-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.storage-cleanup-bookmark-size {
+  flex: none;
+  min-width: 72px;
+  margin-inline-start: 12px;
+  text-align: end;
+  color: var(--s-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.storage-cleanup-protected-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--s-divider);
+  font-size: 12.5px;
+  line-height: 17px;
+  cursor: pointer;
 }
 
 .settings-cleanup-dialog .settings-dialog-actions {
-  margin-top: 10px;
+  margin-top: 12px;
   gap: 6px;
 }
 

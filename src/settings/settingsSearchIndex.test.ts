@@ -59,6 +59,8 @@ describe('settingsSearchIndex', () => {
     const zhRetention = searchSettingsIndex('保留周期', zh);
     expect(zhRetention[0]?.key).toBe('storage.retentionPeriod');
     expect(zhRetention[0]?.page).toBe('storage');
+    expect(searchSettingsIndex('缓存', zh)[0]?.key).toBe('storage.cache');
+    expect(searchSettingsIndex('Cache', en)[0]?.key).toBe('storage.cache');
 
     expect(searchSettingsIndex('退出时清理', zh)[0]?.key).toBe('general.clearOnQuit');
     expect(searchSettingsIndex('退出时清理', zh)[0]?.sectionTitle).toBe('应用');

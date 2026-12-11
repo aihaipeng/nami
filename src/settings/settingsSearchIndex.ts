@@ -600,10 +600,24 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'storage.usage',
     page: 'storage',
-    sectionTitleKey: 'storageUsageHeading',
-    titleKey: 'clipboardStorageUsed',
-    subtitleKey: 'clipboardStorageUsedHelp',
-    extraKeys: ['clipboardManualCleanup'],
+    sectionTitleKey: 'storageHistoryHeading',
+    titleKey: 'storageHistoryTotal',
+    extraKeys: [
+      'storageBreakdownTextHelp',
+      'storageBreakdownFilesHelp',
+      'storageViewOverview',
+      'storageViewDetailed',
+      'storageViewStatus',
+    ],
+    keywords: ['storage', 'history', 'cleanup', 'clear', 'bookmark', 'pinned', '存储', '历史', '清理', '书签', '置顶'],
+  },
+  {
+    key: 'storage.cache',
+    page: 'storage',
+    sectionTitleKey: 'storageCache',
+    titleKey: 'storageCacheRowLabel',
+    subtitleKey: 'storageBreakdownCacheHelp',
+    keywords: ['storage', 'cache', 'temp', 'thumbnail', 'cleanup', 'clear', '存储', '缓存', '临时', '缩略图', '清理'],
   },
   {
     key: 'storage.retentionPeriod',
@@ -625,13 +639,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'clipboardHistoryStorage',
     titleKey: 'clipboardStorageLimit',
     subtitleKey: 'clipboardStorageLimitHelp',
-  },
-  {
-    key: 'storage.cleanupInterval',
-    page: 'storage',
-    sectionTitleKey: 'clipboardHistoryStorage',
-    titleKey: 'storageAutoCleanupInterval',
-    subtitleKey: 'storageAutoCleanupIntervalHelp',
   },
   {
     key: 'storage.backup',

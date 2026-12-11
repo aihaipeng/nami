@@ -112,7 +112,8 @@ describe('clipboard recording settings', () => {
     expect(await screen.findByRole('button', { name: 'Add App' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
-    expect(screen.getByRole('button', { name: 'Manual Cleanup' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manual Cleanup' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Storage breakdown view: Overview' })).toBeTruthy();
   });
 
   it('groups global, window, clipboard, and quick translate shortcuts with only Global editable and without switches', async () => {
@@ -496,6 +497,40 @@ describe('clipboard privacy, retention and behavior', () => {
     text: { bytes: 1500, count: 12 },
     image: { bytes: 2000, count: 2 },
     files: { bytes: 500, count: 1 },
+    detailed: {
+      plainText: { bytes: 800, count: 6 },
+      link: { bytes: 400, count: 3 },
+      email: { bytes: 200, count: 2 },
+      color: { bytes: 100, count: 1 },
+    },
+    status: {
+      ordinary: { bytes: 2200, count: 10 },
+      bookmarked: { bytes: 1200, count: 3 },
+      pinned: { bytes: 600, count: 2 },
+    },
+  };
+  const defaultStoragePreview = (target: string) => {
+    if (target === 'bookmarks') {
+      return {
+        token: 'a'.repeat(64),
+        count: 3,
+        bytes: 1200,
+        protectedCount: 1,
+        protectedBytes: 300,
+        bookmarks: [
+          { id: 'bm-work', name: 'Work', color: 'azure', count: 2, bytes: 900, pinnedCount: 1, pinnedBytes: 300 },
+          { id: 'bm-read', name: 'Reading', color: 'emerald', count: 1, bytes: 300, pinnedCount: 0, pinnedBytes: 0 },
+          { id: 'bm-empty', name: 'Empty', color: 'slate', count: 0, bytes: 0, pinnedCount: 0, pinnedBytes: 0 },
+        ],
+      };
+    }
+    if (target === 'pinned') {
+      return { token: 'a'.repeat(64), count: 2, bytes: 600, protectedCount: 0, protectedBytes: 0 };
+    }
+    if (target === 'ordinary') {
+      return { token: 'a'.repeat(64), count: 10, bytes: 2200, protectedCount: 0, protectedBytes: 0 };
+    }
+    return { token: 'a'.repeat(64), count: 3, bytes: 1500, protectedCount: 2, protectedBytes: 500 };
   };
   async function openSettings(apps = excludedApps) {
     const invoke = bridge.invoke.getMockImplementation()!;
@@ -506,7 +541,7 @@ describe('clipboard privacy, retention and behavior', () => {
       };
       if (name === 'clipboard_excluded_app_pick') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }, { bundleId: 'com.example.synthetic', name: 'Synthetic App' }];
       if (name === 'clipboard_excluded_app_remove') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }];
-      if (name === 'records_storage_info') return { bytes: 4000, limit: 500, autoCleanupIntervalHours: 1, breakdown: defaultBreakdown };
+      if (name === 'records_storage_info') return { bytes: 4000, limit: 500, breakdown: defaultBreakdown };
       if (name === 'storage_location_info') {
         return {
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
@@ -519,6 +554,13 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'records_cleanup_apply') {
         const categories = (args as { categories?: number }).categories;
         return { removed: categories === 6 ? 3 : 4, reclaimedBytes: categories === 6 ? 2_000_000 : 1_500_000, mediaCleanupFailed: false };
+      }
+      if (name === 'records_storage_cleanup_preview') {
+        return defaultStoragePreview((args as { target: string }).target);
+      }
+      if (name === 'records_storage_cleanup_apply') {
+        const includeProtected = (args as { includeProtected?: boolean }).includeProtected;
+        return { removed: includeProtected ? 5 : 3, reclaimedBytes: 2_000_000, mediaCleanupFailed: false };
       }
       return invoke(name, args);
     });
@@ -546,7 +588,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('region', { name: 'Display & Behavior' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Ignore Rules' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Search' })).toBeNull();
-    expect(screen.queryByRole('region', { name: 'Retention & Cleanup' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Retention Rules' })).toBeNull();
     const capture = screen.getByRole('region', { name: 'Capture' });
     const heading = within(capture).getByRole('heading', { level: 2, name: 'Capture' });
     const headerRow = heading.parentElement!;
@@ -687,14 +729,13 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('com.apple.keychainaccess')).toBeNull();
   });
 
-  it('defaults to 500 items, 0 days, 1 hr cleanup interval, auto-saves after 2s inactivity without Save button, and confirms a lower custom count', async () => {
+  it('defaults to 500 items and 0 days, auto-saves after 2s inactivity without Save button, and confirms a lower custom count', async () => {
     await openStorageSettings();
     const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
     const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
-    const interval = screen.getByRole<HTMLInputElement>('textbox', { name: 'Auto Cleanup Interval' });
     expect(limit.value).toBe('500');
     expect(age.value).toBe('0');
-    expect(interval.value).toBe('1');
+    expect(screen.queryByRole('textbox', { name: 'Auto Cleanup Interval' })).toBeNull();
     expect(screen.queryByText('Keep History For')).toBeNull();
     expect(limit.getAttribute('aria-description')).toContain('0 means no limit');
 
@@ -721,7 +762,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
       const dialog = screen.getByRole('alertdialog');
       expect(dialog.textContent).toContain('permanently removes 4 ordinary items');
-      expect(calls('records_cleanup_preview')[0][1]).toEqual({ policy: { limit: 137, autoCleanupIntervalHours: 1 } });
+      expect(calls('records_cleanup_preview')[0][1]).toEqual({ policy: { limit: 137 } });
       const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
       const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
       expect(cancel).toBe(document.activeElement);
@@ -735,38 +776,28 @@ describe('clipboard privacy, retention and behavior', () => {
     }
   });
 
-  it('auto-saves unlimited count (0) and auto cleanup interval after 2s inactivity without dialog when preview affects no items', async () => {
+  it('auto-saves unlimited count (0) after 2s inactivity without dialog when preview affects no items', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     let limit = 500;
-    let autoCleanupIntervalHours = 1;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      const request = args as { policy?: { limit: number; autoCleanupIntervalHours: number } };
-      if (name === 'records_storage_info') return { bytes: 1900, limit, autoCleanupIntervalHours, breakdown: defaultBreakdown };
+      const request = args as { policy?: { limit: number } };
+      if (name === 'records_storage_info') return { bytes: 1900, limit, breakdown: defaultBreakdown };
       if (name === 'records_cleanup_preview') return { count: 0, token: 'empty-preview' };
       if (name === 'records_cleanup_apply') {
         limit = request.policy!.limit;
-        autoCleanupIntervalHours = request.policy!.autoCleanupIntervalHours;
         return { removed: 0, mediaCleanupFailed: false };
       }
       return invoke(name, args);
     });
     vi.useFakeTimers();
     try {
+      expect(screen.queryByRole('textbox', { name: 'Auto Cleanup Interval' })).toBeNull();
       fireEvent.change(screen.getByRole('textbox', { name: 'Max History Items' }), { target: { value: '0' } });
       expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(calls('records_cleanup_apply')[0][1]).toEqual({
-        policy: { limit: 0, autoCleanupIntervalHours: 1 },
-        token: 'empty-preview',
-      });
-      expect(screen.queryByRole('alertdialog')).toBeNull();
-
-      fireEvent.change(screen.getByRole('textbox', { name: 'Auto Cleanup Interval' }), { target: { value: '6' } });
-      expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
-      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      expect(calls('records_cleanup_apply').at(-1)?.[1]).toEqual({
-        policy: { limit: 0, autoCleanupIntervalHours: 6 },
+        policy: { limit: 0 },
         token: 'empty-preview',
       });
       expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -786,98 +817,147 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('records_cleanup_apply')).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply & Remove' }));
     await waitFor(() => expect(calls('records_cleanup_apply').at(-1)?.[1]).toEqual({
-      policy: { limit: 500, maxAgeDays: 14, autoCleanupIntervalHours: 1 },
+      policy: { limit: 500, maxAgeDays: 14 },
       token: 'preview-token',
     }));
   });
 
-  it('runs manual cleanup for selected record categories by keyboard, shows in-card status without floating toast, and refreshes storage', async () => {
+  it('runs per-row cleanup with protected-item opt-in, bookmark group selection, and refreshes storage', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_storage_info') return { bytes: 2000, limit: 500, autoCleanupIntervalHours: 1, breakdown: { text: { bytes: 1000, count: 5 }, image: { bytes: 1000, count: 1 }, files: { bytes: 0, count: 0 } } };
+      if (name === 'records_storage_info') {
+        return {
+          bytes: 2000,
+          limit: 500,
+          breakdown: {
+            text: { bytes: 1000, count: 5 },
+            image: { bytes: 1000, count: 1 },
+            files: { bytes: 0, count: 0 },
+            status: {
+              ordinary: { bytes: 1000, count: 4 },
+              bookmarked: { bytes: 1000, count: 2 },
+              pinned: { bytes: 0, count: 0 },
+            },
+          },
+        };
+      }
       return invoke(name, args);
     });
+    expect(screen.queryByRole('button', { name: 'Manual Cleanup' })).toBeNull();
     expect(screen.queryByText('Clear Last 15 Minutes')).toBeNull();
-    const trigger = screen.getByRole('button', { name: 'Manual Cleanup' });
-    expect(trigger.parentElement?.contains(screen.getByRole('heading', { name: 'Storage Usage' }))).toBe(true);
-    fireEvent.click(trigger);
-    const dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
-    const checkbox = (name: RegExp) => within(dialog).getByRole<HTMLInputElement>('checkbox', { name });
-    const options = within(dialog).getAllByRole<HTMLInputElement>('checkbox');
-    expect(options).toHaveLength(4);
-    expect(options.every((item) => !item.checked)).toBe(true);
-    expect(dialog.querySelector('p')?.textContent).toContain('permanently removed');
-    expect(dialog.hasAttribute('aria-describedby')).toBe(true);
-    expect(confirm.disabled).toBe(true);
-    expect(confirm.textContent).toBe('Clean Up↵');
+
+    // 1. Per-row content-type cleanup deletes ordinary items only without extra protected checkboxes.
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Text' }));
+    let dialog = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
+    // Initial focus lands on Cancel so pressing Enter immediately closes safely without deleting.
+    expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
     fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Enter' });
-    expect(calls('records_cleanup_apply')).toHaveLength(0);
-    fireEvent.click(checkbox(/^Bookmarks/));
-    fireEvent.click(checkbox(/^Pinned/));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Text' }));
+    dialog = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
+    const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
+    expect(within(dialog).queryByRole('checkbox')).toBeNull();
+    expect(dialog.querySelector('p')?.textContent).toContain('Permanently deletes 3 items');
+    expect(dialog.hasAttribute('aria-describedby')).toBe(true);
     expect(confirm.disabled).toBe(false);
-    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    expect(confirm.textContent).toBe('Clean Up↵');
     // Destructive alertdialog requires explicitly focusing Clean Up before Enter applies deletion.
     confirm.focus();
     fireEvent.keyDown(confirm, { key: 'Enter' });
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
     expect(screen.queryByText('4 KB')).toBeNull();
-    const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
-    expect(within(usageRegion).queryByRole('status')).toBeNull();
+    const historyRegion = screen.getByRole('region', { name: 'History' });
+    expect(within(historyRegion).queryByRole('status')).toBeNull();
     const cleanupToast = screen.getByRole('status');
     expect(cleanupToast.classList.contains('settings-toast')).toBe(true);
     expect(cleanupToast.textContent).toBe('Cleaned up 3 items, freed ~2 MB');
-    expect(within(screen.getByRole('region', { name: 'Retention & Cleanup' })).queryByRole('status')).toBeNull();
-    expect(calls('records_cleanup_apply')[0][1]).toEqual({ policy: null, categories: 6, token: 'preview-token' });
+    expect(within(screen.getByRole('region', { name: 'Retention Rules' })).queryByRole('status')).toBeNull();
+    expect(calls('records_storage_cleanup_apply')[0][1]).toEqual({
+      target: 'text',
+      token: 'a'.repeat(64),
+    });
     expect(calls('records_storage_info').length).toBeGreaterThanOrEqual(2);
+
+    // 2. Switch to By Status view and test Bookmark group picker dialog (no verbose top paragraph, optional "Also delete bookmark groups").
+    fireEvent.click(screen.getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean up Bookmarks' }));
+    const bmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks' });
+    expect(bmDialog.querySelector('p')).toBeNull();
+    const bmConfirm = within(bmDialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
+    expect(bmConfirm.disabled).toBe(true);
+    const workBox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
+    const emptyBox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: /Empty/ });
+    const deleteGroupsBox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also delete bookmark groups' });
+    expect(deleteGroupsBox.checked).toBe(false);
+    expect(emptyBox.disabled).toBe(true);
+    // Checking "Also delete bookmark groups" unlocks empty custom groups for deletion too.
+    fireEvent.click(deleteGroupsBox);
+    expect(emptyBox.disabled).toBe(false);
+    fireEvent.click(workBox);
+    expect(bmConfirm.disabled).toBe(false);
+    fireEvent.click(bmConfirm);
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(2));
+    expect(calls('records_storage_cleanup_apply')[1][1]).toEqual({
+      target: 'bookmarks',
+      deleteGroups: true,
+      bookmarkIds: ['bm-work'],
+      token: 'a'.repeat(64),
+    });
   });
 
   it('refreshes storage and reports an image cleanup failure after records were removed', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_cleanup_apply') return { removed: 1, reclaimedBytes: 512_000, mediaCleanupFailed: true };
+      if (name === 'records_storage_cleanup_apply') return { removed: 1, reclaimedBytes: 512_000, mediaCleanupFailed: true };
       if (name === 'records_storage_info') return { bytes: 2000, limit: 500, breakdown: { text: { bytes: 2000, count: 5 }, image: { bytes: 0, count: 0 }, files: { bytes: 0, count: 0 } } };
       return invoke(name, args);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Images' }));
     const dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
-    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('status')).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Cleaned up 1 item, freed ~512 KB');
     expect(screen.getByRole('alert').textContent).toContain('some local image copies');
   });
 
-  it('does not enable confirmation when the clipboard history is empty', async () => {
+  it('protects pinned and bookmarked items on content-type rows without rendering a confirm button when only protected items remain', async () => {
     await openStorageSettings();
-    bridge.invoke.mockResolvedValueOnce({ count: 0, token: 'empty-preview', categories: [0, 0, 0] });
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_cleanup_preview') {
+        return { token: 'b'.repeat(64), count: 0, bytes: 0, protectedCount: 2, protectedBytes: 800 };
+      }
+      return invoke(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Images' }));
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.querySelector('p')?.textContent).toContain('no records or cached data');
-    expect(within(dialog).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(dialog.querySelector('p')?.textContent).toContain('No ordinary items to clean up');
+    expect(within(dialog).queryByRole('checkbox')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Clean Up' })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
   });
 
   it('requires another preview if the history changed and never retries deletion on its own', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_cleanup_apply') throw 'clipboard_cleanup_changed';
+      if (name === 'records_storage_cleanup_apply') throw 'clipboard_cleanup_changed';
       return invoke(name, args);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Text' }));
     const dialog = await screen.findByRole('alertdialog');
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
     await screen.findByText(/History changed/);
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(calls('records_cleanup_preview')).toHaveLength(1);
-    expect(calls('records_cleanup_apply')).toHaveLength(1);
+    expect(calls('records_storage_cleanup_preview')).toHaveLength(1);
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(1);
   });
 
   it('offers four mutually exclusive search rules and keeps all scopes active without extra scope checkboxes', async () => {
@@ -1045,7 +1125,7 @@ describe('clipboard privacy, retention and behavior', () => {
       await act(async () => { await Promise.resolve(); });
       expect(storageLimit.value).toBe('300');
       expect(calls('records_cleanup_apply').at(-1)?.[1]).toEqual({
-        policy: { limit: 500, maxAgeDays: 7, maxStorageMb: 300, autoCleanupIntervalHours: 1 },
+        policy: { limit: 500, maxAgeDays: 7, maxStorageMb: 300 },
         token: 'storage-limit-token',
       });
     } finally {
@@ -1287,33 +1367,67 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('Built-in concealed and transient markers are always ignored')).toBeNull();
     expect(screen.getByText('Regular expressions match newly copied plain text only; matching copies are skipped')).toBeTruthy();
 
-    // Storage page renders concise inline subtitles without info buttons or manual refresh button.
+    // Storage page splits History (with Total count/size + Refresh button) and standalone Cache section cleanly.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await screen.findByText('4 KB');
-    expect(screen.queryByRole('button', { name: 'Refresh Storage Estimate' })).toBeNull();
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
-    expect(screen.getByText('Includes local history, image copies, and caches; excludes external files; refreshes every 5 min')).toBeTruthy();
+    expect(screen.queryByText(/refreshes every 5 min/)).toBeNull();
 
-    // Locations & Logs keeps Data Folder and Log Folder inline subtitles (no standalone Clear Cache row).
+    // Locations & Logs keeps Data Folder and Log Folder inline subtitles (no Clear Cache button).
     const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
     expect(locationRegion.textContent).toContain('Runtime logs for troubleshooting');
     expect(locationRegion.textContent).toContain('avoid cloud-synced folders');
     expect(within(locationRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
-    expect(screen.getByText('0–3,650 days. Removes older ordinary items automatically; 0 means no limit')).toBeTruthy();
-    expect(screen.getByText('0–1,000,000 items. Removes oldest ordinary items above limit; 0 means no limit')).toBeTruthy();
-    expect(screen.getByText('0–100,000 MB. Removes oldest ordinary items above limit; 0 means no limit')).toBeTruthy();
-    expect(screen.getByText('0–720 hr. Runs retention cleanup periodically; 0 runs on launch only')).toBeTruthy();
+    expect(screen.getByText('Applies to ordinary items only; pinned and bookmarked items are always kept')).toBeTruthy();
+    expect(screen.getByText('0–3,650 days; 0 means no limit')).toBeTruthy();
+    expect(screen.getByText('0–1,000,000 items; 0 means no limit')).toBeTruthy();
+    expect(screen.getByText('0–100,000 MB; 0 means no limit')).toBeTruthy();
+    expect(screen.queryByText('0–720 hr. Runs retention cleanup periodically; 0 runs on launch only')).toBeNull();
 
-    const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
-    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(within(usageRegion).getByText('12 items')).toBeTruthy();
-    expect(within(usageRegion).getByText('1.5 KB')).toBeTruthy();
-    expect(within(usageRegion).getByText('2 items')).toBeTruthy();
-    expect(within(usageRegion).getByText('2 KB')).toBeTruthy();
-    expect(within(usageRegion).getByText('1 item')).toBeTruthy();
-    expect(within(usageRegion).getByText('500 B')).toBeTruthy();
+    const historyRegion = screen.getByRole('region', { name: 'History' });
+    const cacheRegion = screen.getByRole('region', { name: 'Cache' });
+    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(within(historyRegion).queryByRole('button', { name: 'Refresh stats' })).toBeNull();
+    expect(within(historyRegion).getByRole('button', { name: 'Clean up History' })).toBeTruthy();
+    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(historyRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')).toBeNull();
+    expect(within(historyRegion).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
+    expect(within(historyRegion).getByText('Local image copies and indexed image text')).toBeTruthy();
+    expect(within(historyRegion).getByText('File paths and metadata only; excludes original files')).toBeTruthy();
+    expect(within(cacheRegion).getByText('Cache & Temp Files')).toBeTruthy();
+    expect(within(cacheRegion).getByText('Thumbnails, link previews, and temp files; safe to clear and rebuilt on demand')).toBeTruthy();
+    expect(within(historyRegion).getByText('12 items')).toBeTruthy();
+    expect(within(historyRegion).getByText('1.5 KB')).toBeTruthy();
+    expect(within(historyRegion).getByText('2 items')).toBeTruthy();
+    expect(within(historyRegion).getByText('2 KB')).toBeTruthy();
+    expect(within(historyRegion).getByText('1 item')).toBeTruthy();
+    expect(within(historyRegion).getByText('500 B')).toBeTruthy();
 
-    // Periodic 5-minute storage updates from the tray loop sync total and breakdown live.
+    // Switching History view via header dropdown updates rows and bar segments cleanly across Overview -> By Type -> By Status (without Cache).
+    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    fireEvent.click(screen.getByRole('option', { name: 'By Type' }));
+    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(6);
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(6);
+    expect(within(historyRegion).getByText('Plain and rich text records')).toBeTruthy();
+    expect(within(historyRegion).getByText('Web links and URL records')).toBeTruthy();
+    expect(within(historyRegion).getByText('Email address records')).toBeTruthy();
+    expect(within(historyRegion).getByText('Color value records')).toBeTruthy();
+
+    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: By Type' }));
+    fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
+    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(within(historyRegion).getByText('Unpinned and unbookmarked history items')).toBeTruthy();
+    expect(within(historyRegion).getByText('Saved in bookmark groups; kept during auto-retention')).toBeTruthy();
+    expect(within(historyRegion).getByText('Pinned to the top; kept during auto-retention')).toBeTruthy();
+
+    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: By Status' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Overview' }));
+    expect(historyRegion.querySelectorAll('.storage-usage-row')).toHaveLength(3);
+
+    // Live storage updates sync total count, total size, and breakdown live.
     await emit('records_storage_changed', {
       bytes: 12_400_000,
       breakdown: {
@@ -1322,9 +1436,10 @@ describe('clipboard privacy, retention and behavior', () => {
         files: { bytes: 1_000_000, count: 1 },
       },
     });
-    expect(within(usageRegion).getByText('12.4 MB')).toBeTruthy();
-    expect(within(usageRegion).getByText('20 items')).toBeTruthy();
-    expect(within(usageRegion).getByText('9 MB')).toBeTruthy();
+    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('24 items');
+    expect(within(historyRegion).getByText('12.4 MB')).toBeTruthy();
+    expect(within(historyRegion).getByText('20 items')).toBeTruthy();
+    expect(within(historyRegion).getByText('9 MB')).toBeTruthy();
 
     // General, Translation, Shortcuts, and Ignore share the same rules; General also shows direct permission subtitles.
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
@@ -1379,7 +1494,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
-    const retentionRegion = screen.getByRole('region', { name: 'Retention & Cleanup' });
+    const retentionRegion = screen.getByRole('region', { name: 'Retention Rules' });
     expect(locationRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
     expect(retentionRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
     expect(locationRegion.querySelectorAll('.settings-field')).toHaveLength(2);
@@ -1437,7 +1552,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.submit(limit.closest('form')!);
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
-      policy: { limit: 200, maxAgeDays: 30, autoCleanupIntervalHours: 1 },
+      policy: { limit: 200, maxAgeDays: 30 },
     });
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
     expect(document.activeElement).toBe(cancel);
@@ -1466,7 +1581,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.blur(age, { relatedTarget: document.body });
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
-      policy: { limit: 500, maxAgeDays: 45, autoCleanupIntervalHours: 1 },
+      policy: { limit: 500, maxAgeDays: 45 },
     });
     // Destructive policy-change dialog focuses Cancel safely by default.
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
@@ -1485,7 +1600,7 @@ describe('clipboard privacy, retention and behavior', () => {
       fireEvent.keyDown(limit, { key: 'Escape' });
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
-        policy: { limit: 500, maxAgeDays: 60, autoCleanupIntervalHours: 1 },
+        policy: { limit: 500, maxAgeDays: 60 },
       });
     } finally {
       vi.useRealTimers();
@@ -1530,23 +1645,19 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(changeDir.disabled).toBe(true);
   });
 
-  it('handles WKWebView null-relatedTarget clicks on proxy checkbox and ignore toggle, flushes auto-save on settings_before_close, and focuses Manual Cleanup checkbox for Enter', async () => {
+  it('handles WKWebView null-relatedTarget clicks on proxy checkbox and ignore toggle, flushes auto-save on settings_before_close, and avoids blur race on row cleanup click', async () => {
     await openStorageSettings();
     const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
-    // WKWebView null relatedTarget on clicking Manual Cleanup does not trigger premature retention preview.
-    const manualBtn = screen.getByRole('button', { name: 'Manual Cleanup' });
+    // WKWebView null relatedTarget on clicking a row cleanup button does not trigger premature retention preview.
+    const cleanTextBtn = screen.getByRole('button', { name: 'Clean up Text' });
     fireEvent.change(age, { target: { value: '21' } });
-    fireEvent.mouseDown(manualBtn);
+    fireEvent.mouseDown(cleanTextBtn);
     fireEvent.blur(age, { relatedTarget: null });
-    fireEvent.click(manualBtn);
-    const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: null });
-    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary items/ });
-    // Manual Cleanup focuses the first enabled category checkbox.
-    expect(document.activeElement).toBe(ordinaryBox);
-    fireEvent.click(ordinaryBox);
-    expect(document.activeElement).toBe(ordinaryBox);
-    fireEvent.click(within(manualDialog).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(cleanTextBtn);
+    const cleanDialog = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
+    expect(calls('records_storage_cleanup_preview').at(-1)?.[1]).toEqual({ target: 'text' });
+    expect(calls('records_cleanup_preview')).toHaveLength(0);
+    fireEvent.click(within(cleanDialog).getByRole('button', { name: 'Cancel' }));
 
     // Pending policy change flushes on settings_before_close and blocks closing when destructive confirmation opens.
     fireEvent.change(age, { target: { value: '21' } });
@@ -1838,7 +1949,6 @@ describe('clipboard privacy, retention and behavior', () => {
         bytes: 9_800_000,
         limit: 250,
         maxAgeDays: 14,
-        autoCleanupIntervalHours: 2,
         breakdown: {
           text: { bytes: 9_800_000, count: 99 },
           image: { bytes: 0, count: 0 },
@@ -1899,14 +2009,13 @@ describe('clipboard privacy, retention and behavior', () => {
     const age = screen.getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
     const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
     const storageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
-    const interval = screen.getByRole<HTMLInputElement>('textbox', { name: 'Auto Cleanup Interval' });
 
     // Whitespace-padded retention values are accepted instead of marked invalid.
     fireEvent.change(age, { target: { value: ' 30 ' } });
     expect(age.getAttribute('aria-invalid')).toBeNull();
     fireEvent.submit(age.closest('form')!);
     await waitFor(() => expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
-      policy: { limit: 500, maxAgeDays: 30, autoCleanupIntervalHours: 1 },
+      policy: { limit: 500, maxAgeDays: 30 },
     }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -1925,10 +2034,6 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(storageLimit, { key: 'ArrowUp' });
     expect(storageLimit.value).toBe('1');
     fireEvent.keyDown(storageLimit, { key: 'Escape' });
-
-    fireEvent.keyDown(interval, { key: 'ArrowUp' });
-    expect(interval.value).toBe('2');
-    fireEvent.keyDown(interval, { key: 'Escape' });
 
     // Hover preview delay on Clipboard page also supports plain Arrow stepping without Shift+Arrow step-10.
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
@@ -2014,35 +2119,34 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(proxyPort2.value).toBe('9999');
   });
 
-  it('blocks closing during manual cleanup preview on Storage tab and preserves cleanup error feedback across tab switches (S5)', async () => {
+  it('blocks closing during row cleanup preview on Storage tab and preserves cleanup error feedback across tab switches (S5)', async () => {
     await openStorageSettings();
     let resolvePreview!: (value: unknown) => void;
     let rejectApply!: (reason: unknown) => void;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'records_cleanup_preview') {
+      if (name === 'records_storage_cleanup_preview') {
         return new Promise((resolve) => { resolvePreview = resolve; });
       }
-      if (name === 'records_cleanup_apply') {
+      if (name === 'records_storage_cleanup_apply') {
         return new Promise((_, reject) => { rejectApply = reject; });
       }
       return baseInvoke(name, args);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
-    await waitFor(() => expect(calls('records_cleanup_preview')).toHaveLength(1));
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Text' }));
+    await waitFor(() => expect(calls('records_storage_cleanup_preview')).toHaveLength(1));
 
-    // Manual cleanup preview while still on Storage tab must block window close instead of destroying mid-flight.
+    // Cleanup preview while still on Storage tab must block window close instead of destroying mid-flight.
     await emit('settings_before_close', undefined);
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
 
     await act(async () => {
-      resolvePreview({ count: 3, token: 'a'.repeat(64), categories: [3, 0, 0] });
+      resolvePreview({ token: 'a'.repeat(64), count: 3, bytes: 1500, protectedCount: 0, protectedBytes: 0 });
     });
-    const dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
-    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
 
     // Switch to General while cleanup apply fails -> floating toast surfaces error, and switching tabs clears active toasts.
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
@@ -2054,7 +2158,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('displays cache row and 4th usage bar segment and updates live on records_storage_changed', async () => {
+  it('separates History totals from standalone Cache section and updates live on records_storage_changed', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -2063,7 +2167,6 @@ describe('clipboard privacy, retention and behavior', () => {
           bytes: 16_000,
           cacheBytes: 12_000,
           limit: 500,
-          autoCleanupIntervalHours: 1,
           breakdown: {
             text: { bytes: 1_500, count: 12 },
             image: { bytes: 2_000, count: 2 },
@@ -2078,16 +2181,19 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
 
-    const usageRegion = await screen.findByRole('region', { name: 'Storage Usage' });
-    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('16 KB'));
-    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(4);
-    expect(usageRegion.querySelector('.storage-usage-segment[data-kind="cache"]')).toBeTruthy();
-    const cacheRow = usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')!;
+    const historyRegion = await screen.findByRole('region', { name: 'History' });
+    const cacheRegion = await screen.findByRole('region', { name: 'Cache' });
+    await waitFor(() => expect(cacheRegion.querySelector('.storage-usage-size')?.textContent).toBe('12 KB'));
+    // History total reflects pure history records (4 KB / 15 items), excluding Cache (12 KB).
+    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+    expect(historyRegion.querySelector('.storage-usage-segment[data-kind="cache"]')).toBeNull();
+    const cacheRow = cacheRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')!;
     expect(cacheRow).toBeTruthy();
     expect(cacheRow.querySelector('.storage-usage-count')).toBeNull();
-    expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('12 KB');
 
-    // Live storage event with cleared cacheBytes updates total and removes the 4th segment.
+    // Live storage event with cleared cacheBytes updates Cache card to 0 B while keeping History totals intact.
     await emit('records_storage_changed', {
       bytes: 4_000,
       cacheBytes: 0,
@@ -2097,85 +2203,219 @@ describe('clipboard privacy, retention and behavior', () => {
         files: { bytes: 500, count: 1 },
       },
     });
-    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
-    expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('0 B');
+    await waitFor(() => expect(cacheRow.querySelector('.storage-usage-size')?.textContent).toBe('0 B'));
+    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
+
+    // By Status shows true Bookmarks count even when all bookmarked items are also pinned, keeping row subtitle clean and showing pinned overlap in the cleanup dialog.
+    await emit('records_storage_changed', {
+      bytes: 4_000,
+      cacheBytes: 0,
+      breakdown: {
+        text: { bytes: 4_000, count: 15 },
+        image: { bytes: 0, count: 0 },
+        files: { bytes: 0, count: 0 },
+        status: {
+          ordinary: { bytes: 3_000, count: 12 },
+          bookmarked: { bytes: 1_000, count: 3 },
+          pinned: { bytes: 1_000, count: 3 },
+          pinnedBookmarked: { bytes: 1_000, count: 3 },
+        },
+      },
+    });
+    fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
+    const bmRow = historyRegion.querySelector('.storage-usage-row[data-storage-kind="bookmarked"]')!;
+    expect(bmRow.querySelector('.storage-usage-count')?.textContent).toBe('3 items');
+    expect(bmRow.querySelector('.storage-usage-size')?.textContent).toBe('1 KB');
+    expect(bmRow.textContent).toContain('Saved in bookmark groups; kept during auto-retention');
+    expect(bmRow.textContent).not.toContain('includes 3 pinned');
+    expect((bmRow.querySelector('.storage-usage-delete') as HTMLButtonElement).disabled).toBe(false);
+    // Deduplicated bar keeps 100% total (ordinary 3 KB + pinned 1 KB; bookmarked-only segment is 0 B).
+    expect(historyRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(2);
+    expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('15 items');
+    expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+
+    // Opening Bookmarks cleanup shows true group counts/sizes directly (including pinned items) with no verbose paragraph and aligned count/size columns.
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_cleanup_preview') {
+        return {
+          token: 'c'.repeat(64),
+          count: 3,
+          bytes: 1_000,
+          protectedCount: 0,
+          protectedBytes: 0,
+          bookmarks: [
+            { id: 'bm-work', name: 'Work', color: 'blue', count: 3, bytes: 1_000 },
+          ],
+        };
+      }
+      return invoke(name, args);
+    });
+    fireEvent.click(bmRow.querySelector('.storage-usage-delete')!);
+    const bmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks' });
+    expect(bmDialog.querySelector('p')).toBeNull();
+    const groupCheckbox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
+    expect(groupCheckbox.disabled).toBe(false);
+    expect(bmDialog.querySelector('.storage-cleanup-bookmark-count')?.textContent).toBe('3 items');
+    expect(bmDialog.querySelector('.storage-cleanup-bookmark-size')?.textContent).toBe('1 KB');
+    expect(within(bmDialog).getByRole('checkbox', { name: 'Also delete bookmark groups' })).toBeTruthy();
   });
 
-  it('supports cache-only cleanup, combined record+cache cleanup, and disables 0 B cache checkbox in Manual Cleanup', async () => {
+  it('cleans ordinary items from Total trash in Overview/By Type and all items (+ optional bookmark groups) in By Status, while refreshing silently on view switch, focus, and 5-minute interval', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openStorageSettings();
+      let currentCount = 15;
+      let currentBytes = 4_000;
+      let currentCache = 1_000;
+      const baseInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+        if (name === 'records_storage_info') {
+          return {
+            bytes: currentBytes + currentCache,
+            cacheBytes: currentCache,
+            limit: 500,
+            breakdown: {
+              ...defaultBreakdown,
+              text: { bytes: currentBytes - 2_500, count: currentCount - 3 },
+              image: { bytes: 2_000, count: 2 },
+              files: { bytes: 500, count: 1 },
+            },
+          };
+        }
+        if (name === 'records_storage_cleanup_preview') {
+          const target = (args as { target?: string })?.target;
+          if (target === 'all') {
+            return {
+              token: 'd'.repeat(64),
+              count: currentCount,
+              bytes: currentBytes,
+              protectedCount: 0,
+              protectedBytes: 0,
+              bookmarks: [{ id: 'bm-work', name: 'Work', color: 'blue', count: 0, bytes: 0 }],
+            };
+          }
+          return {
+            token: 'e'.repeat(64),
+            count: 10,
+            bytes: 3_000,
+            protectedCount: 5,
+            protectedBytes: 1_000,
+          };
+        }
+        if (name === 'records_storage_cleanup_apply') {
+          return { removed: 10, reclaimedBytes: 3_000, mediaCleanupFailed: false, deletedGroups: 1 };
+        }
+        return baseInvoke(name, args);
+      });
+
+      const historyRegion = screen.getByRole('region', { name: 'History' });
+
+      // 1. Overview Total trash requests target='ordinary' (protects pinned/bookmarked, no checkboxes).
+      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Clean up History' }));
+      const overviewDialog = await screen.findByRole('alertdialog', { name: 'Clean up History?' });
+      expect(overviewDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are unaffected');
+      expect(within(overviewDialog).queryByRole('checkbox')).toBeNull();
+      expect(calls('records_storage_cleanup_preview')[0][1]).toEqual({ target: 'ordinary' });
+      fireEvent.click(within(overviewDialog).getByRole('button', { name: 'Cancel' }));
+
+      // 2. Switching view immediately updates rows and triggers a silent background refresh.
+      const callsBeforeSwitch = calls('records_storage_info').length;
+      currentCount = 22;
+      currentBytes = 7_000;
+      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Storage breakdown view: Overview' }));
+      fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
+      await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeSwitch));
+      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('22 items'));
+
+      // 3. By Status Total trash requests target='all' and offers "Also delete bookmark groups" checkbox.
+      fireEvent.click(within(historyRegion).getByRole('button', { name: 'Clean up History' }));
+      const statusDialog = await screen.findByRole('alertdialog', { name: 'Clean up All History?' });
+      expect(statusDialog.querySelector('p')?.textContent).toContain('including pinned and bookmarked items');
+      const deleteGroupsBox = within(statusDialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also delete bookmark groups' });
+      fireEvent.click(deleteGroupsBox);
+      fireEvent.click(within(statusDialog).getByRole('button', { name: 'Clean Up' }));
+      await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
+      expect(calls('records_storage_cleanup_apply')[0][1]).toEqual({
+        target: 'all',
+        deleteGroups: true,
+        token: 'd'.repeat(64),
+      });
+
+      // 4. Window focus after cooldown triggers silent refresh.
+      const callsBeforeFocus = calls('records_storage_info').length;
+      currentCount = 25;
+      currentBytes = 8_000;
+      await vi.advanceTimersByTimeAsync(1_500);
+      fireEvent(window, new Event('focus'));
+      await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeFocus));
+      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('25 items'));
+
+      // 5. 5-minute fallback interval triggers silent refresh while mounted on Storage page.
+      const callsBeforeInterval = calls('records_storage_info').length;
+      currentCount = 30;
+      currentBytes = 9_000;
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeInterval));
+      await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total-count')?.textContent).toBe('30 items'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('supports direct cache row cleanup with lossless explanation and disables 0 B cache trash button', async () => {
     await openStorageSettings();
-    let previewCacheBytes = 0;
-    let applyResponse: { removed: number; reclaimedBytes: number; cacheCleared: boolean; mediaCleanupFailed: boolean } = {
-      removed: 0,
-      reclaimedBytes: 12_400_000,
-      cacheCleared: true,
-      mediaCleanupFailed: false,
-    };
+    let currentCacheBytes = 0;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_cleanup_preview') {
-        return { count: 3, token: 'c'.repeat(64), categories: [2, 1, 0], cacheBytes: previewCacheBytes };
+      if (name === 'records_storage_info') {
+        return {
+          bytes: 4000 + currentCacheBytes,
+          cacheBytes: currentCacheBytes,
+          limit: 500,
+          breakdown: defaultBreakdown,
+        };
       }
       if (name === 'records_cleanup_apply') {
-        return applyResponse;
+        return {
+          removed: 0,
+          reclaimedBytes: 12_400_000,
+          cacheCleared: true,
+          mediaCleanupFailed: false,
+        };
       }
       return baseInvoke(name, args);
     });
 
-    // 1. 0 B cache disables the Cache checkbox.
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
-    let dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    const disabledCacheBox = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /^Cache/ });
-    expect(disabledCacheBox.disabled).toBe(true);
-    expect(within(dialog).getByText('0 B')).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: /Cancel/ }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    // 1. 0 B cache disables the Cache row trash button.
+    const cacheDeleteDisabled = screen.getByRole<HTMLButtonElement>('button', { name: 'Clean up Cache' });
+    expect(cacheDeleteDisabled.disabled).toBe(true);
 
-    // 2. Cache-only cleanup sends categories: 0 and clearCache: true and shows cache-only toast.
-    previewCacheBytes = 12_400_000;
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
-    dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    const cacheBox = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: /^Cache/ });
-    expect(cacheBox.disabled).toBe(false);
-    expect(within(dialog).getByText('12.4 MB')).toBeTruthy();
-    const cleanBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: /Clean Up/ });
-    expect(cleanBtn.disabled).toBe(true);
-    fireEvent.click(cacheBox);
-    expect(cleanBtn.disabled).toBe(false);
-    fireEvent.click(cleanBtn);
+    // 2. Non-zero cache enables the Cache row trash button and opens lossless confirmation dialog.
+    currentCacheBytes = 12_400_000;
+    await emit('records_storage_changed', {
+      bytes: 12_404_000,
+      cacheBytes: 12_400_000,
+      breakdown: defaultBreakdown,
+    });
+    const cacheDeleteBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Clean up Cache' });
+    await waitFor(() => expect(cacheDeleteBtn.disabled).toBe(false));
+    fireEvent.click(cacheDeleteBtn);
+    const dialog = await screen.findByRole('alertdialog', { name: 'Clear Cache?' });
+    expect(dialog.querySelector('p')?.textContent).toContain('12.4 MB');
+    expect(dialog.querySelector('p')?.textContent).toContain('rebuilds on demand');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Clear Cache/ }));
 
     await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
     expect(calls('records_cleanup_apply')[0][1]).toEqual({
       policy: null,
-      categories: 0,
       clearCache: true,
-      token: 'c'.repeat(64),
+      token: '',
     });
     await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent === 'Cleared cache, freed ~12.4 MB')).toBe(true));
-    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('status')).toBeNull();
-
-    // 3. Combined Ordinary + Cache cleanup sends both categories and clearCache: true with combined toast.
-    applyResponse = {
-      removed: 2,
-      reclaimedBytes: 14_000_000,
-      cacheCleared: true,
-      mediaCleanupFailed: false,
-    };
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
-    dialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Ordinary/ }));
-    fireEvent.click(within(dialog).getByRole('checkbox', { name: /^Cache/ }));
-    fireEvent.click(within(dialog).getByRole('button', { name: /Clean Up/ }));
-
-    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(2));
-    expect(calls('records_cleanup_apply')[1][1]).toEqual({
-      policy: null,
-      categories: 1,
-      clearCache: true,
-      token: 'c'.repeat(64),
-    });
-    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent === 'Cleaned up 2 items and cache, freed ~14 MB')).toBe(true));
-    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('status')).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Cache' })).queryByRole('status')).toBeNull();
   });
 
   it('shows top-edge ActivityBeam on SettingsDialog during backup/cleanup without duplicating the main window beam and resumes on tab switch', async () => {
@@ -2193,10 +2433,10 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'backup_export') {
         return new Promise((resolve) => { resolveExport = resolve; });
       }
-      if (name === 'records_cleanup_preview') {
-        return Promise.resolve({ count: 3, token: 'd'.repeat(64), categories: [3, 0, 0], cacheBytes: 0 });
+      if (name === 'records_storage_cleanup_preview') {
+        return Promise.resolve({ token: 'd'.repeat(64), count: 3, bytes: 1024, protectedCount: 0, protectedBytes: 0 });
       }
-      if (name === 'records_cleanup_apply') {
+      if (name === 'records_storage_cleanup_apply') {
         return new Promise((resolve) => { resolveCleanupApply = resolve; });
       }
       return baseInvoke(name, args);
@@ -2209,16 +2449,15 @@ describe('clipboard privacy, retention and behavior', () => {
     const mainBeam = () => document.querySelector('main.app-surface > .activity-beam');
     expect(mainBeam()?.getAttribute('role')).toBe('progressbar');
     await act(async () => {
-      resolveStorageInfo({ bytes: 1024, limit: 500, autoCleanupIntervalHours: 1 });
+      resolveStorageInfo({ bytes: 1024, limit: 500, breakdown: defaultBreakdown });
     });
     await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
 
-    // 2. Manual cleanup dialog owns the top-edge ActivityBeam during apply and suppresses the background window beam.
-    fireEvent.click(screen.getByRole('button', { name: 'Manual Cleanup' }));
-    const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    fireEvent.click(within(cleanupDialog).getByRole('checkbox', { name: /^Ordinary/ }));
+    // 2. Row cleanup dialog owns the top-edge ActivityBeam during apply and suppresses the background window beam.
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up Text' }));
+    const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
     fireEvent.click(within(cleanupDialog).getByRole('button', { name: /Clean Up/ }));
-    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
     expect(within(cleanupDialog).getByRole('progressbar')).toBeTruthy();
     expect(mainBeam()?.getAttribute('role') ?? null).toBeNull();
     await act(async () => {
@@ -2267,12 +2506,11 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.change(imageInput, { target: { value: '32' } });
     expect(imageInput.getAttribute('aria-invalid')).toBeNull();
 
-    // Storage retention & interval fields: invalid range marks red border only, blur silently restores saved value.
+    // Storage retention fields: invalid range marks red border only, blur silently restores saved value.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     const age = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Retention Period' });
     const limit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' });
     const storageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: 'Storage Limit' });
-    const interval = screen.getByRole<HTMLInputElement>('textbox', { name: 'Auto Cleanup Interval' });
 
     fireEvent.change(age, { target: { value: '3651' } });
     expect(age.getAttribute('aria-invalid')).toBe('true');
@@ -2298,13 +2536,13 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(storageLimit.getAttribute('aria-invalid')).toBeNull();
 
     await emit('locale_changed', 'zh-CN');
-    const zhInterval = screen.getByRole<HTMLInputElement>('textbox', { name: '自动清理周期' });
-    fireEvent.change(zhInterval, { target: { value: '721' } });
-    expect(zhInterval.getAttribute('aria-invalid')).toBe('true');
+    const zhStorageLimit = screen.getByRole<HTMLInputElement>('textbox', { name: '存储空间上限' });
+    fireEvent.change(zhStorageLimit, { target: { value: '100001' } });
+    expect(zhStorageLimit.getAttribute('aria-invalid')).toBe('true');
     expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.blur(zhInterval);
-    expect(zhInterval.value).toBe('1');
-    expect(zhInterval.getAttribute('aria-invalid')).toBeNull();
+    fireEvent.blur(zhStorageLimit);
+    expect(zhStorageLimit.value).toBe('0');
+    expect(zhStorageLimit.getAttribute('aria-invalid')).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
   });
 
@@ -2318,7 +2556,6 @@ describe('clipboard privacy, retention and behavior', () => {
         return {
           bytes: 4000,
           limit: 500,
-          autoCleanupIntervalHours: 1,
           breakdown: defaultBreakdown,
         };
       }
@@ -2337,19 +2574,19 @@ describe('clipboard privacy, retention and behavior', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
 
-    const usageRegion = screen.getByRole('region', { name: 'Storage Usage' });
+    const historyRegion = screen.getByRole('region', { name: 'History' });
     const locationRegion = screen.getByRole('region', { name: 'Locations & Logs' });
 
-    const usageAlert = await within(usageRegion).findByRole('alert');
+    const usageAlert = await within(historyRegion).findByRole('alert');
     expect(usageAlert.textContent).toContain('The operation did not complete. Please try again.');
     const locationAlert = await within(locationRegion).findByRole('alert');
     expect(locationAlert.textContent).toContain('The operation did not complete. Please try again.');
 
-    // Retrying storage usage recovers stats and clears the usage alert without affecting location alert.
+    // Retrying history stats recovers stats and clears the alert without affecting location alert.
     failStorageInfo = false;
     fireEvent.click(within(usageAlert).getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
-    expect(within(usageRegion).queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(historyRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
+    expect(within(historyRegion).queryByRole('alert')).toBeNull();
     expect(within(locationRegion).getByRole('alert')).toBeTruthy();
 
     // Retrying storage location recovers paths and clears the location alert.
@@ -2621,9 +2858,8 @@ describe('clipboard privacy, retention and behavior', () => {
   });
 
   it('resets storageRetention directly without confirmation dialog across default, count=0, and count>0 policies', async () => {
-    let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number; autoCleanupIntervalHours: number } = {
+    let policy: { limit: number; maxAgeDays?: number; maxStorageMb?: number } = {
       limit: 500,
-      autoCleanupIntervalHours: 1,
     };
     let previewCount = 0;
 
@@ -2642,7 +2878,7 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'settings_section_reset') {
         const { section } = args as { section: string; cleanupToken?: string };
         if (section === 'storageRetention') {
-          policy = { limit: 500, autoCleanupIntervalHours: 1 };
+          policy = { limit: 500 };
         }
         return baseInvoke(name, args);
       }
@@ -2653,7 +2889,7 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retentionSection = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    const retentionSection = await screen.findByRole('region', { name: 'Retention Rules' });
     const limitInput = await within(retentionSection).findByDisplayValue<HTMLInputElement>('500');
     const resetBtn = within(retentionSection).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn.disabled).toBe(true);
@@ -2666,38 +2902,39 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(resetBtn.disabled).toBe(true);
 
     // Non-eligible Storage sections never expose Restore Defaults.
-    expect(within(screen.getByRole('region', { name: 'Storage Usage' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'History' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Cache' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Locations & Logs' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     // Case 1: Policy differs from defaults and preview count === 0 -> resets immediately without dialog while leaving clearOnQuit untouched.
-    policy = { limit: 200, maxAgeDays: 14, autoCleanupIntervalHours: 4 };
+    policy = { limit: 200, maxAgeDays: 14 };
     previewCount = 0;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retention2 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    const retention2 = await screen.findByRole('region', { name: 'Retention Rules' });
     await within(retention2).findByDisplayValue('200');
     const resetBtn2 = within(retention2).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn2.disabled).toBe(false);
     fireEvent.click(resetBtn2);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(calls('settings_section_reset')).toHaveLength(1));
-    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500, autoCleanupIntervalHours: 1 } });
+    expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 500 } });
     expect(calls('settings_section_reset').at(-1)?.[1]).toEqual({ section: 'storageRetention' });
-    expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
+    expect(policy).toEqual({ limit: 500 });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Retention Period' }).value).toBe('0');
     expect(within(retention2).getByRole<HTMLInputElement>('textbox', { name: 'Max History Items' }).value).toBe('500');
     await waitFor(() => expect(resetBtn2.disabled).toBe(true));
 
     // Case 2: Policy differs from defaults and preview count > 0 -> opens safe confirmation dialog (Cancel focused) before applying reset with cleanupToken.
-    policy = { limit: 100, maxAgeDays: 7, autoCleanupIntervalHours: 6 };
+    policy = { limit: 100, maxAgeDays: 7 };
     previewCount = 3;
     bridge.snapshot.clipboardControls.clearOnQuit = true;
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retention3 = await screen.findByRole('region', { name: 'Retention & Cleanup' });
+    const retention3 = await screen.findByRole('region', { name: 'Retention Rules' });
     await within(retention3).findByDisplayValue('100');
     const resetBtn3 = within(retention3).getByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
     expect(resetBtn3.disabled).toBe(false);
@@ -2711,7 +2948,7 @@ describe('clipboard privacy, retention and behavior', () => {
       section: 'storageRetention',
       cleanupToken: 'e'.repeat(64),
     });
-    expect(policy).toEqual({ limit: 500, autoCleanupIntervalHours: 1 });
+    expect(policy).toEqual({ limit: 500 });
     expect(bridge.snapshot.clipboardControls.clearOnQuit).toBe(true);
     await waitFor(() => expect(resetBtn3.disabled).toBe(true));
   });
