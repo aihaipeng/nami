@@ -669,6 +669,7 @@ pub(crate) async fn load_enlarged_image(
     max_pixels: u32,
 ) -> Result<platform::DecodedEnlargedImage, String> {
     let root = clipboard_runtime::image_root(app)?;
+    let verified_cache = std::sync::Arc::clone(&app.state::<AppState>().verified_image_cache);
     let source = resolve_preview_source(app, record_id).await?;
     let _permit = image_preview_semaphore()
         .acquire()
@@ -676,7 +677,7 @@ pub(crate) async fn load_enlarged_image(
         .map_err(|_| "storage_worker")?;
     tauri::async_runtime::spawn_blocking(move || match source {
         PreviewSource::StoredImage { relative } => {
-            let path = nami::clipboard::verified_image_path(&root, &relative)?;
+            let path = verified_cache.verify_and_cache_path(&root, &relative)?;
             platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
         }
         PreviewSource::LocalFile { path } => {
@@ -866,10 +867,8 @@ fn load_preview_payload_with_cache(
                         });
                     }
                 }
-                let path = match verified_cache
-                    .and_then(|cache| cache.lookup_verified_path(root, &relative))
-                {
-                    Some(path) => path,
+                let path = match verified_cache {
+                    Some(cache) => cache.verify_and_cache_path(root, &relative)?,
                     None => nami::clipboard::verified_image_path(root, &relative)?,
                 };
                 render_and_cache(&path, cache_key.as_deref(), None)

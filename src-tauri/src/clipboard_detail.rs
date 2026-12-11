@@ -119,6 +119,34 @@ impl VerifiedImageCache {
         Some(root.join(relative))
     }
 
+    /// Returns the verified on-disk path for a stored clipboard image, populating
+    /// `VerifiedImageCache` (including probed dimensions) on cache miss so subsequent
+    /// thumbnail, enlarged-preview, detail, and OCR calls skip redundant SHA-256 reads.
+    pub(crate) fn verify_and_cache_path(
+        &self,
+        root: &Path,
+        relative: &str,
+    ) -> Result<PathBuf, String> {
+        if let Some(path) = self.lookup_verified_path(root, relative) {
+            return Ok(path);
+        }
+        let (file, size) = clipboard::open_verified_image(root, relative)?;
+        let (width, height) = platform::image_dimensions_from_file(&file)
+            .ok()
+            .map_or((None, None), |(w, h)| (Some(w), Some(h)));
+        drop(file);
+        self.insert(
+            root,
+            relative,
+            VerifiedImageMeta {
+                size,
+                width,
+                height,
+            },
+        );
+        Ok(root.join(relative))
+    }
+
     pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
         if !clipboard::valid_image_name(relative) {
             return;
@@ -1096,5 +1124,44 @@ mod tests {
         assert_eq!(all_missing.has_existing_file, Some(false));
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn verify_and_cache_path_populates_dimensions_and_rejects_corrupt_bytes() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_p3_verified_cache_path_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let png = WIDE_PNG;
+        let (relative, _) = clipboard::store_image_with_status(&root, png, "png").unwrap();
+        let full = root.join(&relative);
+        // Backdate mtime past the 1s racy-clean guard so VerifiedImageCache accepts the entry.
+        let past = std::time::SystemTime::now() - Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&full)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let cache = VerifiedImageCache::default();
+        assert!(cache.lookup(&root, &relative).is_none());
+        let verified = cache.verify_and_cache_path(&root, &relative).unwrap();
+        assert_eq!(verified, full);
+        let meta = cache
+            .lookup(&root, &relative)
+            .expect("verify_and_cache_path should populate VerifiedImageCache");
+        assert_eq!(meta.size, png.len() as u64);
+        assert!(meta.width.is_some() && meta.height.is_some());
+
+        // Tampering with the file changes metadata/hash and must fail verification.
+        std::fs::write(&full, b"corrupt-bytes").unwrap();
+        assert_eq!(
+            cache.verify_and_cache_path(&root, &relative).unwrap_err(),
+            "storage_corrupt"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
