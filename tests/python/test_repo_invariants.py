@@ -3,6 +3,7 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
 
 import pytest
 
@@ -105,6 +106,24 @@ def test_css_animation_performance_invariants():
     assert not violations, 'CSS animation performance violations:\n' + '\n'.join(violations)
 
 
+def _tracked_root_markdowns():
+    """Return tracked root-level Markdown files, ignoring gitignored local agent docs."""
+    result = subprocess.run(
+        ['git', 'ls-files', '--', ':(top)*.md'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=False,
+    )
+    if result.returncode == 0:
+        return sorted(line.strip() for line in result.stdout.splitlines() if line.strip())
+    return sorted(
+        p.name for p in ROOT.glob('*.md')
+        if p.name not in {'AGENTS.md', 'CLAUDE.md'}
+    )
+
+
 def test_frontend_formatting_and_naming_invariants():
     violations = []
     allowed_non_pascal_tsx = {'main.tsx', 'lazyView.tsx'}
@@ -115,9 +134,9 @@ def test_frontend_formatting_and_naming_invariants():
         if path.suffix == '.tsx' and path.name not in allowed_non_pascal_tsx:
             if not re.match(r'^[A-Z][A-Za-z0-9]*\.tsx$', path.name):
                 violations.append(f'{rel}: React component filename must be PascalCase')
-    root_markdowns = sorted(p.name for p in ROOT.glob('*.md'))
+    root_markdowns = _tracked_root_markdowns()
     assert root_markdowns == ['AGENTS.md'] or root_markdowns == [], (
-        f'Root directory must only contain AGENTS.md (if present), found: {root_markdowns}'
+        f'Root directory must only track AGENTS.md (if present), found: {root_markdowns}'
     )
     assert not violations, 'Frontend formatting/naming violations:\n' + '\n'.join(violations)
 
