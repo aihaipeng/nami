@@ -525,18 +525,28 @@ describe('Settings', () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_info') {
-        return { bytes: 4000, limit: 500, autoCleanupIntervalHours: 1 };
+        return {
+          bytes: 4000,
+          limit: 500,
+          breakdown: {
+            text: { bytes: 4000, count: 2 },
+            image: { bytes: 0, count: 0 },
+            files: { bytes: 0, count: 0 },
+          },
+        };
       }
-      if (name === 'records_cleanup_preview') {
-        return { count: 2, token: 'tok-cleanup', categories: [2, 0, 0], cacheBytes: 0 };
+      if (name === 'records_storage_cleanup_preview') {
+        return { token: 'a'.repeat(64), count: 2, bytes: 4000, protectedCount: 0, protectedBytes: 0 };
       }
       return baseInvoke(name, args);
     });
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Manual Cleanup' }));
-    const cleanupAlert = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
+    const cleanTextBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Clean up Text' });
+    await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
+    fireEvent.click(cleanTextBtn);
+    const cleanupAlert = await screen.findByRole('alertdialog', { name: 'Clean up Text?' });
     expect(cleanupAlert.getAttribute('role')).toBe('alertdialog');
     fireEvent.click(within(cleanupAlert).getByRole('button', { name: /Cancel/ }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -547,12 +557,34 @@ describe('Settings', () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_info') {
-        return { bytes: 4000, limit: 500, autoCleanupIntervalHours: 1 };
+        return {
+          bytes: 4000,
+          limit: 500,
+          breakdown: {
+            text: { bytes: 4000, count: 2 },
+            image: { bytes: 0, count: 0 },
+            files: { bytes: 0, count: 0 },
+            status: {
+              ordinary: { bytes: 0, count: 0 },
+              bookmarked: { bytes: 4000, count: 2 },
+              pinned: { bytes: 0, count: 0 },
+            },
+          },
+        };
       }
-      if (name === 'records_cleanup_preview') {
-        return { count: 2, token: 'tok-kb-clean', categories: [2, 0, 0], cacheBytes: 0 };
+      if (name === 'records_storage_cleanup_preview') {
+        return {
+          token: 'b'.repeat(64),
+          count: 2,
+          bytes: 4000,
+          protectedCount: 0,
+          protectedBytes: 0,
+          bookmarks: [
+            { id: 'bm-work', name: 'Work', color: 'azure', count: 2, bytes: 4000, pinnedCount: 0, pinnedBytes: 0 },
+          ],
+        };
       }
-      if (name === 'records_cleanup_apply') {
+      if (name === 'records_storage_cleanup_apply') {
         return { removed: 2, reclaimedBytes: 2048, mediaCleanupFailed: false };
       }
       if (name === 'backup_export') {
@@ -575,20 +607,23 @@ describe('Settings', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
-    // 1) Manual Cleanup: focuses first enabled checkbox -> Space selects -> Tab to Clean Up -> Enter cleans up safely (bare Enter on checkbox does not trigger destructive delete).
-    fireEvent.click(await screen.findByRole('button', { name: 'Manual Cleanup' }));
-    const manualDialog = await screen.findByRole('alertdialog', { name: 'Manual Cleanup' });
-    const ordinaryBox = within(manualDialog).getByRole<HTMLInputElement>('checkbox', { name: /Ordinary items/ });
-    expect(document.activeElement).toBe(ordinaryBox);
+    // 1) Bookmark Cleanup: switch to By Status -> open Bookmarks dialog -> focuses first enabled checkbox -> Space selects -> bare Enter on checkbox does not trigger destructive delete -> Enter on Clean Up applies.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage breakdown view: Overview' }));
+    fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean up Bookmarks' }));
+    const bookmarkDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks' });
+    const workBox = within(bookmarkDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
+    expect(document.activeElement).toBe(workBox);
     await user.keyboard(' ');
-    expect(ordinaryBox.checked).toBe(true);
+    expect(workBox.checked).toBe(true);
     await user.keyboard('{Enter}');
-    expect(calls('records_cleanup_apply')).toHaveLength(0);
-    const cleanupSubmit = within(manualDialog).getByRole('button', { name: /Clean Up/ });
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
+    const cleanupSubmit = within(bookmarkDialog).getByRole('button', { name: /Clean Up/ });
     cleanupSubmit.focus();
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // 2) Export Backup: focuses password input, mismatch refocuses confirm input, Escape closes, direct Enter exports.
@@ -677,9 +712,9 @@ describe('Settings', () => {
     expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译截取屏幕区域')).toBeTruthy();
     await emit('locale_changed', 'en');
 
-    // Storage Retention & Cleanup no longer renders clear-on-quit or system clipboard clearing toggles.
+    // Storage Retention Rules no longer renders clear-on-quit or system clipboard clearing toggles.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const retention = screen.getByRole('region', { name: 'Retention & Cleanup' });
+    const retention = screen.getByRole('region', { name: 'Retention Rules' });
     expect(within(retention).queryByRole('checkbox')).toBeNull();
     view.unmount();
 
