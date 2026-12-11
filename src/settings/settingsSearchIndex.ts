@@ -3,18 +3,18 @@ import type { MessageKey, Translate } from '../shared/i18n';
 export type SettingsPageId =
   | 'general'
   | 'clipboard'
+  | 'capture'
+  | 'storage'
   | 'translation'
   | 'shortcuts'
-  | 'storage'
-  | 'system';
+  | 'advanced'
+  | 'about';
 
-export type ClipboardSubTabId = 'behavior' | 'capture';
 export type ShortcutDisclosureGroupId = 'window' | 'clipboard' | 'quickTranslate';
 
 export interface SettingsSearchEntry {
   key: string;
   page: SettingsPageId;
-  subTab?: ClipboardSubTabId;
   disclosureGroup?: ShortcutDisclosureGroupId;
   sectionTitleKey: MessageKey;
   titleKey: MessageKey;
@@ -29,7 +29,6 @@ export interface SettingsSearchEntry {
 export interface SettingsSearchResult {
   key: string;
   page: SettingsPageId;
-  subTab?: ClipboardSubTabId;
   disclosureGroup?: ShortcutDisclosureGroupId;
   title: string;
   subtitle?: string;
@@ -59,24 +58,30 @@ interface SettingsPageSearchEntry {
 }
 
 const SETTINGS_PAGE_ENTRIES: readonly SettingsPageSearchEntry[] = [
-  { page: 'general', keywords: ['general', 'about', 'appearance', 'theme', '通用', '关于', '外观', '主题'] },
-  { page: 'clipboard', keywords: ['clipboard', 'ignore', 'privacy', 'exclude', 'blocklist', '剪贴板', '粘贴板', '忽略', '隐私'] },
+  { page: 'general', keywords: ['general', 'appearance', 'theme', 'permission', 'permissions', '通用', '外观', '主题', '权限'] },
+  { page: 'clipboard', keywords: ['clipboard', 'paste', 'preview', 'search', '剪贴板', '粘贴板', '预览', '搜索'] },
+  { page: 'capture', keywords: ['capture', 'record', 'privacy', 'ignore', 'exclude', 'blocklist', 'filter', '采集', '记录', '隐私', '忽略', '排除', '过滤'] },
+  { page: 'storage', keywords: ['storage', 'history', 'retention', 'cleanup', 'backup', 'folder', 'data', '存储', '历史', '保留', '清理', '备份', '目录', '数据'] },
   { page: 'translation', keywords: ['translation', 'translate', '翻译'] },
   { page: 'shortcuts', keywords: ['shortcuts', 'hotkey', 'hotkeys', 'keybinding', 'keyboard', '快捷键', '热键', '键盘'] },
-  { page: 'storage', keywords: ['storage', 'backup', 'retention', 'cleanup', '存储', '备份', '清理'] },
-  { page: 'system', keywords: ['system', 'network', 'proxy', 'permission', 'permissions', 'diagnostics', 'log', 'logs', '系统', '网络', '代理', '权限', '诊断', '日志'] },
+  { page: 'advanced', keywords: ['advanced', 'system', 'network', 'proxy', 'diagnostics', 'log', 'logs', '高级', '系统', '网络', '代理', '诊断', '日志'] },
+  { page: 'about', keywords: ['about', 'version', 'github', '关于', '版本'] },
 ];
 
 export function settingsPageTitleKey(page: SettingsPageId): MessageKey {
   switch (page) {
+    case 'capture':
+      return 'capturePage';
+    case 'storage':
+      return 'storagePage';
     case 'translation':
       return 'translationPage';
     case 'shortcuts':
       return 'shortcutsPage';
-    case 'storage':
-      return 'storagePage';
-    case 'system':
-      return 'systemPage';
+    case 'advanced':
+      return 'advancedPage';
+    case 'about':
+      return 'settingsAboutHeading';
     default:
       return page;
   }
@@ -111,27 +116,47 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     extraKeys: ['themePalette', 'appearance', 'appearanceSystem', 'appearanceLight', 'appearanceDark'],
     keywords: ['lunar', 'nebula', 'fjord', 'moss', 'sakura', 'dune', '月影', '星云', '峡湾', '苔原', '初樱', '沙丘'],
   },
+
+  // Clipboard — Window & Search
   {
-    key: 'general.version',
-    page: 'general',
-    sectionTitleKey: 'settingsAboutHeading',
-    titleKey: 'settingsVersionLabel',
-    keywords: ['version', 'about', 'nami', '版本', '关于'],
+    key: 'clipboard.windowPosition',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'windowPosition',
+    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
   },
   {
-    key: 'general.github',
-    page: 'general',
-    sectionTitleKey: 'settingsAboutHeading',
-    titleKey: 'settingsGithub',
-    extraKeys: ['settingsOpenAction'],
-    keywords: ['github', 'repo', 'repository', 'source', 'open source', 'aihaipeng', 'nami', '仓库', '源码', '开源'],
+    key: 'clipboard.openFocus',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'recordsOpenFocus',
+    extraKeys: ['recordsFocusSearch', 'recordsFocusList'],
+  },
+  {
+    key: 'clipboard.searchRule',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardSearchRule',
+    extraKeys: ['clipboardSearchExact', 'clipboardSearchFuzzy', 'clipboardSearchRegex', 'clipboardSearchMixed'],
+  },
+  {
+    key: 'clipboard.keepSearchOnHide',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardKeepSearchOnHide',
+  },
+  {
+    key: 'clipboard.keepFilterOnHide',
+    page: 'clipboard',
+    sectionTitleKey: 'clipboardWindowSearch',
+    titleKey: 'clipboardKeepFilterOnHide',
+    keywords: ['bookmark', 'type', 'filter', '书签', '筛选', '当前筛选'],
   },
 
-  // Clipboard — Behavior & Display: Paste & Actions
+  // Clipboard — Paste & Actions
   {
     key: 'clipboard.pasteFormat',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardPasteFormat',
     extraKeys: ['clipboardPasteOriginal', 'clipboardPastePlain'],
@@ -139,15 +164,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.promoteOnPaste',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardPromoteOnPaste',
-    keywords: ['promote', 'top', 'pin', '置顶', '顶部'],
+    subtitleKey: 'clipboardPromoteOnPasteSubtitle',
+    keywords: ['promote', 'top', 'unpinned', '顶部', '未置顶'],
   },
   {
     key: 'clipboard.deleteConfirmPolicy',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardDeleteConfirmPolicy',
     extraKeys: ['clipboardDeleteConfirmMarked', 'clipboardDeleteConfirmAlways', 'clipboardDeleteConfirmNever'],
@@ -155,7 +179,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.leftClickAction',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardLeftClickAction',
     extraKeys: [
@@ -169,7 +192,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.middleClickAction',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardPasteActions',
     titleKey: 'clipboardMiddleClickAction',
     extraKeys: [
@@ -180,51 +202,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     ],
   },
 
-  // Clipboard — Behavior & Display: Window & Search
-  {
-    key: 'clipboard.windowPosition',
-    page: 'clipboard',
-    subTab: 'behavior',
-    sectionTitleKey: 'clipboardWindowSearch',
-    titleKey: 'windowPosition',
-    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
-  },
-  {
-    key: 'clipboard.openFocus',
-    page: 'clipboard',
-    subTab: 'behavior',
-    sectionTitleKey: 'clipboardWindowSearch',
-    titleKey: 'recordsOpenFocus',
-    extraKeys: ['recordsFocusSearch', 'recordsFocusList'],
-  },
-  {
-    key: 'clipboard.searchRule',
-    page: 'clipboard',
-    subTab: 'behavior',
-    sectionTitleKey: 'clipboardWindowSearch',
-    titleKey: 'clipboardSearchRule',
-    extraKeys: ['clipboardSearchExact', 'clipboardSearchFuzzy', 'clipboardSearchRegex', 'clipboardSearchMixed'],
-  },
-  {
-    key: 'clipboard.keepSearchOnHide',
-    page: 'clipboard',
-    subTab: 'behavior',
-    sectionTitleKey: 'clipboardWindowSearch',
-    titleKey: 'clipboardKeepSearchOnHide',
-  },
-  {
-    key: 'clipboard.keepFilterOnHide',
-    page: 'clipboard',
-    subTab: 'behavior',
-    sectionTitleKey: 'clipboardWindowSearch',
-    titleKey: 'clipboardKeepFilterOnHide',
-  },
-
-  // Clipboard — Behavior & Display: Display & Preview
+  // Clipboard — Display & Preview
   {
     key: 'clipboard.imageHeight',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardImageHeight',
     subtitleKey: 'clipboardImageHeightHelp',
@@ -232,7 +213,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.autoPreview',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardAutoPreview',
     subtitleKey: 'clipboardAutoPreviewSubtitle',
@@ -240,7 +220,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.previewDelay',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardPreviewDelay',
     subtitleKey: 'clipboardPreviewDelayHelp',
@@ -248,7 +227,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.showInvisibleCharacters',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardShowInvisibleCharacters',
     subtitleKey: 'clipboardShowInvisibleCharactersSubtitle',
@@ -256,24 +234,21 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'clipboard.linkPreviews',
     page: 'clipboard',
-    subTab: 'behavior',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardLinkPreviews',
     subtitleKey: 'clipboardLinkPreviewsSubtitle',
   },
 
-  // Clipboard — Capture & Ignore: Capture
+  // Capture Rules — Capture
   {
     key: 'clipboard.captureEnabled',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardRecordingEnabled',
   },
   {
     key: 'clipboard.typeText',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'text',
     subtitleKey: 'clipboardCaptureTextSubtitle',
@@ -281,8 +256,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'clipboard.typeImage',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardImages',
     subtitleKey: 'clipboardCaptureImageSubtitle',
@@ -290,8 +264,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'clipboard.typeFiles',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardFiles',
     subtitleKey: 'clipboardCaptureFilesSubtitle',
@@ -299,64 +272,138 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'clipboard.autoImageOcr',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardAutoImageOcr',
     subtitleKey: 'clipboardAutoImageOcrHelp',
-    keywords: ['ocr', 'image text', 'extract', 'index', 'recognize', '识图', '图片文本', '自动获取', '索引', '文字识别'],
+    keywords: ['ocr', 'image text', 'extract', 'index', 'recognize', '识图', '图片文本', '图片文字', '自动获取', '自动识别', '索引', '文字识别'],
   },
   {
     key: 'clipboard.maxTextSize',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardMaxTextSize',
     subtitleKey: 'clipboardMaxTextSizeHelp',
   },
   {
     key: 'clipboard.maxImageSize',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardMaxImageSize',
     subtitleKey: 'clipboardMaxImageSizeHelp',
   },
 
-  // Clipboard — Capture & Ignore: Ignore Rules
+  // Capture Rules — Ignore Rules
   {
     key: 'clipboard.ignoreSecrets',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardIgnoreSecrets',
     subtitleKey: 'clipboardIgnoreSecretsNote',
-    keywords: ['privacy', 'ignore', 'secrets', 'password', 'jwt', 'ssh', 'api key', '隐私', '忽略', '敏感', '密码'],
+    keywords: ['privacy', 'ignore', 'secrets', 'jwt', 'ssh', 'api key', 'token', '隐私', '忽略', '敏感', '密钥', '凭据'],
   },
   {
     key: 'clipboard.excludedApps',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardExcludedAppsHeading',
-    keywords: ['privacy', 'ignore', 'exclude', 'app', '隐私', '忽略', '排除应用', '忽略应用'],
+    keywords: ['privacy', 'ignore', 'exclude', 'app', 'password', 'keychain', '隐私', '忽略', '排除应用', '忽略应用', '密码'],
   },
   {
     key: 'clipboard.ignoredTypes',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardIgnoredTypesHeading',
+    subtitleKey: 'clipboardIgnoredTypesNote',
     keywords: ['privacy', 'ignore', 'type', 'pasteboard', 'universal', 'handoff', '1password', '隐私', '忽略', '剪贴板类型', '通用剪贴板'],
   },
   {
     key: 'clipboard.ignoredRegex',
-    page: 'clipboard',
-    subTab: 'capture',
+    page: 'capture',
     sectionTitleKey: 'clipboardIgnoreRulesHeading',
     titleKey: 'clipboardIgnoredRegexHeading',
     subtitleKey: 'clipboardIgnoredRegexNote',
     keywords: ['privacy', 'ignore', 'regex', 'pattern', '隐私', '忽略', '正则'],
+  },
+
+  // Storage — Retention Rules
+  {
+    key: 'storage.retentionPeriod',
+    page: 'storage',
+    sectionTitleKey: 'clipboardHistoryStorage',
+    titleKey: 'clipboardHistoryAge',
+    subtitleKey: 'clipboardHistoryAgeHelp',
+  },
+  {
+    key: 'storage.historyLimit',
+    page: 'storage',
+    sectionTitleKey: 'clipboardHistoryStorage',
+    titleKey: 'clipboardHistoryLimit',
+    subtitleKey: 'clipboardHistoryLimitHelp',
+  },
+  {
+    key: 'storage.storageLimit',
+    page: 'storage',
+    sectionTitleKey: 'clipboardHistoryStorage',
+    titleKey: 'clipboardStorageLimit',
+    subtitleKey: 'clipboardStorageLimitHelp',
+  },
+  {
+    key: 'storage.clearOnQuit',
+    page: 'storage',
+    sectionTitleKey: 'clipboardHistoryStorage',
+    titleKey: 'clipboardClearOnQuit',
+    subtitleKey: 'clipboardClearOnQuitSubtitle',
+    keywords: ['quit', 'exit', 'clear', 'cleanup', 'history', '退出', '清理', '历史'],
+  },
+
+  // Storage — Usage & Cleanup, Backup & Data Folder
+  {
+    key: 'storage.usage',
+    page: 'storage',
+    sectionTitleKey: 'storageUsageCleanupHeading',
+    titleKey: 'storageHistoryTotal',
+    extraKeys: [
+      'storageHistoryHeading',
+      'storageBreakdownTextHelp',
+      'storageBreakdownPlainTextHelp',
+      'storageBreakdownImageHelp',
+      'storageBreakdownFilesHelp',
+      'storageBreakdownLinkHelp',
+      'storageBreakdownEmailHelp',
+      'storageBreakdownColorHelp',
+      'storageBreakdownOrdinaryHelp',
+      'storageBreakdownBookmarksHelp',
+      'storageBreakdownPinnedHelp',
+      'storageViewOverview',
+      'storageViewDetailed',
+      'storageViewStatus',
+    ],
+    keywords: ['storage', 'history', 'cleanup', 'clear', 'bookmark', 'pinned', '存储', '历史', '清理', '书签', '置顶'],
+  },
+  {
+    key: 'storage.cache',
+    page: 'storage',
+    sectionTitleKey: 'storageUsageCleanupHeading',
+    titleKey: 'storageCacheRowLabel',
+    subtitleKey: 'storageBreakdownCacheHelp',
+    keywords: ['storage', 'cache', 'temp', 'thumbnail', 'cleanup', 'clear', '存储', '缓存', '临时', '缩略图', '清理'],
+  },
+  {
+    key: 'storage.backup',
+    page: 'storage',
+    sectionTitleKey: 'backupAndFoldersHeading',
+    titleKey: 'backupLocalLabel',
+    subtitleKey: 'backupLocalDescription',
+    extraKeys: ['backupExport', 'backupImport'],
+    keywords: ['backup', 'export', 'import', 'password', 'encrypt', 'restore', 'merge', 'replace', '备份', '导出', '导入', '密码', '加密', '恢复'],
+  },
+  {
+    key: 'storage.dataDir',
+    page: 'storage',
+    sectionTitleKey: 'backupAndFoldersHeading',
+    titleKey: 'storageDataDir',
+    subtitleKey: 'storageDataDirSubtitle',
   },
 
   // Translation
@@ -405,29 +452,22 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'translation.quickTranslateEnabled',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'quickTranslate',
     extraKeys: ['enableQuickTranslate'],
     keywords: ['quick translate', 'selection', '快速翻译', '选字翻译', '划词翻译'],
   },
   {
-    key: 'translation.windowPosition',
-    page: 'translation',
-    sectionTitleKey: 'quickTranslate',
-    titleKey: 'windowPosition',
-    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
-  },
-  {
     key: 'translation.autofillSelectedText',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'autofillSelectedText',
     keywords: ['autofill', 'selection', 'selected text', 'selection translate', '自动填充', '所选文本', '划词', '划词翻译', '选字'],
   },
   {
     key: 'translation.accessibility',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'accessibility',
     subtitleKey: 'quickTranslatePermissionNote',
     parentKey: 'translation.quickTranslateEnabled',
@@ -436,23 +476,30 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   {
     key: 'translation.screenshotTranslateEnabled',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'screenshotTranslate',
     keywords: ['screenshot', 'capture', 'ocr', 'image', '截图', '框选', '截图翻译', '识图'],
   },
   {
     key: 'translation.screenRecording',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'screenRecording',
     subtitleKey: 'screenshotTranslatePermissionNote',
     parentKey: 'translation.screenshotTranslateEnabled',
     secondary: true,
   },
   {
+    key: 'translation.windowPosition',
+    page: 'translation',
+    sectionTitleKey: 'translationTriggersHeading',
+    titleKey: 'windowPosition',
+    extraKeys: ['windowPositionLast', 'windowPositionCenter', 'windowPositionMouse', 'windowPositionCursor'],
+  },
+  {
     key: 'translation.resultOrder',
     page: 'translation',
-    sectionTitleKey: 'quickTranslate',
+    sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'translationResultOrder',
     subtitleKey: 'translationResultOrderSubtitle',
     extraKeys: ['translateTabPrimary', 'translateTabSecondary', 'translateTabSource', 'clipboardImage'],
@@ -485,6 +532,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'hideWindow',
+    secondary: true,
   },
   {
     key: 'shortcuts.focusSearch',
@@ -492,6 +540,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'focusSearch',
+    secondary: true,
   },
   {
     key: 'shortcuts.switchItem',
@@ -499,6 +548,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'switchItem',
+    secondary: true,
   },
   {
     key: 'shortcuts.pin',
@@ -506,6 +556,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'pinWindow',
+    secondary: true,
   },
   {
     key: 'shortcuts.showShortcuts',
@@ -513,6 +564,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'showShortcuts',
+    secondary: true,
   },
   {
     key: 'shortcuts.openSettings',
@@ -520,6 +572,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'window',
     sectionTitleKey: 'hotkeyGroupWindow',
     titleKey: 'openSettings',
+    secondary: true,
   },
   {
     key: 'shortcuts.pastePlain',
@@ -528,6 +581,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPastePlain',
     keywords: ['plain text', 'file paths', 'ocr', '纯文本', '去格式', '文件路径', '识别文字'],
+    secondary: true,
   },
   {
     key: 'shortcuts.translate',
@@ -535,6 +589,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'translation',
+    secondary: true,
   },
   {
     key: 'shortcuts.pinRecord',
@@ -542,6 +597,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPin',
+    secondary: true,
   },
   {
     key: 'shortcuts.favorite',
@@ -549,6 +605,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutFavorite',
+    secondary: true,
   },
   {
     key: 'shortcuts.delete',
@@ -556,6 +613,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutDelete',
+    secondary: true,
   },
   {
     key: 'shortcuts.clipboardPaste',
@@ -564,6 +622,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardMenuPaste',
     keywords: ['paste', 'enter', '粘贴', '粘贴选中项', '回车'],
+    secondary: true,
   },
   {
     key: 'shortcuts.clipboardCopy',
@@ -571,6 +630,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'copy',
+    secondary: true,
   },
   {
     key: 'shortcuts.quickPaste',
@@ -579,6 +639,16 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardQuickPaste',
     titleArgs: { count: '10' },
+    secondary: true,
+  },
+  {
+    key: 'shortcuts.quickPastePinned',
+    page: 'shortcuts',
+    disclosureGroup: 'clipboard',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardQuickPastePinned',
+    keywords: ['pinned', 'quick paste', 'letter', '置顶', '字母', '快速粘贴'],
+    secondary: true,
   },
   {
     key: 'shortcuts.preview',
@@ -586,6 +656,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutPreview',
+    secondary: true,
   },
   {
     key: 'shortcuts.openTarget',
@@ -593,6 +664,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardShortcutOpenTarget',
+    secondary: true,
   },
   {
     key: 'shortcuts.note',
@@ -600,6 +672,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'toggleRecordNote',
+    secondary: true,
   },
   {
     key: 'shortcuts.openFilterMenu',
@@ -607,6 +680,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'openFilterMenu',
+    secondary: true,
   },
   {
     key: 'shortcuts.switchCategory',
@@ -614,6 +688,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'switchCategory',
+    secondary: true,
   },
   {
     key: 'shortcuts.quickTranslatePaste',
@@ -622,6 +697,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'quickTranslate',
     titleKey: 'clipboardMenuPaste',
     keywords: ['paste', 'enter', '粘贴', '粘贴译文', '回车'],
+    secondary: true,
   },
   {
     key: 'shortcuts.quickTranslateCopy',
@@ -629,6 +705,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'quickTranslate',
     sectionTitleKey: 'quickTranslate',
     titleKey: 'copy',
+    secondary: true,
   },
   {
     key: 'shortcuts.switchTranslationService',
@@ -637,6 +714,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'quickTranslate',
     titleKey: 'switchTranslationService',
     keywords: ['shift+tab', 'tab', 'service', 'engine', 'translation', '切换翻译服务', '翻译引擎', '翻译服务'],
+    secondary: true,
   },
   {
     key: 'shortcuts.switchLanguage',
@@ -645,90 +723,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'quickTranslate',
     titleKey: 'switchLanguage',
     keywords: ['tab', 'language', 'switch language', '切换语言', '语言'],
+    secondary: true,
   },
 
-  // Storage & Backup
-  {
-    key: 'storage.usage',
-    page: 'storage',
-    sectionTitleKey: 'storageUsageCleanupHeading',
-    titleKey: 'storageHistoryTotal',
-    extraKeys: [
-      'storageHistoryHeading',
-      'storageBreakdownTextHelp',
-      'storageBreakdownPlainTextHelp',
-      'storageBreakdownImageHelp',
-      'storageBreakdownFilesHelp',
-      'storageBreakdownLinkHelp',
-      'storageBreakdownEmailHelp',
-      'storageBreakdownColorHelp',
-      'storageBreakdownOrdinaryHelp',
-      'storageBreakdownBookmarksHelp',
-      'storageBreakdownPinnedHelp',
-      'storageViewOverview',
-      'storageViewDetailed',
-      'storageViewStatus',
-    ],
-    keywords: ['storage', 'history', 'cleanup', 'clear', 'bookmark', 'pinned', '存储', '历史', '清理', '书签', '置顶'],
-  },
-  {
-    key: 'storage.cache',
-    page: 'storage',
-    sectionTitleKey: 'storageUsageCleanupHeading',
-    titleKey: 'storageCacheRowLabel',
-    subtitleKey: 'storageBreakdownCacheHelp',
-    keywords: ['storage', 'cache', 'temp', 'thumbnail', 'cleanup', 'clear', '存储', '缓存', '临时', '缩略图', '清理'],
-  },
-  {
-    key: 'storage.retentionPeriod',
-    page: 'storage',
-    sectionTitleKey: 'clipboardHistoryStorage',
-    titleKey: 'clipboardHistoryAge',
-    subtitleKey: 'clipboardHistoryAgeHelp',
-  },
-  {
-    key: 'storage.historyLimit',
-    page: 'storage',
-    sectionTitleKey: 'clipboardHistoryStorage',
-    titleKey: 'clipboardHistoryLimit',
-    subtitleKey: 'clipboardHistoryLimitHelp',
-  },
-  {
-    key: 'storage.storageLimit',
-    page: 'storage',
-    sectionTitleKey: 'clipboardHistoryStorage',
-    titleKey: 'clipboardStorageLimit',
-    subtitleKey: 'clipboardStorageLimitHelp',
-  },
-  {
-    key: 'storage.clearOnQuit',
-    page: 'storage',
-    sectionTitleKey: 'clipboardHistoryStorage',
-    titleKey: 'clipboardClearOnQuit',
-    subtitleKey: 'clipboardClearOnQuitSubtitle',
-    keywords: ['quit', 'exit', 'clear', 'cleanup', 'history', '退出', '清理', '历史'],
-  },
-  {
-    key: 'storage.backup',
-    page: 'storage',
-    sectionTitleKey: 'backupAndMigration',
-    titleKey: 'backupLocalLabel',
-    subtitleKey: 'backupLocalDescription',
-    extraKeys: ['backupExport', 'backupImport'],
-    keywords: ['backup', 'export', 'import', 'password', 'encrypt', 'restore', 'merge', 'replace', '备份', '导出', '导入', '密码', '加密', '恢复'],
-  },
-  {
-    key: 'storage.dataDir',
-    page: 'storage',
-    sectionTitleKey: 'storageDataFolderHeading',
-    titleKey: 'storageDataDir',
-    subtitleKey: 'storageDataDirSubtitle',
-  },
-
-  // System & Network (indexed after feature pages so primary features win exact-title tiebreaks)
+  // General — System Permissions (indexed after primary feature pages so feature toggles win exact-title tiebreaks)
   {
     key: 'system.accessibility',
-    page: 'system',
+    page: 'general',
     sectionTitleKey: 'systemPermission',
     titleKey: 'accessibility',
     subtitleKey: 'accessibilityPermissionSubtitle',
@@ -736,16 +737,18 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'system.screenRecording',
-    page: 'system',
+    page: 'general',
     sectionTitleKey: 'systemPermission',
     titleKey: 'screenRecording',
     subtitleKey: 'screenRecordingPermissionSubtitle',
     keywords: ['screen recording', 'screen capture', 'screenshot', 'permission', '屏幕录制', '录屏', '截图', '权限'],
     parentKey: 'system.accessibility',
   },
+
+  // Advanced — Proxy, Diagnostics
   {
     key: 'system.proxyServer',
-    page: 'system',
+    page: 'advanced',
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyServer',
     extraKeys: ['proxyProtocol', 'proxyHost', 'proxyPort', 'proxyImportFromSystem'],
@@ -753,7 +756,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'system.proxyScopeMicrosoft',
-    page: 'system',
+    page: 'advanced',
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeMicrosoft',
     extraKeys: ['proxyScope'],
@@ -761,7 +764,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'system.proxyScopeGoogle',
-    page: 'system',
+    page: 'advanced',
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeGoogle',
     extraKeys: ['proxyScope'],
@@ -769,7 +772,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'system.proxyScopeLinkPreview',
-    page: 'system',
+    page: 'advanced',
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeLinkPreview',
     extraKeys: ['proxyScope'],
@@ -777,11 +780,28 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     key: 'system.logDir',
-    page: 'system',
+    page: 'advanced',
     sectionTitleKey: 'settingsDiagnosticsHeading',
     titleKey: 'storageLogDir',
     subtitleKey: 'storageLogDirDescription',
     keywords: ['log', 'logs', 'diagnostics', '日志', '诊断'],
+  },
+
+  // About
+  {
+    key: 'general.version',
+    page: 'about',
+    sectionTitleKey: 'settingsAboutNamiHeading',
+    titleKey: 'settingsVersionLabel',
+    keywords: ['version', 'about', 'nami', '版本', '关于'],
+  },
+  {
+    key: 'general.github',
+    page: 'about',
+    sectionTitleKey: 'settingsAboutNamiHeading',
+    titleKey: 'settingsGithub',
+    extraKeys: ['settingsOpenAction'],
+    keywords: ['github', 'repo', 'repository', 'source', 'open source', 'aihaipeng', 'nami', '仓库', '源码', '开源'],
   },
 ] as const;
 
@@ -883,7 +903,6 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
       result: {
         key: entry.key,
         page: entry.page,
-        ...(entry.subTab ? { subTab: entry.subTab } : {}),
         ...(entry.disclosureGroup ? { disclosureGroup: entry.disclosureGroup } : {}),
         title,
         subtitle,

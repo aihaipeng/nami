@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { FolderOpen } from 'lucide-react';
 import type { ActivityTracker } from '../shared/ActivityBeam';
-import type { Translate } from '../shared/i18n';
+import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
-import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState';
+import { errorCode } from './ShortcutCapture';
+import { type StorageLocationInfo, useStorageLocationInfo } from './storageLocation';
+import { useStorageTaskSnapshot } from './storageTaskState';
 
 interface BackupSummary {
   exportedAt: string;
@@ -34,27 +37,59 @@ function backupErrorCode(error: unknown) {
   return '';
 }
 
-function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImportFailed') {
+function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImportFailed'): MessageKey {
   const code = backupErrorCode(error);
   if (code === 'backup_wrong_password') return 'backupWrongPassword';
   if (code === 'backup_password_required') return 'backupPasswordRequired';
   if (code === 'backup_invalid') return 'backupInvalid';
   if (code === 'backup_unsupported_version') return 'backupUnsupportedVersion';
-  if (code === 'backup_changed' || code === 'backup_token_expired') return 'backupChanged';
+  if (code === 'backup_token_expired') return 'backupTokenExpired';
+  if (code === 'backup_inside_data_dir') return 'backupInsideDataDir';
+  if (code === 'backup_changed') return 'backupChanged';
   return fallback;
 }
 
-export function BackupSettings({ t, locale = 'en', available, storageUnavailable = false, activity, onImported }: {
+function migrationErrorKey(error: unknown): MessageKey {
+  const code = errorCode(error);
+  if (code === 'storage_dir_same') return 'storageDirSame';
+  if (code === 'storage_dir_nested') return 'storageDirNested';
+  if (code === 'storage_dir_not_empty') return 'storageDirNotEmpty';
+  if (code === 'storage_dir_unwritable') return 'storageDirUnwritable';
+  if (code === 'storage_dir_invalid') return 'storageDirInvalid';
+  return 'storageDirMigrateFailed';
+}
+
+export function BackupSettings({
+  t,
+  locale = 'en',
+  available,
+  storageUnavailable = false,
+  locationsAvailable = false,
+  locationsWritable = locationsAvailable,
+  activity,
+  onImported,
+}: {
   t: Translate;
   locale?: string;
   available: boolean;
   storageUnavailable?: boolean;
+  locationsAvailable?: boolean;
+  locationsWritable?: boolean;
   activity?: ActivityTracker;
   onImported?: () => void;
 }) {
   const toast = useSettingsToast();
   const id = useId();
-  const storageTasks = useStorageTaskStore();
+  const {
+    location,
+    setLocation,
+    locationError,
+    setLocationError,
+    reloadLocation,
+    locationBusy,
+    openDirectory,
+    storageTasks,
+  } = useStorageLocationInfo(locationsAvailable, t);
   const taskState = useStorageTaskSnapshot(storageTasks);
   const busy = taskState.backupBusy;
   const heavyBusy = storageTasks.hasHeavyTask();
@@ -71,6 +106,7 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
   const [replaceConfirming, setReplaceConfirming] = useState(false);
   const [importPassword, setImportPassword] = useState('');
   const [unlockInvalid, setUnlockInvalid] = useState(false);
+  const [resetDirConfirmOpen, setResetDirConfirmOpen] = useState(false);
   const number = new Intl.NumberFormat(locale);
 
   useEffect(() => {
@@ -253,6 +289,53 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
     }
   }
 
+  async function handleChangeDataDir() {
+    if (!locationsWritable || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
+    storageTasks.setLocationBusy('changeData');
+    activity?.(1);
+    try {
+      const updated = await invoke<StorageLocationInfo | null>('storage_data_dir_pick');
+      if (updated) {
+        toast.success(t('storageDirMigrated'));
+        if (mounted.current) {
+          setLocation(updated);
+          setLocationError(false);
+        }
+      }
+    } catch (error) {
+      toast.error(t(migrationErrorKey(error)));
+    } finally {
+      activity?.(-1);
+      storageTasks.setLocationBusy(null);
+    }
+  }
+
+  function handleResetDataDir() {
+    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
+    setResetDirConfirmOpen(true);
+  }
+
+  async function executeResetDataDir() {
+    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
+    storageTasks.setLocationBusy('resetData');
+    activity?.(1);
+    try {
+      const updated = await invoke<StorageLocationInfo>('storage_data_dir_reset');
+      toast.success(t('storageDirResetDone'));
+      if (mounted.current) {
+        setResetDirConfirmOpen(false);
+        setLocation(updated);
+        setLocationError(false);
+      }
+    } catch (error) {
+      toast.error(t(migrationErrorKey(error)));
+      if (mounted.current) setResetDirConfirmOpen(false);
+    } finally {
+      activity?.(-1);
+      storageTasks.setLocationBusy(null);
+    }
+  }
+
   const previewExportedLabel = preview?.summary ? formatExportedAt(preview.summary.exportedAt) : null;
   const previewDescription = preview
     ? [
@@ -264,29 +347,103 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
 
   return <section aria-labelledby="settings-backup">
     <div className="settings-section-heading">
-      <h2 id="settings-backup">{t('backupAndMigration')}</h2>
-      {!available && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
+      <h2 id="settings-backup">{t('backupAndFoldersHeading')}</h2>
+      {!available && !locationsAvailable && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
     </div>
-    <div className="settings-group">
-      <div className="settings-search-row" data-setting-key="storage.backup">
-        <SettingsField label={t('backupLocalLabel')} subtitle={t('backupLocalDescription')} dimmed={!available}>
-          <div className="settings-field-actions">
-            <button type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => {
-              if (!available || storageTasks.hasHeavyTask()) return;
-              setExportPassword('');
-              setExportConfirm('');
-              setExportInvalid(false);
-              setExportOpen(true);
-            }}>
-              {busy === 'export' ? t('backupExporting') : t('backupExport')}
-            </button>
-            <button ref={importButton} type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => void handleImportPick()}>
-              {importing ? t('backupImporting') : t('backupImport')}
-            </button>
+    <div className="settings-card-stack">
+      <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="storage.backup">
+          <SettingsField label={t('backupLocalLabel')} subtitle={t('backupLocalDescription')} dimmed={!available}>
+            <div className="settings-field-actions">
+              <button type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => {
+                if (!available || storageTasks.hasHeavyTask()) return;
+                setExportPassword('');
+                setExportConfirm('');
+                setExportInvalid(false);
+                setExportOpen(true);
+              }}>
+                {busy === 'export' ? t('backupExporting') : t('backupExport')}
+              </button>
+              <button ref={importButton} type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => void handleImportPick()}>
+                {importing ? t('backupImporting') : t('backupImport')}
+              </button>
+            </div>
+          </SettingsField>
+        </div>
+      </div>
+
+      <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="storage.dataDir">
+          <div className="settings-field storage-location-item">
+            <div className="settings-field-main">
+              <span className="settings-field-content">{t('storageDataDir')}</span>
+              <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
+            </div>
+            <div className="storage-location-detail">
+              <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
+              <div className="storage-location-actions">
+                <button
+                  type="button"
+                  className="settings-action clipboard-icon-button"
+                  title={t('storageOpenFolder')}
+                  aria-label={t('storageOpenFolder')}
+                  disabled={!locationsAvailable || locationBusy !== null}
+                  onClick={() => void openDirectory('openData', 'storage_open_data_dir')}
+                >
+                  <FolderOpen aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="settings-action"
+                  disabled={!locationsWritable || locationBusy !== null || heavyBusy}
+                  onClick={() => void handleChangeDataDir()}
+                >
+                  {t('storageChangeFolder')}
+                </button>
+                <button
+                  type="button"
+                  className="settings-action"
+                  disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null || heavyBusy}
+                  onClick={handleResetDataDir}
+                >
+                  {t('storageResetFolder')}
+                </button>
+              </div>
+            </div>
           </div>
-        </SettingsField>
+        </div>
+
+        {locationError && <div className="settings-field" role="alert">
+          <span className="settings-field-content settings-error">{t('nativeError')}</span>
+          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
+        </div>}
       </div>
     </div>
+
+    {resetDirConfirmOpen && (() => {
+      const resettingDataDir = locationBusy === 'resetData';
+      const closeResetDirDialog = () => { if (!resettingDataDir) setResetDirConfirmOpen(false); };
+      return <SettingsDialog
+        role="alertdialog"
+        destructive
+        className="settings-cleanup-dialog"
+        loading={resettingDataDir}
+        loadingLabel={t('working')}
+        title={t('storageResetFolderHeading')}
+        description={t('storageResetFolderDescription')}
+        onClose={closeResetDirDialog}
+        onConfirm={() => void executeResetDataDir()}
+      >
+        <div className="settings-dialog-actions">
+          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={resettingDataDir || undefined} onClick={closeResetDirDialog}>
+            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          </button>
+          <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-disabled={resettingDataDir || undefined} onClick={() => void executeResetDataDir()}>
+            {t('storageResetFolderConfirm')}
+          </button>
+        </div>
+      </SettingsDialog>;
+    })()}
 
     {exportOpen && <SettingsDialog
       title={t('backupExportHeading')}
@@ -435,5 +592,52 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
         </button>
       </div>
     </SettingsDialog>}
+  </section>;
+}
+
+export function LogFolderSettings({
+  t,
+  locationsAvailable,
+}: {
+  t: Translate;
+  locationsAvailable: boolean;
+}) {
+  const { location, locationError, reloadLocation, locationBusy, openDirectory } = useStorageLocationInfo(locationsAvailable, t);
+
+  return <section aria-labelledby="settings-diagnostics">
+    <div className="settings-section-heading">
+      <h2 id="settings-diagnostics">{t('settingsDiagnosticsHeading')}</h2>
+      {!locationsAvailable && <span className="settings-badge">{t('platformUnavailable')}</span>}
+    </div>
+    <div className="settings-group">
+      <div className="settings-search-row" data-setting-key="system.logDir">
+        <div className="settings-field storage-location-item">
+          <div className="settings-field-main">
+            <span className="settings-field-content">{t('storageLogDir')}</span>
+            <p className="settings-field-subtitle">{t('storageLogDirDescription')}</p>
+          </div>
+          <div className="storage-location-detail">
+            <p className="storage-location-path" title={location?.logDir ?? undefined}>{location?.logDir ?? '—'}</p>
+            <div className="storage-location-actions">
+              <button
+                type="button"
+                className="settings-action clipboard-icon-button"
+                title={t('storageOpenLogFolder')}
+                aria-label={t('storageOpenLogFolder')}
+                disabled={!locationsAvailable || locationBusy !== null}
+                onClick={() => void openDirectory('openLog', 'storage_open_log_dir')}
+              >
+                <FolderOpen aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {locationError && <div className="settings-field" role="alert">
+        <span className="settings-field-content settings-error">{t('nativeError')}</span>
+        <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
+      </div>}
+    </div>
   </section>;
 }

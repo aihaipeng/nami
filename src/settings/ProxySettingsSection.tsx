@@ -72,6 +72,14 @@ function ProxyScopeIcon({ scope }: { scope: ProxyScopeKey }) {
   </svg>;
 }
 
+function isValidProxyPort(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (!/^\d+$/.test(trimmed)) return false;
+  const num = Number(trimmed);
+  return Number.isInteger(num) && num >= 1 && num <= 65535;
+}
+
 function anyScopeEnabled(scopes: ProxyScopes): boolean {
   return scopes.microsoft || scopes.google || scopes.linkPreview;
 }
@@ -190,8 +198,9 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   const changed = assembledUrl !== preferences.proxyUrl;
   const hasHost = Boolean(parts.host.trim());
   const hasCredentials = Boolean(assembledUrl) && proxyContainsCredentials(assembledUrl);
+  const portInvalid = !isValidProxyPort(parts.port);
   const credentialsInvalid = hasCredentials || credentialsError;
-  const canEnableScopes = !storageUnavailable && hasHost && !hasCredentials;
+  const canEnableScopes = !storageUnavailable && hasHost && !hasCredentials && !portInvalid;
 
   function clearAutoSave() {
     if (autoSaveTimer.current !== null) {
@@ -353,6 +362,9 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       setCredentialsError(true);
       return;
     }
+    if (!isValidProxyPort(targetParts.port)) {
+      return;
+    }
     const urlChanged = targetUrl !== savedUrlRef.current;
     const resetScopes = needsScopeReset.current || !targetUrl;
     if (!urlChanged && !resetScopes) return;
@@ -372,7 +384,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   flushRef.current = () => {
     const url = buildProxyUrl(parts);
     const hasCreds = Boolean(url) && proxyContainsCredentials(url);
-    if (draft !== null && !hasCreds && (url !== savedUrlRef.current || needsScopeReset.current)) {
+    if (draft !== null && !hasCreds && isValidProxyPort(parts.port) && (url !== savedUrlRef.current || needsScopeReset.current)) {
       return saveUrl(parts).then(() => 'ok');
     }
     if (inFlight.current) {
@@ -400,7 +412,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       needsScopeReset.current = true;
     }
 
-    if (!scheduleSave || (nextUrl && proxyContainsCredentials(nextUrl))) return;
+    if (!scheduleSave || (nextUrl && proxyContainsCredentials(nextUrl)) || !isValidProxyPort(next.port)) return;
     if (!urlChanged && !needsScopeReset.current) return;
     autoSaveTimer.current = window.setTimeout(() => {
       autoSaveTimer.current = null;
@@ -668,7 +680,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       <div className="settings-search-row" data-setting-key="system.proxyServer">
         <SettingsField
           label={t('proxyServer')}
-          subtitle={t(credentialsInvalid ? 'proxyManualCredentialsUnsupported' : 'proxyServerResetHint')}
+          subtitle={t(credentialsInvalid ? 'proxyManualCredentialsUnsupported' : portInvalid ? 'proxyInvalidPort' : 'proxyServerResetHint')}
           htmlFor="network-proxy-host"
           className="settings-proxy-server-field"
           dimmed={storageUnavailable}
@@ -677,7 +689,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
             <div
               ref={serverBar}
               className="settings-proxy-bar"
-              data-invalid={credentialsInvalid || undefined}
+              data-invalid={(credentialsInvalid || portInvalid) || undefined}
             >
               <SearchableDropdown
                 id="network-proxy-protocol"
@@ -726,6 +738,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
                 spellCheck={false}
                 autoComplete="off"
                 aria-label={t('proxyPort')}
+                aria-invalid={portInvalid || undefined}
                 onChange={(event) => handlePortChange(event.target.value)}
                 onBlur={(event) => handleFieldBlur(event.relatedTarget)}
                 onKeyDown={handleInputKeyDown}

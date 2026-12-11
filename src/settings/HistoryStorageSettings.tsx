@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEv
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
-  FolderOpen,
   Trash2,
 } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
@@ -14,15 +13,14 @@ import {
   parseNumberInRange,
   registerSettingsFlush,
 } from './autoSave';
-import { BackupSettings } from './BackupSettings';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
-import { type StorageLocationInfo, useStorageLocationInfo } from './storageLocation';
 import {
   type CleanupBusyKind,
   useStorageTaskSnapshot,
+  useStorageTaskStore,
 } from './storageTaskState';
 
 type Policy = {
@@ -361,22 +359,10 @@ function describeCleanupDialog(
   return { title, description, confirmLabel, destructive: true, empty };
 }
 
-function migrationErrorKey(error: unknown): MessageKey {
-  const code = errorCode(error);
-  if (code === 'storage_dir_same') return 'storageDirSame';
-  if (code === 'storage_dir_nested') return 'storageDirNested';
-  if (code === 'storage_dir_not_empty') return 'storageDirNotEmpty';
-  if (code === 'storage_dir_unwritable') return 'storageDirUnwritable';
-  return 'storageDirMigrateFailed';
-}
-
 export type HistoryStorageSettingsProps = {
   t: Translate;
   available: boolean;
   storageUnavailable?: boolean;
-  locationsAvailable: boolean;
-  locationsWritable?: boolean;
-  backupAvailable: boolean;
   clearOnQuit: boolean;
   savingClearOnQuit: boolean;
   onSaveClearOnQuit: (enabled: boolean) => void;
@@ -388,9 +374,6 @@ export function HistoryStorageSettings({
   t,
   available,
   storageUnavailable = false,
-  locationsAvailable,
-  locationsWritable = locationsAvailable,
-  backupAvailable,
   clearOnQuit,
   savingClearOnQuit,
   onSaveClearOnQuit,
@@ -399,16 +382,7 @@ export function HistoryStorageSettings({
 }: HistoryStorageSettingsProps) {
   const toast = useSettingsToast();
   const id = useId();
-  const {
-    location,
-    setLocation,
-    locationError,
-    setLocationError,
-    reloadLocation,
-    locationBusy,
-    openDirectory,
-    storageTasks,
-  } = useStorageLocationInfo(locationsAvailable, t);
+  const storageTasks = useStorageTaskStore();
   const taskState = useStorageTaskSnapshot(storageTasks);
   const busy = taskState.cleanupBusy !== null;
   const heavyBusy = storageTasks.hasHeavyTask();
@@ -421,7 +395,6 @@ export function HistoryStorageSettings({
   const [ageDraft, setAgeDraft] = useState<string | null>(null);
   const [storageLimitDraft, setStorageLimitDraft] = useState<string | null>(null);
   const [cleanup, setCleanup] = useState<CleanupDialogState>();
-  const [resetDirConfirmOpen, setResetDirConfirmOpen] = useState(false);
   const [deleteBookmarkGroups, setDeleteBookmarkGroups] = useState(false);
   const [selectedBookmarks, setSelectedBookmarks] = useState<string[]>([]);
   const pending = useRef(false);
@@ -758,7 +731,7 @@ export function HistoryStorageSettings({
   }
 
   function openTotalCleanup() {
-    if ((historyTotalCount ?? 0) <= 0) return;
+    if ((historyTotalCount ?? 0) <= 0 || breakdown?.status?.ordinary.count === 0) return;
     openTargetCleanup('ordinary', t('storageHistoryHeading'), true);
   }
 
@@ -851,57 +824,9 @@ export function HistoryStorageSettings({
     }, isPolicy);
   }
 
-  async function handleChangeDataDir() {
-    if (!locationsWritable || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
-    storageTasks.setLocationBusy('changeData');
-    activity?.(1);
-    try {
-      const updated = await invoke<StorageLocationInfo | null>('storage_data_dir_pick');
-      if (updated) {
-        toast.success(t('storageDirMigrated'));
-        if (mounted.current) {
-          setLocation(updated);
-          setLocationError(false);
-          reload();
-        }
-      }
-    } catch (error) {
-      toast.error(t(migrationErrorKey(error)));
-    } finally {
-      activity?.(-1);
-      storageTasks.setLocationBusy(null);
-    }
-  }
-
-  function handleResetDataDir() {
-    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
-    setResetDirConfirmOpen(true);
-  }
-
-  async function executeResetDataDir() {
-    if (!locationsWritable || !location?.isCustomDataDir || storageTasks.getSnapshot().locationBusy !== null || storageTasks.hasHeavyTask()) return;
-    storageTasks.setLocationBusy('resetData');
-    activity?.(1);
-    try {
-      const updated = await invoke<StorageLocationInfo>('storage_data_dir_reset');
-      toast.success(t('storageDirResetDone'));
-      if (mounted.current) {
-        setResetDirConfirmOpen(false);
-        setLocation(updated);
-        setLocationError(false);
-        reload();
-      }
-    } catch (error) {
-      toast.error(t(migrationErrorKey(error)));
-      if (mounted.current) setResetDirConfirmOpen(false);
-    } finally {
-      activity?.(-1);
-      storageTasks.setLocationBusy(null);
-    }
-  }
-
   function stepPolicyInput(
     event: KeyboardEvent<HTMLInputElement>,
+    draft: string | null,
     valid: boolean,
     parsed: number,
     current: number,
@@ -909,7 +834,11 @@ export function HistoryStorageSettings({
     setDraft: (value: string | null) => void,
   ) {
     if (event.key === 'Escape' && !busy) {
-      setDraft(null);
+      if (draft !== null && draft !== String(current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        setDraft(null);
+      }
       return;
     }
     if (
@@ -973,7 +902,7 @@ export function HistoryStorageSettings({
         setDraft(null);
       },
       onClear: () => { setDraft(null); },
-      onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, valid, parsed, current, max, setDraft),
+      onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, draft, valid, parsed, current, max, setDraft),
     };
   }
 
@@ -996,9 +925,8 @@ export function HistoryStorageSettings({
         clickingRowCleanup.current = true;
         requestAnimationFrame(() => { clickingRowCleanup.current = false; });
       }}
-      onClick={(event) => {
+      onClick={() => {
         clickingRowCleanup.current = false;
-        if (event.detail > 0) event.currentTarget.blur();
         onTrigger();
       }}
     >
@@ -1006,104 +934,9 @@ export function HistoryStorageSettings({
     </button>;
   }
 
-  return <div className="settings-sections">
-    <section aria-labelledby="clipboard-storage-usage-heading">
-      <div className="settings-section-heading clipboard-section-heading">
-        <h2 id="clipboard-storage-usage-heading">{t('storageUsageCleanupHeading')}</h2>
-        <SearchableDropdown
-          id={`${id}-storage-view`}
-          label={t('storageViewLabel')}
-          value={storageView}
-          items={viewItems}
-          open={viewMenuOpen}
-          onOpenChange={setViewMenuOpen}
-          onChange={(value) => {
-            setStorageView(value as StorageViewMode);
-            if (available && !storageTasks.hasHeavyTask()) {
-              requestStorageInfo({ silent: true });
-            }
-          }}
-          t={t}
-          side="bottom"
-          align="end"
-          searchable={false}
-          settings
-          menuWidth={140}
-        />
-      </div>
-      <div className="settings-card-stack">
-        <div className="settings-group">
-          <div className="settings-search-row" data-setting-key="storage.usage">
-            <div className="storage-usage-overview">
-              <div className="storage-usage-header">
-                <span className="storage-usage-label">{t('storageHistoryTotal')}</span>
-                <div className="storage-usage-bar" aria-hidden="true">
-                  {barTotal > 0 && displayRows.map((row) => {
-                    const bytes = row.barBytes ?? 0;
-                    if (!bytes) return null;
-                    return <span key={row.kind} className="storage-usage-segment" data-kind={row.kind} style={{ width: `${(bytes / barTotal) * 100}%` }} />;
-                  })}
-                </div>
-                <div className="storage-usage-meta">
-                  {historyTotalCount !== null && <span className="storage-usage-count storage-usage-total-count">{formatCount(historyTotalCount)}</span>}
-                  <span className="storage-usage-total" aria-live="polite">{totalDisplayText}</span>
-                  {renderCleanupTrigger(
-                    t('storageRowCleanupAction').replace('{label}', t('storageHistoryHeading')),
-                    !available || !storage || (historyTotalCount ?? 0) <= 0 || heavyBusy || busy,
-                    openTotalCleanup,
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-          {displayRows.map((row) => {
-            const rowLabel = t(row.labelKey);
-            const rowEmpty = (row.count ?? 0) <= 0;
-            const deleteLabel = t('storageRowCleanupAction').replace('{label}', rowLabel);
-            return <div className="settings-field storage-usage-row" key={row.kind} data-storage-kind={row.kind}>
-              <span className="storage-usage-dot" data-kind={row.kind} aria-hidden="true" />
-              <div className="settings-field-main">
-                <span className="settings-field-content">{rowLabel}</span>
-                <p className="settings-field-subtitle">{t(row.helpKey)}</p>
-              </div>
-              <div className="storage-usage-meta">
-                {row.count !== null && <span className="storage-usage-count">{formatCount(row.count)}</span>}
-                <span className="storage-usage-size">{row.bytes !== null ? storageSize(row.bytes, locale) : '—'}</span>
-                {renderCleanupTrigger(
-                  deleteLabel,
-                  !available || !storage || rowEmpty || heavyBusy || busy,
-                  () => openRowCleanup(row),
-                )}
-              </div>
-            </div>;
-          })}
-          {available && storageError && !storageUnavailable && <div className="settings-field" role="alert">
-            <span className="settings-field-content settings-error">{t('nativeError')}</span>
-            <button type="button" className="settings-action" onClick={reload}>{t('retry')}</button>
-          </div>}
-        </div>
+  const totalOrdinaryEmpty = (historyTotalCount ?? 0) <= 0 || breakdown?.status?.ordinary.count === 0;
 
-        <div className="settings-group">
-          <div className="settings-search-row" data-setting-key="storage.cache">
-            <div className="settings-field storage-usage-row" data-storage-kind="cache">
-              <div className="settings-field-main">
-                <span className="settings-field-content">{t('storageCacheRowLabel')}</span>
-                <p className="settings-field-subtitle">{t('storageBreakdownCacheHelp')}</p>
-              </div>
-              <div className="storage-usage-meta">
-                <span className="storage-usage-size">{cacheBytes !== null ? storageSize(cacheBytes, locale) : '—'}</span>
-                {renderCleanupTrigger(
-                  t('storageRowCleanupAction').replace('{label}', t('storageCache')),
-                  !available || !storage || (cacheBytes ?? 0) <= 0 || heavyBusy || busy,
-                  openCacheCleanup,
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
+  return <>
     <section aria-labelledby="clipboard-storage-heading">
       <div className="settings-section-heading">
         <h2 id="clipboard-storage-heading">{t('clipboardHistoryStorage')}</h2>
@@ -1193,59 +1026,103 @@ export function HistoryStorageSettings({
       </div>
     </section>
 
-    <BackupSettings t={t} locale={locale} available={backupAvailable} storageUnavailable={storageUnavailable} activity={activity} onImported={reload} />
-
-    <section aria-labelledby="storage-location-heading">
-      <div className="settings-section-heading">
-        <h2 id="storage-location-heading">{t('storageDataFolderHeading')}</h2>
+    <section aria-labelledby="clipboard-storage-usage-heading">
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-storage-usage-heading">{t('storageUsageCleanupHeading')}</h2>
+        <SearchableDropdown
+          id={`${id}-storage-view`}
+          label={t('storageViewLabel')}
+          value={storageView}
+          items={viewItems}
+          open={viewMenuOpen}
+          onOpenChange={setViewMenuOpen}
+          onChange={(value) => {
+            setStorageView(value as StorageViewMode);
+            if (available && !storageTasks.hasHeavyTask()) {
+              requestStorageInfo({ silent: true });
+            }
+          }}
+          t={t}
+          side="bottom"
+          align="end"
+          searchable={false}
+          settings
+          menuWidth={140}
+        />
       </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="storage.dataDir">
-          <div className="settings-field storage-location-item">
-            <div className="settings-field-main">
-              <span className="settings-field-content">{t('storageDataDir')}</span>
-              <p className="settings-field-subtitle">{t('storageDataDirSubtitle')}</p>
+      <div className="settings-card-stack">
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="storage.usage">
+            <div className="storage-usage-overview">
+              <div className="storage-usage-header">
+                <span className="storage-usage-label">{t('storageHistoryTotal')}</span>
+                <div className="storage-usage-bar" aria-hidden="true">
+                  {barTotal > 0 && displayRows.map((row) => {
+                    const bytes = row.barBytes ?? 0;
+                    if (!bytes) return null;
+                    return <span key={row.kind} className="storage-usage-segment" data-kind={row.kind} style={{ width: `${(bytes / barTotal) * 100}%` }} />;
+                  })}
+                </div>
+                <div className="storage-usage-meta">
+                  {historyTotalCount !== null && <span className="storage-usage-count storage-usage-total-count">{formatCount(historyTotalCount)}</span>}
+                  <span className="storage-usage-total" aria-live="polite">{totalDisplayText}</span>
+                  {renderCleanupTrigger(
+                    t('storageCleanOrdinaryAction'),
+                    !available || !storage || totalOrdinaryEmpty || heavyBusy || busy,
+                    openTotalCleanup,
+                  )}
+                </div>
+              </div>
             </div>
-            <div className="storage-location-detail">
-              <p className="storage-location-path" title={location?.dataDir ?? undefined}>{location?.dataDir ?? '—'}</p>
-              <div className="storage-location-actions">
-                <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
-                  aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
-                  onClick={() => void openDirectory('openData', 'storage_open_data_dir')}><FolderOpen aria-hidden="true" /></button>
-                <button type="button" className="settings-action"
-                  disabled={!locationsWritable || locationBusy !== null || heavyBusy}
-                  onClick={() => void handleChangeDataDir()}>{t('storageChangeFolder')}</button>
-                <button type="button" className="settings-action"
-                  disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null || heavyBusy}
-                  onClick={handleResetDataDir}>{t('storageResetFolder')}</button>
+          </div>
+          {displayRows.map((row) => {
+            const rowLabel = t(row.labelKey);
+            const rowEmpty = (row.count ?? 0) <= 0;
+            const deleteLabel = t('storageRowCleanupAction').replace('{label}', rowLabel);
+            return <div className="settings-field storage-usage-row" key={row.kind} data-storage-kind={row.kind}>
+              <span className="storage-usage-dot" data-kind={row.kind} aria-hidden="true" />
+              <div className="settings-field-main">
+                <span className="settings-field-content">{rowLabel}</span>
+                <p className="settings-field-subtitle">{t(row.helpKey)}</p>
+              </div>
+              <div className="storage-usage-meta">
+                {row.count !== null && <span className="storage-usage-count">{formatCount(row.count)}</span>}
+                <span className="storage-usage-size">{row.bytes !== null ? storageSize(row.bytes, locale) : '—'}</span>
+                {renderCleanupTrigger(
+                  deleteLabel,
+                  !available || !storage || rowEmpty || heavyBusy || busy,
+                  () => openRowCleanup(row),
+                )}
+              </div>
+            </div>;
+          })}
+          {available && storageError && !storageUnavailable && <div className="settings-field" role="alert">
+            <span className="settings-field-content settings-error">{t('nativeError')}</span>
+            <button type="button" className="settings-action" onClick={reload}>{t('retry')}</button>
+          </div>}
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="storage.cache">
+            <div className="settings-field storage-usage-row" data-storage-kind="cache">
+              <span className="storage-usage-dot" data-kind="cache" aria-hidden="true" />
+              <div className="settings-field-main">
+                <span className="settings-field-content">{t('storageCacheRowLabel')}</span>
+                <p className="settings-field-subtitle">{t('storageBreakdownCacheHelp')}</p>
+              </div>
+              <div className="storage-usage-meta">
+                <span className="storage-usage-size">{cacheBytes !== null ? storageSize(cacheBytes, locale) : '—'}</span>
+                {renderCleanupTrigger(
+                  t('storageRowCleanupAction').replace('{label}', t('storageCache')),
+                  !available || !storage || (cacheBytes ?? 0) <= 0 || heavyBusy || busy,
+                  openCacheCleanup,
+                )}
               </div>
             </div>
           </div>
         </div>
-        {locationError && <div className="settings-field" role="alert">
-          <span className="settings-field-content settings-error">{t('nativeError')}</span>
-          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
-        </div>}
       </div>
     </section>
-
-    {resetDirConfirmOpen && (() => {
-      const resettingDataDir = locationBusy === 'resetData';
-      const closeResetDirDialog = () => { if (!resettingDataDir) setResetDirConfirmOpen(false); };
-      return <SettingsDialog role="alertdialog" destructive className="settings-cleanup-dialog" loading={resettingDataDir} loadingLabel={t('working')}
-        title={t('storageResetFolderHeading')} description={t('storageResetFolderDescription')}
-        onClose={closeResetDirDialog}
-        onConfirm={() => void executeResetDataDir()}>
-        <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={resettingDataDir || undefined} onClick={closeResetDirDialog}>
-            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
-          </button>
-          <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-disabled={resettingDataDir || undefined} onClick={() => void executeResetDataDir()}>
-            {t('storageResetFolderConfirm')}
-          </button>
-        </div>
-      </SettingsDialog>;
-    })()}
 
     {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialog.title} description={cleanupDialog.description}
@@ -1326,5 +1203,5 @@ export function HistoryStorageSettings({
         </div>
       </form>
     </SettingsDialog>}
-  </div>;
+  </>;
 }

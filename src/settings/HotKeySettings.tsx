@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ChevronRight } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -11,10 +11,16 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, sameBinding, shortcutTitles, type KeyBinding } from '../shared/shortcuts';
 import { SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
-import { ReadOnlyShortcutRow, ShortcutCapture, ShortcutRow, errorCode, shortcutMessage } from './ShortcutCapture';
+import {
+  ReadOnlyShortcutRow,
+  ShortcutCapture,
+  ShortcutRow,
+  errorCode,
+  shortcutMessage,
+  useGlobalShortcutRecorder,
+  type TranslationGlobalAction,
+} from './ShortcutCapture';
 
-type TranslationGlobalAction = 'openTranslation' | 'screenshotTranslation';
-type Recorder = { domain: 'clipboard' } | { domain: 'translation'; action: TranslationGlobalAction };
 export type ShortcutReferenceGroup = 'window' | 'clipboard' | 'quickTranslate';
 export type ShortcutReferenceRequest = { group: ShortcutReferenceGroup; nonce: number } | null;
 
@@ -24,7 +30,7 @@ function equalBinding(left: KeyBinding | null | undefined, right: KeyBinding | n
   return sameBinding(left, right);
 }
 
-function formatShortcutErrorMessage(
+export function formatShortcutErrorMessage(
   errors: readonly string[],
   showInMenuBar: boolean,
   macos: boolean,
@@ -49,7 +55,7 @@ export function HotKeySettings({
 }) {
   const id = useId();
   const toast = useSettingsToast();
-  const [recording, setRecording] = useState<Recorder | null>(null);
+  const recorder = useGlobalShortcutRecorder({ snapshot, native, t });
   const [expandedGroups, setExpandedGroups] = useState<Record<ShortcutReferenceGroup, boolean>>(() => ({
     window: expandedReferenceRequest?.group === 'window',
     clipboard: expandedReferenceRequest?.group === 'clipboard',
@@ -63,17 +69,12 @@ export function HotKeySettings({
     }
   }
   const [restoringGlobal, setRestoringGlobal] = useState(false);
-  const [savingClipboard, setSavingClipboard] = useState(false);
-  const [savingTranslation, setSavingTranslation] = useState<TranslationGlobalAction | null>(null);
-  const pendingClipboard = useRef(false);
-  const pendingTranslation = useRef(false);
   const preferences = snapshot.translationPreferences;
   const canManageClipboard = native && !snapshot.storageError;
-  const canRecordClipboard = canManageClipboard && snapshot.capabilities.selection;
   const canUseSelection = snapshot.capabilities.selection;
   const canUseScreenshotTranslation = snapshot.capabilities.screenshotTranslation;
   const primaryModifier = snapshot.capabilities.primaryModifier;
-  const macos = snapshot.capabilities.platform === 'macos';
+  const { macos, canRecordClipboard } = recorder;
   const primaryModSymbol = primaryModifier === 'meta' ? '⌘' : 'Ctrl';
   const fixedWindowDefaults = defaultTranslationShortcuts(primaryModifier);
   const fixedClipboardDefaults = defaultClipboardShortcuts(primaryModifier);
@@ -97,54 +98,18 @@ export function HotKeySettings({
     t,
   );
 
-  useEffect(() => { setRecording(null); }, [snapshot.locale]);
-
-  async function saveClipboard(binding: KeyBinding | null) {
-    if (pendingClipboard.current) return;
-    pendingClipboard.current = true;
-    setRecording(null);
-    setSavingClipboard(true);
-    try {
-      await invoke('clipboard_shortcut_set', { binding });
-    } catch (error) {
-      toast.error(shortcutMessage(errorCode(error), t));
-    } finally {
-      pendingClipboard.current = false;
-      setSavingClipboard(false);
-    }
-  }
-
-  async function saveTranslation(action: TranslationGlobalAction, binding: KeyBinding | null) {
-    if (pendingTranslation.current) return;
-    pendingTranslation.current = true;
-    setRecording(null);
-    setSavingTranslation(action);
-    try { await invoke('translation_shortcut_set', { action, binding }); }
-    catch (error) { toast.error(shortcutMessage(errorCode(error), t)); }
-    finally {
-      pendingTranslation.current = false;
-      setSavingTranslation(null);
-    }
-  }
-
   async function restoreGlobal() {
-    if (restoringGlobal || pendingClipboard.current || pendingTranslation.current || globalIsDefault) return;
-    setRecording(null);
+    if (restoringGlobal || recorder.pendingClipboard.current || recorder.pendingTranslation.current || globalIsDefault) return;
+    recorder.setRecording(null);
     setRestoringGlobal(true);
     try {
       await invoke('translation_shortcuts_restore', { group: 'global' });
       toast.success(t('settingsResetDone'));
-    } catch (error) { toast.error(shortcutMessage(errorCode(error), t)); }
-    finally { setRestoringGlobal(false); }
-  }
-
-  function toggleRecorder(next: Recorder) {
-    setRecording((current) => {
-      if (!current) return next;
-      if (current.domain === 'clipboard' && next.domain === 'clipboard') return null;
-      if (current.domain === 'translation' && next.domain === 'translation' && current.action === next.action) return null;
-      return next;
-    });
+    } catch (error) {
+      toast.error(shortcutMessage(errorCode(error), t));
+    } finally {
+      setRestoringGlobal(false);
+    }
   }
 
   function translationGlobalRow(action: TranslationGlobalAction, supported: boolean) {
@@ -155,18 +120,20 @@ export function HotKeySettings({
         ? undefined
         : t('platformUnavailable');
     const active = translationShortcutEnabled(preferences, action);
+    const dimmed = !unavailable && !active;
     return <div className="settings-search-row" key={action} data-setting-key={`shortcuts.${action}`}>
       <ShortcutRow
         title={title}
+        subtitle={dimmed ? t('shortcutDisabledInTranslation') : undefined}
         label={t('shortcutActionAriaLabel').replace('{action}', title)}
         binding={preferences.shortcuts[action]}
         macos={macos}
         unavailable={unavailable}
-        dimmed={!unavailable && !active}
-        recording={recording?.domain === 'translation' && recording.action === action}
-        saving={savingTranslation === action}
-        onToggle={() => toggleRecorder({ domain: 'translation', action })}
-        onClear={() => void saveTranslation(action, null)}
+        dimmed={dimmed}
+        recording={recorder.recording?.domain === 'translation' && recorder.recording.action === action}
+        saving={recorder.savingTranslation === action}
+        onToggle={() => recorder.toggleRecorder({ domain: 'translation', action })}
+        onClear={() => void recorder.saveTranslation(action, null)}
         t={t}
       />
     </div>;
@@ -178,14 +145,7 @@ export function HotKeySettings({
     </div>;
   }
 
-  const canCapture = recording?.domain === 'translation' ? native : canRecordClipboard;
-
-  function commitRecording(binding: KeyBinding) {
-    if (recording?.domain === 'translation') return saveTranslation(recording.action, binding);
-    if (recording?.domain === 'clipboard') return saveClipboard(binding);
-  }
-
-  const quickDimmed = !preferences.quickTranslateEnabled;
+  const standaloneTranslateDimmed = !preferences.quickTranslateEnabled && !(preferences.screenshotTranslateEnabled ?? true);
 
   function toggleReferenceGroup(group: ShortcutReferenceGroup) {
     setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
@@ -241,10 +201,10 @@ export function HotKeySettings({
             unavailable={canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable')}
             binding={snapshot.clipboardBinding}
             macos={macos}
-            recording={recording?.domain === 'clipboard'}
-            saving={savingClipboard}
-            onToggle={() => toggleRecorder({ domain: 'clipboard' })}
-            onClear={() => void saveClipboard(null)}
+            recording={recorder.recording?.domain === 'clipboard'}
+            saving={recorder.savingClipboard}
+            onToggle={() => recorder.toggleRecorder({ domain: 'clipboard' })}
+            onClear={() => void recorder.saveClipboard(null)}
             t={t}
           />
         </div>
@@ -257,7 +217,6 @@ export function HotKeySettings({
       <div className="settings-section-heading">
         <h2 id="shortcuts-reference-heading">{t('shortcutsInAppReferenceHeading')}</h2>
       </div>
-      <p className="settings-section-subtitle">{t('shortcutsInAppReferenceSubtitle')}</p>
       <div className="settings-card-stack">
         {renderReferenceGroup('window', t('hotkeyGroupWindow'), 6, <>
           {readOnlyRow('shortcuts.closeWindow', t('hideWindow'), [['Esc']])}
@@ -268,7 +227,7 @@ export function HotKeySettings({
           {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
         </>)}
 
-        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 13 : 12, <>
+        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 14 : 12, <>
           {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
             recordUnavailable('pastePlain'))}
           {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],
@@ -285,6 +244,8 @@ export function HotKeySettings({
             platformUnavailable(snapshot.capabilities.clipboardWrite))}
           {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '10'), [[primaryModSymbol, '1-0']],
             platformUnavailable(snapshot.capabilities.autoPaste))}
+          {macos && readOnlyRow('shortcuts.quickPastePinned', t('clipboardQuickPastePinned'), [[primaryModSymbol, t('shortcutPinnedLetters')]],
+            platformUnavailable(snapshot.capabilities.autoPaste))}
           {readOnlyRow('shortcuts.preview', t(clipboardShortcutLabels.preview), [keyLabels(fixedClipboardDefaults.preview.binding)])}
           {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
             platformUnavailable(snapshot.capabilities.clipboardOpenTarget))}
@@ -295,15 +256,15 @@ export function HotKeySettings({
 
         {renderReferenceGroup('quickTranslate', t('quickTranslate'), 4, <>
           {readOnlyRow('shortcuts.quickTranslatePaste', t('clipboardMenuPaste'), [enterKeys],
-            platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite), quickDimmed)}
+            platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite), standaloneTranslateDimmed)}
           {readOnlyRow('shortcuts.quickTranslateCopy', t('copy'), [copyKeys],
-            platformUnavailable(snapshot.capabilities.clipboardWrite), quickDimmed)}
-          {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })], undefined, quickDimmed)}
-          {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [keyLabels({ code: 'Tab', modifiers: [] })], undefined, quickDimmed)}
+            platformUnavailable(snapshot.capabilities.clipboardWrite), standaloneTranslateDimmed)}
+          {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })], undefined, standaloneTranslateDimmed)}
+          {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [keyLabels({ code: 'Tab', modifiers: [] })], undefined, standaloneTranslateDimmed)}
         </>)}
       </div>
     </section>
 
-    {recording && canCapture && <ShortcutCapture onCancel={() => setRecording(null)} onCommit={commitRecording} />}
+    {recorder.recording && recorder.canCapture && <ShortcutCapture onCancel={() => recorder.setRecording(null)} onCommit={recorder.commitRecording} />}
   </div>;
 }

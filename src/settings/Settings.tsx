@@ -8,11 +8,13 @@ import {
   ClipboardList,
   Contrast,
   HardDrive,
+  Info,
   Keyboard,
   Languages,
   Moon,
   Search,
   Settings2,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   X,
@@ -23,9 +25,9 @@ import { resolveLanguage } from '../shared/i18n';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import './settings.css';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import { BackupSettings, LogFolderSettings } from './BackupSettings';
 import { ClipboardOptionsCacheContext, type ClipboardOptionsCache } from './ClipboardOptions';
-import { ClipboardSettings, type ClipboardSubTab } from './ClipboardSettings';
-import { DiagnosticsSection } from './DiagnosticsSection';
+import { ClipboardCapturePrivacySections, ClipboardSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { HotKeySettings, type ShortcutReferenceGroup, type ShortcutReferenceRequest } from './HotKeySettings';
 import { ProxySettingsSection } from './ProxySettingsSection';
@@ -57,12 +59,14 @@ const pageGroups = [
   [{ value: 'general', icon: Settings2 }],
   [
     { value: 'clipboard', icon: ClipboardList },
+    { value: 'capture', icon: ShieldCheck },
+    { value: 'storage', icon: HardDrive },
     { value: 'translation', icon: Languages },
-    { value: 'shortcuts', icon: Keyboard },
   ],
   [
-    { value: 'storage', icon: HardDrive },
-    { value: 'system', icon: SlidersHorizontal },
+    { value: 'shortcuts', icon: Keyboard },
+    { value: 'advanced', icon: SlidersHorizontal },
+    { value: 'about', icon: Info },
   ],
 ] as const;
 
@@ -78,16 +82,28 @@ type FlatSearchItem =
 
 type ResolvedSettingsTarget = {
   page: SettingsPage;
-  clipboardSubTab?: ClipboardSubTab;
+  revealKey?: string | null;
 };
 
 function resolveSettingsTarget(candidate?: string): ResolvedSettingsTarget {
   if (candidate === 'translationPage') return { page: 'translation' };
   if (candidate === 'hotkey' || candidate === 'hotKey') return { page: 'shortcuts' };
   if (candidate === 'ignore' || candidate === 'privacy') {
-    return { page: 'clipboard', clipboardSubTab: 'capture' };
+    return { page: 'capture', revealKey: 'clipboard.ignoreSecrets' };
   }
-  if (candidate === 'network' || candidate === 'permissions') return { page: 'system' };
+  if (candidate === 'storage') {
+    return { page: 'storage', revealKey: 'storage.usage' };
+  }
+  if (candidate === 'permissions') {
+    return { page: 'general', revealKey: 'system.accessibility' };
+  }
+  if (candidate === 'network' || candidate === 'proxy') {
+    return { page: 'advanced', revealKey: 'system.proxyServer' };
+  }
+  if (candidate === 'backup' || candidate === 'dataDir') {
+    return { page: 'storage', revealKey: 'storage.backup' };
+  }
+  if (candidate === 'system') return { page: 'advanced' };
   return pages.some(({ value }) => value === candidate)
     ? { page: candidate as SettingsPage }
     : { page: 'general' };
@@ -183,7 +199,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       } else if (name === 'permission_request' || name === 'translation_language_settings_open') {
         toast.error(t('nativeError'));
       } else {
-        toast.error(t('translationSettingsSaveFailed'));
+        toast.error(t('settingsSaveFailed'));
       }
     }
   }, [command, t, toast]);
@@ -191,12 +207,16 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const shortcutWarningId = useId();
   const initialTarget = resolveSettingsTarget(snapshot.initialSettingsPage);
   const [page, setPage] = useState<SettingsPage>(() => initialTarget.page);
-  const [clipboardSubTab, setClipboardSubTab] = useState<ClipboardSubTab>(() => initialTarget.clipboardSubTab ?? 'behavior');
   const [shortcutRefRequest, setShortcutRefRequest] = useState<ShortcutReferenceRequest>(null);
   const shortcutRefNonce = useRef(0);
 
   const [appVersion, setAppVersion] = useState(FALLBACK_APP_VERSION);
   const [windowFocused, setWindowFocused] = useState(() => (typeof document === 'undefined' ? true : document.hasFocus()));
+  const [compactSidebar, setCompactSidebar] = useState(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 480px)').matches
+      : false
+  ));
   const [headerTitleVisible, setHeaderTitleVisible] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<'language' | 'appearance' | null>(null);
   const [savingLaunch, setSavingLaunch] = useState(false);
@@ -214,9 +234,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchResultsRef = useRef<HTMLDivElement>(null);
   const pendingHeadingFocus = useRef(false);
-  const pendingSearchTarget = useRef<string | null>(null);
+  const pendingSearchTarget = useRef<string | null>(initialTarget.revealKey ?? null);
   const pendingSamePageReveal = useRef<string | null>(null);
-  const pendingSubTab = useRef<ClipboardSubTab | null>(null);
   const pendingRefGroup = useRef<ShortcutReferenceGroup | null>(null);
   const highlightTimer = useRef<number | null>(null);
   const highlightedNode = useRef<HTMLElement | null>(null);
@@ -226,8 +245,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const clipboardOptionsCacheRef = useRef<ClipboardOptionsCache>({});
   const pageRef = useRef(page);
   pageRef.current = page;
-  const clipboardSubTabRef = useRef(clipboardSubTab);
-  clipboardSubTabRef.current = clipboardSubTab;
   const canManageRecords = native && !snapshot.storageError;
   const activeTheme = normalizeThemeId(snapshot.theme);
   const isMac = snapshot.capabilities.platform === 'macos';
@@ -247,15 +264,14 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     && autofillSelectedText
     && canAccessibility
     && !snapshot.accessibility;
-  const showQuickTranslateScreenRecordingBanner = quickTranslateEnabled
-    && snapshot.capabilities.screenshotTranslation
+  const showQuickTranslateScreenRecordingBanner = snapshot.capabilities.screenshotTranslation
     && screenshotTranslateEnabled
     && canScreenRecording
     && !snapshot.screenRecording;
 
   const groupedSearch = useMemo(() => {
     const isItemVisible = (item: SettingsSearchResult) => {
-      if (item.key === 'shortcuts.quickPaste' && !isMac) return false;
+      if ((item.key === 'shortcuts.quickPaste' || item.key === 'shortcuts.quickPastePinned') && !isMac) return false;
       if (item.key === 'translation.appleLanguages' && !(appleSelected && appleAvailable)) return false;
       if (item.key === 'system.accessibility' && !canAccessibility) return false;
       if (item.key === 'system.screenRecording' && !canScreenRecording) return false;
@@ -343,7 +359,16 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }, [native]);
 
   useEffect(() => {
-    if (!native || !anyPermissionAvailable || (page !== 'system' && page !== 'translation')) return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 480px)');
+    const update = () => setCompactSidebar(mq.matches);
+    update();
+    mq.addEventListener?.('change', update);
+    return () => mq.removeEventListener?.('change', update);
+  }, []);
+
+  useEffect(() => {
+    if (!native || !anyPermissionAvailable || (page !== 'general' && page !== 'clipboard' && page !== 'translation')) return;
     const refreshPermissions = () => {
       if (document.hidden || permissionRefreshInFlight.current) return;
       permissionRefreshInFlight.current = true;
@@ -400,7 +425,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
     const control = target.querySelector<HTMLElement>(
-      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(:disabled):not(.storage-usage-delete):not(.settings-shortcut-delete), [tabindex]:not([tabindex="-1"])',
     );
     if (control) {
       control.focus({ preventScroll: true });
@@ -447,13 +472,9 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     focusHeading = false,
     searchTargetKey: string | null = null,
     fromSearch = false,
-    targetSubTab: ClipboardSubTab | null = null,
     targetRefGroup: ShortcutReferenceGroup | null = null,
   ) {
     const applySubTargets = () => {
-      if (next === 'clipboard' && targetSubTab) {
-        setClipboardSubTab(targetSubTab);
-      }
       if (next === 'shortcuts' && targetRefGroup) {
         shortcutRefNonce.current += 1;
         setShortcutRefRequest({ group: targetRefGroup, nonce: shortcutRefNonce.current });
@@ -463,7 +484,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const commitSamePage = () => {
       applySubTargets();
       if (searchTargetKey) {
-        if (targetSubTab || targetRefGroup) {
+        if (targetRefGroup) {
           pendingSamePageReveal.current = searchTargetKey;
           setSamePageRevealNonce((n) => n + 1);
         } else {
@@ -493,10 +514,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
     if (next === pageRef.current) {
       if (switchingPage.current) return;
-      if (next === 'clipboard' && targetSubTab && targetSubTab !== clipboardSubTabRef.current) {
-        runGuardedNavigation(commitSamePage);
-        return;
-      }
       commitSamePage();
       return;
     }
@@ -504,18 +521,12 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const clearPendingTarget = () => {
       pendingHeadingFocus.current = false;
       pendingSearchTarget.current = null;
-      pendingSubTab.current = null;
       pendingRefGroup.current = null;
     };
     pendingHeadingFocus.current = searchTargetKey ? false : focusHeading;
     pendingSearchTarget.current = searchTargetKey;
-    pendingSubTab.current = targetSubTab;
     pendingRefGroup.current = targetRefGroup;
     const commitNavigation = () => {
-      if (next === 'clipboard' && pendingSubTab.current) {
-        setClipboardSubTab(pendingSubTab.current);
-      }
-      pendingSubTab.current = null;
       if (next === 'shortcuts' && pendingRefGroup.current) {
         shortcutRefNonce.current += 1;
         setShortcutRefRequest({ group: pendingRefGroup.current, nonce: shortcutRefNonce.current });
@@ -535,7 +546,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
         false,
         entry.result.key,
         true,
-        entry.result.subTab ?? null,
         entry.result.disclosureGroup ?? null,
       );
     }
@@ -617,7 +627,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     void listen<string>('settings_page_requested', ({ payload }) => {
       if (disposed) return;
       const target = resolveSettingsTarget(payload);
-      switchPageRef.current(target.page, false, null, false, target.clipboardSubTab ?? null);
+      switchPageRef.current(target.page, false, target.revealKey ?? null, false);
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     void listen('settings_before_close', () => {
       if (disposed) return;
@@ -676,6 +686,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       id="show-in-menu-bar"
       type="checkbox"
       className="settings-checkbox"
+      aria-describedby="show-in-menu-bar-subtitle"
       checked={snapshot.showInMenuBar}
       aria-disabled={savingMenuBar || undefined}
       onChange={(event) => void saveShowInMenuBar(event.target.checked)}
@@ -683,8 +694,10 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }
 
   const searchShortcut = isMac ? '⌘F' : 'Ctrl+F';
+  const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
   const searchLabel = t('settingsSearchShortcutHint').replace('{shortcut}', searchShortcut);
   const pageTitle = t(settingsPageTitleKey(page));
+  const shortcutWarningText = t(snapshot.showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
 
   let runningIndex = 0;
 
@@ -696,7 +709,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   };
 
   const renderSidebarBody = () => {
-    if (!hasSearchQuery) {
+    if (!hasSearchQuery || compactSidebar) {
       return <nav aria-label={t('settings')}>
         {pageGroups.map((group, groupIndex) => (
           <div key={group[0].value} className="settings-nav-group">
@@ -715,8 +728,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                 <span className="settings-nav-icon" aria-hidden="true"><Icon /></span>
                 <span className="settings-nav-label">{label}</span>
                 {showWarning && <>
-                  <span id={shortcutWarningId} className="sr-only">{t('shortcutFailed')}</span>
-                  <span className="settings-nav-warning" title={t('shortcutFailed')} aria-hidden="true">
+                  <span id={shortcutWarningId} className="sr-only">{shortcutWarningText}</span>
+                  <span className="settings-nav-warning" title={shortcutWarningText} aria-hidden="true">
                     <AlertTriangle aria-hidden="true" />
                   </span>
                 </>}
@@ -775,6 +788,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       })}
     </div>;
   };
+
+  const showInMenuBarInteractive = native && snapshot.capabilities.menuBarToggle && !snapshot.storageError;
 
   return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'} data-header-visible={headerTitleVisible ? 'true' : 'false'}>
     <aside className="settings-sidebar">
@@ -843,7 +858,13 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
         {renderSidebarBody()}
 
-        <footer className="settings-sidebar-footer">Nami {appVersion}</footer>
+        <footer
+          className="settings-sidebar-footer"
+          title={t('settingsAboutHeading')}
+          onClick={() => switchPage('about', false, null, false)}
+        >
+          Nami {appVersion}
+        </footer>
       </div>
     </aside>
     <div className="settings-content-pane">
@@ -897,8 +918,10 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                 </div>
                 <div className="settings-search-row" data-setting-key="general.showInMenuBar">
                   <SettingsField
-                    htmlFor={native && snapshot.capabilities.menuBarToggle && !snapshot.storageError ? 'show-in-menu-bar' : undefined}
+                    htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
                     label={t('showInMenuBar')}
+                    subtitle={t('showInMenuBarSubtitle').replace('{shortcut}', settingsShortcut)}
+                    subtitleId={showInMenuBarInteractive ? 'show-in-menu-bar-subtitle' : undefined}
                   >
                     {renderShowInMenuBarControl()}
                   </SettingsField>
@@ -934,9 +957,57 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               </div>
             </section>
 
+            <SystemPermissionsSection t={t} snapshot={snapshot} command={settingsCommand} native={native} />
+          </div>}
+
+          {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} />}
+
+          {page === 'capture' && <div className="settings-sections clipboard-settings">
+            <ClipboardCapturePrivacySections t={t} snapshot={snapshot} native={native} activity={activity} />
+          </div>}
+
+          {page === 'storage' && <div className="settings-sections clipboard-settings">
+            <HistoryStorageSettings
+              t={t}
+              available={canManageRecords}
+              storageUnavailable={Boolean(snapshot.storageError)}
+              clearOnQuit={Boolean(snapshot.clipboardControls?.clearOnQuit)}
+              savingClearOnQuit={savingClearOnQuit}
+              onSaveClearOnQuit={(enabled) => void saveClearOnQuit(enabled)}
+              locale={resolveLanguage(snapshot.locale)}
+              activity={activity}
+            />
+
+            <BackupSettings
+              t={t}
+              locale={resolveLanguage(snapshot.locale)}
+              available={native && !snapshot.storageError && snapshot.capabilities.localBackup}
+              storageUnavailable={Boolean(snapshot.storageError)}
+              locationsAvailable={native && snapshot.capabilities.storageLocations}
+              locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations}
+              activity={activity}
+            />
+          </div>}
+
+          {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} />}
+          {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} expandedReferenceRequest={shortcutRefRequest} />}
+
+          {page === 'advanced' && <div className="settings-sections">
+            <ProxySettingsSection
+              t={t}
+              preferences={snapshot.translationPreferences}
+              native={native}
+              command={command}
+              storageUnavailable={native && Boolean(snapshot.storageError)}
+            />
+
+            <LogFolderSettings t={t} locationsAvailable={native && snapshot.capabilities.storageLocations} />
+          </div>}
+
+          {page === 'about' && <div className="settings-sections">
             <section aria-labelledby="settings-about-heading">
               <div className="settings-section-heading">
-                <h2 id="settings-about-heading">{t('settingsAboutHeading')}</h2>
+                <h2 id="settings-about-heading">{t('settingsAboutNamiHeading')}</h2>
               </div>
               <div className="settings-group">
                 <div className="settings-search-row" data-setting-key="general.version">
@@ -962,34 +1033,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                 </div>
               </div>
             </section>
-          </div>}
-
-          {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} subTab={clipboardSubTab} onSubTabChange={setClipboardSubTab} />}
-          {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} />}
-          {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} expandedReferenceRequest={shortcutRefRequest} />}
-          {page === 'storage' && <HistoryStorageSettings
-            t={t}
-            available={canManageRecords}
-            storageUnavailable={Boolean(snapshot.storageError)}
-            locationsAvailable={native && snapshot.capabilities.storageLocations}
-            locationsWritable={native && !snapshot.storageError && snapshot.capabilities.storageLocations}
-            backupAvailable={native && !snapshot.storageError && snapshot.capabilities.localBackup}
-            clearOnQuit={Boolean(snapshot.clipboardControls?.clearOnQuit)}
-            savingClearOnQuit={savingClearOnQuit}
-            onSaveClearOnQuit={(enabled) => void saveClearOnQuit(enabled)}
-            locale={resolveLanguage(snapshot.locale)}
-            activity={activity}
-          />}
-          {page === 'system' && <div className="settings-sections">
-            <SystemPermissionsSection t={t} snapshot={snapshot} command={settingsCommand} native={native} />
-            <ProxySettingsSection
-              t={t}
-              preferences={snapshot.translationPreferences}
-              native={native}
-              command={command}
-              storageUnavailable={native && Boolean(snapshot.storageError)}
-            />
-            <DiagnosticsSection t={t} locationsAvailable={native && snapshot.capabilities.storageLocations} />
           </div>}
         </div>
       </section>

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -33,7 +34,7 @@ import {
 } from '../shared/clipboardShortcuts';
 import type { Translate } from '../shared/i18n';
 import { ClipboardSearchRuleRow } from './ClipboardSearchSettings';
-import { SettingsField, windowPositionItems } from './SettingsField';
+import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
 import {
@@ -272,7 +273,10 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         if (trigger && trigger === document.activeElement) add.current?.focus({ preventScroll: true });
         state.setOptions((previous) => previous && { ...previous, excludedApps: next });
       }
-    } catch { toast.error(t('clipboardManageAppsFailed')); }
+    } catch (err) {
+      if (errorCode(err) === 'clipboard_exclusions_full') toast.error(t('clipboardExclusionsFull'));
+      else toast.error(t('clipboardManageAppsFailed'));
+    }
     finally {
       pending.current = false;
       setBusy(false);
@@ -283,11 +287,16 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     err: unknown,
     setInvalid: (value: boolean) => void,
     invalidKey: 'clipboardInvalidPasteboardType' | 'clipboardInvalidRegex',
+    candidateValue?: string,
   ) {
     if (errorCode(err) === 'clipboard_exclusions_full') toast.error(t('clipboardExclusionsFull'));
     else if (isRuleFormatError(err)) {
       setInvalid(true);
-      toast.error(t(invalidKey));
+      if (invalidKey === 'clipboardInvalidRegex' && candidateValue && new TextEncoder().encode(candidateValue).length > 512) {
+        toast.error(t('clipboardRegexTooLong'));
+      } else {
+        toast.error(t(invalidKey));
+      }
     } else toast.error(t('clipboardSettingsSaveFailed'));
   }
 
@@ -381,7 +390,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       setRegexDraft('');
       return true;
     } catch (err) {
-      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex');
+      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex', regexDraft);
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -401,7 +410,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
       return true;
     } catch (err) {
-      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex');
+      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex', nextValue);
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -495,6 +504,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         settingKey="clipboard.ignoredTypes"
         headingId="clipboard-ignored-types-heading"
         heading={t('clipboardIgnoredTypesHeading')}
+        note={t('clipboardIgnoredTypesNote')}
         addLabel={t('clipboardAddType')}
         addText={t('clipboardAddRule')}
         cancelText={t('clipboardCancel')}
@@ -631,6 +641,9 @@ function IgnoreRuleBlock({
     if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
       return saveEdit(false).then(() => 'ok');
     }
+    if (open && draft.trim()) {
+      return onSubmit().then(() => 'ok');
+    }
     return 'ok';
   };
   useEffect(() => registerSettingsFlush(() => editFlushRef.current()), []);
@@ -674,7 +687,7 @@ function IgnoreRuleBlock({
         {note && <p className="settings-field-subtitle">{note}</p>}
       </div>
       {onReset ? <div className="settings-field-actions">
-        <button type="button" className="settings-action clipboard-ignore-reset"
+        <button type="button" className="settings-action settings-section-reset"
           title={resetLabel} aria-label={resetLabel}
           disabled={!ready || resetDisabled} aria-disabled={busy || undefined}
           onMouseDown={(event) => { event.preventDefault(); }}
@@ -703,9 +716,7 @@ function IgnoreRuleBlock({
                   if (!trimmed || trimmed === editing) {
                     cancelEdit();
                   } else {
-                    void saveEdit(false).then((saved) => {
-                      if (!saved) cancelEdit();
-                    });
+                    void saveEdit(false);
                   }
                 }}
                 onKeyDown={(event) => {
@@ -956,6 +967,9 @@ export function ClipboardReuseSettings({
   search,
   initialHoverPreviewEnabled,
   command,
+  shortcutSlot,
+  needsAccessibilityPermission = false,
+  native = true,
 }: {
   t: Translate;
   state: OptionsState;
@@ -969,6 +983,9 @@ export function ClipboardReuseSettings({
   search: ClipboardSearchOptions;
   initialHoverPreviewEnabled?: boolean;
   command: ViewProps['command'];
+  shortcutSlot?: ReactNode;
+  needsAccessibilityPermission?: boolean;
+  native?: boolean;
 }) {
   const toast = useSettingsToast();
   const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | null>(null);
@@ -1117,7 +1134,81 @@ export function ClipboardReuseSettings({
     </div>;
   };
 
+  const needsMousePasteAccessibility = needsAccessibilityPermission
+    && (leftClickAction === 'clickPaste' || leftClickAction === 'doubleClickPaste' || middleClickAction === 'paste');
+  const needsCursorAccessibility = needsAccessibilityPermission && windowPositionMode === 'cursor';
+
   return <>
+    <section aria-labelledby="clipboard-window-search-heading">
+      <div className="settings-section-heading clipboard-section-heading">
+        <h2 id="clipboard-window-search-heading">{t('clipboardWindowSearch')}</h2>
+        <SectionResetAction
+          t={t}
+          section="clipboardWindowSearch"
+          disabled={!canConfigurePreview || !options || isDefaultWindowSearch}
+          onAfterReset={() => {
+            setOpenMenu(null);
+            state.refresh?.();
+          }}
+          onError={() => toast.error(t('settingsResetFailed'))}
+        />
+      </div>
+      <div className="settings-group">
+        {shortcutSlot}
+        <div className="settings-search-row" data-setting-key="clipboard.windowPosition">
+          <SettingsField htmlFor={storageUnavailable ? undefined : 'clipboard-window-position-mode'} label={t('windowPosition')}>
+            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+              <SearchableDropdown
+                id="clipboard-window-position-mode"
+                value={windowPositionMode}
+                onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
+                label={t('windowPosition')}
+                items={windowPositionItems(t)}
+                open={openMenu === 'windowPosition'}
+                onOpenChange={(next) => setOpenMenu(next ? 'windowPosition' : null)}
+                t={t}
+                side="bottom"
+                searchable={false}
+                settings
+              />}
+          </SettingsField>
+        </div>
+        {needsCursorAccessibility && <SettingsWarningBanner
+          title={t('accessibility')}
+          message={t('windowPositionCursorPermissionNote')}
+          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
+            {t('requestPermission')}
+          </button>}
+        />}
+
+        <div className="settings-search-row" data-setting-key="clipboard.openFocus">
+          <SettingsField htmlFor={storageUnavailable ? undefined : 'records-open-focus'} label={t('recordsOpenFocus')}>
+            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+              <SearchableDropdown
+                id="records-open-focus"
+                value={recordsOpenFocus}
+                onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
+                label={t('recordsOpenFocus')}
+                items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
+                open={openMenu === 'focus'}
+                onOpenChange={(next) => setOpenMenu(next ? 'focus' : null)}
+                t={t}
+                side="bottom"
+                searchable={false}
+                settings
+              />}
+          </SettingsField>
+        </div>
+
+        <div className="settings-search-row" data-setting-key="clipboard.searchRule">
+          <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
+        </div>
+
+        {renderBehaviorCheckbox('clipboard.keepSearchOnHide', 'keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
+        {renderBehaviorCheckbox('clipboard.keepFilterOnHide', 'keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
+      </div>
+    </section>
+
     <section aria-labelledby="clipboard-paste-actions-heading">
       <div className="settings-section-heading clipboard-section-heading">
         <h2 id="clipboard-paste-actions-heading">{t('clipboardPasteActions')}</h2>
@@ -1155,7 +1246,7 @@ export function ClipboardReuseSettings({
             </SettingsField>
           </div>
 
-          {renderBehaviorCheckbox('clipboard.promoteOnPaste', 'promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }))}
+          {renderBehaviorCheckbox('clipboard.promoteOnPaste', 'promote-on-paste', t('clipboardPromoteOnPaste'), 'promoteOnPaste', promoteOnPaste, (checked) => ({ promoteOnPaste: checked }), canConfigurePreview, t('clipboardPromoteOnPasteSubtitle'))}
 
           <div className="settings-search-row" data-setting-key="clipboard.deleteConfirmPolicy">
             <SettingsField htmlFor={canConfigurePreview && options ? `${id}-delete-confirm` : undefined} label={t('clipboardDeleteConfirmPolicy')} className="clipboard-option-row">
@@ -1221,6 +1312,13 @@ export function ClipboardReuseSettings({
               </div> : previewUnavailable}
             </SettingsField>
           </div>
+          {needsMousePasteAccessibility && <SettingsWarningBanner
+            title={t('accessibility')}
+            message={t('clipboardAutoPastePermissionNote')}
+            action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
+              {t('requestPermission')}
+            </button>}
+          />}
         </div>
       </div>
     </section>
@@ -1278,68 +1376,6 @@ export function ClipboardReuseSettings({
         <div className="settings-search-row" data-setting-key="clipboard.linkPreviews">
           <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
         </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="clipboard-window-search-heading">
-      <div className="settings-section-heading clipboard-section-heading">
-        <h2 id="clipboard-window-search-heading">{t('clipboardWindowSearch')}</h2>
-        <SectionResetAction
-          t={t}
-          section="clipboardWindowSearch"
-          disabled={!canConfigurePreview || !options || isDefaultWindowSearch}
-          onAfterReset={() => {
-            setOpenMenu(null);
-            state.refresh?.();
-          }}
-          onError={() => toast.error(t('settingsResetFailed'))}
-        />
-      </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="clipboard.windowPosition">
-          <SettingsField htmlFor={storageUnavailable ? undefined : 'clipboard-window-position-mode'} label={t('windowPosition')}>
-            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-              <SearchableDropdown
-                id="clipboard-window-position-mode"
-                value={windowPositionMode}
-                onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
-                label={t('windowPosition')}
-                items={windowPositionItems(t)}
-                open={openMenu === 'windowPosition'}
-                onOpenChange={(next) => setOpenMenu(next ? 'windowPosition' : null)}
-                t={t}
-                side="bottom"
-                searchable={false}
-                settings
-              />}
-          </SettingsField>
-        </div>
-
-        <div className="settings-search-row" data-setting-key="clipboard.openFocus">
-          <SettingsField htmlFor={storageUnavailable ? undefined : 'records-open-focus'} label={t('recordsOpenFocus')}>
-            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-              <SearchableDropdown
-                id="records-open-focus"
-                value={recordsOpenFocus}
-                onChange={(focus) => void command('records_open_focus_set', { focus: focus as RecordsOpenFocus })}
-                label={t('recordsOpenFocus')}
-                items={[{ code: 'search', name: t('recordsFocusSearch') }, { code: 'list', name: t('recordsFocusList') }]}
-                open={openMenu === 'focus'}
-                onOpenChange={(next) => setOpenMenu(next ? 'focus' : null)}
-                t={t}
-                side="bottom"
-                searchable={false}
-                settings
-              />}
-          </SettingsField>
-        </div>
-
-        <div className="settings-search-row" data-setting-key="clipboard.searchRule">
-          <ClipboardSearchRuleRow t={t} search={search} available={canConfigurePreview} storageUnavailable={storageUnavailable} locale={locale} />
-        </div>
-
-        {renderBehaviorCheckbox('clipboard.keepSearchOnHide', 'keep-search-on-hide', t('clipboardKeepSearchOnHide'), 'keepSearchOnHide', keepSearchOnHide, (checked) => ({ keepSearchOnHide: checked }))}
-        {renderBehaviorCheckbox('clipboard.keepFilterOnHide', 'keep-filter-on-hide', t('clipboardKeepFilterOnHide'), 'keepFilterOnHide', keepFilterOnHide, (checked) => ({ keepFilterOnHide: checked }))}
       </div>
     </section>
   </>;

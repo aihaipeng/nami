@@ -41,11 +41,10 @@ pub(crate) fn defer_navigation_with_target(
 pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
     match page {
         Some(
-            value @ ("general" | "clipboard" | "translation" | "shortcuts" | "hotkey" | "ignore"
-            | "storage" | "system"),
+            value @ ("general" | "clipboard" | "capture" | "storage" | "translation" | "shortcuts"
+            | "advanced" | "about" | "hotkey" | "ignore" | "privacy" | "system"
+            | "network" | "permissions" | "backup"),
         ) => Some(value.to_owned()),
-        Some("privacy") => Some("ignore".to_owned()),
-        Some("network" | "permissions") => Some("system".to_owned()),
         _ => None,
     }
 }
@@ -189,27 +188,22 @@ mod tests {
         for valid in [
             "general",
             "clipboard",
+            "capture",
+            "storage",
             "translation",
             "shortcuts",
+            "advanced",
+            "about",
             "hotkey",
             "ignore",
-            "storage",
+            "privacy",
             "system",
+            "network",
+            "permissions",
+            "backup",
         ] {
             assert_eq!(normalize_settings_page(Some(valid)).as_deref(), Some(valid));
         }
-        assert_eq!(
-            normalize_settings_page(Some("privacy")).as_deref(),
-            Some("ignore")
-        );
-        assert_eq!(
-            normalize_settings_page(Some("network")).as_deref(),
-            Some("system")
-        );
-        assert_eq!(
-            normalize_settings_page(Some("permissions")).as_deref(),
-            Some("system")
-        );
         assert_eq!(normalize_settings_page(None), None);
         assert_eq!(normalize_settings_page(Some("")), None);
         assert_eq!(normalize_settings_page(Some("unknown")), None);

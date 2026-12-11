@@ -2,11 +2,23 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ClipboardSearchMode, ClipboardSearchOptions } from '../shared/clipboardSearch';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import type { Translate } from '../shared/i18n';
+import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
-const modes = { exact: 'clipboardSearchExact', fuzzy: 'clipboardSearchFuzzy', regex: 'clipboardSearchRegex', mixed: 'clipboardSearchMixed' } as const;
+const modes = {
+  exact: 'clipboardSearchExact',
+  fuzzy: 'clipboardSearchFuzzy',
+  regex: 'clipboardSearchRegex',
+  mixed: 'clipboardSearchMixed',
+} as const;
+
+const modeSubtitles: Record<ClipboardSearchMode, MessageKey> = {
+  exact: 'clipboardSearchExactSubtitle',
+  fuzzy: 'clipboardSearchFuzzySubtitle',
+  regex: 'clipboardSearchRegexSubtitle',
+  mixed: 'clipboardSearchMixedSubtitle',
+};
 
 export function ClipboardSearchRuleRow({ t, search, available, storageUnavailable = false, locale }: {
   t: Translate;
@@ -32,7 +44,12 @@ export function ClipboardSearchRuleRow({ t, search, available, storageUnavailabl
     finally { pending.current = false; setBusy(false); }
   }
 
-  return <SettingsField htmlFor={available ? `${id}-search-rule` : undefined} label={t('clipboardSearchRule')} className="clipboard-option-row">
+  return <SettingsField
+    htmlFor={available ? `${id}-search-rule` : undefined}
+    label={t('clipboardSearchRule')}
+    subtitle={t(modeSubtitles[search.mode])}
+    className="clipboard-option-row"
+  >
     {available ? <div className="clipboard-picker" data-pending={busy || undefined}>
       <SearchableDropdown
         id={`${id}-search-rule`}
