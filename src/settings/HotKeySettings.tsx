@@ -131,8 +131,10 @@ export function HotKeySettings({
     if (restoringGlobal || pendingClipboard.current || pendingTranslation.current || globalIsDefault) return;
     setRecording(null);
     setRestoringGlobal(true);
-    try { await invoke('translation_shortcuts_restore', { group: 'global' }); }
-    catch (error) { toast.error(shortcutMessage(errorCode(error), t)); }
+    try {
+      await invoke('translation_shortcuts_restore', { group: 'global' });
+      toast.success(t('settingsResetDone'));
+    } catch (error) { toast.error(shortcutMessage(errorCode(error), t)); }
     finally { setRestoringGlobal(false); }
   }
 

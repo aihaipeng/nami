@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import type { Translate } from '../shared/i18n';
 
 export const SETTINGS_AUTO_SAVE_DELAY_MS = 2000;
 
@@ -28,6 +29,10 @@ export function flushSettingsBeforeClose(
   return Promise.all(pending).then((results) => (results.includes('blocked') ? 'blocked' : 'ok'));
 }
 
+export function formatOutOfRange(t: Translate, min: number, max: number): string {
+  return t('settingsOutOfRange').replace('{min}', String(min)).replace('{max}', String(max));
+}
+
 export function parseNumberInRange(draft: string | null, min: number, max: number) {
   const trimmed = draft?.trim() ?? null;
   const parsed = trimmed !== null && /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
@@ -44,6 +49,7 @@ export function useAutoSaveNumberSetting({
   resetToken,
   onSave,
   onError,
+  onInvalidSubmit,
 }: {
   saved: number;
   min: number;
@@ -52,6 +58,7 @@ export function useAutoSaveNumberSetting({
   resetToken?: unknown;
   onSave: (value: number) => Promise<void>;
   onError: (failed: boolean) => void;
+  onInvalidSubmit?: () => void;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const saving = useRef(false);
@@ -69,6 +76,8 @@ export function useAutoSaveNumberSetting({
   onSaveRef.current = onSave;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onInvalidSubmitRef = useRef(onInvalidSubmit);
+  onInvalidSubmitRef.current = onInvalidSubmit;
 
   const { parsed, valid, invalid } = parseNumberInRange(draft, min, max);
 
@@ -210,11 +219,15 @@ export function useAutoSaveNumberSetting({
           event.stopPropagation();
         }
         reset();
-      } else if (event.key === 'Enter' && valid && parsed !== savedRef.current) {
+      } else if (event.key === 'Enter') {
         event.preventDefault();
-        clearAutoSave();
-        pending.current = parsed;
-        void flush();
+        if (valid && parsed !== savedRef.current) {
+          clearAutoSave();
+          pending.current = parsed;
+          void flush();
+        } else if (invalid) {
+          onInvalidSubmitRef.current?.();
+        }
       } else if (
         (event.key === 'ArrowUp' || event.key === 'ArrowDown')
         && !event.shiftKey

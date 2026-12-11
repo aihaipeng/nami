@@ -3,8 +3,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   FolderOpen,
-  FolderSync,
-  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
@@ -12,6 +10,7 @@ import { bookmarkColorVar } from '../shared/bookmarks';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import {
+  formatOutOfRange,
   parseNumberInRange,
   registerSettingsFlush,
 } from './autoSave';
@@ -933,6 +932,18 @@ export function HistoryStorageSettings({
   }
 
   function submitPolicyForm() {
+    if (ageInvalid) {
+      toast.error(formatOutOfRange(t, 0, 3650));
+      return;
+    }
+    if (limitInvalid) {
+      toast.error(formatOutOfRange(t, 0, 1_000_000));
+      return;
+    }
+    if (storageMbInvalid) {
+      toast.error(formatOutOfRange(t, 0, MAX_STORAGE_MB));
+      return;
+    }
     const next = buildMergedPolicy();
     if (next) previewPolicy(next);
   }
@@ -1164,13 +1175,14 @@ export function HistoryStorageSettings({
             htmlFor={available ? `${id}-clear-on-quit` : undefined}
             label={t('clipboardClearOnQuit')}
             subtitle={t('clipboardClearOnQuitSubtitle')}
+            subtitleId={available ? `${id}-clear-on-quit-subtitle` : undefined}
           >
             {available
               ? <input
                   id={`${id}-clear-on-quit`}
                   type="checkbox"
                   className="settings-checkbox"
-                  aria-description={t('clipboardClearOnQuitSubtitle')}
+                  aria-describedby={`${id}-clear-on-quit-subtitle`}
                   checked={clearOnQuit}
                   aria-disabled={savingClearOnQuit || undefined}
                   onChange={(event) => onSaveClearOnQuit(event.target.checked)}
@@ -1200,12 +1212,12 @@ export function HistoryStorageSettings({
                 <button type="button" className="settings-action clipboard-icon-button" title={t('storageOpenFolder')}
                   aria-label={t('storageOpenFolder')} disabled={!locationsAvailable || locationBusy !== null}
                   onClick={() => void openDirectory('openData', 'storage_open_data_dir')}><FolderOpen aria-hidden="true" /></button>
-                <button type="button" className="settings-action clipboard-icon-button" title={t('storageChangeFolder')}
-                  aria-label={t('storageChangeFolder')} disabled={!locationsWritable || locationBusy !== null || heavyBusy}
-                  onClick={() => void handleChangeDataDir()}><FolderSync aria-hidden="true" /></button>
-                <button type="button" className="settings-action clipboard-icon-button" title={t('storageResetFolder')}
-                  aria-label={t('storageResetFolder')} disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null || heavyBusy}
-                  onClick={handleResetDataDir}><RotateCcw aria-hidden="true" /></button>
+                <button type="button" className="settings-action"
+                  disabled={!locationsWritable || locationBusy !== null || heavyBusy}
+                  onClick={() => void handleChangeDataDir()}>{t('storageChangeFolder')}</button>
+                <button type="button" className="settings-action"
+                  disabled={!locationsWritable || !location?.isCustomDataDir || locationBusy !== null || heavyBusy}
+                  onClick={handleResetDataDir}>{t('storageResetFolder')}</button>
               </div>
             </div>
           </div>
@@ -1235,7 +1247,7 @@ export function HistoryStorageSettings({
       </SettingsDialog>;
     })()}
 
-    {cleanup && cleanupDialog && <SettingsDialog role="alertdialog" destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
+    {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialog.title} description={cleanupDialog.description}
       onClose={close} onConfirm={confirm}>
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>

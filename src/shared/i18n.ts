@@ -292,6 +292,8 @@ export const messages = {
   proxySystemNotFound: ['未检测到系统代理', 'No system proxy detected'],
   proxySystemCredentialsUnsupported: ['系统代理含账号密码，暂不支持导入', 'System proxy uses credentials and can’t be imported'],
   proxyManualCredentialsUnsupported: ['暂不支持包含账号密码的代理地址。', 'Proxy URLs with a username or password aren’t supported.'],
+  proxyServerResetHint: ['清空地址将自动关闭所有代理开关。', 'Clearing the address turns off proxy routing.'],
+  translationSettingsSaveFailed: ['无法保存设置，原设置已保留。', 'Couldn’t save the setting. Your previous setting was kept.'],
   enableQuickTranslate: ['启用快速翻译', 'Enable Quick Translate'],
   quickTranslatePermissionNote: ['需要辅助功能权限才能读取其他应用的选中文本', 'Accessibility permission is required to read selected text'],
   screenshotTranslatePermissionNote: ['需要屏幕录制权限才能截取屏幕区域进行翻译', 'Screen Recording permission is required to capture screen regions'],
@@ -415,6 +417,7 @@ export const messages = {
   clipboardAddType: ['添加剪贴板类型', 'Add Pasteboard Type'],
   clipboardResetTypes: ['恢复默认剪贴板类型', 'Restore default pasteboard types'],
   clipboardEditType: ['编辑 {type}', 'Edit {type}'],
+  clipboardInvalidPasteboardType: ['剪贴板类型标识符无效。', 'Enter a valid pasteboard type identifier.'],
   clipboardAddRule: ['添加', 'Add'],
   clipboardRemoveType: ['移除 {type}', 'Remove {type}'],
   clipboardIgnoreSecrets: ['忽略敏感凭据', 'Ignore Sensitive Credentials'],
@@ -422,6 +425,8 @@ export const messages = {
   clipboardIgnoredRegexHeading: ['文本正则', 'Text Regex'],
   clipboardIgnoredRegexPlaceholder: ['^sk-[A-Za-z0-9]+$', '^sk-[A-Za-z0-9]+$'],
   clipboardIgnoredRegexNote: ['仅匹配新复制的文本内容（含富文本中的文字，前 256 KB），命中即跳过采集', 'Matches newly copied text content (including text in rich text, first 256 KB); matching copies are skipped'],
+  clipboardEditRegex: ['编辑 {pattern}', 'Edit {pattern}'],
+  clipboardInvalidRegex: ['正则表达式格式无效。', 'Enter a valid regular expression.'],
   clipboardAddRegex: ['添加文本正则', 'Add Text Regex'],
   clipboardRemoveRegex: ['移除 {pattern}', 'Remove {pattern}'],
   openSettings: ['打开设置', 'Open Settings'],
@@ -730,7 +735,9 @@ export const messages = {
   settingsSearchResults: ['搜索结果', 'Search results'],
   settingsSearchEmpty: ['没有匹配的设置项', 'No matching settings'],
   settingsResetSection: ['恢复默认', 'Restore Defaults'],
+  settingsResetDone: ['已恢复默认设置', 'Defaults restored'],
   settingsResetFailed: ['无法恢复默认设置，原设置已保留。', 'Couldn’t restore defaults. Previous settings were kept.'],
+  settingsOutOfRange: ['请输入 {min} 到 {max} 之间的整数。', 'Enter a whole number between {min} and {max}.'],
 } as const;
 
 export type MessageKey = keyof typeof messages;

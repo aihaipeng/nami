@@ -1,6 +1,6 @@
 import { editsText, listenForModifierTaps, matchesBinding } from './shared/shortcuts';
 import { installWindowMoveGuard } from './shared/windowMoveGuard';
-import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -39,6 +39,8 @@ function currentTarget(): ViewTarget {
 
 export default function App() {
   const [target, setTarget] = useState<ViewTarget>(currentTarget);
+  const targetRef = useRef(target);
+  targetRef.current = target;
   const [snapshot, setSnapshot] = useState<AppSnapshot>(initialSnapshot);
   const [connected, setConnected] = useState(!native);
   const [error, setError] = useState(false);
@@ -303,7 +305,8 @@ export default function App() {
       if (refreshed) {
         setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
-    } catch {
+    } catch (err) {
+      if (targetRef.current === 'settings') throw err;
       if (!silent) setError(true);
     } finally {
       if (refreshesSnapshot && !silent) setPending((count) => count - 1);

@@ -961,6 +961,7 @@ fn main() {
             clipboard_preferences::clipboard_ignored_types_reset,
             clipboard_preferences::clipboard_ignore_secrets_set,
             clipboard_preferences::clipboard_ignored_regex_add,
+            clipboard_preferences::clipboard_ignored_regex_update,
             clipboard_preferences::clipboard_ignored_regex_remove,
             clipboard_preferences::clipboard_behavior_set,
             clipboard_preferences::clipboard_link_preview_set,

@@ -18,6 +18,7 @@ export function SettingsField({
   label,
   status,
   subtitle,
+  subtitleId,
   htmlFor,
   labelId,
   dimmed,
@@ -28,6 +29,7 @@ export function SettingsField({
   label: string;
   status?: ReactNode;
   subtitle?: string;
+  subtitleId?: string;
   htmlFor?: string;
   labelId?: string;
   dimmed?: boolean;
@@ -50,7 +52,7 @@ export function SettingsField({
           {status}
         </div>
       : labelNode}
-    {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
+    {subtitle && <p id={subtitleId} className="settings-field-subtitle">{subtitle}</p>}
   </div>;
 
   return <div className={classes} data-dimmed={dimmed || undefined}>

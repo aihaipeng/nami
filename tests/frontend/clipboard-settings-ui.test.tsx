@@ -46,7 +46,7 @@ describe('clipboard recording settings', () => {
 
     const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
     expect(linkToggle.checked).toBe(true);
-    expect(linkToggle.getAttribute('aria-description')).toBe('Show site icons, page titles, cover images, and destination links for URLs');
+    expect(document.getElementById(linkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Show site icons, page titles, cover images, and destination links for URLs');
     expect(screen.queryByRole('button', { name: /Favicon Source/i })).toBeNull();
 
     // Paste Format and Auto-open Preview omit redundant subtitles.
@@ -60,7 +60,7 @@ describe('clipboard recording settings', () => {
     await emit('locale_changed', 'zh-CN');
     const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页信息' });
     expect(zhLinkToggle.checked).toBe(false);
-    expect(zhLinkToggle.getAttribute('aria-description')).toBe('为网址显示网站图标、网页标题、封面图与目标链接');
+    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('为网址显示网站图标、网页标题、封面图与目标链接');
   });
 
   it('saves the shared opening focus from Clipboard settings', async () => {
@@ -331,11 +331,11 @@ describe('clipboard recording settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     fireEvent.click(screen.getByRole('tab', { name: 'Capture & Ignore' }));
     const capture = screen.getByRole('region', { name: 'Capture' });
-    const [typesCard, limitsCard] = Array.from(capture.querySelectorAll('.clipboard-capture-cards > .settings-group'));
+    const captureCards = capture.querySelector('.clipboard-capture-cards') as HTMLElement;
+    const [, limitsCard] = Array.from(captureCards.querySelectorAll('.settings-group'));
     const master = within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Record Clipboard History' });
     expect(master.checked).toBe(true);
-    expect(typesCard.getAttribute('data-dimmed')).toBeNull();
-    expect(limitsCard.getAttribute('data-dimmed')).toBeNull();
+    expect(captureCards.getAttribute('data-dimmed')).toBeNull();
     expect(within(capture).queryByRole('status')).toBeNull();
     const maxText = await within(limitsCard as HTMLElement).findByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' });
     const maxImage = within(limitsCard as HTMLElement).getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' });
@@ -343,19 +343,18 @@ describe('clipboard recording settings', () => {
     expect(maxImage.value).toBe('64');
     await emit('clipboard_capture_changed', false);
     expect(master.checked).toBe(false);
-    expect(typesCard.getAttribute('data-dimmed')).toBe('true');
-    expect(limitsCard.getAttribute('data-dimmed')).toBeNull();
+    expect(captureCards.getAttribute('data-dimmed')).toBe('true');
     // Child recording type checkboxes stay editable while dimmed when Capture is off.
     expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(false);
     expect(within(limitsCard as HTMLElement).getByRole<HTMLInputElement>('textbox', { name: 'Max Text Capture Size' }).disabled).toBe(false);
     expect(within(limitsCard as HTMLElement).getByRole<HTMLInputElement>('textbox', { name: 'Max Image Capture Size' }).disabled).toBe(false);
     await emit('clipboard_capture_changed', true);
     expect(master.checked).toBe(true);
-    expect(typesCard.getAttribute('data-dimmed')).toBeNull();
-    expect(limitsCard.getAttribute('data-dimmed')).toBeNull();
+    expect(captureCards.getAttribute('data-dimmed')).toBeNull();
     expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(false);
     expect(within(capture).queryByRole('status')).toBeNull();
-    expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBe('Screenshots and copied image data; local image files are recorded under Files');
+    const imagesCheckbox = within(capture).getByRole('checkbox', { name: 'Images' });
+    expect(document.getElementById(imagesCheckbox.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Screenshots and copied image data; local image files are recorded under Files');
   });
 
   it('toggles content checkboxes via native label or checkbox/keyboard and preserves them when recording resumes', async () => {
@@ -1030,6 +1029,17 @@ describe('clipboard privacy, retention and behavior', () => {
         regexps.push(value);
         return [...regexps];
       }
+      if (name === 'clipboard_ignored_regex_update') {
+        const { oldPattern, newPattern } = args as { oldPattern: string; newPattern: string };
+        if (newPattern === '[invalid') throw 'clipboard_invalid_regex';
+        const index = regexps.indexOf(oldPattern);
+        if (index >= 0) {
+          const dupIndex = regexps.findIndex((existing, i) => i !== index && existing === newPattern);
+          if (dupIndex >= 0) regexps.splice(index, 1);
+          else regexps[index] = newPattern;
+        }
+        return [...regexps];
+      }
       if (name === 'clipboard_ignored_regex_remove') {
         const value = (args as { pattern: string }).pattern;
         const idx = regexps.indexOf(value);
@@ -1055,7 +1065,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(typeSection.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(typeInput.getAttribute('aria-invalid')).toBe('true'));
     expect(typeSection.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toBe('Enter a valid pasteboard type identifier.');
     fireEvent.change(typeInput, { target: { value: 'org.example.SecretType' } });
     expect(typeInput.getAttribute('aria-invalid')).toBeNull();
     fireEvent.click(typeSection.getByRole('button', { name: 'Add' }));
@@ -1074,15 +1084,31 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(regexSection.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(regexInput.getAttribute('aria-invalid')).toBe('true'));
     expect(regexSection.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getAllByRole('alert').at(-1)?.textContent).toBe('Enter a valid regular expression.');
     fireEvent.change(regexInput, { target: { value: '^sk-[0-9]+$' } });
     expect(regexInput.getAttribute('aria-invalid')).toBeNull();
     fireEvent.click(regexSection.getByRole('button', { name: 'Add' }));
     await regexSection.findByText('^sk-[0-9]+$');
-    const removeRegex = regexSection.getByRole('button', { name: 'Remove ^sk-[0-9]+$' });
+
+    // Inline regex editing updates via clipboard_ignored_regex_update and surfaces validation errors via toast.
+    fireEvent.click(regexSection.getByRole('button', { name: 'Edit ^sk-[0-9]+$' }));
+    const editRegexInput = regexSection.getByRole<HTMLInputElement>('textbox', { name: 'Edit ^sk-[0-9]+$' });
+    fireEvent.change(editRegexInput, { target: { value: '[invalid' } });
+    fireEvent.submit(editRegexInput.closest('form')!);
+    await waitFor(() => expect(editRegexInput.getAttribute('aria-invalid')).toBe('true'));
+    expect(screen.getAllByRole('alert').at(-1)?.textContent).toBe('Enter a valid regular expression.');
+    fireEvent.change(editRegexInput, { target: { value: '^tok-[a-z]+$' } });
+    fireEvent.submit(editRegexInput.closest('form')!);
+    await regexSection.findByText('^tok-[a-z]+$');
+    expect(calls('clipboard_ignored_regex_update').at(-1)?.[1]).toEqual({
+      oldPattern: '^sk-[0-9]+$',
+      newPattern: '^tok-[a-z]+$',
+    });
+
+    const removeRegex = regexSection.getByRole('button', { name: 'Remove ^tok-[a-z]+$' });
     removeRegex.focus();
     fireEvent.click(removeRegex);
-    await waitFor(() => expect(regexSection.queryByText('^sk-[0-9]+$')).toBeNull());
+    await waitFor(() => expect(regexSection.queryByText('^tok-[a-z]+$')).toBeNull());
     expect(document.activeElement).toBe(addRegex);
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
@@ -2438,7 +2464,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const cacheDeleteBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Clean up Cache' });
     await waitFor(() => expect(cacheDeleteBtn.disabled).toBe(false));
     fireEvent.click(cacheDeleteBtn);
-    const dialog = await screen.findByRole('alertdialog', { name: 'Clear Cache?' });
+    const dialog = await screen.findByRole('dialog', { name: 'Clear Cache?' });
     expect(dialog.querySelector('p')?.textContent).toContain('12.4 MB');
     expect(dialog.querySelector('p')?.textContent).toContain('caches rebuild on demand');
     const clearCacheConfirm = within(dialog).getByRole('button', { name: /Clear Cache/ });
@@ -3038,9 +3064,13 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(captureGroup).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
     expect(within(captureGroup).getByText('Screenshots and copied image data; local image files are recorded under Files')).toBeTruthy();
     expect(within(captureGroup).getByText('File and folder paths only; original files aren’t copied')).toBeTruthy();
-    expect(within(captureGroup).getByRole('checkbox', { name: 'Text' }).getAttribute('aria-description')).toBe('Plain text, links, emails, colors, and rich text');
-    expect(within(captureGroup).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBe('Screenshots and copied image data; local image files are recorded under Files');
-    expect(within(captureGroup).getByRole('checkbox', { name: 'Files' }).getAttribute('aria-description')).toBe('File and folder paths only; original files aren’t copied');
+    const checkDescribedBy = (name: string, expected: string) => {
+      const box = within(captureGroup).getByRole('checkbox', { name });
+      expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe(expected);
+    };
+    checkDescribedBy('Text', 'Plain text, links, emails, colors, and rich text');
+    checkDescribedBy('Images', 'Screenshots and copied image data; local image files are recorded under Files');
+    checkDescribedBy('Files', 'File and folder paths only; original files aren’t copied');
 
     await emit('locale_changed', 'zh-CN');
     const zhCaptureGroup = await screen.findByRole('group', { name: '记录类型' });
@@ -3048,5 +3078,93 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(zhCaptureGroup).getByText('截图与剪贴板图片数据；本地图片文件归入「文件」类型')).toBeTruthy();
     expect(within(zhCaptureGroup).getByText('仅记录文件与文件夹路径，不复制原文件')).toBeTruthy();
     await emit('locale_changed', 'en');
+  });
+
+  it('renders clipboard load error via SettingsWarningBanner, toasts section reset and Enter out-of-range submit, and enforces backup dialog aria-disabled', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    let failOptions = true;
+    let showInvisibleCharacters = false;
+    let resolveApply!: (value: unknown) => void;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        if (failOptions) return Promise.reject('load_failed');
+        return Promise.resolve({
+          excludedApps: [],
+          ignoredPasteboardTypes: [],
+          ignoredRegexps: [],
+          ignoreSecrets: false,
+          pasteAsPlainText: false,
+          hoverPreviewEnabled: true,
+          hoverPreviewDelayMs: 1000,
+          linkPreviewEnabled: true,
+          showInvisibleCharacters,
+        });
+      }
+      if (name === 'clipboard_behavior_set') {
+        const next = args as { showInvisibleCharacters?: boolean };
+        if (next.showInvisibleCharacters !== undefined) showInvisibleCharacters = next.showInvisibleCharacters;
+        return baseInvoke(name, args);
+      }
+      if (name === 'records_storage_info') return Promise.resolve({ bytes: 4000, limit: 500, breakdown: defaultBreakdown });
+      if (name === 'storage_location_info') {
+        return Promise.resolve({
+          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
+          defaultDataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
+          isCustomDataDir: false,
+          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
+        });
+      }
+      if (name === 'settings_section_reset') return Promise.resolve(undefined);
+      if (name === 'backup_import_pick') {
+        return Promise.resolve({
+          token: 'tok-1',
+          fileName: 'backup.namibackup',
+          encrypted: false,
+          summary: { exportedAt: '2026-12-10T00:00:00Z', clipboardCount: 3, imageCount: 1, fileSize: 1024 },
+        });
+      }
+      if (name === 'backup_import_apply') {
+        return new Promise((resolve) => { resolveApply = resolve; });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    const banner = await screen.findByRole('alert');
+    expect(banner.className).toContain('settings-warning-banner');
+    expect(banner.textContent).toContain('Couldn’t load clipboard settings.');
+    failOptions = false;
+    fireEvent.click(within(banner).getByRole('button', { name: 'Retry' }));
+    await screen.findByRole('checkbox', { name: 'Auto-open Preview' });
+
+    // Explicit Enter on out-of-range numeric input shows out-of-range toast while typing/blur keeps UX-06 intact.
+    const delayInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+    fireEvent.change(delayInput, { target: { value: '99999' } });
+    fireEvent.keyDown(delayInput, { key: 'Enter' });
+    await waitFor(() => expect(screen.getAllByRole('alert').at(-1)?.textContent).toBe('Enter a whole number between 0 and 5000.'));
+    fireEvent.keyDown(delayInput, { key: 'Escape' });
+
+    // Section reset shows completion toast.
+    const displaySection = screen.getByRole('region', { name: 'Display & Preview' });
+    fireEvent.click(within(displaySection).getByRole('checkbox', { name: 'Show Whitespace' }));
+    const resetBtn = await within(displaySection).findByRole<HTMLButtonElement>('button', { name: 'Restore Defaults' });
+    await waitFor(() => expect(resetBtn.disabled).toBe(false));
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent === 'Defaults restored')).toBe(true));
+
+    // Backup Merge button carries data-dialog-action="confirm" and uses aria-disabled while applying.
+    fireEvent.click(screen.getByRole('button', { name: 'Storage & Backup' }));
+    const importBtn = await screen.findByRole('button', { name: 'Import…' });
+    fireEvent.click(importBtn);
+    const importDialog = await screen.findByRole('dialog', { name: 'Import Backup' });
+    const mergeBtn = within(importDialog).getByRole('button', { name: /Merge/ });
+    expect(mergeBtn.getAttribute('data-dialog-action')).toBe('confirm');
+    fireEvent.click(mergeBtn);
+    await waitFor(() => expect(mergeBtn.getAttribute('aria-disabled')).toBe('true'));
+    expect((mergeBtn as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => {
+      resolveApply({ mode: 'merge', importedClipboard: 3, skippedClipboard: 0, restoredImages: 1 });
+    });
   });
 });

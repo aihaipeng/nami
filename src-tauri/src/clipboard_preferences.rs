@@ -907,6 +907,64 @@ pub async fn clipboard_ignored_regex_add(
     Ok(patterns)
 }
 
+fn replace_ignored_regex_in_list(
+    patterns: &mut Vec<String>,
+    old_pattern: &str,
+    new_pattern: &str,
+) -> Result<Option<Vec<regex::Regex>>, String> {
+    let _compiled_new = nami::clipboard::compile_ignored_regex(new_pattern)?;
+    let Some(index) = patterns.iter().position(|existing| existing == old_pattern) else {
+        return Ok(None);
+    };
+    if patterns
+        .iter()
+        .enumerate()
+        .any(|(i, existing)| i != index && existing == new_pattern)
+    {
+        patterns.remove(index);
+    } else {
+        patterns[index] = new_pattern.to_owned();
+    }
+    let compiled = patterns
+        .iter()
+        .map(|entry| nami::clipboard::compile_ignored_regex(entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(compiled))
+}
+
+#[tauri::command]
+pub async fn clipboard_ignored_regex_update(
+    window: Webview,
+    app: AppHandle,
+    old_pattern: String,
+    new_pattern: String,
+) -> Result<Vec<String>, String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let mut patterns = nami::lock_or_recover(&state.clipboard_options)
+        .ignored_regexps
+        .clone();
+    let Some(compiled) = replace_ignored_regex_in_list(&mut patterns, &old_pattern, &new_pattern)?
+    else {
+        return Ok(patterns);
+    };
+    let value = serde_json::to_string(&patterns).map_err(|_| "storage_record")?;
+    database(&app, move |db| {
+        db.preference_set("clipboard_ignored_regexps", &value)
+    })
+    .await?;
+    {
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
+        options.ignored_regexps = patterns.clone();
+        options.compiled_regexps = compiled;
+    }
+    Ok(patterns)
+}
+
 #[tauri::command]
 pub async fn clipboard_ignored_regex_remove(
     window: Webview,
@@ -3264,5 +3322,35 @@ mod tests {
         assert_eq!(orphan_bytes, 3400);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replace_ignored_regex_in_list_updates_deduplicates_and_rejects_invalid_patterns() {
+        let mut patterns = vec!["^secret-".to_string(), "token=\\w+".to_string()];
+
+        let err = super::replace_ignored_regex_in_list(&mut patterns, "^secret-", "[invalid")
+            .unwrap_err();
+        assert_eq!(err, "clipboard_invalid_regex");
+        assert_eq!(patterns, vec!["^secret-", "token=\\w+"]);
+
+        let missing =
+            super::replace_ignored_regex_in_list(&mut patterns, "^missing$", "^updated$").unwrap();
+        assert!(missing.is_none());
+        assert_eq!(patterns, vec!["^secret-", "token=\\w+"]);
+
+        let compiled =
+            super::replace_ignored_regex_in_list(&mut patterns, "^secret-", "^private-[0-9]+")
+                .unwrap()
+                .unwrap();
+        assert_eq!(patterns, vec!["^private-[0-9]+", "token=\\w+"]);
+        assert_eq!(compiled.len(), 2);
+        assert!(compiled[0].is_match("private-42"));
+
+        let deduped =
+            super::replace_ignored_regex_in_list(&mut patterns, "^private-[0-9]+", "token=\\w+")
+                .unwrap()
+                .unwrap();
+        assert_eq!(patterns, vec!["token=\\w+"]);
+        assert_eq!(deduped.len(), 1);
     }
 }
