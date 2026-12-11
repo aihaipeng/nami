@@ -1482,6 +1482,9 @@ fn trim_warm_idle_runtime_memory(state: &AppState) {
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
         db.shrink_memory();
     }
+    if let Some(ro) = nami::lock_or_recover(&state.read_database).as_ref() {
+        ro.shrink_memory();
+    }
     platform::release_allocator_memory();
 }
 
@@ -1498,6 +1501,7 @@ fn trim_deep_sleep_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
     crate::link_preview::clear_http_clients();
     platform::clear_icon_caches();
+    crate::media::clear_runtime_media_caches();
     state.verified_image_cache.clear();
     nami::lock_or_recover(&state.clipboard_side_translation.cache).clear();
     nami::lock_or_recover(&state.standalone_translation.cache).clear();
@@ -1511,6 +1515,9 @@ fn trim_deep_sleep_runtime_memory(state: &AppState) {
     crate::clipboard_text::prune_expired_image_text_cache();
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
         db.shrink_memory();
+    }
+    if let Some(ro) = nami::lock_or_recover(&state.read_database).as_ref() {
+        ro.shrink_memory();
     }
     platform::release_allocator_memory();
 }

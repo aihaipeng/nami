@@ -154,7 +154,11 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         appearance: *nami::lock_or_recover(&state.appearance),
         theme: *nami::lock_or_recover(&state.theme),
         window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
-        launch_at_login: platform::launch_at_login_enabled(),
+        launch_at_login: if window.label() == "settings" {
+            platform::launch_at_login_enabled()
+        } else {
+            false
+        },
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
         screen_recording: platform::screen_recording(),
@@ -466,7 +470,7 @@ pub fn clipboard_details_select(
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();
-    let changed = {
+    let (changed, state_changed) = {
         let mut regions = nami::lock_or_recover(&state.windows);
         if !regions.clipboard_visible
             || regions.records_editor_open
@@ -474,6 +478,7 @@ pub fn clipboard_details_select(
         {
             return Err("cancelled".into());
         }
+        let prev_browsing = regions.records_browsing;
         if let Some(browsing) = browsing {
             regions.records_browsing = browsing;
         } else if !regions.records_browsing {
@@ -481,7 +486,8 @@ pub fn clipboard_details_select(
         }
         let changed = regions.clipboard_detail_id != record_id;
         regions.select_clipboard_detail(record_id);
-        changed
+        let state_changed = changed || regions.records_browsing != prev_browsing;
+        (changed, state_changed)
     };
     if changed {
         state.link_preview.cancel_detail();
@@ -492,7 +498,11 @@ pub fn clipboard_details_select(
             let _ = app.run_on_main_thread(platform::hide_enlarged_qr);
         }
     }
-    windows::emit_state(&app)
+    if state_changed {
+        windows::emit_state(&app)
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -2917,7 +2927,7 @@ pub async fn clipboard_query(
 ) -> Result<nami::clipboard::ClipboardQueryResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
-    crate::clipboard_runtime::database(&app, move |database| {
+    crate::clipboard_runtime::database_read(&app, move |database| {
         let mut page = database.clipboard_page_with_bookmark(
             &query,
             favorites_only,
@@ -2946,7 +2956,7 @@ pub async fn clipboard_record_detail(
     let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id.clone();
     let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
-        crate::clipboard_runtime::database(&app, move |database| {
+        crate::clipboard_runtime::database_read(&app, move |database| {
             let mut detail = database.clipboard_detail(&record_id_for_db)?;
             let mut needs_image_index_status = false;
             if detail.kind == "image" && platform::capabilities().image_ocr {
@@ -3078,7 +3088,7 @@ pub async fn clipboard_record_files_page(
     let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id;
     let (kind, paths, directory_paths) =
-        crate::clipboard_runtime::database(&app, move |database| {
+        crate::clipboard_runtime::database_read(&app, move |database| {
             let detail = database.clipboard_detail(&record_id_for_db)?;
             match detail.kind.as_str() {
                 "files" => {
@@ -4253,6 +4263,7 @@ async fn clipboard_record_update_inner(
         crate::link_preview::remove_detail_cache_for_text(app, &old_text);
     }
     if let Some(invalidated_id) = outcome.invalidated_id {
+        crate::media::invalidate_preview_source(&invalidated_id);
         let (active_changed, exited_translate) = {
             let mut regions = nami::lock_or_recover(&state.windows);
             regions.forget_clipboard_detail_mode(&invalidated_id)
@@ -4497,6 +4508,7 @@ pub async fn bookmark_group_delete(
     if delete_records && removed > 0 {
         crate::clipboard_preferences::unlink_blobs_locked(&app, unreferenced_blobs).await;
         state.verified_image_cache.clear();
+        crate::media::clear_runtime_media_caches();
         if had_files {
             crate::media::remove_file_thumbs(&app);
         }

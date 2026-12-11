@@ -2058,6 +2058,7 @@ async fn finish_deleted_records_locked(
     } else {
         if !images.is_empty() {
             app.state::<AppState>().verified_image_cache.clear();
+            crate::media::clear_runtime_media_caches();
         }
         if removed_files {
             crate::media::remove_file_thumbs_async(app).await;

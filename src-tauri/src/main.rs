@@ -269,6 +269,7 @@ pub struct AppState {
     clipboard_translation: Mutex<Option<ClipboardTranslationContext>>,
     bookmark_groups: Mutex<Vec<nami::clipboard::BookmarkGroup>>,
     database: Mutex<Option<database::HistoryDatabase>>,
+    read_database: Mutex<Option<database::HistoryDatabase>>,
     data_dir: Mutex<Option<std::path::PathBuf>>,
     storage_error: Mutex<Option<String>>,
     windows: Mutex<WindowState>,
@@ -466,6 +467,7 @@ impl Default for AppState {
             clipboard_translation: Mutex::new(None),
             bookmark_groups: Mutex::new(Vec::new()),
             database: Mutex::new(None),
+            read_database: Mutex::new(None),
             data_dir: Mutex::new(None),
             storage_error: Mutex::new(None),
             windows: Mutex::new(windows),
@@ -777,7 +779,7 @@ fn main() {
     // Nami's async workload is bursty desktop IPC/HTTP and benefits from lower thread/allocator overhead.
     let _async_runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .max_blocking_threads(4)
+        .max_blocking_threads(8)
         .thread_keep_alive(std::time::Duration::from_secs(10))
         .enable_all()
         .build()
@@ -1114,8 +1116,9 @@ fn main() {
                     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
                         .map_err(|_| "storage_unavailable")?;
                 }
-                let mut database =
-                    database::HistoryDatabase::open(&directory.join("nami.sqlite3"))?;
+                let db_path = directory.join("nami.sqlite3");
+                let mut database = database::HistoryDatabase::open(&db_path)?;
+                let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
                 let show_in_menu_bar =
                     parse_show_in_menu_bar(database.preference("show_in_menu_bar")?.as_deref());
@@ -1166,6 +1169,7 @@ fn main() {
                 );
                 Ok((
                     database,
+                    read_database,
                     ui_locale,
                     show_in_menu_bar,
                     appearance,
@@ -1185,6 +1189,7 @@ fn main() {
             match loaded {
                 Ok((
                     mut database,
+                    read_database,
                     ui_locale,
                     show_in_menu_bar,
                     appearance,
@@ -1225,6 +1230,7 @@ fn main() {
                         std::sync::atomic::Ordering::SeqCst,
                     );
                     *nami::lock_or_recover(&state.database) = Some(database);
+                    *nami::lock_or_recover(&state.read_database) = read_database;
                     let app = app.handle().clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
@@ -1311,7 +1317,6 @@ fn main() {
                 .title("N")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             tray.build(app)?;
-            tray_menu::sync(app.handle());
             if !app
                 .state::<AppState>()
                 .show_in_menu_bar
@@ -1328,6 +1333,9 @@ fn main() {
                 let state = trim_app.state::<AppState>();
                 if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
                     db.shrink_memory();
+                }
+                if let Some(ro) = nami::lock_or_recover(&state.read_database).as_ref() {
+                    ro.shrink_memory();
                 }
                 platform::release_allocator_memory();
             });
