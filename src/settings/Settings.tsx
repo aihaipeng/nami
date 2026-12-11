@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -173,6 +173,20 @@ export function Settings(props: ViewProps) {
 
 function SettingsInner({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const toast = useSettingsToast();
+  const settingsCommand = useCallback(async (name: string, args?: Record<string, unknown>) => {
+    try {
+      await command(name, args);
+    } catch {
+      if (name === 'app_snapshot' && args?.silent) return;
+      if (name === 'window_position_mode_set' || name === 'records_open_focus_set') {
+        toast.error(t('clipboardSettingsSaveFailed'));
+      } else if (name === 'permission_request' || name === 'translation_language_settings_open') {
+        toast.error(t('nativeError'));
+      } else {
+        toast.error(t('translationSettingsSaveFailed'));
+      }
+    }
+  }, [command, t, toast]);
   const searchListId = useId();
   const shortcutWarningId = useId();
   const initialTarget = resolveSettingsTarget(snapshot.initialSettingsPage);
@@ -333,7 +347,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const refreshPermissions = () => {
       if (document.hidden || permissionRefreshInFlight.current) return;
       permissionRefreshInFlight.current = true;
-      void Promise.resolve(command('app_snapshot', { silent: true })).finally(() => {
+      void Promise.resolve(settingsCommand('app_snapshot', { silent: true })).finally(() => {
         permissionRefreshInFlight.current = false;
       });
     };
@@ -350,7 +364,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [native, anyPermissionAvailable, hasUngrantedPermission, page, command]);
+  }, [native, anyPermissionAvailable, hasUngrantedPermission, page, settingsCommand]);
 
   useEffect(() => {
     const onFocus = () => setWindowFocused(true);
@@ -418,7 +432,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   function selectTheme(next: ThemeId) {
     if (next === activeTheme) return;
-    void command('theme_set', { theme: next });
+    void settingsCommand('theme_set', { theme: next });
   }
 
   useEffect(() => registerSettingsFlush((reason) => {
@@ -866,7 +880,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                 <div className="settings-search-row" data-setting-key="general.locale">
                   <SettingsField htmlFor={native && snapshot.storageError ? undefined : 'interface-language'} label={t('interfaceLanguage')}>
                     {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-                      <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void command('locale_set', { locale: locale as Locale })}
+                      <SearchableDropdown id="interface-language" value={snapshot.locale} onChange={(locale) => void settingsCommand('locale_set', { locale: locale as Locale })}
                         label={t('interfaceLanguage')} items={[{ code: 'en', name: 'English' }, { code: 'zh-CN', name: '简体中文' }]}
                         open={openDropdown === 'language'} onOpenChange={(open) => setOpenDropdown(open ? 'language' : null)} t={t} side="bottom" searchable={false} settings />}
                   </SettingsField>
@@ -901,10 +915,13 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                   <SettingsField label={t('theme')} labelId="interface-theme-label">
                     {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
                       <div className="settings-theme-controls">
-                        <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                        <div className="settings-theme-picker">
+                          <ThemeSwatches activeTheme={activeTheme} locale={snapshot.locale} label={t('themePalette')} onSelect={selectTheme} />
+                          <span className="settings-theme-name">{themeDisplayName(THEME_PRESETS.find((preset) => preset.id === activeTheme) ?? THEME_PRESETS[0], snapshot.locale)}</span>
+                        </div>
                         <span className="settings-theme-divider" aria-hidden="true" />
                         <SearchableDropdown id="interface-appearance" value={snapshot.appearance ?? 'system'}
-                          onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                          onChange={(mode) => void settingsCommand('appearance_set', { mode: mode as AppearanceMode })}
                           label={t('appearance')} items={[
                             { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
                             { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
@@ -947,8 +964,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             </section>
           </div>}
 
-          {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={command} native={native} activity={activity} subTab={clipboardSubTab} onSubTabChange={setClipboardSubTab} />}
-          {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={command} native={native} />}
+          {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} subTab={clipboardSubTab} onSubTabChange={setClipboardSubTab} />}
+          {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} />}
           {page === 'shortcuts' && <HotKeySettings t={t} snapshot={snapshot} native={native} expandedReferenceRequest={shortcutRefRequest} />}
           {page === 'storage' && <HistoryStorageSettings
             t={t}
@@ -964,7 +981,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             activity={activity}
           />}
           {page === 'system' && <div className="settings-sections">
-            <SystemPermissionsSection t={t} snapshot={snapshot} command={command} native={native} />
+            <SystemPermissionsSection t={t} snapshot={snapshot} command={settingsCommand} native={native} />
             <ProxySettingsSection
               t={t}
               preferences={snapshot.translationPreferences}

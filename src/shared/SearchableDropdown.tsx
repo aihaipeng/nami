@@ -120,9 +120,14 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
         }} /></label>}
       <div ref={list} id={id} role="listbox" aria-label={label} className="language-options" data-scrollable={scrollable || undefined} onKeyDown={(event) => {
         if (searchable || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+          if (visible.length === 0) return;
           event.preventDefault();
-          const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+          const index = event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? visible.length - 1
+              : Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
           scrollActiveIntoView.current = true;
           setActive(visible[index]?.code ?? '');
           event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[index]?.focus();

@@ -339,10 +339,10 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
           />
         </label>}
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'export'} onClick={closeExportDialog}>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy === 'export' || undefined} onClick={closeExportDialog}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" className="settings-action" aria-keyshortcuts="Enter" disabled={busy === 'export'}>
+          <button type="submit" className="settings-action" aria-keyshortcuts="Enter" aria-disabled={busy === 'export' || undefined}>
             {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
           </button>
         </div>
@@ -376,10 +376,10 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
           />
         </label>
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={busy === 'unlock'} onClick={closeImportDialog}>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy === 'unlock' || undefined} onClick={closeImportDialog}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="submit" className="settings-action" aria-keyshortcuts="Enter" disabled={busy === 'unlock'}>
+          <button type="submit" className="settings-action" aria-keyshortcuts="Enter" aria-disabled={busy === 'unlock' || undefined}>
             {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
           </button>
         </div>
@@ -400,13 +400,13 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
       </p>
       <p className="settings-field-note">{t('backupImportMethodHint')}</p>
       <div className="settings-dialog-actions">
-        <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={closeImportDialog}>
+        <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={importing || undefined} onClick={closeImportDialog}>
           {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
         </button>
-        <button type="button" data-dialog-action="custom" className="settings-action clipboard-confirm-action" disabled={importing} onClick={() => setReplaceConfirming(true)}>
+        <button type="button" data-dialog-action="custom" className="settings-action clipboard-confirm-action" aria-disabled={importing || undefined} onClick={() => { if (!importing) setReplaceConfirming(true); }}>
           {t('backupImportReplace')}
         </button>
-        <button type="button" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" disabled={importing} onClick={() => void handleImportApply('merge')}>
+        <button type="button" data-dialog-action="confirm" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" aria-disabled={importing || undefined} onClick={() => void handleImportApply('merge')}>
           {busy === 'import-merge' ? t('backupImporting') : t('backupImportMerge')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
         </button>
       </div>
@@ -427,10 +427,10 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
         {formatCounts(preview.summary.clipboardCount, preview.summary.imageCount)}
       </p>
       <div className="settings-dialog-actions">
-        <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={() => setReplaceConfirming(false)}>
+        <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={importing || undefined} onClick={() => { if (!importing) setReplaceConfirming(false); }}>
           {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
         </button>
-        <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" disabled={importing} onClick={() => void handleImportApply('replace')}>
+        <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-disabled={importing || undefined} onClick={() => void handleImportApply('replace')}>
           {busy === 'import-replace' ? t('backupImporting') : t('backupImportReplaceConfirmAction')}
         </button>
       </div>

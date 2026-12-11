@@ -757,7 +757,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 
 .settings-toast {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
   max-width: min(460px, 100%);
   padding: 7px 13px 7px 10px;
@@ -783,6 +783,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   width: 17px;
   height: 17px;
   flex: 0 0 17px;
+  margin-top: 0.5px;
   border-radius: 999px;
   color: #ffffff;
 }
@@ -803,18 +804,6 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 .settings-toast-label {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-toast[data-tone=error] {
-  align-items: flex-start;
-}
-
-.settings-toast[data-tone=error] .settings-toast-icon {
-  margin-top: 0.5px;
-}
-
-.settings-toast[data-tone=error] .settings-toast-label {
   white-space: normal;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1020,7 +1009,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 }
 
 .settings-field[data-dimmed=true] {
-  opacity: .4;
+  opacity: .62;
 }
 
 .settings-field[data-dimmed=true]:focus-within {
@@ -1384,6 +1373,20 @@ html:root[data-window="settings"] *:focus-visible {
   max-width: 100%;
 }
 
+.settings-theme-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-theme-name {
+  color: var(--s-text-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
 .settings-theme-swatches {
   display: inline-flex;
   align-items: center;
@@ -1492,6 +1495,7 @@ html:root[data-window="settings"] *:focus-visible {
   min-width: 0;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
 }
 
@@ -1499,7 +1503,6 @@ html:root[data-window="settings"] *:focus-visible {
   flex: 1 1 200px;
   max-width: 270px;
   min-width: 0;
-  margin-inline: auto;
   display: flex;
   align-items: center;
   height: 32px;
@@ -1959,19 +1962,6 @@ html:root[data-window="settings"] *:focus-visible {
   height: 14px;
 }
 
-.clipboard-load-error {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--s-warning-border);
-  border-radius: 10px;
-  background: var(--s-warning-bg);
-  color: var(--s-warning-text);
-  font-size: 12.5px;
-}
-
 .clipboard-capture-cards,
 .settings-card-stack {
   display: grid;
@@ -1981,7 +1971,7 @@ html:root[data-window="settings"] *:focus-visible {
 .clipboard-capture-cards[data-dimmed=true] .settings-field,
 .clipboard-capture-cards[data-dimmed=true] .translation-order-track,
 .settings-group[data-dimmed=true] .settings-field {
-  opacity: .4;
+  opacity: .62;
 }
 
 .clipboard-capture-cards[data-dimmed=true] .settings-field:focus-within,
@@ -2236,7 +2226,7 @@ html:root[data-window="settings"] *:focus-visible {
 /* Dialogs & Popovers */
 .settings-dialog {
   box-sizing: border-box;
-  width: min(410px, calc(100% - 32px));
+  width: min(400px, calc(100% - 32px));
   max-height: calc(100% - 32px);
   padding: 20px;
   border: 1px solid var(--s-dialog-border);
@@ -2385,11 +2375,11 @@ html:root[data-window="settings"] *:focus-visible {
 .storage-location-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex: none;
 }
 
-.settings-shell .clipboard-behavior-checkbox[aria-disabled=true] {
+.settings-shell .settings-checkbox[aria-disabled=true] {
   opacity: 1;
 }
 
@@ -2543,7 +2533,6 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 .settings-cleanup-dialog {
-  width: min(400px, calc(100% - 32px));
   padding: 16px;
 }
 

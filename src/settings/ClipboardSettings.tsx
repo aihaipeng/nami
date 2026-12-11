@@ -11,7 +11,7 @@ import {
   ClipboardReuseSettings,
   useClipboardOptions,
 } from './ClipboardOptions';
-import { SettingsField } from './SettingsField';
+import { SettingsField, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { flushSettingsBeforeClose } from './autoSave';
 
@@ -128,8 +128,12 @@ export function ClipboardSettings({
       })}
     </div>
 
-    {options.loadError && <div className="clipboard-load-error" role="alert"><span>{t('clipboardSettingsLoadFailed')}</span>
-      <button type="button" className="settings-action" onClick={options.retry}>{t('retry')}</button></div>}
+    {options.loadError && <SettingsWarningBanner
+      role="alert"
+      standalone
+      message={t('clipboardSettingsLoadFailed')}
+      action={<button type="button" className="settings-action" onClick={options.retry}>{t('retry')}</button>}
+    />}
 
     {activeSubTab === 'behavior' ? (
       <ClipboardReuseSettings
@@ -165,20 +169,21 @@ export function ClipboardSettings({
               <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>
             )}
           </div>
-          <div className="clipboard-capture-cards">
-            <div className="settings-group" data-dimmed={(!canCapture || !enabled) || undefined}>
+          <div className="clipboard-capture-cards" data-dimmed={(!canCapture || !enabled) || undefined}>
+            <div className="settings-group">
               <div className="clipboard-recording-types" role="group" aria-label={t('clipboardRecordingTypes')}>
                 {rows.map(({ kind, label, subtitle, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
                   <SettingsField
                     htmlFor={`clipboard-type-${kind}`}
                     label={t(label)}
                     subtitle={t(subtitle)}
+                    subtitleId={`clipboard-type-${kind}-subtitle`}
                   >
                     <input
                       className="settings-checkbox"
                       id={`clipboard-type-${kind}`}
                       type="checkbox"
-                      aria-description={t(subtitle)}
+                      aria-describedby={`clipboard-type-${kind}-subtitle`}
                       checked={types[kind]}
                       disabled={!canCapture}
                       aria-disabled={savingKey === kind || undefined}
@@ -194,14 +199,15 @@ export function ClipboardSettings({
                   htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}
                   label={t('clipboardAutoImageOcr')}
                   subtitle={t('clipboardAutoImageOcrHelp')}
-                  dimmed={canImageOcr && (!enabled || !types.image)}
+                  subtitleId={canImageOcr ? 'clipboard-auto-image-ocr-subtitle' : undefined}
+                  dimmed={canImageOcr && enabled && !types.image}
                 >
                   {canImageOcr ? (
                     <input
                       className="settings-checkbox"
                       id="clipboard-auto-image-ocr"
                       type="checkbox"
-                      aria-description={t('clipboardAutoImageOcrHelp')}
+                      aria-describedby="clipboard-auto-image-ocr-subtitle"
                       checked={autoImageOcr}
                       aria-disabled={savingKey === 'autoImageOcr' || undefined}
                       onChange={(event) => { if (!pendingCapture.current) void saveAutoImageOcr(event.target.checked); }}

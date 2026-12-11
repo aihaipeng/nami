@@ -37,6 +37,7 @@ import { SettingsField, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
 import {
+  formatOutOfRange,
   registerSettingsFlush,
   useAutoSaveNumberSetting,
 } from './autoSave';
@@ -100,6 +101,7 @@ export function SectionResetAction({
   onAfterReset?: () => void | Promise<void>;
   onError?: () => void;
 }) {
+  const toast = useSettingsToast();
   const [resetting, setResetting] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(true);
@@ -116,6 +118,7 @@ export function SectionResetAction({
     try {
       await invoke('settings_section_reset', { section });
       await onAfterReset?.();
+      toast.success(t('settingsResetDone'));
     } catch {
       if (mounted.current) onError?.();
     } finally {
@@ -276,10 +279,16 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     }
   }
 
-  function handleRuleError(err: unknown, setInvalid: (value: boolean) => void) {
+  function handleRuleError(
+    err: unknown,
+    setInvalid: (value: boolean) => void,
+    invalidKey: 'clipboardInvalidPasteboardType' | 'clipboardInvalidRegex',
+  ) {
     if (errorCode(err) === 'clipboard_exclusions_full') toast.error(t('clipboardExclusionsFull'));
-    else if (isRuleFormatError(err)) setInvalid(true);
-    else toast.error(t('clipboardSettingsSaveFailed'));
+    else if (isRuleFormatError(err)) {
+      setInvalid(true);
+      toast.error(t(invalidKey));
+    } else toast.error(t('clipboardSettingsSaveFailed'));
   }
 
   async function submitType() {
@@ -295,7 +304,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       setTypeDraft('');
       return true;
     } catch (err) {
-      handleRuleError(err, setTypeInvalid);
+      handleRuleError(err, setTypeInvalid, 'clipboardInvalidPasteboardType');
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -323,6 +332,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       setTypeOpen(false);
       setTypeDraft('');
+      toast.success(t('settingsResetDone'));
     } catch { toast.error(t('settingsResetFailed')); }
     finally { pending.current = false; setBusy(false); }
   }
@@ -330,7 +340,11 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
   async function updateType(oldPasteboardType: string, nextValue: string) {
     if (pending.current || !state.options) return false;
     const value = nextValue.trim();
-    if (!value) { setTypeInvalid(true); return false; }
+    if (!value) {
+      setTypeInvalid(true);
+      toast.error(t('clipboardInvalidPasteboardType'));
+      return false;
+    }
     pending.current = true;
     setBusy(true);
     setTypeInvalid(false);
@@ -339,7 +353,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       return true;
     } catch (err) {
-      handleRuleError(err, setTypeInvalid);
+      handleRuleError(err, setTypeInvalid, 'clipboardInvalidPasteboardType');
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -367,7 +381,27 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       setRegexDraft('');
       return true;
     } catch (err) {
-      handleRuleError(err, setRegexInvalid);
+      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex');
+      return false;
+    } finally { pending.current = false; setBusy(false); }
+  }
+
+  async function updateRegex(oldPattern: string, nextValue: string) {
+    if (pending.current || !state.options) return false;
+    if (!nextValue.trim()) {
+      setRegexInvalid(true);
+      toast.error(t('clipboardInvalidRegex'));
+      return false;
+    }
+    pending.current = true;
+    setBusy(true);
+    setRegexInvalid(false);
+    try {
+      const next = await invoke<string[]>('clipboard_ignored_regex_update', { oldPattern, newPattern: nextValue });
+      state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
+      return true;
+    } catch (err) {
+      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex');
       return false;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -397,13 +431,14 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
             htmlFor={state.options ? 'clipboard-ignore-secrets' : undefined}
             label={t('clipboardIgnoreSecrets')}
             subtitle={t('clipboardIgnoreSecretsNote')}
+            subtitleId={state.options ? 'clipboard-ignore-secrets-subtitle' : undefined}
           >
             {state.options ? (
               <input
                 className="settings-checkbox"
                 id="clipboard-ignore-secrets"
                 type="checkbox"
-                aria-description={t('clipboardIgnoreSecretsNote')}
+                aria-describedby="clipboard-ignore-secrets-subtitle"
                 checked={ignoreSecrets}
                 aria-disabled={(savingSecrets || busy) || undefined}
                 onChange={(event) => { if (!pending.current) void toggleIgnoreSecrets(event.target.checked); }}
@@ -497,14 +532,17 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         placeholder={t('clipboardIgnoredRegexPlaceholder')}
         items={ignoredRegexps}
         removeLabel={(value) => t('clipboardRemoveRegex').replace('{pattern}', value)}
+        editLabel={(value) => t('clipboardEditRegex').replace('{pattern}', value)}
         open={regexOpen}
         onOpenChange={(next) => { setRegexOpen(next); if (!next) { setRegexDraft(''); setRegexInvalid(false); } }}
         draft={regexDraft}
         onDraftChange={(value) => { setRegexDraft(value); setRegexInvalid(false); }}
         invalid={regexInvalid}
+        onClearInvalid={() => setRegexInvalid(false)}
         ready={Boolean(state.options)}
         busy={busy}
         onSubmit={submitRegex}
+        onEdit={updateRegex}
         onRemove={removeRegex}
       />
     </div>}
@@ -763,6 +801,7 @@ function CaptureSizeLimitRow({
   ready,
   onSave,
   onError,
+  onInvalidSubmit,
 }: {
   settingKey: string;
   id: string;
@@ -776,6 +815,7 @@ function CaptureSizeLimitRow({
   ready: boolean;
   onSave: (value: number) => Promise<void>;
   onError: (failed: boolean) => void;
+  onInvalidSubmit: () => void;
 }) {
   const { inputProps } = useAutoSaveNumberSetting({
     saved,
@@ -784,6 +824,7 @@ function CaptureSizeLimitRow({
     enabled: available && ready,
     onSave,
     onError,
+    onInvalidSubmit,
   });
 
   return <div className="settings-search-row" data-setting-key={settingKey}>
@@ -836,6 +877,7 @@ export function ClipboardCaptureSizeLimits({ t, state, available }: {
       ready={Boolean(options)}
       onSave={saveTextLimit}
       onError={handleSaveError}
+      onInvalidSubmit={() => toast.error(formatOutOfRange(t, MIN_TEXT_CAPTURE_MB, MAX_TEXT_CAPTURE_MB))}
     />
     <CaptureSizeLimitRow
       settingKey="clipboard.maxImageSize"
@@ -850,6 +892,7 @@ export function ClipboardCaptureSizeLimits({ t, state, available }: {
       ready={Boolean(options)}
       onSave={saveImageLimit}
       onError={handleSaveError}
+      onInvalidSubmit={() => toast.error(formatOutOfRange(t, MIN_IMAGE_CAPTURE_MB, MAX_IMAGE_CAPTURE_MB))}
     />
   </>;
 }
@@ -877,6 +920,9 @@ function ImageHeightField({ t, savedHeight, available, resetToken, onNonDefaultC
     },
     onError: (failed) => {
       if (failed) toast.error(t('clipboardSettingsSaveFailed'));
+    },
+    onInvalidSubmit: () => {
+      toast.error(formatOutOfRange(t, MIN_CLIPBOARD_IMAGE_HEIGHT, MAX_CLIPBOARD_IMAGE_HEIGHT));
     },
   });
 
@@ -963,6 +1009,9 @@ export function ClipboardReuseSettings({
     onError: (failed) => {
       if (failed) toast.error(t('clipboardSettingsSaveFailed'));
     },
+    onInvalidSubmit: () => {
+      toast.error(formatOutOfRange(t, 0, MAX_HOVER_PREVIEW_DELAY_MS));
+    },
   });
 
   const isDefaultPasteActions = Boolean(options)
@@ -1044,27 +1093,29 @@ export function ClipboardReuseSettings({
     buildNext: (checked: boolean) => ClipboardBehaviorSetParams,
     fieldAvailable = canConfigurePreview,
     subtitle?: string,
-  ) => (
-    <div className="settings-search-row" data-setting-key={settingKey}>
+  ) => {
+    const subtitleId = subtitle && fieldAvailable && options ? `${id}-${slug}-subtitle` : undefined;
+    return <div className="settings-search-row" data-setting-key={settingKey}>
       <SettingsField
         htmlFor={fieldAvailable && options ? `${id}-${slug}` : undefined}
         label={label}
         subtitle={subtitle}
+        subtitleId={subtitleId}
       >
         {fieldAvailable && options
           ? <input
               id={`${id}-${slug}`}
               type="checkbox"
               className="settings-checkbox clipboard-behavior-checkbox"
-              aria-description={subtitle}
+              aria-describedby={subtitleId}
               checked={checked}
               aria-disabled={savingField === field || undefined}
               onChange={(event) => { if (!behaviorPending.current) void changeBehavior(field, buildNext(event.target.checked)); }}
             />
           : <span className="settings-badge">{fieldAvailable ? '—' : unavailableLabel}</span>}
       </SettingsField>
-    </div>
-  );
+    </div>;
+  };
 
   return <>
     <section aria-labelledby="clipboard-paste-actions-heading">
@@ -1324,13 +1375,14 @@ export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailabl
     htmlFor={available && options ? `${id}-link-preview` : undefined}
     label={t('clipboardLinkPreviews')}
     subtitle={t('clipboardLinkPreviewsSubtitle')}
+    subtitleId={available && options ? `${id}-link-preview-subtitle` : undefined}
   >
     {available && options
       ? <input
           id={`${id}-link-preview`}
           type="checkbox"
           className="settings-checkbox clipboard-behavior-checkbox"
-          aria-description={t('clipboardLinkPreviewsSubtitle')}
+          aria-describedby={`${id}-link-preview-subtitle`}
           checked={linkPreviewEnabled}
           aria-disabled={saving || undefined}
           onChange={(event) => { if (!pending.current) void changeLinkPreview(event.target.checked); }}

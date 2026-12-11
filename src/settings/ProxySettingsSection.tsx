@@ -11,6 +11,7 @@ import {
 } from '../shared/contracts';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
 import { translationServices } from '../shared/translationServices';
+import { useActionDone } from '../shared/useActionDone';
 import { SETTINGS_AUTO_SAVE_DELAY_MS, registerSettingsFlush } from './autoSave';
 import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
@@ -153,8 +154,9 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   const [probeStates, setProbeStates] = useState<ProbeStateMap>({});
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [importDone, setImportDone] = useState(false);
   const [protocolOpen, setProtocolOpen] = useState(false);
+  const importAction = useActionDone(t.locale);
+  const importDone = importAction.doneKey === 'import';
 
   const serverBar = useRef<HTMLDivElement>(null);
   const importBtn = useRef<HTMLButtonElement>(null);
@@ -166,7 +168,6 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   const inFlight = useRef<Promise<boolean> | null>(null);
   const queued = useRef<{ url?: string; scopes?: ProxyScopes } | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
-  const importDoneTimer = useRef<number | null>(null);
   const probeClearTimers = useRef<Partial<Record<ProxyScopeKey, number>>>({});
   const draftSeq = useRef(0);
   const serverEpoch = useRef(0);
@@ -196,13 +197,6 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
     if (autoSaveTimer.current !== null) {
       window.clearTimeout(autoSaveTimer.current);
       autoSaveTimer.current = null;
-    }
-  }
-
-  function clearImportDoneTimer() {
-    if (importDoneTimer.current !== null) {
-      window.clearTimeout(importDoneTimer.current);
-      importDoneTimer.current = null;
     }
   }
 
@@ -239,12 +233,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   }
 
   function flashImportDone() {
-    clearImportDoneTimer();
-    setImportDone(true);
-    importDoneTimer.current = window.setTimeout(() => {
-      importDoneTimer.current = null;
-      if (!unmounted.current) setImportDone(false);
-    }, 1800);
+    importAction.run('import', () => true);
   }
 
   useEffect(() => {
@@ -252,7 +241,6 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
     return () => {
       unmounted.current = true;
       clearAutoSave();
-      clearImportDoneTimer();
       clearAllProbeTimers();
     };
   }, []);
@@ -399,9 +387,8 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
     serverEpoch.current += 1;
     setDraft(next);
     setCredentialsError(false);
-    clearImportDoneTimer();
+    importAction.clear('import');
     clearAllProbeTimers();
-    setImportDone(false);
     setProbeStates({});
     clearAutoSave();
 
@@ -476,8 +463,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
   async function handleImportSystem() {
     clickingImport.current = false;
     if (storageUnavailable || importing) return;
-    clearImportDoneTimer();
-    setImportDone(false);
+    importAction.clear('import');
     setCredentialsError(false);
     setImporting(true);
     let detected: string | null = null;
@@ -638,7 +624,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
         event.stopPropagation();
       }
       clearAutoSave();
-      clearImportDoneTimer();
+      importAction.clear('import');
       clearAllProbeTimers();
       serverEpoch.current += 1;
       needsScopeReset.current = false;
@@ -646,7 +632,6 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       setScopeDraft(null);
       setProbeStates({});
       setCredentialsError(false);
-      setImportDone(false);
     }
   }
 
@@ -683,7 +668,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       <div className="settings-search-row" data-setting-key="system.proxyServer">
         <SettingsField
           label={t('proxyServer')}
-          subtitle={credentialsInvalid ? t('proxyManualCredentialsUnsupported') : undefined}
+          subtitle={t(credentialsInvalid ? 'proxyManualCredentialsUnsupported' : 'proxyServerResetHint')}
           htmlFor="network-proxy-host"
           className="settings-proxy-server-field"
           dimmed={storageUnavailable}

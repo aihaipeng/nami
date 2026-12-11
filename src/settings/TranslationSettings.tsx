@@ -125,6 +125,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
             htmlFor={unavailableLabel ? undefined : 'translation-auto-fallback'}
             label={t('translationAutoFallback')}
             subtitle={t('translationAutoFallbackSubtitle')}
+            subtitleId={unavailableLabel ? undefined : `${id}-auto-fallback-subtitle`}
           >
             {unavailableLabel ? (
               <span className="settings-badge">{unavailableLabel}</span>
@@ -133,6 +134,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                 id="translation-auto-fallback"
                 type="checkbox"
                 className="settings-checkbox"
+                aria-describedby={`${id}-auto-fallback-subtitle`}
                 checked={autoFallback}
                 onChange={(event) => void command('translation_preferences_set', { autoFallback: event.target.checked })}
               />

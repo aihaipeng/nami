@@ -1295,4 +1295,51 @@ describe('Settings', () => {
     });
     view.unmount();
   });
+
+  it('routes Settings command errors to toast, shows theme name, supports Home/End dropdown navigation, and exposes switch aria-describedby (Batch 4)', async () => {
+    bridge.snapshot.translationPreferences.shortcuts.openTranslation = { code: 'KeyT', modifiers: ['meta', 'shift'] };
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'locale_set') return Promise.reject('save_failed');
+      if (name === 'translation_shortcuts_restore') return Promise.resolve(undefined);
+      return baseInvoke(name, args);
+    });
+    const view = await mount('settings');
+
+    // Theme swatch shows active preset label beside the swatches.
+    expect(document.querySelector('.settings-theme-name')?.textContent).toBe('Lunar');
+    fireEvent.click(screen.getByRole('radio', { name: 'Sakura' }));
+    await waitFor(() => expect(document.querySelector('.settings-theme-name')?.textContent).toBe('Sakura'));
+
+    // SearchableDropdown non-searchable listbox supports Home / End keys.
+    const langBtn = screen.getByRole('button', { name: 'Interface Language: English' });
+    fireEvent.click(langBtn);
+    const listbox = await screen.findByRole('listbox', { name: 'Interface Language' });
+    fireEvent.keyDown(listbox, { key: 'End' });
+    expect(document.activeElement?.textContent).toBe('简体中文');
+    fireEvent.keyDown(listbox, { key: 'Home' });
+    expect(document.activeElement?.textContent).toBe('English');
+
+    // Settings command failure surfaces a settings toast instead of mounting .global-error.
+    fireEvent.click(screen.getByRole('option', { name: '简体中文' }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Couldn’t save the setting. Your previous setting was kept.'));
+    expect(document.querySelector('.global-error')).toBeNull();
+
+    // Auto Fallback switch links its subtitle via aria-describedby.
+    fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+    const autoFallback = await screen.findByRole('checkbox', { name: 'Auto Fallback' });
+    expect(document.getElementById(autoFallback.getAttribute('aria-describedby') ?? '')?.textContent)
+      .toContain('Switch to another service if the current one is unavailable or fails');
+
+    // Shortcuts Restore Defaults emits success toast.
+    fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Default Shortcuts' }));
+    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent === 'Defaults restored')).toBe(true));
+
+    // Proxy Server field shows clearing reset hint when valid.
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
+    expect(screen.getByText('Clearing the address turns off proxy routing.')).toBeTruthy();
+
+    view.unmount();
+  });
 });
