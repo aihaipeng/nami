@@ -10,8 +10,8 @@ describe('settingsSearchIndex', () => {
       'clipboard',
       'translation',
       'shortcuts',
-      'ignore',
       'storage',
+      'system',
     ]));
 
     const keys = SETTINGS_SEARCH_ENTRIES.map((entry) => entry.key);
@@ -28,32 +28,34 @@ describe('settingsSearchIndex', () => {
     const enWhitespace = searchSettingsIndex('show whitespace', en);
     expect(enWhitespace[0]?.key).toBe('clipboard.showInvisibleCharacters');
     expect(enWhitespace[0]?.page).toBe('clipboard');
+    expect(enWhitespace[0]?.subTab).toBe('behavior');
 
     const zhWhitespace = searchSettingsIndex('显示空白字符', zh);
     expect(zhWhitespace[0]?.key).toBe('clipboard.showInvisibleCharacters');
     expect(zhWhitespace[0]?.title).toBe('显示空白字符');
 
     const enProxy = searchSettingsIndex('socks5', en);
-    expect(enProxy[0]?.key).toBe('general.proxyServer');
-    expect(enProxy[0]?.page).toBe('general');
+    expect(enProxy[0]?.key).toBe('system.proxyServer');
+    expect(enProxy[0]?.page).toBe('system');
+    expect(enProxy[0]?.matchHint).toBe('socks5');
     const enProxyLabel = searchSettingsIndex('Custom Proxy', en);
-    expect(enProxyLabel[0]?.key).toBe('general.proxyServer');
-    expect(enProxyLabel[0]?.page).toBe('general');
-    expect(searchSettingsIndex('Microsoft Translate', en).some((item) => item.key === 'general.proxyScopeMicrosoft' && item.page === 'general')).toBe(true);
-    expect(searchSettingsIndex('谷歌翻译', zh).some((item) => item.key === 'general.proxyScopeGoogle' && item.page === 'general')).toBe(true);
+    expect(enProxyLabel[0]?.key).toBe('system.proxyServer');
+    expect(enProxyLabel[0]?.page).toBe('system');
+    expect(searchSettingsIndex('Microsoft Translate', en).some((item) => item.key === 'system.proxyScopeMicrosoft' && item.page === 'system')).toBe(true);
+    expect(searchSettingsIndex('谷歌翻译', zh).some((item) => item.key === 'system.proxyScopeGoogle' && item.page === 'system')).toBe(true);
 
     const enScreenRecording = searchSettingsIndex('Screen Recording', en);
-    expect(enScreenRecording[0]?.key).toBe('general.screenRecording');
-    expect(enScreenRecording[0]?.page).toBe('general');
+    expect(enScreenRecording[0]?.key).toBe('system.screenRecording');
+    expect(enScreenRecording[0]?.page).toBe('system');
     expect(enScreenRecording.some((item) => item.key === 'translation.screenRecording' && item.page === 'translation')).toBe(true);
     expect(searchSettingsIndex('截图翻译', zh).some((item) => item.key === 'translation.screenshotTranslateEnabled' && item.sectionTitle === '快速翻译')).toBe(true);
     const zhAccessibility = searchSettingsIndex('辅助功能', zh);
-    expect(zhAccessibility[0]?.key).toBe('general.accessibility');
-    expect(zhAccessibility[0]?.page).toBe('general');
+    expect(zhAccessibility[0]?.key).toBe('system.accessibility');
+    expect(zhAccessibility[0]?.page).toBe('system');
     const zhPrivacyAlias = searchSettingsIndex('隐私', zh);
-    expect(zhPrivacyAlias.some((item) => item.page === 'ignore' && item.key === 'ignore.ignoreSecrets')).toBe(true);
-    expect(searchSettingsIndex('通用剪贴板', zh).some((item) => item.page === 'ignore' && item.key === 'ignore.ignoredTypes')).toBe(true);
-    expect(searchSettingsIndex('handoff', en).some((item) => item.page === 'ignore' && item.key === 'ignore.ignoredTypes')).toBe(true);
+    expect(zhPrivacyAlias.some((item) => item.page === 'clipboard' && item.subTab === 'capture' && item.key === 'clipboard.ignoreSecrets')).toBe(true);
+    expect(searchSettingsIndex('通用剪贴板', zh).some((item) => item.page === 'clipboard' && item.subTab === 'capture' && item.key === 'clipboard.ignoredTypes')).toBe(true);
+    expect(searchSettingsIndex('handoff', en).some((item) => item.page === 'clipboard' && item.subTab === 'capture' && item.key === 'clipboard.ignoredTypes')).toBe(true);
     expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'ignore.ignoreUniversal')).toBe(false);
 
     const zhRetention = searchSettingsIndex('保留周期', zh);
@@ -62,24 +64,30 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('缓存', zh)[0]?.key).toBe('storage.cache');
     expect(searchSettingsIndex('Cache', en)[0]?.key).toBe('storage.cache');
 
-    expect(searchSettingsIndex('退出时清理', zh)[0]?.key).toBe('general.clearOnQuit');
-    expect(searchSettingsIndex('退出时清理', zh)[0]?.sectionTitle).toBe('应用');
-    expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'storage.clearOnQuit' || entry.key === 'storage.clearSystemClipboard')).toBe(false);
+    expect(searchSettingsIndex('退出时清理', zh)[0]?.key).toBe('storage.clearOnQuit');
+    expect(searchSettingsIndex('退出时清理', zh)[0]?.sectionTitle).toBe('保留规则');
+    expect(searchSettingsIndex('退出时清理', zh)[0]?.page).toBe('storage');
+    expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'general.clearOnQuit' || entry.key === 'storage.clearSystemClipboard')).toBe(false);
 
     expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'general.checkUpdates' || entry.key === 'general.autoUpdates')).toBe(false);
     expect(searchSettingsIndex('GitHub', en)[0]?.key).toBe('general.github');
+    expect(searchSettingsIndex('Version', en)[0]?.key).toBe('general.version');
+    expect(searchSettingsIndex('Lunar', en).some((item) => item.key === 'general.theme')).toBe(true);
+    expect(searchSettingsIndex('加密', zh).some((item) => item.key === 'storage.backup')).toBe(true);
+    expect(searchSettingsIndex('Log Folder', en)[0]).toMatchObject({ key: 'system.logDir', page: 'system', sectionTitle: 'Diagnostics' });
+
     const proxyGrouped = searchSettingsGrouped('proxy', en);
-    expect(proxyGrouped[0]?.page).toBe('general');
-    expect(proxyGrouped[0]?.pageMatched).toBe(false);
-    expect(proxyGrouped[0]?.sections[0]?.items[0]?.key).toBe('general.proxyServer');
+    expect(proxyGrouped[0]?.page).toBe('system');
+    expect(proxyGrouped[0]?.pageMatched).toBe(true);
+    expect(proxyGrouped[0]?.sections[0]?.items[0]?.key).toBe('system.proxyServer');
 
     const enShortcutHint = searchSettingsIndex('OCR', en);
-    expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts')).toBe(true);
-    expect(enShortcutHint.some((item) => item.key === 'clipboard.autoImageOcr' && item.page === 'clipboard')).toBe(true);
+    expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts' && item.disclosureGroup === 'clipboard')).toBe(true);
+    expect(enShortcutHint.some((item) => item.key === 'clipboard.autoImageOcr' && item.page === 'clipboard' && item.subTab === 'capture')).toBe(true);
     expect(searchSettingsIndex('自动获取图片文本', zh)[0]?.key).toBe('clipboard.autoImageOcr');
     expect(searchSettingsIndex('自动获取图片文本', zh)[0]?.sectionTitle).toBe('采集');
-    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.clipboardPaste' && item.sectionTitle === 'Clipboard')).toBe(true);
-    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.quickTranslatePaste' && item.sectionTitle === 'Quick Translate')).toBe(true);
+    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.clipboardPaste' && item.sectionTitle === 'Clipboard' && item.disclosureGroup === 'clipboard')).toBe(true);
+    expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.quickTranslatePaste' && item.sectionTitle === 'Quick Translate' && item.disclosureGroup === 'quickTranslate')).toBe(true);
     expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.clipboardCopy' && item.sectionTitle === 'Clipboard')).toBe(true);
     expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.quickTranslateCopy' && item.sectionTitle === 'Quick Translate')).toBe(true);
     expect(searchSettingsIndex('Switch Translation Service', en).some((item) => item.key === 'shortcuts.switchTranslationService' && item.sectionTitle === 'Quick Translate')).toBe(true);
@@ -110,7 +118,8 @@ describe('settingsSearchIndex', () => {
 
     const zhWindowPosition = searchSettingsIndex('窗口位置', zh);
     expect(zhWindowPosition.map((item) => item.key)).toEqual(['clipboard.windowPosition', 'translation.windowPosition']);
-    expect(zhWindowPosition[0]?.sectionTitle).toBe('显示与预览');
+    expect(zhWindowPosition[0]?.sectionTitle).toBe('窗口与搜索');
+    expect(zhWindowPosition[0]?.subTab).toBe('behavior');
     expect(zhWindowPosition[1]?.sectionTitle).toBe('快速翻译');
     expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'general.windowPosition')).toBe(false);
   });

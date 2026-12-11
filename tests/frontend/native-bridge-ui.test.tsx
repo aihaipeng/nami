@@ -209,6 +209,7 @@ describe('native view connection and feedback', () => {
     bridge.snapshot.accessibility = true;
     bridge.snapshot.screenRecording = true;
     await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
     expect(screen.queryByRole('button', { name: 'Refresh permission status' })).toBeNull();
     const snapshotsBefore = calls('app_snapshot').length;
     fireEvent(window, new FocusEvent('focus'));

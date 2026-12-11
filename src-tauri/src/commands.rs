@@ -868,16 +868,9 @@ async fn reset_clipboard_display_preview(app: &AppHandle, state: &AppState) -> R
         database.preferences_set_batch(&entries)
     })
     .await?;
-    let default_window_position = nami::model::WindowPositionMode::Mouse;
-    *nami::lock_or_recover(&state.window_position_mode) = default_window_position;
     nami::lock_or_recover(&state.clipboard_options).apply_display_preview_reset();
     state.link_preview.reset_favicon_state();
     crate::clipboard_preferences::publish_controls(app, state);
-    for label in crate::ALL_WEBVIEWS {
-        if let Some(view) = app.get_webview(label) {
-            let _ = view.emit("window_position_mode_changed", default_window_position);
-        }
-    }
     Ok(())
 }
 
@@ -888,8 +881,15 @@ async fn reset_clipboard_window_search(app: &AppHandle, state: &AppState) -> Res
         database.preferences_set_batch(&entries)
     })
     .await?;
+    let default_window_position = nami::model::WindowPositionMode::Mouse;
+    *nami::lock_or_recover(&state.window_position_mode) = default_window_position;
     nami::lock_or_recover(&state.clipboard_options).apply_window_search_reset();
     crate::clipboard_preferences::publish_controls(app, state);
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit("window_position_mode_changed", default_window_position);
+        }
+    }
     Ok(())
 }
 
@@ -912,6 +912,7 @@ fn reset_storage_retention_without_token_db(
             image_root,
         )?;
     }
+    database.preference_set("clipboard_clear_on_quit", "false")?;
     options.apply_storage_retention_reset();
     Ok(())
 }
@@ -934,6 +935,10 @@ async fn reset_storage_retention(
             Some(token),
             true,
         )
+        .await?;
+        crate::clipboard_runtime::database(app, |database| {
+            database.preference_set("clipboard_clear_on_quit", "false")
+        })
         .await?;
         nami::lock_or_recover(&state.clipboard_options).apply_storage_retention_reset();
     } else {

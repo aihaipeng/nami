@@ -329,6 +329,8 @@ describe('translation engine settings', () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     for (const groupName of ['Window', 'Clipboard', 'Quick Translate']) {
+      expect(screen.queryByRole('group', { name: groupName })).toBeNull();
+      await user.click(screen.getByRole('button', { name: new RegExp(`^${groupName}\\d+$`) }));
       const group = within(screen.getByRole('group', { name: groupName }));
       expect(group.queryAllByRole('checkbox')).toHaveLength(0);
       expect(group.queryAllByRole('button')).toHaveLength(0);
@@ -370,6 +372,7 @@ describe('translation engine settings', () => {
 
   it('keeps proxy server editable without format checks, probes independent Microsoft/Google/Web Page Info scopes, and resets scopes on server edits', async () => {
     const user = userEvent.setup(); await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
     expect(within(proxyRegion).queryByRole('checkbox', { name: 'Use Custom Proxy' })).toBeNull();
     expect(within(proxyRegion).queryByRole('checkbox', { name: 'Cloud Translation' })).toBeNull();
@@ -618,6 +621,7 @@ describe('translation engine settings', () => {
 
     const user = userEvent.setup();
     await mount('settings');
+    await user.click(screen.getByRole('button', { name: 'System & Network' }));
     const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
     const hostInput = within(proxyRegion).getByRole('textbox', { name: 'Proxy Host' }) as HTMLInputElement;
     const portInput = within(proxyRegion).getByRole('textbox', { name: 'Proxy Port' }) as HTMLInputElement;
@@ -857,9 +861,12 @@ describe('translation engine settings', () => {
     expect(screen.queryByRole('button', { name: 'Open Translation History shortcut' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Switch Record View shortcut' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Translation' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Quick Translate' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Window' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
-    expect(within(screen.getByRole('region', { name: 'Clipboard' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    expect(within(screen.getByRole('region', { name: 'Global' })).getByRole('button', { name: 'Restore Default Shortcuts' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'In-App Reference' })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    for (const groupName of ['Window', 'Clipboard', 'Quick Translate']) {
+      await user.click(screen.getByRole('button', { name: new RegExp(`^${groupName}\\d+$`) }));
+      expect(within(screen.getByRole('group', { name: groupName })).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
+    }
     const globalGroup = within(screen.getByRole('group', { name: 'Global' }));
     await user.click(globalGroup.getByRole('button', { name: 'Clear Quick Translate shortcut' }));
     const quickRecorder = await globalGroup.findByRole('button', { name: 'Quick Translate shortcut' });

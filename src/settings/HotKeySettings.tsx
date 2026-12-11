@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { ChevronRight } from 'lucide-react';
 import type { ViewProps } from '../App';
 import {
   clipboardShortcutAvailable,
@@ -14,6 +15,8 @@ import { ReadOnlyShortcutRow, ShortcutCapture, ShortcutRow, errorCode, shortcutM
 
 type TranslationGlobalAction = 'openTranslation' | 'screenshotTranslation';
 type Recorder = { domain: 'clipboard' } | { domain: 'translation'; action: TranslationGlobalAction };
+export type ShortcutReferenceGroup = 'window' | 'clipboard' | 'quickTranslate';
+export type ShortcutReferenceRequest = { group: ShortcutReferenceGroup; nonce: number } | null;
 
 function equalBinding(left: KeyBinding | null | undefined, right: KeyBinding | null | undefined): boolean {
   if (!left && !right) return true;
@@ -36,9 +39,29 @@ function formatShortcutErrorMessage(
   return t(showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
 }
 
-export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {
+export function HotKeySettings({
+  t,
+  snapshot,
+  native,
+  expandedReferenceRequest,
+}: Pick<ViewProps, 't' | 'snapshot' | 'native'> & {
+  expandedReferenceRequest?: ShortcutReferenceRequest;
+}) {
+  const id = useId();
   const toast = useSettingsToast();
   const [recording, setRecording] = useState<Recorder | null>(null);
+  const [expandedGroups, setExpandedGroups] = useState<Record<ShortcutReferenceGroup, boolean>>(() => ({
+    window: expandedReferenceRequest?.group === 'window',
+    clipboard: expandedReferenceRequest?.group === 'clipboard',
+    quickTranslate: expandedReferenceRequest?.group === 'quickTranslate',
+  }));
+  const [lastHandledNonce, setLastHandledNonce] = useState<number | undefined>(expandedReferenceRequest?.nonce);
+  if (expandedReferenceRequest && expandedReferenceRequest.nonce !== lastHandledNonce) {
+    setLastHandledNonce(expandedReferenceRequest.nonce);
+    if (!expandedGroups[expandedReferenceRequest.group]) {
+      setExpandedGroups((prev) => ({ ...prev, [expandedReferenceRequest.group]: true }));
+    }
+  }
   const [restoringGlobal, setRestoringGlobal] = useState(false);
   const [savingClipboard, setSavingClipboard] = useState(false);
   const [savingTranslation, setSavingTranslation] = useState<TranslationGlobalAction | null>(null);
@@ -162,6 +185,36 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
 
   const quickDimmed = !preferences.quickTranslateEnabled;
 
+  function toggleReferenceGroup(group: ShortcutReferenceGroup) {
+    setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  }
+
+  function renderReferenceGroup(
+    group: ShortcutReferenceGroup,
+    title: string,
+    count: number,
+    rows: ReactNode,
+  ) {
+    const open = expandedGroups[group];
+    const panelId = `${id}-ref-${group}`;
+    return <div className="settings-group hotkey-group settings-disclosure" key={group}>
+      <button
+        type="button"
+        className="settings-disclosure-trigger"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => toggleReferenceGroup(group)}
+      >
+        <ChevronRight className="settings-disclosure-chevron" data-open={open || undefined} aria-hidden="true" />
+        <span className="settings-disclosure-title">{title}</span>
+        <span className="settings-disclosure-count">{count}</span>
+      </button>
+      {open && <div id={panelId} className="settings-disclosure-body" role="group" aria-label={title}>
+        {rows}
+      </div>}
+    </div>;
+  }
+
   return <div className="settings-sections hotkey-settings">
     {hasShortcutErrors && <SettingsWarningBanner role="alert" message={shortcutErrorMessage} standalone />}
 
@@ -198,61 +251,54 @@ export function HotKeySettings({ t, snapshot, native }: Pick<ViewProps, 't' | 's
       </div>
     </section>
 
-    <section aria-labelledby="window-shortcuts-heading">
+    <section aria-labelledby="shortcuts-reference-heading">
       <div className="settings-section-heading">
-        <h2 id="window-shortcuts-heading">{t('hotkeyGroupWindow')}</h2>
+        <h2 id="shortcuts-reference-heading">{t('shortcutsInAppReferenceHeading')}</h2>
       </div>
-      <div className="settings-group hotkey-group" role="group" aria-labelledby="window-shortcuts-heading">
-        {readOnlyRow('shortcuts.closeWindow', t('hideWindow'), [['Esc']])}
-        {readOnlyRow('shortcuts.focusSearch', t(shortcutTitles.focusSearch), [keyLabels(fixedWindowDefaults.focusSearch!)])}
-        {readOnlyRow('shortcuts.switchItem', t('switchItem'), [['↑'], ['↓']])}
-        {readOnlyRow('shortcuts.pin', t(shortcutTitles.pin), [keyLabels(fixedWindowDefaults.pin!)])}
-        {readOnlyRow('shortcuts.showShortcuts', t(shortcutTitles.showShortcuts), [keyLabels(fixedWindowDefaults.showShortcuts!)])}
-        {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
-      </div>
-    </section>
+      <p className="settings-section-subtitle">{t('shortcutsInAppReferenceSubtitle')}</p>
+      <div className="settings-card-stack">
+        {renderReferenceGroup('window', t('hotkeyGroupWindow'), 6, <>
+          {readOnlyRow('shortcuts.closeWindow', t('hideWindow'), [['Esc']])}
+          {readOnlyRow('shortcuts.focusSearch', t(shortcutTitles.focusSearch), [keyLabels(fixedWindowDefaults.focusSearch!)])}
+          {readOnlyRow('shortcuts.switchItem', t('switchItem'), [['↑'], ['↓']])}
+          {readOnlyRow('shortcuts.pin', t(shortcutTitles.pin), [keyLabels(fixedWindowDefaults.pin!)])}
+          {readOnlyRow('shortcuts.showShortcuts', t(shortcutTitles.showShortcuts), [keyLabels(fixedWindowDefaults.showShortcuts!)])}
+          {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
+        </>)}
 
-    <section aria-labelledby="clipboard-shortcuts-heading">
-      <div className="settings-section-heading">
-        <h2 id="clipboard-shortcuts-heading">{t('clipboard')}</h2>
-      </div>
-      <div className="settings-group hotkey-group" role="group" aria-labelledby="clipboard-shortcuts-heading">
-        {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
-          recordUnavailable('pastePlain'))}
-        {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],
-          recordUnavailable('translate'))}
-        {readOnlyRow('shortcuts.pinRecord', t(clipboardShortcutLabels.pin), [keyLabels(fixedClipboardDefaults.pin.binding)],
-          recordUnavailable('pin'))}
-        {readOnlyRow('shortcuts.favorite', t(clipboardShortcutLabels.favorite), [keyLabels(fixedClipboardDefaults.favorite.binding)],
-          recordUnavailable('favorite'))}
-        {readOnlyRow('shortcuts.delete', t(clipboardShortcutLabels.delete), [keyLabels(fixedClipboardDefaults.delete.binding)],
-          recordUnavailable('delete'))}
-        {readOnlyRow('shortcuts.clipboardPaste', t('clipboardMenuPaste'), [enterKeys],
-          platformUnavailable(snapshot.capabilities.autoPaste))}
-        {readOnlyRow('shortcuts.clipboardCopy', t('copy'), [copyKeys],
-          platformUnavailable(snapshot.capabilities.clipboardWrite))}
-        {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '10'), [[primaryModSymbol, '1-0']],
-          platformUnavailable(snapshot.capabilities.autoPaste))}
-        {readOnlyRow('shortcuts.preview', t(clipboardShortcutLabels.preview), [keyLabels(fixedClipboardDefaults.preview.binding)])}
-        {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
-          platformUnavailable(snapshot.capabilities.clipboardOpenTarget))}
-        {readOnlyRow('shortcuts.note', t(clipboardShortcutLabels.note), [keyLabels(fixedClipboardDefaults.note.binding)])}
-        {readOnlyRow('shortcuts.openFilterMenu', t('openFilterMenu'), [['Tab']])}
-        {readOnlyRow('shortcuts.switchCategory', t('switchCategory'), [['←'], ['→']])}
-      </div>
-    </section>
+        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 13 : 12, <>
+          {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
+            recordUnavailable('pastePlain'))}
+          {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],
+            recordUnavailable('translate'))}
+          {readOnlyRow('shortcuts.pinRecord', t(clipboardShortcutLabels.pin), [keyLabels(fixedClipboardDefaults.pin.binding)],
+            recordUnavailable('pin'))}
+          {readOnlyRow('shortcuts.favorite', t(clipboardShortcutLabels.favorite), [keyLabels(fixedClipboardDefaults.favorite.binding)],
+            recordUnavailable('favorite'))}
+          {readOnlyRow('shortcuts.delete', t(clipboardShortcutLabels.delete), [keyLabels(fixedClipboardDefaults.delete.binding)],
+            recordUnavailable('delete'))}
+          {readOnlyRow('shortcuts.clipboardPaste', t('clipboardMenuPaste'), [enterKeys],
+            platformUnavailable(snapshot.capabilities.autoPaste))}
+          {readOnlyRow('shortcuts.clipboardCopy', t('copy'), [copyKeys],
+            platformUnavailable(snapshot.capabilities.clipboardWrite))}
+          {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '10'), [[primaryModSymbol, '1-0']],
+            platformUnavailable(snapshot.capabilities.autoPaste))}
+          {readOnlyRow('shortcuts.preview', t(clipboardShortcutLabels.preview), [keyLabels(fixedClipboardDefaults.preview.binding)])}
+          {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
+            platformUnavailable(snapshot.capabilities.clipboardOpenTarget))}
+          {readOnlyRow('shortcuts.note', t(clipboardShortcutLabels.note), [keyLabels(fixedClipboardDefaults.note.binding)])}
+          {readOnlyRow('shortcuts.openFilterMenu', t('openFilterMenu'), [['Tab']])}
+          {readOnlyRow('shortcuts.switchCategory', t('switchCategory'), [['←'], ['→']])}
+        </>)}
 
-    <section aria-labelledby="quick-translate-shortcuts-heading">
-      <div className="settings-section-heading">
-        <h2 id="quick-translate-shortcuts-heading">{t('quickTranslate')}</h2>
-      </div>
-      <div className="settings-group hotkey-group" role="group" aria-labelledby="quick-translate-shortcuts-heading">
-        {readOnlyRow('shortcuts.quickTranslatePaste', t('clipboardMenuPaste'), [enterKeys],
-          platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite), quickDimmed)}
-        {readOnlyRow('shortcuts.quickTranslateCopy', t('copy'), [copyKeys],
-          platformUnavailable(snapshot.capabilities.clipboardWrite), quickDimmed)}
-        {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })], undefined, quickDimmed)}
-        {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [keyLabels({ code: 'Tab', modifiers: [] })], undefined, quickDimmed)}
+        {renderReferenceGroup('quickTranslate', t('quickTranslate'), 4, <>
+          {readOnlyRow('shortcuts.quickTranslatePaste', t('clipboardMenuPaste'), [enterKeys],
+            platformUnavailable(snapshot.capabilities.autoPaste && snapshot.capabilities.clipboardWrite), quickDimmed)}
+          {readOnlyRow('shortcuts.quickTranslateCopy', t('copy'), [copyKeys],
+            platformUnavailable(snapshot.capabilities.clipboardWrite), quickDimmed)}
+          {readOnlyRow('shortcuts.switchTranslationService', t('switchTranslationService'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })], undefined, quickDimmed)}
+          {readOnlyRow('shortcuts.switchLanguage', t('switchLanguage'), [keyLabels({ code: 'Tab', modifiers: [] })], undefined, quickDimmed)}
+        </>)}
       </div>
     </section>
 

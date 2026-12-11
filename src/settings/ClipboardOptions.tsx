@@ -392,7 +392,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
     </div>
     {available && <div className="settings-group clipboard-ignore-group">
       <div className="clipboard-ignore-block">
-        <div className="settings-search-row" data-setting-key="ignore.ignoreSecrets">
+        <div className="settings-search-row" data-setting-key="clipboard.ignoreSecrets">
           <SettingsField
             label={t('clipboardIgnoreSecrets')}
             subtitle={t('clipboardIgnoreSecretsNote')}
@@ -414,7 +414,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
         </div>
       </div>
 
-      <div className="clipboard-ignore-block settings-search-row" data-setting-key="ignore.excludedApps">
+      <div className="clipboard-ignore-block settings-search-row" data-setting-key="clipboard.excludedApps">
         <SettingsField
           label={t('clipboardExcludedAppsHeading')}
           labelId="clipboard-excluded-heading"
@@ -458,7 +458,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       </div>
 
       <IgnoreRuleBlock
-        settingKey="ignore.ignoredTypes"
+        settingKey="clipboard.ignoredTypes"
         headingId="clipboard-ignored-types-heading"
         heading={t('clipboardIgnoredTypesHeading')}
         addLabel={t('clipboardAddType')}
@@ -487,7 +487,7 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       />
 
       <IgnoreRuleBlock
-        settingKey="ignore.ignoredRegex"
+        settingKey="clipboard.ignoredRegex"
         headingId="clipboard-ignored-regex-heading"
         heading={t('clipboardIgnoredRegexHeading')}
         note={t('clipboardIgnoredRegexNote')}
@@ -974,7 +974,6 @@ export function ClipboardReuseSettings({
     && deleteConfirmPolicy === DEFAULT_DELETE_CONFIRM_POLICY;
 
   const isDefaultDisplayPreview = Boolean(options)
-    && windowPositionMode === 'mouse'
     && !imageHeightNonDefault
     && !showInvisibleCharacters
     && hoverPreviewEnabled
@@ -983,6 +982,7 @@ export function ClipboardReuseSettings({
     && (options?.linkPreviewEnabled !== false);
 
   const isDefaultWindowSearch = Boolean(options)
+    && windowPositionMode === 'mouse'
     && recordsOpenFocus === 'search'
     && search.mode === defaultClipboardSearch.mode
     && keepSearchOnHide
@@ -1192,24 +1192,6 @@ export function ClipboardReuseSettings({
         />
       </div>
       <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="clipboard.windowPosition">
-          <SettingsField htmlFor={storageUnavailable ? undefined : 'clipboard-window-position-mode'} label={t('windowPosition')}>
-            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
-              <SearchableDropdown
-                id="clipboard-window-position-mode"
-                value={windowPositionMode}
-                onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
-                label={t('windowPosition')}
-                items={windowPositionItems(t)}
-                open={openMenu === 'windowPosition'}
-                onOpenChange={(next) => setOpenMenu(next ? 'windowPosition' : null)}
-                t={t}
-                side="bottom"
-                searchable={false}
-                settings
-              />}
-          </SettingsField>
-        </div>
         <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} resetToken={displayPreviewResetToken} onNonDefaultChange={setImageHeightNonDefault} />
         {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }), canConfigurePreview, t('clipboardAutoPreviewSubtitle'))}
         <div className="settings-search-row" data-setting-key="clipboard.previewDelay">
@@ -1265,6 +1247,25 @@ export function ClipboardReuseSettings({
         />
       </div>
       <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="clipboard.windowPosition">
+          <SettingsField htmlFor={storageUnavailable ? undefined : 'clipboard-window-position-mode'} label={t('windowPosition')}>
+            {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :
+              <SearchableDropdown
+                id="clipboard-window-position-mode"
+                value={windowPositionMode}
+                onChange={(mode) => void command('window_position_mode_set', { mode: mode as WindowPositionMode })}
+                label={t('windowPosition')}
+                items={windowPositionItems(t)}
+                open={openMenu === 'windowPosition'}
+                onOpenChange={(next) => setOpenMenu(next ? 'windowPosition' : null)}
+                t={t}
+                side="bottom"
+                searchable={false}
+                settings
+              />}
+          </SettingsField>
+        </div>
+
         <div className="settings-search-row" data-setting-key="clipboard.openFocus">
           <SettingsField htmlFor={storageUnavailable ? undefined : 'records-open-focus'} label={t('recordsOpenFocus')}>
             {storageUnavailable ? <span className="settings-badge">{t('storageUnavailable')}</span> :

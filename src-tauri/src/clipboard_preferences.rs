@@ -418,6 +418,7 @@ impl ClipboardOptions {
 
     pub(crate) fn apply_storage_retention_reset(&mut self) {
         self.history_policy = HistoryPolicy::default();
+        self.clear_on_quit = false;
     }
 }
 
@@ -445,10 +446,6 @@ pub(crate) fn paste_actions_reset_entries(clipboard_write: bool) -> Vec<(&'stati
 
 pub(crate) fn display_preview_reset_entries() -> Vec<(&'static str, String)> {
     vec![
-        (
-            "window_position_mode",
-            nami::model::WindowPositionMode::Mouse.as_str().to_owned(),
-        ),
         ("clipboard_image_height", DEFAULT_IMAGE_HEIGHT.to_string()),
         ("clipboard_show_invisible_characters", "false".into()),
         ("clipboard_hover_preview_enabled", "true".into()),
@@ -462,6 +459,10 @@ pub(crate) fn display_preview_reset_entries() -> Vec<(&'static str, String)> {
 
 pub(crate) fn window_search_reset_entries() -> Vec<(&'static str, String)> {
     vec![
+        (
+            "window_position_mode",
+            nami::model::WindowPositionMode::Mouse.as_str().to_owned(),
+        ),
         (
             "records_open_focus",
             serde_json::to_string(&RecordsOpenFocus::default())
@@ -3168,14 +3169,14 @@ mod tests {
         assert!(!reloaded.keep_search_on_hide);
         assert!(!reloaded.keep_filter_on_hide);
 
-        // 2. Display & Preview reset resets display/preview fields (including window position) while keeping Window & Search untouched.
+        // 2. Display & Preview reset resets display/preview fields while keeping Window & Search (including window position) untouched.
         db.preference_set("window_position_mode", "center").unwrap();
         let display_entries = display_preview_reset_entries();
         db.preferences_set_batch(&display_entries).unwrap();
         options.apply_display_preview_reset();
         assert_eq!(
             db.preference("window_position_mode").unwrap().as_deref(),
-            Some("mouse")
+            Some("center")
         );
         let after_display = ClipboardOptions::load(&db).unwrap();
         assert_eq!(after_display.image_height, DEFAULT_IMAGE_HEIGHT);
@@ -3194,10 +3195,14 @@ mod tests {
         assert!(!after_display.keep_search_on_hide);
         assert!(!after_display.keep_filter_on_hide);
 
-        // 3. Window & Search reset restores focus, search mode, and hide retention toggles.
+        // 3. Window & Search reset restores window position, focus, search mode, and hide retention toggles.
         let window_search_entries = window_search_reset_entries();
         db.preferences_set_batch(&window_search_entries).unwrap();
         options.apply_window_search_reset();
+        assert_eq!(
+            db.preference("window_position_mode").unwrap().as_deref(),
+            Some("mouse")
+        );
         let after_window_search = ClipboardOptions::load(&db).unwrap();
         assert!(matches!(
             after_window_search.records_open_focus,
@@ -3210,10 +3215,12 @@ mod tests {
         assert!(after_window_search.keep_search_on_hide);
         assert!(after_window_search.keep_filter_on_hide);
 
-        // 4. Storage & retention reset only restores history policy while keeping clear_on_quit (owned by General -> App) and protecting records & bookmarks.
+        // 4. Storage & retention reset restores history policy and clear_on_quit while protecting records & bookmarks.
+        db.preference_set("clipboard_clear_on_quit", "false")
+            .unwrap();
         options.apply_storage_retention_reset();
         let after_storage = ClipboardOptions::load(&db).unwrap();
-        assert!(after_storage.clear_on_quit);
+        assert!(!after_storage.clear_on_quit);
         assert_eq!(options.history_policy, HistoryPolicy::default());
 
         // Verify strictly protected user data remained completely untouched.

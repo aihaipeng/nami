@@ -39,19 +39,19 @@ const SCOPE_ROWS: readonly {
 }[] = [
   {
     key: 'microsoft',
-    settingKey: 'general.proxyScopeMicrosoft',
+    settingKey: 'system.proxyScopeMicrosoft',
     inputId: 'network-proxy-scope-microsoft',
     labelKey: 'proxyScopeMicrosoft',
   },
   {
     key: 'google',
-    settingKey: 'general.proxyScopeGoogle',
+    settingKey: 'system.proxyScopeGoogle',
     inputId: 'network-proxy-scope-google',
     labelKey: 'proxyScopeGoogle',
   },
   {
     key: 'linkPreview',
-    settingKey: 'general.proxyScopeLinkPreview',
+    settingKey: 'system.proxyScopeLinkPreview',
     inputId: 'network-proxy-scope-link-preview',
     labelKey: 'proxyScopeLinkPreview',
   },
@@ -633,6 +633,10 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       }
       void saveUrl(parts);
     } else if (event.key === 'Escape' && !saving) {
+      if (draft !== null || credentialsError || needsScopeReset.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       clearAutoSave();
       clearImportDoneTimer();
       clearAllProbeTimers();
@@ -676,7 +680,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
       event.preventDefault();
       void saveUrl();
     }}>
-      <div className="settings-search-row" data-setting-key="general.proxyServer">
+      <div className="settings-search-row" data-setting-key="system.proxyServer">
         <SettingsField
           label={t('proxyServer')}
           subtitle={credentialsInvalid ? t('proxyManualCredentialsUnsupported') : undefined}

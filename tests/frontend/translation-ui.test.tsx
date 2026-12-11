@@ -996,10 +996,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
     });
     await emit('selection_ready', null);
     bridge.invoke.mockImplementation(prevInvoke);
-    expect(screen.getByRole('alert').textContent).toContain('Settings → General');
+    expect(screen.getByRole('alert').textContent).toContain('Settings → System & Network');
     const openSettingsBtn = screen.getByRole('button', { name: 'Open Settings' });
     await user.click(openSettingsBtn);
-    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'general' });
+    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'system' });
 
     // Screen Recording permission error also guides user directly to Settings -> General.
     let servedScreenRecordingError = false;
@@ -1013,9 +1013,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await emit('selection_ready', null);
     bridge.invoke.mockImplementation(prevInvoke);
     expect(screen.getByRole('alert').textContent).toContain('Screen Recording');
-    expect(screen.getByRole('alert').textContent).toContain('Settings → General');
+    expect(screen.getByRole('alert').textContent).toContain('Settings → System & Network');
     await user.click(screen.getByRole('button', { name: 'Open Settings' }));
-    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'general' });
+    expect(calls('window_show').at(-1)?.[1]).toEqual({ target: 'settings', page: 'system' });
 
     // L3: top-bar clear button absent when empty, appears as bare X when non-empty, and top-bar controls stay tooltip-free while keeping ARIA labels.
     expect(document.querySelector('.source-clear')).toBeNull();
