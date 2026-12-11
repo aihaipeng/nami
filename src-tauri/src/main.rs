@@ -227,6 +227,8 @@ pub struct AppState {
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
     settings_destroying: AtomicBool,
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    settings_wk_view: std::sync::atomic::AtomicUsize,
     settings_reopen_pending: AtomicBool,
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     clipboard_destroying: AtomicBool,
@@ -258,7 +260,7 @@ pub struct AppState {
     verified_image_cache: std::sync::Arc<clipboard_detail::VerifiedImageCache>,
     link_preview: link_preview::LinkPreviewRuntime,
     // The lock admits one Vision job before loading its image, for QR, OCR and indexing.
-    vision_work: std::sync::Arc<tokio::sync::Mutex<clipboard_text::ImageTextCache>>,
+    vision_work: std::sync::Arc<tokio::sync::Mutex<()>>,
     image_text_operation: AtomicU64,
     image_index_epoch: AtomicU64,
     enlarged_preview_operation: AtomicU64,
@@ -418,6 +420,8 @@ impl Default for AppState {
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
             settings_destroying: AtomicBool::new(false),
+            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            settings_wk_view: std::sync::atomic::AtomicUsize::new(0),
             settings_reopen_pending: AtomicBool::new(false),
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             clipboard_destroying: AtomicBool::new(false),
@@ -1061,14 +1065,14 @@ fn main() {
             {
                 let pressure_app = app.handle().clone();
                 platform::install_memory_pressure_handler(move || {
-                    let state = pressure_app.state::<AppState>();
-                    windows::purge_memory_pressure(&state);
+                    windows::purge_memory_pressure(&pressure_app);
                 });
                 let sleep_app = app.handle().clone();
                 let wake_app = app.handle().clone();
                 platform::install_display_sleep_observer(
                     move || {
                         sleep_app.state::<AppState>().capture_suspend.suspend();
+                        windows::trim_display_sleep_runtime_memory(&sleep_app);
                     },
                     move || {
                         wake_app.state::<AppState>().capture_suspend.resume();

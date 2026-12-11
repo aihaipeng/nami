@@ -1346,6 +1346,7 @@ unsafe fn build_tuned_webview_config(
 
 const WARM_RECLAIM_DELAY_SECS: u64 = 10;
 const SECONDARY_VIEW_IDLE_DESTROY_SECS: u64 = 3;
+const TRANSLATION_IDLE_DESTROY_SECS: u64 = 10;
 const DEEP_SLEEP_TOTAL_DELAY_SECS: u64 = 60;
 
 fn deep_sleep_remaining_delay() -> std::time::Duration {
@@ -1474,6 +1475,7 @@ fn can_enter_deep_sleep(app: &AppHandle, state: &AppState) -> bool {
 
 fn trim_warm_idle_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
+    crate::link_preview::clear_http_clients();
     platform::trim_icon_caches_idle();
     crate::clipboard_text::prune_expired_image_text_cache();
     state.link_preview.prune_expired_memory_status();
@@ -1483,11 +1485,28 @@ fn trim_warm_idle_runtime_memory(state: &AppState) {
     platform::release_allocator_memory();
 }
 
+pub(crate) fn trim_display_sleep_runtime_memory(app: &AppHandle) {
+    let task_app = app.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        let state = task_app.state::<AppState>();
+        trim_warm_idle_runtime_memory(&state);
+        platform::shutdown_vision_worker();
+    }));
+}
+
 fn trim_deep_sleep_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
+    crate::link_preview::clear_http_clients();
     platform::clear_icon_caches();
     state.verified_image_cache.clear();
     nami::lock_or_recover(&state.clipboard_side_translation.cache).clear();
+    nami::lock_or_recover(&state.standalone_translation.cache).clear();
+    let translation_visible = nami::lock_or_recover(&state.windows).standalone_translation_visible;
+    let handoff_pending = nami::lock_or_recover(&state.selection).is_some()
+        || state.screenshot_busy.load(Ordering::SeqCst);
+    if !translation_visible && !handoff_pending {
+        nami::lock_or_recover(&state.translation_screenshot).take();
+    }
     state.link_preview.clear_memory_status();
     crate::clipboard_text::prune_expired_image_text_cache();
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
@@ -1496,10 +1515,20 @@ fn trim_deep_sleep_runtime_memory(state: &AppState) {
     platform::release_allocator_memory();
 }
 
-pub(crate) fn purge_memory_pressure(state: &AppState) {
+pub(crate) fn purge_memory_pressure(app: &AppHandle) {
+    let state = app.state::<AppState>();
     crate::clipboard_text::clear_image_text_cache();
-    nami::lock_or_recover(&state.standalone_translation.cache).clear();
-    trim_deep_sleep_runtime_memory(state);
+    trim_deep_sleep_runtime_memory(&state);
+    let main_app = app.clone();
+    let _ = main_app.run_on_main_thread(|| {
+        platform::close_enlarged_qr_if_hidden();
+    });
+}
+
+fn other_webview_window_alive(app: &AppHandle, excluding: &str) -> bool {
+    ["clipboard", "translation", "settings"]
+        .into_iter()
+        .any(|candidate| candidate != excluding && app.get_window(candidate).is_some())
 }
 
 fn hide_and_destroy_window(
@@ -1633,9 +1662,7 @@ fn destroy_floating_window(app: &AppHandle, label: &str) {
             stage.ivars().translation_view.set(0);
         }
     }
-    let other_window_alive = ["clipboard", "translation", "settings"]
-        .into_iter()
-        .any(|candidate| candidate != label && app.get_window(candidate).is_some());
+    let other_window_alive = other_webview_window_alive(app, label);
     if let Some(view) = app.get_webview(label) {
         teardown_wkwebview_before_destroy(&view, false, !other_window_alive);
     }
@@ -1686,7 +1713,7 @@ fn schedule_translation_idle_destroy(app: &AppHandle) {
     let task_app = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(
-            SECONDARY_VIEW_IDLE_DESTROY_SECS,
+            TRANSLATION_IDLE_DESTROY_SECS,
         ))
         .await;
         {
@@ -1736,6 +1763,7 @@ fn schedule_deep_sleep(app: &AppHandle) {
             if sleep_app.get_window("clipboard").is_some() {
                 destroy_floating_window(&sleep_app, "clipboard");
             }
+            platform::close_enlarged_qr_if_hidden();
             platform::clear_url_cache();
         });
         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -2357,6 +2385,15 @@ fn any_existing_related_wk(app: &AppHandle) -> Option<*mut AnyObject> {
             }
         }
     }
+    if app.get_window("settings").is_some() {
+        let state = app.state::<AppState>();
+        if !state.settings_destroying.load(Ordering::SeqCst) {
+            let ptr = state.settings_wk_view.load(Ordering::SeqCst) as *mut AnyObject;
+            if !ptr.is_null() {
+                return Some(ptr);
+            }
+        }
+    }
     None
 }
 
@@ -2481,8 +2518,13 @@ fn create_on_main(
         }
         apply_settings_window_background(app, &window);
         if let Some(view) = app.get_webview("settings") {
-            let _ = view.with_webview(|webview| unsafe {
+            let track_app = app.clone();
+            let _ = view.with_webview(move |webview| unsafe {
                 let wk = webview.inner().cast::<AnyObject>();
+                track_app
+                    .state::<AppState>()
+                    .settings_wk_view
+                    .store(wk as usize, Ordering::SeqCst);
                 let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
                 if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
                 {
@@ -2543,6 +2585,7 @@ fn create_on_main(
         }
         WindowEvent::Destroyed if owned_label == "settings" => {
             let state = handle.state::<AppState>();
+            state.settings_wk_view.store(0, Ordering::SeqCst);
             state.settings_destroying.store(false, Ordering::SeqCst);
             state.reset_settings_presentation();
             state
@@ -4015,6 +4058,7 @@ fn layout_clipboard_with_visibility(
                     }
                 }
             }
+            schedule_detail_idle_destroy(app);
             maybe_reclaim_when_all_hidden(app);
             return emit_state_with_visibility(app, true, false);
         }
@@ -4858,12 +4902,18 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 if state.settings_destroying.swap(true, Ordering::SeqCst) {
                     return Ok(());
                 }
+                state.settings_wk_view.store(0, Ordering::SeqCst);
                 state.settings_reopen_pending.store(false, Ordering::SeqCst);
+                let other_window_alive = other_webview_window_alive(app, "settings");
                 if let Some(view) = app.get_webview("settings") {
-                    teardown_wkwebview_before_destroy(&view, false, false);
+                    teardown_wkwebview_before_destroy(&view, false, !other_window_alive);
                 }
                 if !hide_and_destroy_window(&window, &state.settings_destroying) {
                     return Err("window_hide".into());
+                }
+                if !other_window_alive {
+                    platform::clear_url_cache();
+                    platform::release_allocator_memory();
                 }
             } else {
                 state.settings_destroying.store(false, Ordering::SeqCst);
@@ -4897,12 +4947,12 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
         return hide(app, "settings");
     }
     let handle = app.clone();
-    std::thread::spawn(move || {
+    tauri::async_runtime::spawn(async move {
         // Never force-destroy the Settings window mid-flight while a heavy storage/backup/preview task is running.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut idle_since: Option<std::time::Instant> = None;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut idle_since: Option<tokio::time::Instant> = None;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             let state = handle.state::<AppState>();
             if state.settings_close_generation.load(Ordering::SeqCst) != generation
                 || !state.settings_closing.load(Ordering::SeqCst)
@@ -4910,14 +4960,14 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
                 return;
             }
             if state.storage_task_active.load(Ordering::SeqCst) > 0
-                && std::time::Instant::now() < deadline
+                && tokio::time::Instant::now() < deadline
             {
                 idle_since = None;
                 continue;
             }
-            let started = *idle_since.get_or_insert_with(std::time::Instant::now);
+            let started = *idle_since.get_or_insert_with(tokio::time::Instant::now);
             if started.elapsed() >= std::time::Duration::from_millis(1200)
-                || std::time::Instant::now() >= deadline
+                || tokio::time::Instant::now() >= deadline
             {
                 if state.settings_close_generation.load(Ordering::SeqCst) == generation
                     && state.settings_closing.swap(false, Ordering::SeqCst)
@@ -5474,5 +5524,32 @@ mod stage_layout_tests {
         assert_eq!(resolve_settings_default_height(Some(815.0)), 775.0);
         assert_eq!(resolve_settings_default_height(Some(400.0)), 440.0);
         assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 941.0);
+    }
+
+    #[test]
+    fn deep_sleep_runtime_trim_clears_hidden_screenshot_and_standalone_cache() {
+        let state = AppState::default();
+        *nami::lock_or_recover(&state.translation_screenshot) =
+            Some(crate::selection::ScreenshotSession {
+                id: "shot-1".into(),
+                revision: 1,
+                bytes: std::sync::Arc::new(vec![1u8; 64]),
+                ocr_text: None,
+            });
+        // While translation window is visible, deep-sleep trim preserves the active screenshot.
+        nami::lock_or_recover(&state.windows).standalone_translation_visible = true;
+        trim_deep_sleep_runtime_memory(&state);
+        assert!(nami::lock_or_recover(&state.translation_screenshot).is_some());
+
+        // While hidden but a screenshot handoff is still in flight, preserve the screenshot buffer.
+        nami::lock_or_recover(&state.windows).standalone_translation_visible = false;
+        state.screenshot_busy.store(true, Ordering::SeqCst);
+        trim_deep_sleep_runtime_memory(&state);
+        assert!(nami::lock_or_recover(&state.translation_screenshot).is_some());
+        state.screenshot_busy.store(false, Ordering::SeqCst);
+
+        // Once translation window is hidden and idle, deep-sleep trim reclaims the screenshot buffer.
+        trim_deep_sleep_runtime_memory(&state);
+        assert!(nami::lock_or_recover(&state.translation_screenshot).is_none());
     }
 }
