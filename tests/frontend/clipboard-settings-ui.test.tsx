@@ -343,7 +343,7 @@ describe('clipboard recording settings', () => {
     expect(limitsCard.getAttribute('data-dimmed')).toBeNull();
     expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(false);
     expect(within(capture).queryByRole('status')).toBeNull();
-    expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBeNull();
+    expect(within(capture).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBe('Local image copies and indexed image text');
   });
 
   it('toggles content checkboxes only from the checkbox or keyboard and preserves them when recording resumes', async () => {
@@ -2988,5 +2988,25 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(calls('clipboard_auto_image_ocr_set')).toHaveLength(2));
     expect(calls('clipboard_auto_image_ocr_set')[1]?.[1]).toEqual({ enabled: true });
     expect(toggle.checked).toBe(true);
+  });
+
+  it('shows storage-aligned descriptions for Text, Images, and Files under Capture', async () => {
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+
+    const captureGroup = await screen.findByRole('group', { name: 'Content types' });
+    expect(within(captureGroup).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
+    expect(within(captureGroup).getByText('Local image copies and indexed image text')).toBeTruthy();
+    expect(within(captureGroup).getByText('File paths and metadata only; excludes original files')).toBeTruthy();
+    expect(within(captureGroup).getByRole('checkbox', { name: 'Text' }).getAttribute('aria-description')).toBe('Plain text, links, emails, colors, and rich text');
+    expect(within(captureGroup).getByRole('checkbox', { name: 'Images' }).getAttribute('aria-description')).toBe('Local image copies and indexed image text');
+    expect(within(captureGroup).getByRole('checkbox', { name: 'Files' }).getAttribute('aria-description')).toBe('File paths and metadata only; excludes original files');
+
+    await emit('locale_changed', 'zh-CN');
+    const zhCaptureGroup = await screen.findByRole('group', { name: '记录类型' });
+    expect(within(zhCaptureGroup).getByText('含纯文本、链接、邮箱、色值与富文本')).toBeTruthy();
+    expect(within(zhCaptureGroup).getByText('含本机图片副本与已识别的图片文字')).toBeTruthy();
+    expect(within(zhCaptureGroup).getByText('仅保存文件路径与元数据，不含外部原文件')).toBeTruthy();
+    await emit('locale_changed', 'en');
   });
 });
