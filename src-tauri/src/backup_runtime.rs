@@ -478,7 +478,7 @@ fn validate_export_destination(app_data: &Path, destination: &Path) -> Result<Pa
     let parent = destination.parent().ok_or("backup_export_failed")?;
     let parent = parent.canonicalize().map_err(|_| "backup_export_failed")?;
     if parent.starts_with(&app_data) {
-        return Err("backup_export_failed".into());
+        return Err("backup_inside_data_dir".into());
     }
     let file_name = destination.file_name().ok_or("backup_export_failed")?;
     let resolved = parent.join(file_name);
@@ -630,7 +630,7 @@ pub async fn backup_import_pick(
         let app_data = app_data.canonicalize().map_err(|_| "storage_unavailable")?;
         let canonical = selected.canonicalize().map_err(|_| "backup_invalid")?;
         if canonical.starts_with(&app_data) {
-            return Err("backup_invalid".into());
+            return Err("backup_inside_data_dir".into());
         }
         let meta = std::fs::symlink_metadata(&canonical).map_err(|_| "backup_invalid")?;
         if !meta.is_file() {
@@ -1023,7 +1023,7 @@ mod tests {
         let inside_dest = app_data.join("inside.namibak");
         assert_eq!(
             validate_export_destination(&app_data, &inside_dest).unwrap_err(),
-            "backup_export_failed"
+            "backup_inside_data_dir"
         );
 
         let valid_dest = outside.join("valid.namibak");
