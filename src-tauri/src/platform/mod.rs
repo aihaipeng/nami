@@ -136,7 +136,8 @@ mod ocr;
 ))]
 pub use ocr::synthetic_qr_png;
 pub use ocr::{
-    detect_image_qr_codes, maybe_run_vision_worker, recognize_image_text, shutdown_vision_worker,
+    detect_image_qr_codes_from_path, maybe_run_vision_worker, recognize_image_text,
+    recognize_image_text_from_path, recognize_image_text_or_qr_from_path, shutdown_vision_worker,
 };
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
