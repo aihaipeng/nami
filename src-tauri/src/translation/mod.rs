@@ -648,6 +648,7 @@ where
     collect_columns(source, columns)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn run_target_pipeline<C, F>(
     input: &str,
@@ -664,6 +665,37 @@ where
     F: for<'a> Fn(&'a C, &'a [&'a str]) -> BatchFuture<'a>,
 {
     let units = text::units_for_budget(input, source == "auto", mode, budget);
+    run_target_pipeline_with_units(
+        input,
+        &units,
+        source,
+        mode,
+        budget,
+        envelope_overhead_bytes,
+        deadline,
+        retry_limit,
+        ctx,
+        fetch,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_target_pipeline_with_units<C, F>(
+    input: &str,
+    units: &[text::Unit<'_>],
+    source: &str,
+    mode: text::ProtectionMode,
+    budget: text::ChunkBudget,
+    envelope_overhead_bytes: usize,
+    deadline: Instant,
+    retry_limit: usize,
+    ctx: &C,
+    fetch: F,
+) -> Result<TranslatedColumn, String>
+where
+    F: for<'a> Fn(&'a C, &'a [&'a str]) -> BatchFuture<'a>,
+{
     let prepared: Vec<&str> = units
         .iter()
         .map(|unit| {
@@ -697,7 +729,7 @@ where
         if source != "auto" {
             break 'context;
         }
-        let groups = context_groups(input, &units, &target_detections, mode, budget);
+        let groups = context_groups(input, units, &target_detections, mode, budget);
         let group_prepared: Vec<&str> = groups
             .iter()
             .map(|(unit, _)| unit.prepared.as_str())
@@ -830,6 +862,7 @@ pub async fn translate_with_policy(
             edge::translate(
                 client.as_ref().unwrap(),
                 input,
+                &base_units,
                 source,
                 targets,
                 deadline,
@@ -841,6 +874,7 @@ pub async fn translate_with_policy(
             google::translate(
                 client.as_ref().unwrap(),
                 input,
+                &base_units,
                 source,
                 targets,
                 deadline,
@@ -848,7 +882,9 @@ pub async fn translate_with_policy(
             )
             .await
         }
-        EngineId::Apple => apple::translate(input, source, targets, deadline, retry_limit).await,
+        EngineId::Apple => {
+            apple::translate(input, &base_units, source, targets, deadline, retry_limit).await
+        }
     })
 }
 
