@@ -46,7 +46,7 @@ describe('clipboard recording settings', () => {
 
     const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
     expect(linkToggle.checked).toBe(true);
-    expect(document.getElementById(linkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Fetch site icons, page titles, cover images, and destination links for public URLs (turning off clears cache)');
+    expect(document.getElementById(linkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Fetches icons, titles, covers, and destinations for public URLs; turning off clears the cache');
     expect(screen.queryByRole('button', { name: /Favicon Source/i })).toBeNull();
 
     // Paste Format and Auto-Open Preview omit redundant subtitles.
@@ -60,7 +60,7 @@ describe('clipboard recording settings', () => {
     await emit('locale_changed', 'zh-CN');
     const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页信息' });
     expect(zhLinkToggle.checked).toBe(false);
-    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('联网获取公网链接的网站图标、网页标题、封面图与目标链接（关闭时清理缓存）');
+    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('联网获取公网链接的图标、标题、封面与目标链接；关闭后清除缓存');
   });
 
   it('saves the shared opening focus from Clipboard settings', async () => {
@@ -280,7 +280,7 @@ describe('clipboard recording settings', () => {
 
     // Translation settings explain Auto Fallback privacy behavior while keeping Selection Translate clean.
     fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));
-    expect(document.querySelector('[data-setting-key="translation.autoFallback"] .settings-field-subtitle')?.textContent).toContain('Switch to another service');
+    expect(document.querySelector('[data-setting-key="translation.autoFallback"] .settings-field-subtitle')?.textContent).toContain('Switches service when the current one fails');
     expect(document.querySelector('[data-setting-key="translation.autofillSelectedText"] .settings-field-subtitle')).toBeNull();
   });
 
@@ -354,7 +354,7 @@ describe('clipboard recording settings', () => {
     expect(within(capture).getByRole<HTMLInputElement>('checkbox', { name: 'Images' }).disabled).toBe(false);
     expect(within(capture).queryByRole('status')).toBeNull();
     const imagesCheckbox = within(capture).getByRole('checkbox', { name: 'Images' });
-    expect(document.getElementById(imagesCheckbox.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Screenshots and copied image data; local image files are recorded under Files');
+    expect(document.getElementById(imagesCheckbox.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Screenshots and copied images; image files count as Files');
   });
 
   it('toggles content checkboxes via native label or checkbox/keyboard and preserves them when recording resumes', async () => {
@@ -645,7 +645,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(ignoreRules.textContent).toContain('Ignored Apps');
     expect(ignoreRules.textContent).not.toContain('Checks the active app only.');
     expect(ignoreRules.textContent).toContain('concealed and transient markers are always ignored');
-    expect(ignoreRules.textContent).toContain('Matches the first 256 KB of newly copied text (case-sensitive by default, up to 512 bytes); matching copies are skipped');
+    expect(ignoreRules.textContent).toContain('Skips copies whose first 256 KB matches; case-sensitive, up to 512 bytes each');
     const addApp = within(ignoreRules).getByRole('button', { name: 'Add App' });
     expect(addApp.textContent).toBe('Add');
     expect(addApp.classList.contains('clipboard-icon-button')).toBe(false);
@@ -780,7 +780,7 @@ describe('clipboard privacy, retention and behavior', () => {
       await act(async () => { await Promise.resolve(); });
 
       const dialog = screen.getByRole('alertdialog');
-      expect(dialog.textContent).toContain('permanently removes 4 ordinary items');
+      expect(dialog.textContent).toContain('Permanently removes 4 ordinary items');
       expect(calls('records_cleanup_preview')[0][1]).toEqual({ policy: { limit: 137 } });
       const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
       const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
@@ -912,7 +912,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Bookmarks' }));
     const bmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks?' });
-    expect(bmDialog.querySelector('p')?.textContent).toContain('including pinned items');
+    expect(bmDialog.querySelector('p')?.textContent).toContain('including pinned ones');
     const bmConfirm = within(bmDialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
     expect(bmConfirm.disabled).toBe(true);
     const workBox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
@@ -1409,14 +1409,14 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // Clipboard technical rules render concise inline subtitles while Thumbnail Height omits subtitles.
     expect(screen.queryByText('Maximum thumbnail height in the clipboard list')).toBeNull();
-    expect(screen.getByText('Mark leading, trailing, and extra spaces, tabs, and line breaks in text preview (excludes links, emails, and files)')).toBeTruthy();
-    expect(screen.getByText('Fetch site icons, page titles, cover images, and destination links for public URLs (turning off clears cache)')).toBeTruthy();
+    expect(screen.getByText('Marks leading, trailing, and extra spaces, tabs, and line breaks in text preview')).toBeTruthy();
+    expect(screen.getByText('Fetches icons, titles, covers, and destinations for public URLs; turning off clears the cache')).toBeTruthy();
     expect(screen.queryByText('Exact & Fuzzy ignore case; Regex is case-sensitive; Mixed tries all three')).toBeNull();
 
     // Capture Rules holds Capture and Ignore Rules; Storage holds Retention Rules, Usage & Cleanup, and Backup & Data Folder.
     fireEvent.click(screen.getByRole('button', { name: 'Capture Rules' }));
-    expect(await screen.findByText('1–16 MB; copies whose text exceeds the limit are skipped, while oversized HTML/RTF data is stripped or falls back to plain text')).toBeTruthy();
-    expect(screen.getByText('1–64 MB; oversized clipboard images are skipped, while local file paths aren’t affected')).toBeTruthy();
+    expect(await screen.findByText('1–16 MB; oversized text is skipped, oversized rich text falls back to plain text')).toBeTruthy();
+    expect(screen.getByText('1–64 MB; oversized images are skipped, file paths are unaffected')).toBeTruthy();
     const secrets = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Ignore Sensitive Credentials' });
     fireEvent.click(screen.getByText('Ignore Sensitive Credentials'));
     await waitFor(() => expect(secrets.checked).toBe(true));
@@ -1424,17 +1424,17 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('checkbox', { name: 'Ignore Universal Clipboard' })).toBeNull();
     expect(screen.queryByText('Checks the active app only.')).toBeNull();
     expect(screen.getByText(/concealed and transient markers are always ignored/)).toBeTruthy();
-    expect(screen.getByText('Matches the first 256 KB of newly copied text (case-sensitive by default, up to 512 bytes); matching copies are skipped')).toBeTruthy();
+    expect(screen.getByText('Skips copies whose first 256 KB matches; case-sensitive, up to 512 bytes each')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await screen.findByText('4 KB');
     expect(screen.queryByRole('button', { name: / info$/ })).toBeNull();
     expect(screen.queryByText(/refreshes every 5 min/)).toBeNull();
 
-    expect(screen.getByText('Removes ordinary items when quitting normally (pinned items, bookmarks, and the system clipboard are kept)')).toBeTruthy();
+    expect(screen.getByText('Removes ordinary items on quit; the system clipboard is kept')).toBeTruthy();
     expect(screen.getByText('0–3,650 days (0 means no limit)')).toBeTruthy();
     expect(screen.getByText('0–1,000,000 items (0 means no limit)')).toBeTruthy();
-    expect(screen.getByText('0–100,000 MB (0 means no limit; counts total history size, evicting ordinary items only)')).toBeTruthy();
+    expect(screen.getByText('0–100,000 MB (0 means no limit; counts total history size)')).toBeTruthy();
     expect(screen.queryByText('0–720 hr. Runs retention cleanup periodically; 0 runs on launch only')).toBeNull();
 
     const usageRegion = screen.getByRole('region', { name: 'Usage & Cleanup' });
@@ -1446,10 +1446,10 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
     expect(usageRegion.querySelector('.storage-usage-row[data-storage-kind="cache"]')).toBeTruthy();
     expect(within(usageRegion).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
-    expect(within(usageRegion).getByText('Local image copies and indexed image text')).toBeTruthy();
-    expect(within(usageRegion).getByText('File paths and metadata only; excludes original files')).toBeTruthy();
+    expect(within(usageRegion).getByText('Image copies and recognized text')).toBeTruthy();
+    expect(within(usageRegion).getByText('Paths and metadata only; excludes original files')).toBeTruthy();
     expect(within(usageRegion).getByText('Cache & Temp Files')).toBeTruthy();
-    expect(within(usageRegion).getByText('Thumbnails, web page info cache, and temp files; safe to clear and rebuilt on demand')).toBeTruthy();
+    expect(within(usageRegion).getByText('Thumbnails, web page info, and temp files; safe to clear, rebuilt on demand')).toBeTruthy();
     expect(within(usageRegion).getByText('12 items')).toBeTruthy();
     expect(within(usageRegion).getByText('1.5 KB')).toBeTruthy();
     expect(within(usageRegion).getByText('2 items')).toBeTruthy();
@@ -1462,18 +1462,16 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('option', { name: 'By Type' }));
     expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(7);
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(6);
-    expect(within(usageRegion).getByText('Plain and rich text records')).toBeTruthy();
-    expect(within(usageRegion).getByText('Web links and URL records')).toBeTruthy();
-    expect(within(usageRegion).getByText('Email address records')).toBeTruthy();
-    expect(within(usageRegion).getByText('Color value records')).toBeTruthy();
+    expect(within(usageRegion).getByText('Includes rich text')).toBeTruthy();
+    expect(within(usageRegion).queryByText('Web links and URL records')).toBeNull();
+    expect(usageRegion.querySelector('.storage-usage-row[data-storage-kind="link"] .settings-field-subtitle')).toBeNull();
 
     fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: By Type' }));
     fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
     expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(4);
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
-    expect(within(usageRegion).getByText('Unpinned and unbookmarked history items')).toBeTruthy();
-    expect(within(usageRegion).getByText('Bookmarked items; kept during auto-retention')).toBeTruthy();
-    expect(within(usageRegion).getByText('Pinned to the top; kept during auto-retention')).toBeTruthy();
+    expect(within(usageRegion).getByText('Not pinned or bookmarked')).toBeTruthy();
+    expect(within(usageRegion).getAllByText('Kept during auto-retention')).toHaveLength(2);
 
     fireEvent.click(within(usageRegion).getByRole('button', { name: 'Storage breakdown view: By Status' }));
     fireEvent.click(screen.getByRole('option', { name: 'Overview' }));
@@ -1497,16 +1495,16 @@ describe('clipboard privacy, retention and behavior', () => {
     const backupFoldersRegion = await screen.findByRole('region', { name: 'Backup & Data Folder' });
     expect(backupFoldersRegion.textContent).toContain('avoid cloud-synced folders');
     expect(within(backupFoldersRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
-    expect(screen.queryByText('Runtime lifecycle logs for troubleshooting (never includes clipboard or translation text)')).toBeNull();
+    expect(screen.queryByText('Runtime logs; never includes clipboard or translation text')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
     const diagnosticsRegion = await screen.findByRole('region', { name: 'Diagnostics' });
-    expect(within(diagnosticsRegion).getByText('Runtime lifecycle logs for troubleshooting (never includes clipboard or translation text)')).toBeTruthy();
+    expect(within(diagnosticsRegion).getByText('Runtime logs; never includes clipboard or translation text')).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(screen.getByText('Used for auto-paste, selected-text autofill, and cursor positioning')).toBeTruthy();
-    expect(screen.getByText('Used for capturing screen regions in Screenshot Translate')).toBeTruthy();
+    expect(screen.getByText('Used for Screenshot Translate')).toBeTruthy();
     const launch = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
     fireEvent.click(screen.getByText('Launch at Login'));
     await waitFor(() => expect(launch.checked).toBe(false));
@@ -1597,7 +1595,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(within(dataFolderRegion).getByRole('button', { name: 'Change Folder' }));
     const migrationAlert = await screen.findByRole('alert');
     expect(migrationAlert.classList.contains('settings-toast')).toBe(true);
-    expect(migrationAlert.textContent).toContain('already contains Nami data files');
+    expect(migrationAlert.textContent).toContain('already contains Nami data');
     expect(within(dataFolderRegion).queryByRole('alert')).toBeNull();
 
     // Log Folder lives under Diagnostics on Advanced.
@@ -1975,8 +1973,8 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('textbox', { name: '文本最大收录大小' })).toBeNull();
     expect(screen.queryByRole('textbox', { name: '图片最大收录大小' })).toBeNull();
     expect(screen.queryByRole('button', { name: / 说明$/ })).toBeNull();
-    expect(screen.getByText('1–16 MB；正文超限直接跳过，仅富文本格式数据超限时剔除该格式或降级为纯文本')).toBeTruthy();
-    expect(screen.getByText('1–64 MB；超限剪贴板图片直接跳过，本地文件路径不受影响')).toBeTruthy();
+    expect(screen.getByText('1–16 MB；超限文本跳过，超限富文本降级为纯文本')).toBeTruthy();
+    expect(screen.getByText('1–64 MB；超限图片跳过，不影响文件路径')).toBeTruthy();
   });
 
   it('prevents stale records_storage_info from overwriting newer records_storage_changed updates (S2)', async () => {
@@ -2289,7 +2287,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const bmRow = usageRegion.querySelector('.storage-usage-row[data-storage-kind="bookmarked"]')!;
     expect(bmRow.querySelector('.storage-usage-count')?.textContent).toBe('3 items');
     expect(bmRow.querySelector('.storage-usage-size')?.textContent).toBe('1 KB');
-    expect(bmRow.textContent).toContain('Bookmarked items; kept during auto-retention');
+    expect(bmRow.textContent).toContain('Kept during auto-retention');
     expect(bmRow.textContent).not.toContain('includes 3 pinned');
     expect((bmRow.querySelector('.storage-usage-delete') as HTMLButtonElement).disabled).toBe(false);
     // Deduplicated bar keeps 100% total (ordinary 3 KB + pinned 1 KB; bookmarked-only segment is 0 B).
@@ -2315,7 +2313,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
     fireEvent.click(bmRow.querySelector('.storage-usage-delete')!);
     const bmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks?' });
-    expect(bmDialog.querySelector('p')?.textContent).toContain('including pinned items');
+    expect(bmDialog.querySelector('p')?.textContent).toContain('including pinned ones');
     const groupCheckbox = within(bmDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
     expect(groupCheckbox.disabled).toBe(false);
     expect(bmDialog.querySelector('.storage-cleanup-bookmark-count')?.textContent).toBe('3 items');
@@ -2376,7 +2374,7 @@ describe('clipboard privacy, retention and behavior', () => {
       // 1. Overview Total trash requests target='ordinary' (protects pinned/bookmarked, no checkboxes).
       fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean Up All Ordinary Items' }));
       const overviewDialog = await screen.findByRole('alertdialog', { name: 'Clean Up All Ordinary Items?' });
-      expect(overviewDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are unaffected');
+      expect(overviewDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are kept');
       expect(within(overviewDialog).queryByRole('checkbox')).toBeNull();
       expect(calls('records_storage_cleanup_preview')[0][1]).toEqual({ target: 'ordinary' });
       fireEvent.click(within(overviewDialog).getByRole('button', { name: 'Cancel' }));
@@ -2393,7 +2391,7 @@ describe('clipboard privacy, retention and behavior', () => {
       // 3. Even in By Status view, Total trash requests target='ordinary' safely without deleting pinned/bookmarked records.
       fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean Up All Ordinary Items' }));
       const statusDialog = await screen.findByRole('alertdialog', { name: 'Clean Up All Ordinary Items?' });
-      expect(statusDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are unaffected');
+      expect(statusDialog.querySelector('p')?.textContent).toContain('Pinned and bookmarked items are kept');
       expect(within(statusDialog).queryByRole('checkbox')).toBeNull();
       expect(calls('records_storage_cleanup_preview').at(-1)?.[1]).toEqual({ target: 'ordinary' });
       fireEvent.click(within(statusDialog).getByRole('button', { name: 'Clean Up' }));
@@ -3060,21 +3058,21 @@ describe('clipboard privacy, retention and behavior', () => {
 
     const captureGroup = await screen.findByRole('group', { name: 'Content Types' });
     expect(within(captureGroup).getByText('Plain text, links, emails, colors, and rich text')).toBeTruthy();
-    expect(within(captureGroup).getByText('Screenshots and copied image data; local image files are recorded under Files')).toBeTruthy();
-    expect(within(captureGroup).getByText('File and folder paths only; original files aren’t copied')).toBeTruthy();
+    expect(within(captureGroup).getByText('Screenshots and copied images; image files count as Files')).toBeTruthy();
+    expect(within(captureGroup).getByText('Paths only; original files aren’t copied')).toBeTruthy();
     const checkDescribedBy = (name: string, expected: string) => {
       const box = within(captureGroup).getByRole('checkbox', { name });
       expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toBe(expected);
     };
     checkDescribedBy('Text', 'Plain text, links, emails, colors, and rich text');
-    checkDescribedBy('Images', 'Screenshots and copied image data; local image files are recorded under Files');
-    checkDescribedBy('Files', 'File and folder paths only; original files aren’t copied');
+    checkDescribedBy('Images', 'Screenshots and copied images; image files count as Files');
+    checkDescribedBy('Files', 'Paths only; original files aren’t copied');
 
     await emit('locale_changed', 'zh-CN');
     const zhCaptureGroup = await screen.findByRole('group', { name: '记录类型' });
     expect(within(zhCaptureGroup).getByText('含纯文本、链接、邮箱、色值与富文本')).toBeTruthy();
-    expect(within(zhCaptureGroup).getByText('截图与剪贴板图片数据；本地图片文件归入「文件」类型')).toBeTruthy();
-    expect(within(zhCaptureGroup).getByText('仅记录文件与文件夹路径，不复制原文件')).toBeTruthy();
+    expect(within(zhCaptureGroup).getByText('截图与复制的图片；图片文件归入「文件」')).toBeTruthy();
+    expect(within(zhCaptureGroup).getByText('仅记录路径，不复制原文件')).toBeTruthy();
     await emit('locale_changed', 'en');
   });
 

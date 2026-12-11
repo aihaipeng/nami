@@ -686,7 +686,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       id="show-in-menu-bar"
       type="checkbox"
       className="settings-checkbox"
-      aria-describedby="show-in-menu-bar-subtitle"
       checked={snapshot.showInMenuBar}
       aria-disabled={savingMenuBar || undefined}
       onChange={(event) => void saveShowInMenuBar(event.target.checked)}
@@ -694,7 +693,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }
 
   const searchShortcut = isMac ? '⌘F' : 'Ctrl+F';
-  const settingsShortcut = isMac ? '⌘,' : 'Ctrl+,';
   const searchLabel = t('settingsSearchShortcutHint').replace('{shortcut}', searchShortcut);
   const pageTitle = t(settingsPageTitleKey(page));
   const shortcutWarningText = t(snapshot.showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
@@ -920,8 +918,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                   <SettingsField
                     htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
                     label={t('showInMenuBar')}
-                    subtitle={t('showInMenuBarSubtitle').replace('{shortcut}', settingsShortcut)}
-                    subtitleId={showInMenuBarInteractive ? 'show-in-menu-bar-subtitle' : undefined}
                   >
                     {renderShowInMenuBarControl()}
                   </SettingsField>

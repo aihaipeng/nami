@@ -97,7 +97,7 @@ type CleanupDialogState =
 type StorageDisplayRow = {
   kind: StorageRowKind;
   labelKey: MessageKey;
-  helpKey: MessageKey;
+  helpKey?: MessageKey;
   target: StorageCleanupTarget;
   count: number | null;
   bytes: number | null;
@@ -178,9 +178,9 @@ function buildStorageRows(
       { kind: 'plainText', labelKey: 'clipboardPlainText', helpKey: 'storageBreakdownPlainTextHelp', target: 'plainText', count: plainText?.count ?? null, bytes: plainText?.bytes ?? null, barBytes: plainText?.bytes ?? null },
       { kind: 'image', labelKey: 'clipboardImages', helpKey: 'storageBreakdownImageHelp', target: 'image', count: breakdown?.image.count ?? null, bytes: breakdown?.image.bytes ?? null, barBytes: breakdown?.image.bytes ?? null },
       { kind: 'files', labelKey: 'clipboardFiles', helpKey: 'storageBreakdownFilesHelp', target: 'files', count: breakdown?.files.count ?? null, bytes: breakdown?.files.bytes ?? null, barBytes: breakdown?.files.bytes ?? null },
-      { kind: 'link', labelKey: 'clipboardLinks', helpKey: 'storageBreakdownLinkHelp', target: 'link', count: link?.count ?? null, bytes: link?.bytes ?? null, barBytes: link?.bytes ?? null },
-      { kind: 'email', labelKey: 'clipboardEmails', helpKey: 'storageBreakdownEmailHelp', target: 'email', count: email?.count ?? null, bytes: email?.bytes ?? null, barBytes: email?.bytes ?? null },
-      { kind: 'color', labelKey: 'clipboardColors', helpKey: 'storageBreakdownColorHelp', target: 'color', count: color?.count ?? null, bytes: color?.bytes ?? null, barBytes: color?.bytes ?? null },
+      { kind: 'link', labelKey: 'clipboardLinks', target: 'link', count: link?.count ?? null, bytes: link?.bytes ?? null, barBytes: link?.bytes ?? null },
+      { kind: 'email', labelKey: 'clipboardEmails', target: 'email', count: email?.count ?? null, bytes: email?.bytes ?? null, barBytes: email?.bytes ?? null },
+      { kind: 'color', labelKey: 'clipboardColors', target: 'color', count: color?.count ?? null, bytes: color?.bytes ?? null, barBytes: color?.bytes ?? null },
     ];
   }
   if (view === 'status') {
@@ -1083,7 +1083,7 @@ export function HistoryStorageSettings({
               <span className="storage-usage-dot" data-kind={row.kind} aria-hidden="true" />
               <div className="settings-field-main">
                 <span className="settings-field-content">{rowLabel}</span>
-                <p className="settings-field-subtitle">{t(row.helpKey)}</p>
+                {row.helpKey && <p className="settings-field-subtitle">{t(row.helpKey)}</p>}
               </div>
               <div className="storage-usage-meta">
                 {row.count !== null && <span className="storage-usage-count">{formatCount(row.count)}</span>}

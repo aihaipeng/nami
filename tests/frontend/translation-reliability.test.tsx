@@ -621,7 +621,7 @@ describe('translation reliability', () => {
     fireEvent.click(resultRow('secondary'));
     expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('Translation failed');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe('Some selected languages are not supported by this service. Choose supported languages to translate.');
+    expect(screen.getByRole('status').textContent).toBe('Selected languages are not supported by this service. Choose others.');
     expect(document.querySelector('.translation-retry-hint')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
 

@@ -64,7 +64,7 @@ describe('Settings', () => {
       expect(within(rows[0]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
       expect(within(rows[1]).getByText('Screen Recording')).toBeTruthy();
       expect(within(rows[1]).queryByText('Optional')).toBeNull();
-      expect(within(rows[1]).getByText('Used for capturing screen regions in Screenshot Translate')).toBeTruthy();
+      expect(within(rows[1]).getByText('Used for Screenshot Translate')).toBeTruthy();
       const screenRecordingBadge = within(rows[1]).getByText('Not Granted');
       expect(screenRecordingBadge.dataset.state).toBeUndefined();
 
@@ -758,7 +758,7 @@ describe('Settings', () => {
     expect(within(zhAbout).queryByRole('checkbox', { name: '自动更新' })).toBeNull();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
-    expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译截取屏幕区域')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译')).toBeTruthy();
     await emit('locale_changed', 'en');
     view.unmount();
 
@@ -1339,7 +1339,7 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
     const autoFallback = await screen.findByRole('checkbox', { name: 'Auto Fallback' });
     expect(document.getElementById(autoFallback.getAttribute('aria-describedby') ?? '')?.textContent)
-      .toContain('Switch to another service if the current one is unavailable, fails, or doesn’t support a language');
+      .toContain('Switches service when the current one fails or doesn’t support a language');
 
     // Shortcuts Restore Defaults emits success toast.
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
@@ -1348,7 +1348,7 @@ describe('Settings', () => {
 
     // Proxy Server field shows reset hint when valid.
     fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-    expect(screen.getByText('Changing or clearing the server turns off all scopes below until re-enabled')).toBeTruthy();
+    expect(screen.getByText('Changing the server turns off the scopes below')).toBeTruthy();
 
     view.unmount();
   });

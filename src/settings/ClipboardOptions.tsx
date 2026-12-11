@@ -1340,7 +1340,7 @@ export function ClipboardReuseSettings({
       </div>
       <div className="settings-group">
         <ImageHeightField t={t} savedHeight={imageHeight} available={canConfigurePreview} resetToken={displayPreviewResetToken} onNonDefaultChange={setImageHeightNonDefault} />
-        {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }), canConfigurePreview, t('clipboardAutoPreviewSubtitle'))}
+        {renderBehaviorCheckbox('clipboard.autoPreview', 'auto-preview', t('clipboardAutoPreview'), 'autoPreview', hoverPreviewEnabled, (checked) => ({ hoverPreviewEnabled: checked }), canConfigurePreview)}
         <div className="settings-search-row" data-setting-key="clipboard.previewDelay">
           <SettingsField
             htmlFor={canConfigurePreview && options ? `${id}-preview-delay` : undefined}
