@@ -45,6 +45,7 @@ pub struct HistoryDatabase {
     clipboard_total_records: usize,
     schema_flags: Cell<Option<SchemaFlags>>,
     blob_root: Option<PathBuf>,
+    read_only: bool,
 }
 
 fn resolve_blob_root_for_db(path: &Path) -> Option<PathBuf> {
@@ -363,6 +364,39 @@ impl HistoryDatabase {
             clipboard_total_records,
             schema_flags: Cell::new(None),
             blob_root,
+            read_only: false,
+        })
+    }
+
+    /// Opens a concurrent WAL read-only connection (`PRAGMA query_only = ON`) for
+    /// file-backed databases so UI queries, searches, details, and media lookups do
+    /// not contend with the write connection's mutex.
+    pub fn open_read_only(path: &Path) -> Result<Self, String> {
+        if path == Path::new(":memory:") {
+            return Err("invalid_argument".into());
+        }
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = Connection::open_with_flags(path, flags).map_err(storage_error)?;
+        connection
+            .busy_timeout(Duration::from_secs(2))
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "query_only", true)
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "temp_store", "MEMORY")
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "cache_size", -2_000)
+            .map_err(storage_error)?;
+        let _ = connection.pragma_update(None, "mmap_size", 0i64);
+        Ok(Self {
+            connection,
+            clipboard_total_records: 0,
+            schema_flags: Cell::new(None),
+            blob_root: resolve_blob_root_for_db(path),
+            read_only: true,
         })
     }
 
@@ -1100,5 +1134,50 @@ mod tests {
             let (removed, _) = unlink_orphan_clipboard_blobs(&blob_root, &refs, Duration::ZERO);
             assert_eq!(removed, 2);
         }
+    }
+
+    #[test]
+    fn wal_read_only_connection_reads_live_writes_and_blocks_mutations() {
+        let dir = std::env::temp_dir().join(format!("nami_p4_wal_ro_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("nami.sqlite3");
+        let mut writer = HistoryDatabase::open(&db_path).unwrap();
+        let reader = HistoryDatabase::open_read_only(&db_path).unwrap();
+
+        let make_rec = |id: &str, text: &str| crate::clipboard::ClipboardRecord {
+            id: id.into(),
+            kind: "text".into(),
+            text: text.into(),
+            date: "2026-12-01T00:00:00.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+        };
+
+        assert_eq!(
+            reader
+                .clipboard_page("", false, None, 50)
+                .unwrap()
+                .total_records,
+            0
+        );
+        writer.clipboard_insert(&make_rec("r1", "alpha")).unwrap();
+        writer.clipboard_insert(&make_rec("r2", "beta")).unwrap();
+
+        // Reader observes committed WAL writes immediately and computes live total_records.
+        let page = reader.clipboard_page("", false, None, 50).unwrap();
+        assert_eq!(page.total_records, 2);
+        assert_eq!(page.records.len(), 2);
+
+        // Mutations on the read-only connection are rejected by PRAGMA query_only = ON.
+        let mut ro_mut = HistoryDatabase::open_read_only(&db_path).unwrap();
+        assert!(ro_mut.clipboard_insert(&make_rec("r3", "gamma")).is_err());
+
+        drop(ro_mut);
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

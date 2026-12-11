@@ -1659,17 +1659,38 @@ impl HistoryDatabase {
                 ClipboardSearchOptions { mode, ..options },
                 scope,
                 &budget,
+                None,
+                None,
             );
         }
+
+        // Fetch pin paste keys once for the entire Mixed search and reuse across sections.
+        // Check pinned record existence explicitly via covering index instead of inferring
+        // from `pin_paste_keys`, which can be empty when all shortcut letters are occupied.
+        let pin_paste_keys = self.clipboard_pin_paste_keys()?;
+        let has_pinned_records: bool = self
+            .connection
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE is_pinned=1)")
+            .map_err(storage_error)?
+            .query_row([], |row| row.get(0))
+            .map_err(storage_error)?;
+        // Track whether the whole-table FTS5 trigram probe already proved 0 exact matches so
+        // the ordinary section does not re-run the identical empty FTS5 probe.
+        let exact_fts_empty = std::cell::Cell::new(false);
 
         // Resolve the rule before slicing by cursor, independently for each visual section.
         let section = |scope| {
             for mode in [ClipboardSearchMode::Exact, ClipboardSearchMode::Regex] {
+                if mode == ClipboardSearchMode::Exact && exact_fts_empty.get() {
+                    continue;
+                }
                 match self.clipboard_page_for_mode(
                     query,
                     ClipboardSearchOptions { mode, ..options },
                     scope,
                     &budget,
+                    Some(&pin_paste_keys),
+                    Some(&exact_fts_empty),
                 ) {
                     Ok(page) if page.total_records > 0 => return Ok(page),
                     Ok(_) => continue,
@@ -1690,12 +1711,25 @@ impl HistoryDatabase {
                 },
                 scope,
                 &budget,
+                Some(&pin_paste_keys),
+                None,
             )
         };
-        let mut pinned = section(ClipboardPageScope {
-            pinned: Some(true),
-            ..scope
-        })?;
+        let mut pinned = if has_pinned_records {
+            section(ClipboardPageScope {
+                pinned: Some(true),
+                ..scope
+            })?
+        } else {
+            ClipboardPage {
+                records: Vec::new(),
+                sources: std::collections::BTreeMap::new(),
+                cursor: None,
+                has_more: false,
+                total_records: 0,
+                pin_paste_keys: Vec::new(),
+            }
+        };
         let remaining = limit - pinned.records.len();
         let ordinary = section(ClipboardPageScope {
             pinned: Some(false),
@@ -1711,6 +1745,7 @@ impl HistoryDatabase {
             pinned.records.extend(ordinary.records);
             pinned.sources.extend(ordinary.sources);
         }
+        pinned.pin_paste_keys = pin_paste_keys;
         Ok(pinned)
     }
 
@@ -1720,6 +1755,8 @@ impl HistoryDatabase {
         options: ClipboardSearchOptions,
         scope: ClipboardPageScope<'_>,
         budget: &OnceCell<Arc<AdvancedSearchBudget>>,
+        shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
+        exact_fts_empty: Option<&std::cell::Cell<bool>>,
     ) -> Result<ClipboardPage, String> {
         let folded = (options.mode != ClipboardSearchMode::Regex).then(|| query.to_lowercase());
         let needle = folded.as_deref().unwrap_or(query);
@@ -1729,7 +1766,7 @@ impl HistoryDatabase {
             advanced: !query.is_empty() && options.mode != ClipboardSearchMode::Exact,
         };
         if !search.advanced {
-            return self.query_clipboard_page(&search, scope);
+            return self.query_clipboard_page(&search, scope, shared_pin_keys, exact_fts_empty);
         }
         let matcher = match options.mode {
             ClipboardSearchMode::Fuzzy => AdvancedMatch::Fuzzy(needle.chars().collect()),
@@ -1770,7 +1807,7 @@ impl HistoryDatabase {
                 },
             )
             .map_err(storage_error)?;
-        let result = self.query_clipboard_page(&search, scope);
+        let result = self.query_clipboard_page(&search, scope, shared_pin_keys, None);
         self.connection
             .remove_function(ADVANCED_MATCH, 1)
             .map_err(storage_error)?;
@@ -1787,6 +1824,8 @@ impl HistoryDatabase {
         &self,
         search: &ClipboardSearch<'_>,
         scope: ClipboardPageScope<'_>,
+        shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
+        exact_fts_empty: Option<&std::cell::Cell<bool>>,
     ) -> Result<ClipboardPage, String> {
         let ClipboardPageScope {
             favorites_only,
@@ -1850,6 +1889,23 @@ impl HistoryDatabase {
             let mut count = 0;
             while rows.next().map_err(storage_error)?.is_some() {
                 count += 1;
+            }
+            if count == 0 {
+                if let Some(flag) = exact_fts_empty {
+                    flag.set(true);
+                }
+                let pin_paste_keys = match shared_pin_keys {
+                    Some(_) => Vec::new(),
+                    None => self.clipboard_pin_paste_keys()?,
+                };
+                return Ok(ClipboardPage {
+                    records: Vec::new(),
+                    sources: std::collections::BTreeMap::new(),
+                    cursor: None,
+                    has_more: false,
+                    total_records: 0,
+                    pin_paste_keys,
+                });
             }
             count == 1024
         } else {
@@ -1937,7 +1993,7 @@ impl HistoryDatabase {
                 filters.push((":match", &matched));
             }
         }
-        let total_records = if needle.is_empty() && unfiltered {
+        let total_records = if needle.is_empty() && unfiltered && !self.read_only {
             self.clipboard_total_records
         } else {
             let matches = (!needle.is_empty() && !search.advanced).then(|| {
@@ -1982,13 +2038,17 @@ impl HistoryDatabase {
                 .map_err(storage_error)? as usize
         };
         if total_records == 0 {
+            let pin_paste_keys = match shared_pin_keys {
+                Some(_) => Vec::new(),
+                None => self.clipboard_pin_paste_keys()?,
+            };
             return Ok(ClipboardPage {
                 records: Vec::new(),
                 sources: std::collections::BTreeMap::new(),
                 cursor: None,
                 has_more: false,
                 total_records: 0,
-                pin_paste_keys: self.clipboard_pin_paste_keys()?,
+                pin_paste_keys,
             });
         }
         let fav_order_col = if schema.has_favorite_order {
@@ -2205,7 +2265,10 @@ impl HistoryDatabase {
                 return Err("storage_corrupt".into());
             }
         }
-        let pin_paste_keys = self.clipboard_pin_paste_keys()?;
+        let pin_paste_keys = match shared_pin_keys {
+            Some(_) => Vec::new(),
+            None => self.clipboard_pin_paste_keys()?,
+        };
         Ok(ClipboardPage {
             records,
             cursor,
@@ -9205,7 +9268,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &broad_budget)
+            db.clipboard_page_for_mode("text", options, scope, &broad_budget, None, None)
                 .unwrap_err(),
             "clipboard_search_too_broad"
         );
@@ -9219,7 +9282,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &timeout_budget)
+            db.clipboard_page_for_mode("text", options, scope, &timeout_budget, None, None)
                 .unwrap_err(),
             "clipboard_search_timeout"
         );
@@ -9230,7 +9293,7 @@ mod tests {
             .unwrap();
         let fresh_budget = OnceCell::new();
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &fresh_budget)
+            db.clipboard_page_for_mode("text", options, scope, &fresh_budget, None, None)
                 .unwrap_err(),
             "storage_unavailable"
         );
@@ -10245,6 +10308,38 @@ mod tests {
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_search_includes_pinned_rows_even_when_all_pin_paste_keys_are_null() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut pinned = record("pin-1", "alpha needle target");
+        pinned.is_pinned = true;
+        db.clipboard_insert(&pinned).unwrap();
+        db.clipboard_insert(&record("ord-1", "beta needle target"))
+            .unwrap();
+        // Simulate all 12 pin paste shortcut letters being occupied so pin_paste_keys is empty.
+        db.connection
+            .execute("UPDATE clipboard_records SET pin_paste_key = NULL", [])
+            .unwrap();
+        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
+
+        let page = db
+            .clipboard_page_with_search(
+                "needle",
+                false,
+                None,
+                None,
+                50,
+                ClipboardSearchOptions {
+                    mode: ClipboardSearchMode::Mixed,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ids: Vec<&str> = page.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["pin-1", "ord-1"]);
+        assert_eq!(page.total_records, 2);
     }
 
     use std::path::Path;
