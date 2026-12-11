@@ -848,10 +848,16 @@ async fn perform_data_dir_migration(
                 return Err(error);
             }
 
-            // Swap database handle first so the old SQLite connection closes cleanly.
+            // Close the old WAL read-only connection before swapping so the source directory
+            // holds no open `-shm`/`-wal` descriptors when staging migrated trash.
+            let mut ro_guard = nami::lock_or_recover(&state.read_database);
+            *ro_guard = None;
             let new_groups = new_db.bookmark_groups().unwrap_or_default();
             *db_guard = Some(new_db);
+            *ro_guard = HistoryDatabase::open_read_only(&target_for_worker.join(DB_FILENAME)).ok();
+            drop(ro_guard);
             drop(db_guard);
+            crate::media::clear_runtime_media_caches();
             *nami::lock_or_recover(&state.data_dir) = Some(target_for_worker);
             state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
             Ok((stage_migrated_source_trash(&source_for_worker), new_groups))
@@ -1086,6 +1092,9 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     })
     .await
     .unwrap_or((0, 0));
+    if removed_sources > 0 {
+        crate::media::clear_source_icon_cache();
+    }
 
     state
         .cache_cleanup_revision

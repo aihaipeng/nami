@@ -93,6 +93,30 @@ pub(crate) async fn database<T: Send + 'static>(
     .map_err(|_| "storage_worker")?
 }
 
+/// Runs read-only SQLite queries against the dedicated WAL read connection when available
+/// so UI pagination, searches, details, and media lookups never wait on write transactions.
+pub(crate) async fn database_read<T: Send + 'static>(
+    app: &AppHandle,
+    work: impl FnOnce(&HistoryDatabase) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
+            return Err(error);
+        }
+        let ro_guard = nami::lock_or_recover(&state.read_database);
+        if let Some(ro_db) = ro_guard.as_ref() {
+            return work(ro_db);
+        }
+        drop(ro_guard);
+        let database = nami::lock_or_recover(&state.database);
+        work(database.as_ref().ok_or("storage_unavailable")?)
+    })
+    .await
+    .map_err(|_| "storage_worker")?
+}
+
 pub(crate) fn visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
     if let Some(view) = app.get_webview("clipboard") {
         view.emit(
@@ -779,11 +803,14 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
         .store(platform::clipboard_version(), Ordering::SeqCst);
     let maintenance = app.clone();
     tauri::async_runtime::spawn(async move {
+        const INITIAL_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
         const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+        // Defer first maintenance sweep briefly so cold-start UI queries never contend with it.
+        tokio::time::sleep(INITIAL_MAINTENANCE_DELAY).await;
         supervise_loop("clipboard-maintenance", || {
             let maintenance = maintenance.clone();
             async move {
-                // Run unified retention + lossless cache maintenance on launch and every 30 minutes.
+                // Run unified retention + lossless cache maintenance every 30 minutes.
                 loop {
                     {
                         let state = maintenance.state::<AppState>();
