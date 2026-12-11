@@ -8,6 +8,7 @@ pub struct CopySnapshot {
     pub version: i64,
     pub initial_text: Option<String>,
     pub initial_has_items: bool,
+    pub initial_utf8_fingerprint: Option<(usize, u64)>,
     #[allow(dead_code)]
     pub degraded: bool,
 }
@@ -41,6 +42,13 @@ pub fn read_selection_payload() -> SelectionRead {
         text: None,
         has_items: false,
     }
+}
+pub fn read_selection_payload_if_changed(
+    _: i64,
+    _: bool,
+    _: Option<(usize, u64)>,
+) -> Option<SelectionRead> {
+    None
 }
 pub fn finish_selection_copy(
     _: &CopySnapshot,
