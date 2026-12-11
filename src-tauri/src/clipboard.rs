@@ -1513,6 +1513,54 @@ pub fn store_image(root: &Path, bytes: &[u8], extension: &str) -> Result<String,
     store_image_with_status(root, bytes, extension).map(|(path, _)| path)
 }
 
+const EXISTING_FILE_EDGE_VERIFY_BYTES: usize = 4 * 1024;
+
+/// Fast integrity pre-check when a content-addressed SHA-256 file already exists on disk.
+/// Verifies symlink safety, regular file type, exact byte length, and full bytes (<= 8 KiB)
+/// or both 4 KiB head/tail slices (> 8 KiB) without reading and re-hashing tens of MiB.
+/// Full SHA-256 verification remains enforced on all read paths (`open_verified_image`,
+/// `read_image`, `read_blob`).
+fn verify_existing_hashed_file(
+    root: &Path,
+    relative: &str,
+    expected: &[u8],
+    max_bytes: usize,
+) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    reject_symlinks(root, relative)?;
+    let path = root.join(relative);
+    let metadata = std::fs::metadata(&path).map_err(|_| "storage_corrupt")?;
+    if !metadata.is_file()
+        || metadata.len() > max_bytes as u64
+        || metadata.len() != expected.len() as u64
+    {
+        return Err("storage_corrupt".into());
+    }
+    let mut file = File::open(&path).map_err(|_| "storage_unavailable")?;
+    if expected.len() <= EXISTING_FILE_EDGE_VERIFY_BYTES * 2 {
+        let mut actual = vec![0u8; expected.len()];
+        file.read_exact(&mut actual)
+            .map_err(|_| "storage_corrupt")?;
+        if actual != expected {
+            return Err("storage_corrupt".into());
+        }
+        return Ok(());
+    }
+    let mut edge = [0u8; EXISTING_FILE_EDGE_VERIFY_BYTES];
+    file.read_exact(&mut edge).map_err(|_| "storage_corrupt")?;
+    if edge != expected[..EXISTING_FILE_EDGE_VERIFY_BYTES] {
+        return Err("storage_corrupt".into());
+    }
+    file.seek(SeekFrom::End(-(EXISTING_FILE_EDGE_VERIFY_BYTES as i64)))
+        .map_err(|_| "storage_corrupt")?;
+    file.read_exact(&mut edge).map_err(|_| "storage_corrupt")?;
+    if edge != expected[expected.len() - EXISTING_FILE_EDGE_VERIFY_BYTES..] {
+        return Err("storage_corrupt".into());
+    }
+    Ok(())
+}
+
 pub fn store_image_with_status(
     root: &Path,
     bytes: &[u8],
@@ -1530,9 +1578,7 @@ pub fn store_image_with_status(
     reject_symlinks(root, &relative)?;
     let path = root.join(&relative);
     if path.exists() {
-        if read_image(root, &relative)? != bytes {
-            return Err("storage_corrupt".into());
-        }
+        verify_existing_hashed_file(root, &relative, bytes, MAX_IMAGE_BYTES)?;
         return Ok((relative, false));
     }
     std::fs::create_dir_all(path.parent().ok_or("storage_path")?)
@@ -1549,9 +1595,7 @@ pub fn store_image_with_status(
         match std::fs::hard_link(&temporary, &path) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if read_image(root, &relative)? != bytes {
-                    return Err("storage_corrupt".into());
-                }
+                verify_existing_hashed_file(root, &relative, bytes, MAX_IMAGE_BYTES)?;
                 Ok(false)
             }
             Err(_) => Err("storage_unavailable".into()),
@@ -1665,9 +1709,7 @@ pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
     reject_symlinks(root, &relative)?;
     let path = root.join(&relative);
     if path.exists() {
-        if read_blob(root, &relative, MAX_TEXT_BYTES)? != bytes {
-            return Err("storage_corrupt".into());
-        }
+        verify_existing_hashed_file(root, &relative, bytes, MAX_TEXT_BYTES)?;
         return Ok(relative);
     }
     std::fs::create_dir_all(path.parent().ok_or("storage_path")?)
@@ -1689,9 +1731,7 @@ pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
         match std::fs::hard_link(&temporary, &path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if read_blob(root, &relative, MAX_TEXT_BYTES)? != bytes {
-                    return Err("storage_corrupt".into());
-                }
+                verify_existing_hashed_file(root, &relative, bytes, MAX_TEXT_BYTES)?;
                 Ok(())
             }
             Err(_) => Err("storage_unavailable".into()),
@@ -1984,6 +2024,72 @@ mod tests {
         assert!(!created);
         assert_eq!(existing, path);
         assert_eq!(read_image(&directory, &path).unwrap(), bytes);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn duplicate_large_image_and_blob_precheck_detects_length_head_and_tail_corruption() {
+        let directory =
+            std::env::temp_dir().join(format!("nami-dedup-precheck-{}", uuid::Uuid::new_v4()));
+        // Build payloads larger than 2 * EXISTING_FILE_EDGE_VERIFY_BYTES (8 KiB) to exercise head/tail pre-check.
+        let mut png = vec![0u8; 32 * 1024];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        for (i, byte) in png[8..].iter_mut().enumerate() {
+            *byte = (i.wrapping_mul(17) & 0xff) as u8;
+        }
+        let (img_rel, created) = store_image_with_status(&directory, &png, "png").unwrap();
+        assert!(created);
+        let (img_rel_again, created_again) =
+            store_image_with_status(&directory, &png, "png").unwrap();
+        assert!(!created_again);
+        assert_eq!(img_rel_again, img_rel);
+
+        let img_path = directory.join(&img_rel);
+        // Truncated file -> storage_corrupt
+        std::fs::write(&img_path, &png[..png.len() - 1]).unwrap();
+        assert_eq!(
+            store_image_with_status(&directory, &png, "png").unwrap_err(),
+            "storage_corrupt"
+        );
+        // Corrupted head byte -> storage_corrupt
+        let mut bad_head = png.clone();
+        bad_head[128] ^= 0xff;
+        std::fs::write(&img_path, &bad_head).unwrap();
+        assert_eq!(
+            store_image_with_status(&directory, &png, "png").unwrap_err(),
+            "storage_corrupt"
+        );
+        // Corrupted tail byte -> storage_corrupt
+        let mut bad_tail = png.clone();
+        let last = bad_tail.len() - 1;
+        bad_tail[last] ^= 0xff;
+        std::fs::write(&img_path, &bad_tail).unwrap();
+        assert_eq!(
+            store_image_with_status(&directory, &png, "png").unwrap_err(),
+            "storage_corrupt"
+        );
+
+        // Same check for large external blobs.
+        let blob_root = directory.join("blobs");
+        let blob: Vec<u8> = (0..(24 * 1024)).map(|i| b'a' + (i % 26) as u8).collect();
+        let blob_rel = store_blob(&blob_root, &blob).unwrap();
+        assert_eq!(store_blob(&blob_root, &blob).unwrap(), blob_rel);
+        let blob_path = blob_root.join(&blob_rel);
+        let mut bad_blob_tail = blob.clone();
+        let blob_last = bad_blob_tail.len() - 1;
+        bad_blob_tail[blob_last] ^= 0x01;
+        std::fs::write(&blob_path, &bad_blob_tail).unwrap();
+        assert_eq!(
+            store_blob(&blob_root, &blob).unwrap_err(),
+            "storage_corrupt"
+        );
+        // Restore valid bytes and confirm read_blob full hash still passes.
+        std::fs::write(&blob_path, &blob).unwrap();
+        assert_eq!(
+            read_blob(&blob_root, &blob_rel, MAX_TEXT_BYTES).unwrap(),
+            blob
+        );
+
         std::fs::remove_dir_all(directory).unwrap();
     }
 
