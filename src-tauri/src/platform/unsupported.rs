@@ -295,6 +295,13 @@ pub(crate) fn clear_icon_caches() {}
 #[allow(dead_code)]
 pub(crate) fn install_memory_pressure_handler(_handler: impl Fn() + Send + Sync + 'static) {}
 
+#[allow(dead_code)]
+pub(crate) fn install_display_sleep_observer(
+    _on_sleep: impl Fn() + Send + Sync + 'static,
+    _on_wake: impl Fn() + Send + Sync + 'static,
+) {
+}
+
 pub fn open_translation_language_settings() -> Result<(), String> {
     Err("platform_unavailable".into())
 }

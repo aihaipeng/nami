@@ -312,6 +312,62 @@ pub fn install_frontmost_tracker() {
     });
 }
 
+static DISPLAY_SLEEP_OBSERVER: Once = Once::new();
+
+/// Suspends background clipboard polling while the display, system, or login session is inactive,
+/// eliminating idle timer wakeups on battery and probing immediately on wake.
+pub(crate) fn install_display_sleep_observer(
+    on_sleep: impl Fn() + Send + Sync + 'static,
+    on_wake: impl Fn() + Send + Sync + 'static,
+) {
+    DISPLAY_SLEEP_OBSERVER.call_once(|| unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        if workspace.is_null() {
+            return;
+        }
+        let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+        if center.is_null() {
+            return;
+        }
+        let main_queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+        let register = |names: [&NSString; 3], cb: std::sync::Arc<dyn Fn() + Send + Sync>| {
+            for name in names {
+                let callback = std::sync::Arc::clone(&cb);
+                let handler = RcBlock::new(move |_notification: NonNull<AnyObject>| {
+                    callback();
+                });
+                let token: *mut AnyObject = msg_send![
+                    center,
+                    addObserverForName: name,
+                    object: std::ptr::null::<AnyObject>(),
+                    queue: main_queue,
+                    usingBlock: &*handler
+                ];
+                if !token.is_null() {
+                    std::mem::forget(Retained::retain(token));
+                }
+            }
+        };
+
+        register(
+            [
+                ns_string!("NSWorkspaceScreensDidSleepNotification"),
+                ns_string!("NSWorkspaceWillSleepNotification"),
+                ns_string!("NSWorkspaceSessionDidResignActiveNotification"),
+            ],
+            std::sync::Arc::new(on_sleep),
+        );
+        register(
+            [
+                ns_string!("NSWorkspaceScreensDidWakeNotification"),
+                ns_string!("NSWorkspaceDidWakeNotification"),
+                ns_string!("NSWorkspaceSessionDidBecomeActiveNotification"),
+            ],
+            std::sync::Arc::new(on_wake),
+        );
+    });
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Target {
     pid: i32,

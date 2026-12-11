@@ -642,6 +642,9 @@ pub async fn clipboard_capture_set(
     enabled: bool,
 ) -> Result<(), String> {
     authorize(&window, &["settings", "clipboard", "translation"])?;
+    if enabled {
+        app.state::<AppState>().capture_suspend.resume();
+    }
     set_recording(&app, Some(enabled)).await
 }
 
