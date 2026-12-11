@@ -4159,22 +4159,15 @@ async fn clipboard_record_update_inner(
             if bookmark_id.is_some() {
                 return Err("invalid_argument".into());
             }
-            let previous_text = text.as_deref().and_then(|next| {
-                database
-                    .clipboard_record(&record_id)
-                    .ok()
-                    .filter(|existing| existing.kind == "text" && existing.text != next)
-                    .map(|existing| existing.text)
-            });
-            let text_changed = previous_text.is_some();
-            database.clipboard_edit(
+            let edit = database.clipboard_edit_with_outcome(
                 &record_id,
                 title.as_deref().ok_or("invalid_argument")?,
                 text.as_deref(),
             )?;
             return Ok(ClipboardRecordUpdateOutcome {
-                invalidated_id: text_changed.then_some(record_id),
-                removed_link_text: previous_text,
+                invalidated_id: edit.text_changed.then_some(record_id),
+                removed_link_text: edit.removed_link_text,
+                unreferenced_blobs: edit.unreferenced_blobs,
                 feedback: Some("saved"),
                 ..Default::default()
             });
@@ -4197,22 +4190,27 @@ async fn clipboard_record_update_inner(
         if title.is_some() || text.is_some() || bookmark_id.is_some() {
             return Err("invalid_argument".into());
         }
-        let existing = matches!(action.as_str(), "delete" | "pin" | "favorite")
-            .then(|| database.clipboard_record(&record_id).ok())
+        // Read lightweight metadata first so pin/favorite/delete never hydrate multi-MiB external blobs.
+        let existing_meta = matches!(action.as_str(), "delete" | "pin" | "favorite")
+            .then(|| database.clipboard_record_meta(&record_id).ok())
             .flatten();
         let (deleted_had_files, removed_link_text, is_pinned, feedback) = match action.as_str() {
             "delete" => {
-                let had_files = existing.as_ref().is_some_and(|r| r.kind == "files");
-                let text = existing.filter(|r| r.kind == "text").map(|r| r.text);
+                let had_files = existing_meta.as_ref().is_some_and(|r| r.kind == "files");
+                let text = existing_meta
+                    .as_ref()
+                    .filter(|r| r.kind == "text" && r.text_subtype.as_deref() == Some("link"))
+                    .and_then(|_| database.clipboard_record(&record_id).ok())
+                    .map(|r| r.text);
                 (had_files, text, None, Some("deleted"))
             }
             "pin" => {
-                let next = existing.map(|r| !r.is_pinned);
+                let next = existing_meta.map(|r| !r.is_pinned);
                 let kind = next.map(|pinned| if pinned { "pinned" } else { "unpinned" });
                 (false, None, next, kind)
             }
             "favorite" => {
-                let kind = existing.map(|r| {
+                let kind = existing_meta.map(|r| {
                     if !r.is_favorite {
                         "bookmarked"
                     } else {
@@ -4273,8 +4271,10 @@ async fn clipboard_record_update_inner(
         }
     }
     crate::clipboard_runtime::changed_immediate(app)?;
-    if deleting {
+    if !outcome.unreferenced_blobs.is_empty() {
         crate::clipboard_preferences::unlink_blobs_locked(app, outcome.unreferenced_blobs).await;
+    }
+    if deleting {
         state.verified_image_cache.clear();
         if outcome.deleted_had_files {
             crate::media::remove_file_thumbs(app);

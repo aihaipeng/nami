@@ -1014,6 +1014,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             continue;
                         }
                     };
+                    let blobs_dir = blob_root(&app).ok();
                     let captured_version = capture.version;
                     let types = *nami::lock_or_recover(&state.clipboard_recording_types);
                     let worker = app.clone();
@@ -1023,19 +1024,29 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     let result = tauri::async_runtime::spawn_blocking(move || {
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
-                        let copied_text = match &capture.payload {
-                            platform::ClipboardPayload::Text(text)
-                            | platform::ClipboardPayload::RichText { text, .. } => {
-                                Some(text.clone())
+                        // Only clone captured text when an OCR-source override may actually inspect it.
+                        let copied_text = if self_ocr_source_id.is_some() {
+                            match &capture.payload {
+                                platform::ClipboardPayload::Text(text)
+                                | platform::ClipboardPayload::RichText { text, .. } => {
+                                    Some(text.clone())
+                                }
+                                _ => None,
                             }
-                            _ => None,
+                        } else {
+                            None
                         };
                         let mut index_job = Ok(None);
-                        let saved = persist_capture_with(
+                        let saved = persist_capture_with_blobs(
                             &root,
+                            blobs_dir.as_deref(),
                             capture,
                             types,
-                            |record, representation, formatting, directory_paths| {
+                            |record,
+                             representation,
+                             formatting,
+                             directory_paths,
+                             prepared_blobs| {
                                 let state = worker.state::<AppState>();
                                 if let Some(error) =
                                     nami::lock_or_recover(&state.storage_error).clone()
@@ -1051,14 +1062,22 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                     copied_text.as_deref(),
                                 );
                                 let effective = record_override.as_ref().unwrap_or(record);
-                                let persisted = db.clipboard_insert_capture_with_dirs(
+                                let usable_blobs =
+                                    db.blob_root().is_some().then_some(prepared_blobs).flatten();
+                                let persisted = db.clipboard_insert_capture_meta_prepared(
                                     effective,
                                     representation,
                                     formatting,
                                     directory_paths,
+                                    usable_blobs,
                                 )?;
                                 // OCR lookup happens after commit; its failure must not trigger image cleanup.
-                                index_job = pending_image_index(db, persisted, auto_index);
+                                index_job = pending_image_index_meta(
+                                    db,
+                                    &persisted.id,
+                                    &persisted.kind,
+                                    auto_index,
+                                );
                                 Ok(())
                             },
                         )?;
@@ -1105,18 +1124,25 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
     });
 }
 
+fn pending_image_index_meta(
+    db: &HistoryDatabase,
+    id: &str,
+    kind: &str,
+    auto_index: bool,
+) -> Result<Option<String>, String> {
+    if !auto_index || kind != "image" {
+        return Ok(None);
+    }
+    Ok(db.clipboard_ocr_text(id)?.is_none().then(|| id.to_owned()))
+}
+
+#[cfg(test)]
 fn pending_image_index(
     db: &HistoryDatabase,
     saved: ClipboardRecord,
     auto_index: bool,
 ) -> Result<Option<String>, String> {
-    if !auto_index || saved.kind != "image" {
-        return Ok(None);
-    }
-    Ok(db
-        .clipboard_ocr_text(&saved.id)?
-        .is_none()
-        .then_some(saved.id))
+    pending_image_index_meta(db, &saved.id, &saved.kind, auto_index)
 }
 
 fn payload_ignored_by_text_rules(
@@ -1216,6 +1242,11 @@ pub(crate) fn should_persist_internal_text_copy(state: &AppState, text: &str) ->
 pub(crate) fn image_root(app: &AppHandle) -> Result<PathBuf, String> {
     crate::storage_location::active_data_dir(app)
         .map(|root| root.join("resources").join("clipboard-images"))
+}
+
+pub(crate) fn blob_root(app: &AppHandle) -> Result<PathBuf, String> {
+    crate::storage_location::active_data_dir(app)
+        .map(|root| root.join("resources").join("clipboard-blobs"))
 }
 
 pub(crate) async fn persist_screenshot_image_copy(
@@ -1327,6 +1358,30 @@ fn persist_capture_with(
         Option<&[String]>,
     ) -> Result<(), String>,
 ) -> Result<bool, String> {
+    persist_capture_with_blobs(
+        root,
+        None,
+        capture,
+        types,
+        |record, representation, formatting, directory_paths, _| {
+            insert(record, representation, formatting, directory_paths)
+        },
+    )
+}
+
+fn persist_capture_with_blobs(
+    root: &Path,
+    blob_root: Option<&Path>,
+    capture: platform::ClipboardCapture,
+    types: RecordingTypes,
+    insert: impl FnOnce(
+        &ClipboardRecord,
+        Option<&ClipboardFileRepresentation>,
+        Option<&ClipboardTextFormatting>,
+        Option<&[String]>,
+        Option<&nami::database::PreparedExternalBlobs>,
+    ) -> Result<(), String>,
+) -> Result<bool, String> {
     let mut created_image = None;
     let representation = None;
     let mut formatting = None;
@@ -1370,12 +1425,22 @@ fn persist_capture_with(
                 return Ok(false);
             }
             let fingerprint = clipboard::fingerprint("image", &bytes);
-            let (path, created) = clipboard::store_image_with_status(root, &bytes, &extension)?;
+            let (path, created) =
+                clipboard::store_image_with_hash_status(root, &bytes, &extension, &fingerprint)?;
             if created {
                 created_image = Some(path.clone());
             }
             ("image", String::new(), Some(path), fingerprint)
         }
+    };
+    let prepared_blobs = if let Some(blobs_dir) = blob_root {
+        Some(nami::database::prepare_external_blobs(
+            Some(blobs_dir),
+            &text,
+            formatting.as_ref(),
+        )?)
+    } else {
+        None
     };
     let record = ClipboardRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -1393,8 +1458,12 @@ fn persist_capture_with(
         representation.as_ref(),
         formatting.as_ref(),
         directory_paths.as_deref(),
+        prepared_blobs.as_ref(),
     );
     if saved.is_err() {
+        if let Some(prepared) = &prepared_blobs {
+            prepared.cleanup_created(blob_root);
+        }
         if let Some(path) = created_image {
             clipboard::remove_image(root, &path)?;
         }

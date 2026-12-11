@@ -609,13 +609,15 @@ pub struct FilesPreviewSummary {
 }
 
 pub fn detect_directory_paths(paths: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
     let mut dirs = Vec::new();
     for path in paths {
         let file = Path::new(path);
         if open_target::is_safe_local_file_path(file)
+            && !seen.contains(path.as_str())
             && std::fs::metadata(file).is_ok_and(|meta| meta.is_dir())
-            && !dirs.iter().any(|existing| existing == path)
         {
+            seen.insert(path.as_str());
             dirs.push(path.clone());
         }
     }
@@ -626,23 +628,28 @@ pub fn merge_observed_directory_paths(
     saved: &[String],
     entries: &[FileEntry],
 ) -> Option<Vec<String>> {
+    let mut seen = std::collections::HashSet::with_capacity(saved.len());
     let mut updated = Vec::with_capacity(saved.len());
     for path in saved {
-        if !updated.iter().any(|existing| existing == path) {
+        if seen.insert(path.as_str()) {
             updated.push(path.clone());
         }
     }
+    let mut non_dirs = std::collections::HashSet::new();
     for entry in entries {
         if !entry.exists {
             continue;
         }
         if entry.is_dir {
-            if !updated.iter().any(|existing| existing == &entry.path) {
+            if seen.insert(entry.path.as_str()) {
                 updated.push(entry.path.clone());
             }
         } else {
-            updated.retain(|existing| existing != &entry.path);
+            non_dirs.insert(entry.path.as_str());
         }
+    }
+    if !non_dirs.is_empty() {
+        updated.retain(|existing| !non_dirs.contains(existing.as_str()));
     }
     (updated != saved).then_some(updated)
 }
@@ -1647,6 +1654,37 @@ pub fn store_image_with_status(
         return Err("clipboard_image_limit".into());
     }
     let hash = fingerprint("image", bytes);
+    store_image_with_validated_hash(root, bytes, format, &hash)
+}
+
+/// Persists raster image bytes using a caller-supplied `"image"` SHA-256 fingerprint
+/// to avoid hashing multi-megabyte images twice on the capture hot path.
+pub fn store_image_with_hash_status(
+    root: &Path,
+    bytes: &[u8],
+    extension: &str,
+    hash: &str,
+) -> Result<(String, bool), String> {
+    let format = match detect_raster_image_extension(bytes) {
+        Some(detected) if detected == extension => detected,
+        _ => return Err("clipboard_image_format".into()),
+    };
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err("clipboard_image_limit".into());
+    }
+    if hash.len() != 64 || !is_lower_hex(hash) {
+        return Err("invalid_argument".into());
+    }
+    debug_assert_eq!(hash, fingerprint("image", bytes));
+    store_image_with_validated_hash(root, bytes, format, hash)
+}
+
+fn store_image_with_validated_hash(
+    root: &Path,
+    bytes: &[u8],
+    format: &str,
+    hash: &str,
+) -> Result<(String, bool), String> {
     let relative = format!("origin/{}/{}.{}", &hash[..2], hash, format);
     reject_symlinks(root, &relative)?;
     let path = root.join(&relative);
@@ -1774,6 +1812,10 @@ pub fn valid_blob_name(relative: &str) -> bool {
 }
 
 pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
+    store_blob_with_status(root, bytes).map(|(relative, _)| relative)
+}
+
+pub fn store_blob_with_status(root: &Path, bytes: &[u8]) -> Result<(String, bool), String> {
     if bytes.is_empty() || bytes.len() > MAX_TEXT_BYTES {
         return Err("invalid_argument".into());
     }
@@ -1783,12 +1825,12 @@ pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
     let path = root.join(&relative);
     if path.exists() {
         verify_existing_hashed_file(root, &relative, bytes, MAX_TEXT_BYTES)?;
-        return Ok(relative);
+        return Ok((relative, false));
     }
     std::fs::create_dir_all(path.parent().ok_or("storage_path")?)
         .map_err(|_| "storage_unavailable")?;
     let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<bool, String> {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1802,17 +1844,17 @@ pub fn store_blob(root: &Path, bytes: &[u8]) -> Result<String, String> {
         file.write_all(bytes).map_err(|_| "storage_unavailable")?;
         file.sync_all().map_err(|_| "storage_unavailable")?;
         match std::fs::hard_link(&temporary, &path) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 verify_existing_hashed_file(root, &relative, bytes, MAX_TEXT_BYTES)?;
-                Ok(())
+                Ok(false)
             }
             Err(_) => Err("storage_unavailable".into()),
         }
     })();
     let _ = std::fs::remove_file(&temporary);
-    result?;
-    Ok(relative)
+    let created = result?;
+    Ok((relative, created))
 }
 
 pub fn read_blob(root: &Path, relative: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
@@ -2742,5 +2784,26 @@ mod file_display_tests {
             &[0xFF, 0xFE, 0x00, 0x00, b'a', 0, 0, 0],
             false
         ));
+    }
+
+    #[test]
+    fn store_image_with_hash_status_validates_and_deduplicates() {
+        let root = std::env::temp_dir().join(format!("nami_p1_img_hash_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&[1u8; 64]);
+        let hash = fingerprint("image", &png);
+
+        assert_eq!(
+            store_image_with_hash_status(&root, &png, "png", "invalid-hash").unwrap_err(),
+            "invalid_argument"
+        );
+        let (path1, created1) = store_image_with_hash_status(&root, &png, "png", &hash).unwrap();
+        assert!(created1);
+        let (path2, created2) = store_image_with_hash_status(&root, &png, "png", &hash).unwrap();
+        assert!(!created2);
+        assert_eq!(path1, path2);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
