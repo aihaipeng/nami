@@ -122,9 +122,9 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         />
         <div className="settings-search-row" data-setting-key="translation.autoFallback">
           <SettingsField
+            htmlFor={unavailableLabel ? undefined : 'translation-auto-fallback'}
             label={t('translationAutoFallback')}
             subtitle={t('translationAutoFallbackSubtitle')}
-            labelId={`${id}-auto-fallback-label`}
           >
             {unavailableLabel ? (
               <span className="settings-badge">{unavailableLabel}</span>
@@ -133,7 +133,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                 id="translation-auto-fallback"
                 type="checkbox"
                 className="settings-checkbox"
-                aria-labelledby={`${id}-auto-fallback-label`}
                 checked={autoFallback}
                 onChange={(event) => void command('translation_preferences_set', { autoFallback: event.target.checked })}
               />
@@ -239,8 +238,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           </div>
           <div className="settings-search-row" data-setting-key="translation.autofillSelectedText">
             <SettingsField
+              htmlFor={storageUnavailable || !selectionAvailable ? undefined : 'translation-autofill-selected-text'}
               label={t('autofillSelectedText')}
-              labelId={`${id}-autofill-label`}
             >
               {storageUnavailable || !selectionAvailable ? (
                 <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
@@ -249,7 +248,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                   id="translation-autofill-selected-text"
                   type="checkbox"
                   className="settings-checkbox"
-                  aria-labelledby={`${id}-autofill-label`}
                   checked={autofillSelectedText}
                   onChange={(event) => void command('translation_preferences_set', { autofillSelectedText: event.target.checked })}
                 />
@@ -266,8 +264,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           />}
           <div className="settings-search-row" data-setting-key="translation.screenshotTranslateEnabled">
             <SettingsField
+              htmlFor={storageUnavailable || !screenshotAvailable ? undefined : 'translation-screenshot-enabled'}
               label={t('screenshotTranslate')}
-              labelId={`${id}-screenshot-translate-label`}
             >
               {storageUnavailable || !screenshotAvailable ? (
                 <span className="settings-badge">{storageUnavailable ? t('storageUnavailable') : t('platformUnavailable')}</span>
@@ -276,7 +274,6 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                   id="translation-screenshot-enabled"
                   type="checkbox"
                   className="settings-checkbox"
-                  aria-labelledby={`${id}-screenshot-translate-label`}
                   checked={screenshotTranslateEnabled}
                   onChange={(event) => void command('translation_preferences_set', { screenshotTranslateEnabled: event.target.checked })}
                 />

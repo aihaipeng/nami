@@ -170,15 +170,14 @@ export function ClipboardSettings({
               <div className="clipboard-recording-types" role="group" aria-label={t('clipboardRecordingTypes')}>
                 {rows.map(({ kind, label, subtitle, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
                   <SettingsField
+                    htmlFor={`clipboard-type-${kind}`}
                     label={t(label)}
                     subtitle={t(subtitle)}
-                    labelId={`clipboard-type-${kind}-label`}
                   >
                     <input
                       className="settings-checkbox"
                       id={`clipboard-type-${kind}`}
                       type="checkbox"
-                      aria-labelledby={`clipboard-type-${kind}-label`}
                       aria-description={t(subtitle)}
                       checked={types[kind]}
                       disabled={!canCapture}
@@ -192,9 +191,9 @@ export function ClipboardSettings({
             <div className="settings-group">
               <div className="settings-search-row" data-setting-key="clipboard.autoImageOcr">
                 <SettingsField
+                  htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}
                   label={t('clipboardAutoImageOcr')}
                   subtitle={t('clipboardAutoImageOcrHelp')}
-                  labelId="clipboard-auto-image-ocr-label"
                   dimmed={canImageOcr && (!enabled || !types.image)}
                 >
                   {canImageOcr ? (
@@ -202,7 +201,6 @@ export function ClipboardSettings({
                       className="settings-checkbox"
                       id="clipboard-auto-image-ocr"
                       type="checkbox"
-                      aria-labelledby="clipboard-auto-image-ocr-label"
                       aria-description={t('clipboardAutoImageOcrHelp')}
                       checked={autoImageOcr}
                       aria-disabled={savingKey === 'autoImageOcr' || undefined}

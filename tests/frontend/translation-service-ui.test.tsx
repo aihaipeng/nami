@@ -300,27 +300,33 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'google' });
   });
 
-  it('shows unified Quick Translate shortcut in Global with default F1, requires delete before rebind, and rejects conflicts', async () => {
+  it('shows unified Quick Translate shortcut in Global with default F1, supports direct click-to-rerecord and clear focus restoration, and rejects conflicts', async () => {
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     const group = within(screen.getByRole('group', { name: 'Global' }));
-    // No checkboxes in Global shortcuts; bound shortcut area is non-clickable until cleared via trash button.
+    // No checkboxes in Global shortcuts; bound shortcut button starts recording directly.
     expect(group.queryAllByRole('checkbox')).toHaveLength(0);
-    expect(group.queryByRole('button', { name: /^Quick Translate shortcut/i })).toBeNull();
-    expect(group.getByLabelText('Quick Translate shortcut: F1').textContent).toBe('F1');
+    const boundTrigger = group.getByRole('button', { name: 'Quick Translate shortcut: F1' });
+    expect(boundTrigger.textContent).toBe('F1');
+
+    // Direct click on bound keycaps enters recording mode without deleting first, and rejects conflicts cleanly.
+    await user.click(boundTrigger);
+    expect(boundTrigger.textContent).toBe('Press shortcut');
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
+    const conflict = await screen.findByRole('alert');
+    expect(conflict.textContent).toContain('already assigned');
+    expect(group.getByRole('button', { name: 'Quick Translate shortcut: F1' })).toBeTruthy();
+
+    // Clearing the shortcut moves focus onto the newly shown Add Shortcut recorder button.
     await user.click(group.getByRole('button', { name: 'Clear Quick Translate shortcut' }));
     expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', binding: null });
     const quickKey = await group.findByRole('button', { name: /^Quick Translate shortcut/i });
     expect(quickKey.textContent).toBe('Add Shortcut');
+    expect(document.activeElement).toBe(quickKey);
     expect(group.queryByRole('button', { name: 'Clear Quick Translate shortcut' })).toBeNull();
     await user.click(quickKey);
-    fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
-    const conflict = await screen.findByRole('alert');
-    expect(conflict.textContent).toContain('already assigned');
-    expect(quickKey.textContent).toBe('Add Shortcut');
-    await user.click(quickKey);
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', metaKey: true });
-    await waitFor(() => expect(group.getByLabelText('Quick Translate shortcut: ⌘ J').textContent).toBe('⌘J'));
+    await waitFor(() => expect(group.getByRole('button', { name: 'Quick Translate shortcut: ⌘ J' }).textContent).toBe('⌘J'));
     expect(group.getByRole('button', { name: 'Clear Quick Translate shortcut' })).toBeTruthy();
   });
 

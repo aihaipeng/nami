@@ -50,46 +50,62 @@ export function ShortcutRow({ title, unavailable, label, binding, macos, recordi
   onToggle: () => void; onClear: () => void; t: Translate;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
+  const focusAfterClear = useRef(false);
   const keys = binding ? keycapLabels(binding, macos, t) : [];
-  useEffect(() => { if (recording) trigger.current?.focus({ preventScroll: true }); }, [recording]);
+  useEffect(() => {
+    if (!recording && !(focusAfterClear.current && !binding)) return;
+    focusAfterClear.current = false;
+    trigger.current?.focus({ preventScroll: true });
+  }, [binding, recording]);
 
   const renderControl = () => {
     if (unavailable) {
       return <span className="settings-badge">{unavailable}</span>;
     }
-    if (binding && !recording) {
-      return <>
-        <span className="keycaps" aria-label={`${label}: ${keys.join(' ')}`}>
-          {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
-        </span>
+    const isBound = Boolean(binding && !recording);
+    return <>
+      <div
+        className="settings-recorder-wrap"
+        data-recording={recording ? 'true' : undefined}
+      >
+        <button
+          ref={trigger}
+          type="button"
+          className={isBound ? 'settings-recorder settings-shortcut-bound' : 'settings-recorder'}
+          aria-label={isBound ? `${label}: ${keys.join(' ')}` : label}
+          aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
+          aria-pressed={recording}
+          aria-disabled={saving || undefined}
+          onClick={() => { if (!saving) onToggle(); }}
+        >
+          {isBound ? (
+            <span className="keycaps">
+              {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
+            </span>
+          ) : (
+            <span className={recording ? 'settings-recorder-prompt' : 'settings-recorder-empty'}>
+              {recording ? t('pressShortcut') : t('addShortcut')}
+            </span>
+          )}
+        </button>
+      </div>
+      {isBound && (
         <button
           type="button"
           className="settings-shortcut-delete"
           aria-label={t('clearShortcutActionAriaLabel').replace('{action}', title)}
           title={t('clearShortcut')}
           disabled={saving}
-          onClick={() => { if (!saving) onClear(); }}
+          onClick={() => {
+            if (saving) return;
+            focusAfterClear.current = true;
+            onClear();
+          }}
         >
           <Trash2 aria-hidden="true" />
         </button>
-      </>;
-    }
-    return <div className="settings-recorder-wrap" data-recording={recording ? 'true' : undefined}>
-      <button
-        ref={trigger}
-        type="button"
-        className="settings-recorder"
-        aria-label={label}
-        aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
-        aria-pressed={recording}
-        aria-disabled={saving || undefined}
-        onClick={() => { if (!saving) onToggle(); }}
-      >
-        <span className={recording ? 'settings-recorder-prompt' : 'settings-recorder-empty'}>
-          {recording ? t('pressShortcut') : t('addShortcut')}
-        </span>
-      </button>
-    </div>;
+      )}
+    </>;
   };
 
   return <div className="settings-field settings-shortcut-row" data-dimmed={dimmed || undefined}>

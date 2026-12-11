@@ -144,9 +144,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   /* Semantic tokens (Spec 2.4) */
   --s-text-primary: var(--s-fg);
   --s-text-secondary: var(--s-fg-60);
-  --s-text-tertiary: rgb(255 255 255 / 52%);
+  --s-text-tertiary: rgb(255 255 255 / 62%);
   --s-text-disabled: var(--s-fg-40);
-  --s-text-placeholder: rgb(255 255 255 / 50%);
+  --s-text-placeholder: rgb(255 255 255 / 58%);
   --s-border-secondary: var(--s-fg-20);
   --s-border-separator: var(--s-fg-10);
 
@@ -155,7 +155,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   --s-sidebar-bg: rgb(25 25 28);
   --s-card-bg: rgb(255 255 255 / 4%);
   --s-card-opaque: #1a1a1c;
-  --s-card-border: rgb(255 255 255 / 6%);
+  --s-card-border: rgb(255 255 255 / 11%);
   --s-divider: var(--s-fg-5);
   --s-sidebar-border: var(--s-fg-10);
   --s-nav-selected: var(--s-selection-10);
@@ -227,6 +227,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
     --s-orange: #ff9217;
     --s-yellow: #ffc531;
     --s-green: #59d499;
+    --s-teal: #2bc4d8;
+    --s-purple: #a78bfa;
+    --s-pink: #f472b6;
     --s-check-mark: #0b1220;
     --s-toast-success-bg: #1e8e52;
     --s-toast-error-bg: #d93838;
@@ -245,9 +248,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 
     --s-text-primary: var(--s-fg);
     --s-text-secondary: var(--s-fg-60);
-    --s-text-tertiary: rgb(255 255 255 / 52%);
+    --s-text-tertiary: rgb(255 255 255 / 62%);
     --s-text-disabled: var(--s-fg-40);
-    --s-text-placeholder: rgb(255 255 255 / 50%);
+    --s-text-placeholder: rgb(255 255 255 / 58%);
     --s-border-secondary: var(--s-fg-20);
     --s-border-separator: var(--s-fg-10);
 
@@ -255,7 +258,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
     --s-sidebar-bg: rgb(25 25 28);
     --s-card-bg: rgb(255 255 255 / 4%);
     --s-card-opaque: #1a1a1c;
-    --s-card-border: rgb(255 255 255 / 6%);
+    --s-card-border: rgb(255 255 255 / 11%);
     --s-divider: var(--s-fg-5);
     --s-sidebar-border: var(--s-fg-10);
     --s-nav-selected: var(--s-selection-10);
@@ -403,15 +406,15 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 
 .settings-search-clear {
   position: absolute;
-  inset-inline-end: 7px;
+  inset-inline-end: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--s-text-secondary);
   cursor: pointer;
@@ -422,8 +425,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   height: 11px;
 }
 
-:where(:root:not([data-window-moving=true])) .settings-search-clear:hover {
-  background: var(--s-fg-10);
+:where(:root:not([data-window-moving=true])) .settings-search-clear:hover,
+.settings-search-clear:focus-visible {
+  background: var(--s-fg-15);
   color: var(--s-text-primary);
 }
 
@@ -492,7 +496,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   font-weight: 500;
 }
 
-.settings-search-result[aria-selected=true] {
+.settings-search-result[aria-selected=true],
+.settings-search-result:focus-visible {
   background: var(--s-nav-selected);
 }
 
@@ -708,7 +713,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 .settings-header-title {
   position: relative;
   z-index: 1;
-  transform: translateY(3px);
+  transform: translateY(0);
   max-width: calc(100% - 48px);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -717,13 +722,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   font-size: 16px;
   font-weight: 600;
   line-height: 22px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.settings-header-title[data-visible=true] {
   opacity: 1;
-  transform: translateY(0);
+  pointer-events: none;
 }
 
 /* ==========================================================================
@@ -732,7 +732,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 
 .settings-toast-host {
   position: fixed;
-  top: 10px;
+  top: 48px;
   inset-inline-start: var(--s-sidebar-width, 232px);
   inset-inline-end: 0;
   z-index: 90;
@@ -748,10 +748,6 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   background: transparent;
   overflow: visible;
   pointer-events: none;
-}
-
-.settings-shell[data-header-visible=true] .settings-toast-host {
-  top: 48px;
 }
 
 .settings-shell:has(dialog[open]) .settings-toast-host {
@@ -1354,6 +1350,16 @@ html:root[data-window="settings"] *:focus-visible {
   background: var(--s-control-bg-hover);
 }
 
+.settings-shell :is(.settings-shortcut-delete, .storage-usage-delete):not(:disabled, [aria-disabled=true]):focus-visible {
+  color: var(--s-red);
+  background: color-mix(in srgb, var(--s-red) 16%, transparent);
+}
+
+.settings-shell .clipboard-icon-button:not(:disabled, [aria-disabled=true]):focus-visible {
+  background: var(--s-fg-15);
+  color: var(--s-text-primary);
+}
+
 .settings-shell .clipboard-rule-edit-trigger:focus-visible {
   background: var(--s-input-bg-focus);
 }
@@ -1864,7 +1870,7 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 .settings-shortcut-row[data-dimmed=true] .settings-field-main,
-.settings-shortcut-row[data-dimmed=true] > .keycaps,
+.settings-shortcut-row[data-dimmed=true] > :is(.keycaps, .settings-shortcut-bound),
 .settings-shortcut-row[data-dimmed=true] .settings-recorder-wrap:not([data-recording]),
 .settings-shortcut-row[data-dimmed=true] .settings-shortcut-delete {
   opacity: .45;
@@ -1896,9 +1902,13 @@ html:root[data-window="settings"] *:focus-visible {
   white-space: nowrap;
 }
 
-.settings-shortcut-row > .keycaps {
+.settings-shortcut-row > :is(.keycaps, .settings-shortcut-bound) {
   border: 1px solid transparent;
   justify-self: start;
+}
+
+.settings-shell .settings-shortcut-bound {
+  max-width: 100%;
 }
 
 .settings-shortcut-sep {
@@ -2101,10 +2111,10 @@ html:root[data-window="settings"] *:focus-visible {
 
 .settings-shell .clipboard-chip-remove {
   flex: none;
-  width: 20px;
-  min-width: 20px;
-  height: 20px;
-  min-height: 20px;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
   padding: 0;
   border: 0;
   border-radius: 5px;

@@ -430,8 +430,8 @@ export function BackupSettings({ t, locale = 'en', available, storageUnavailable
         <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" disabled={importing} onClick={() => setReplaceConfirming(false)}>
           {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
         </button>
-        <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={importing} onClick={() => void handleImportApply('replace')}>
-          {busy === 'import-replace' ? t('backupImporting') : t('backupImportReplaceConfirmAction')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+        <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" disabled={importing} onClick={() => void handleImportApply('replace')}>
+          {busy === 'import-replace' ? t('backupImporting') : t('backupImportReplaceConfirmAction')}
         </button>
       </div>
     </SettingsDialog>}
