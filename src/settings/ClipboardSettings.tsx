@@ -9,9 +9,9 @@ import { SettingsField } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
 const rows = [
-  { kind: 'text', label: 'text', settingKey: 'clipboard.typeText' },
-  { kind: 'image', label: 'clipboardImages', settingKey: 'clipboard.typeImage' },
-  { kind: 'files', label: 'clipboardFiles', settingKey: 'clipboard.typeFiles' },
+  { kind: 'text', label: 'text', subtitle: 'storageBreakdownTextHelp', settingKey: 'clipboard.typeText' },
+  { kind: 'image', label: 'clipboardImages', subtitle: 'storageBreakdownImageHelp', settingKey: 'clipboard.typeImage' },
+  { kind: 'files', label: 'clipboardFiles', subtitle: 'storageBreakdownFilesHelp', settingKey: 'clipboard.typeFiles' },
 ] as const;
 
 export function ClipboardSettings({ t, snapshot, command, native, activity }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
@@ -83,9 +83,10 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
       <div className="clipboard-capture-cards">
         <div className="settings-group" data-dimmed={(!canCapture || !enabled) || undefined}>
           <div className="clipboard-recording-types" role="group" aria-label={t('clipboardRecordingTypes')}>
-            {rows.map(({ kind, label, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
+            {rows.map(({ kind, label, subtitle, settingKey }) => <div className="settings-search-row" key={kind} data-setting-key={settingKey}>
               <SettingsField
                 label={t(label)}
+                subtitle={t(subtitle)}
                 labelId={`clipboard-type-${kind}-label`}
               >
                 <input
@@ -93,6 +94,7 @@ export function ClipboardSettings({ t, snapshot, command, native, activity }: Pi
                   id={`clipboard-type-${kind}`}
                   type="checkbox"
                   aria-labelledby={`clipboard-type-${kind}-label`}
+                  aria-description={t(subtitle)}
                   checked={types[kind]}
                   disabled={!canCapture}
                   aria-disabled={savingKey === kind || undefined}

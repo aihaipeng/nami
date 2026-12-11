@@ -146,6 +146,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'text',
+    subtitleKey: 'storageBreakdownTextHelp',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -153,6 +154,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardImages',
+    subtitleKey: 'storageBreakdownImageHelp',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
@@ -160,6 +162,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'capture',
     titleKey: 'clipboardFiles',
+    subtitleKey: 'storageBreakdownFilesHelp',
     extraKeys: ['clipboardRecordingTypes'],
   },
   {
