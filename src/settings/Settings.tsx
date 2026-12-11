@@ -174,6 +174,7 @@ export function Settings(props: ViewProps) {
 function SettingsInner({ t, snapshot, command, native, activity, suppressActivityBeam }: ViewProps) {
   const toast = useSettingsToast();
   const searchListId = useId();
+  const shortcutWarningId = useId();
   const initialTarget = resolveSettingsTarget(snapshot.initialSettingsPage);
   const [page, setPage] = useState<SettingsPage>(() => initialTarget.page);
   const [clipboardSubTab, setClipboardSubTab] = useState<ClipboardSubTab>(() => initialTarget.clipboardSubTab ?? 'behavior');
@@ -661,7 +662,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       id="show-in-menu-bar"
       type="checkbox"
       className="settings-checkbox"
-      aria-labelledby="show-in-menu-bar-label"
       checked={snapshot.showInMenuBar}
       aria-disabled={savingMenuBar || undefined}
       onChange={(event) => void saveShowInMenuBar(event.target.checked)}
@@ -690,12 +690,22 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             {group.map(({ value, icon: Icon }) => {
               const label = t(settingsPageTitleKey(value));
               const showWarning = value === 'shortcuts' && hasShortcutErrors;
-              return <button type="button" key={value} aria-label={label} aria-current={page === value ? 'page' : undefined} onClick={() => void switchPage(value, true)}>
+              return <button
+                type="button"
+                key={value}
+                aria-label={label}
+                aria-current={page === value ? 'page' : undefined}
+                aria-describedby={showWarning ? shortcutWarningId : undefined}
+                onClick={() => void switchPage(value, true)}
+              >
                 <span className="settings-nav-icon" aria-hidden="true"><Icon /></span>
                 <span className="settings-nav-label">{label}</span>
-                {showWarning && <span className="settings-nav-warning" title={t('shortcutFailed')} aria-label={t('shortcutFailed')}>
-                  <AlertTriangle aria-hidden="true" />
-                </span>}
+                {showWarning && <>
+                  <span id={shortcutWarningId} className="sr-only">{t('shortcutFailed')}</span>
+                  <span className="settings-nav-warning" title={t('shortcutFailed')} aria-hidden="true">
+                    <AlertTriangle aria-hidden="true" />
+                  </span>
+                </>}
               </button>;
             })}
           </div>
@@ -827,8 +837,9 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
         <div className="settings-content-drag" data-tauri-drag-region aria-hidden="true" />
         <span
           className="settings-header-title"
-          data-visible={headerTitleVisible ? 'true' : 'false'}
-          aria-hidden={!headerTitleVisible || undefined}
+          data-visible="true"
+          data-scrolled={headerTitleVisible ? 'true' : 'false'}
+          aria-hidden="true"
         >
           {pageTitle}
         </span>
@@ -861,14 +872,20 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                   </SettingsField>
                 </div>
                 <div className="settings-search-row" data-setting-key="general.launchAtLogin">
-                  <SettingsField label={t('launchAtLogin')} labelId="launch-at-login-label">
+                  <SettingsField
+                    htmlFor={native && snapshot.capabilities.launchAtLogin ? 'launch-at-login' : undefined}
+                    label={t('launchAtLogin')}
+                  >
                     {native && snapshot.capabilities.launchAtLogin
-                      ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" aria-labelledby="launch-at-login-label" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
+                      ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
                       : <span className="settings-badge">{t('platformUnavailable')}</span>}
                   </SettingsField>
                 </div>
                 <div className="settings-search-row" data-setting-key="general.showInMenuBar">
-                  <SettingsField label={t('showInMenuBar')} labelId="show-in-menu-bar-label">
+                  <SettingsField
+                    htmlFor={native && snapshot.capabilities.menuBarToggle && !snapshot.storageError ? 'show-in-menu-bar' : undefined}
+                    label={t('showInMenuBar')}
+                  >
                     {renderShowInMenuBarControl()}
                   </SettingsField>
                 </div>

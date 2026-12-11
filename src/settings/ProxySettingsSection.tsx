@@ -770,13 +770,21 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
         const checking = probe?.state === 'checking';
         const rowDisabled = !canEnableScopes || checking;
         const checked = canEnableScopes && (checking || activeScopes[row.key]);
-        const labelId = `${id}-scope-${row.key}-label`;
-        return <div key={row.key} className="settings-search-row" data-setting-key={row.settingKey}>
+        return <div
+          key={row.key}
+          className="settings-search-row"
+          data-setting-key={row.settingKey}
+          onMouseDown={() => {
+            if (rowDisabled) return;
+            clickingScope.current = true;
+            requestAnimationFrame(() => { clickingScope.current = false; });
+          }}
+        >
           <SettingsField
+            htmlFor={row.inputId}
             icon={<ProxyScopeIcon scope={row.key} />}
             label={t(row.labelKey)}
             status={renderProbeStatus(row.key)}
-            labelId={labelId}
             dimmed={!canEnableScopes}
           >
             <input
@@ -786,13 +794,8 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
               id={row.inputId}
               className="settings-checkbox"
               type="checkbox"
-              aria-labelledby={labelId}
               disabled={rowDisabled}
               checked={checked}
-              onMouseDown={() => {
-                clickingScope.current = true;
-                requestAnimationFrame(() => { clickingScope.current = false; });
-              }}
               onChange={(event) => void toggleScope(row.key, event.target.checked)}
             />
           </SettingsField>

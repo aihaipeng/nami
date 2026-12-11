@@ -394,16 +394,15 @@ export function ClipboardIgnoreRules({ t, state, available, storageUnavailable =
       <div className="clipboard-ignore-block">
         <div className="settings-search-row" data-setting-key="clipboard.ignoreSecrets">
           <SettingsField
+            htmlFor={state.options ? 'clipboard-ignore-secrets' : undefined}
             label={t('clipboardIgnoreSecrets')}
             subtitle={t('clipboardIgnoreSecretsNote')}
-            labelId="clipboard-ignore-secrets-label"
           >
             {state.options ? (
               <input
                 className="settings-checkbox"
                 id="clipboard-ignore-secrets"
                 type="checkbox"
-                aria-labelledby="clipboard-ignore-secrets-label"
                 aria-description={t('clipboardIgnoreSecretsNote')}
                 checked={ignoreSecrets}
                 aria-disabled={(savingSecrets || busy) || undefined}
@@ -1048,16 +1047,15 @@ export function ClipboardReuseSettings({
   ) => (
     <div className="settings-search-row" data-setting-key={settingKey}>
       <SettingsField
+        htmlFor={fieldAvailable && options ? `${id}-${slug}` : undefined}
         label={label}
         subtitle={subtitle}
-        labelId={`${id}-${slug}-label`}
       >
         {fieldAvailable && options
           ? <input
               id={`${id}-${slug}`}
               type="checkbox"
               className="settings-checkbox clipboard-behavior-checkbox"
-              aria-labelledby={`${id}-${slug}-label`}
               aria-description={subtitle}
               checked={checked}
               aria-disabled={savingField === field || undefined}
@@ -1323,16 +1321,15 @@ export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailabl
   }
 
   return <SettingsField
+    htmlFor={available && options ? `${id}-link-preview` : undefined}
     label={t('clipboardLinkPreviews')}
     subtitle={t('clipboardLinkPreviewsSubtitle')}
-    labelId={`${id}-link-preview-label`}
   >
     {available && options
       ? <input
           id={`${id}-link-preview`}
           type="checkbox"
           className="settings-checkbox clipboard-behavior-checkbox"
-          aria-labelledby={`${id}-link-preview-label`}
           aria-description={t('clipboardLinkPreviewsSubtitle')}
           checked={linkPreviewEnabled}
           aria-disabled={saving || undefined}

@@ -104,11 +104,12 @@ describe('Settings', () => {
   ])('explains why Command-W cannot replace the %s shortcut (%s)', async (label, command) => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Shortcuts' }));
-    // Clear existing binding first via trash button (bound keycaps are not clickable).
+    // Clear existing binding via trash button moves focus onto the Add Shortcut recorder button.
     const deleteBtn = screen.getByRole('button', { name: `Clear ${label} shortcut` });
     fireEvent.click(deleteBtn);
     const recorder = await screen.findByRole('button', { name: `${label} shortcut` });
     expect(recorder.textContent).toBe('Add Shortcut');
+    expect(document.activeElement).toBe(recorder);
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockClear();
     bridge.invoke.mockImplementation((name, args) => name === command
@@ -373,7 +374,10 @@ describe('Settings', () => {
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Replace' }));
     const replaceAlert = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
     expect(calls('backup_import_apply')).toHaveLength(0);
-    fireEvent.click(within(replaceAlert).getByRole('button', { name: /Replace Data/ }));
+    const replaceBtn = within(replaceAlert).getByRole('button', { name: 'Replace Data' });
+    expect(replaceBtn.textContent).toBe('Replace Data');
+    expect(replaceBtn.getAttribute('aria-keyshortcuts')).toBeNull();
+    fireEvent.click(replaceBtn);
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-enc-1', mode: 'replace', password: 'secret-123' });
     await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete'))).toBe(true));
   });
@@ -975,9 +979,14 @@ describe('Settings', () => {
       expect(screen.queryByRole('button', { name: 'Back' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Forward' })).toBeNull();
 
-      // Sidebar displays warning icon on Shortcuts when shortcutErrors is non-empty.
+      // Sidebar displays decorative warning icon + accessible aria-describedby on Shortcuts when shortcutErrors is non-empty.
       const shortcutsNav = screen.getByRole('button', { name: 'Shortcuts' });
-      expect(shortcutsNav.querySelector('.settings-nav-warning')).not.toBeNull();
+      const warningIcon = shortcutsNav.querySelector('.settings-nav-warning');
+      expect(warningIcon).not.toBeNull();
+      expect(warningIcon?.getAttribute('aria-hidden')).toBe('true');
+      const descId = shortcutsNav.getAttribute('aria-describedby');
+      expect(descId).toBeTruthy();
+      expect(document.getElementById(descId!)?.textContent).toContain('Shortcut registration failed');
 
       fireEvent.click(shortcutsNav);
       expect(await screen.findByRole('heading', { level: 1, name: 'Shortcuts' })).toBeTruthy();
@@ -986,13 +995,16 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
       expect(await screen.findByRole('heading', { level: 1, name: 'Translation' })).toBeTruthy();
 
-      // Floating header title appears when content scrolls past threshold.
+      // Header title stays visible even on un-scrolled short pages while scroll updates data-scrolled state.
       const content = document.querySelector<HTMLElement>('.settings-content')!;
       const headerTitle = document.querySelector<HTMLElement>('.settings-header-title')!;
-      expect(headerTitle.dataset.visible).toBe('false');
+      expect(headerTitle.dataset.visible).toBe('true');
+      expect(headerTitle.dataset.scrolled).toBe('false');
+      expect(headerTitle.textContent).toBe('Translation');
       Object.defineProperty(content, 'scrollTop', { configurable: true, value: 48 });
       fireEvent.scroll(content);
       expect(headerTitle.dataset.visible).toBe('true');
+      expect(headerTitle.dataset.scrolled).toBe('true');
 
       // Window blur/focus toggles unfocused state attribute.
       const shell = document.querySelector<HTMLElement>('.settings-shell')!;
@@ -1250,6 +1262,37 @@ describe('Settings', () => {
     fireEvent.keyDown(hostInput, { key: 'Escape', code: 'Escape' });
     expect(hostInput.value).toBe('');
     expect(searchInput.value).toBe('proxy');
+    view.unmount();
+  });
+
+  it('toggles proxy scope via its associated htmlFor label while editing server fields without blur race', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'proxy_probe') return Promise.resolve({ ok: true, latencyMs: 12 });
+      return baseInvoke(name, args);
+    });
+    const view = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'System & Network' }));
+
+    const hostInput = screen.getByLabelText<HTMLInputElement>('Proxy Host');
+    const portInput = screen.getByLabelText<HTMLInputElement>('Proxy Port');
+    const msCheckbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
+    const msLabel = document.querySelector<HTMLLabelElement>(`label[for="${msCheckbox.id}"]`)!;
+    expect(msLabel).not.toBeNull();
+
+    fireEvent.change(hostInput, { target: { value: '127.0.0.1' } });
+    fireEvent.change(portInput, { target: { value: '7890' } });
+    portInput.focus();
+    fireEvent.mouseDown(msLabel);
+    fireEvent.blur(portInput, { relatedTarget: null });
+    fireEvent.click(msLabel);
+
+    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(1));
+    expect(msCheckbox.checked).toBe(true);
+    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
+      proxyUrl: 'http://127.0.0.1:7890',
+      proxyScopes: { microsoft: true, google: false, linkPreview: false },
+    });
     view.unmount();
   });
 });

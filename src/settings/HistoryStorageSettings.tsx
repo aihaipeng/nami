@@ -12,7 +12,6 @@ import { bookmarkColorVar } from '../shared/bookmarks';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import {
-  SETTINGS_AUTO_SAVE_DELAY_MS,
   parseNumberInRange,
   registerSettingsFlush,
 } from './autoSave';
@@ -69,7 +68,6 @@ type StorageRowKind =
   | 'bookmarked'
   | 'pinned';
 type StorageCleanupTarget =
-  | 'all'
   | 'text'
   | 'plainText'
   | 'image'
@@ -339,17 +337,6 @@ function describeCleanupDialog(
       .replace('{count}', number.format(preview.count))
       .replace('{size}', storageSize(preview.bytes, locale))
   );
-  if (target === 'all') {
-    return {
-      title: t('storageClearAllStatusHeading'),
-      description: empty
-        ? t('storageClearTargetEmpty')
-        : formatCountAndSize('storageClearAllStatusDescriptionOne', 'storageClearAllStatusDescription'),
-      confirmLabel,
-      destructive: true,
-      empty,
-    };
-  }
   if (target === 'pinned') {
     return {
       title: t('storageClearTargetHeading').replace('{label}', label),
@@ -434,7 +421,6 @@ export function HistoryStorageSettings({
   const [limitDraft, setLimitDraft] = useState<string | null>(null);
   const [ageDraft, setAgeDraft] = useState<string | null>(null);
   const [storageLimitDraft, setStorageLimitDraft] = useState<string | null>(null);
-  const [draftRevision, setDraftRevision] = useState(0);
   const [cleanup, setCleanup] = useState<CleanupDialogState>();
   const [resetDirConfirmOpen, setResetDirConfirmOpen] = useState(false);
   const [deleteBookmarkGroups, setDeleteBookmarkGroups] = useState(false);
@@ -446,7 +432,6 @@ export function HistoryStorageSettings({
   const lastStorageCompletedAt = useRef(0);
   const latestStorageEventSeq = useRef(0);
   const latestStorageEvent = useRef<StorageUpdate | null>(null);
-  const policyAutoSaveTimer = useRef<number | null>(null);
   const resetRetentionButton = useRef<HTMLButtonElement>(null);
   const clickingResetRetention = useRef(false);
   const clickingRowCleanup = useRef(false);
@@ -474,13 +459,6 @@ export function HistoryStorageSettings({
     && currentStorageMb === 0
     && !clearOnQuit;
   const isDefaultRetention = savedRetentionIsDefault && !hasInvalidDraft && !hasValidPolicyChange;
-
-  function clearPolicyAutoSave() {
-    if (policyAutoSaveTimer.current !== null) {
-      window.clearTimeout(policyAutoSaveTimer.current);
-      policyAutoSaveTimer.current = null;
-    }
-  }
 
   const number = new Intl.NumberFormat(locale);
   const displayRows = buildStorageRows(storageView, storage);
@@ -671,7 +649,6 @@ export function HistoryStorageSettings({
       });
       toast.success(t('clipboardRetentionUpdated'));
       if (!mounted.current) return;
-      clearPolicyAutoSave();
       applyPolicyToStorage(DEFAULT_HISTORY_POLICY);
       reload();
       return;
@@ -704,7 +681,7 @@ export function HistoryStorageSettings({
         .filter((item) => selectedBookmarks.includes(bookmarkBucketKey(item.id)))
         .map((item) => item.id)
       : undefined;
-    const canDeleteGroups = dialog.target === 'bookmarks' || dialog.target === 'all';
+    const canDeleteGroups = dialog.target === 'bookmarks';
     const result = await invoke<CleanupApplyResult>('records_storage_cleanup_apply', {
       target: dialog.target,
       ...(canDeleteGroups && deleteBookmarkGroups ? { deleteGroups: true } : {}),
@@ -733,7 +710,6 @@ export function HistoryStorageSettings({
   }
 
   function previewPolicy(policy: Policy): Promise<'ok' | 'blocked'> {
-    clearPolicyAutoSave();
     if (!available || cleanup) return Promise.resolve('ok');
     if (pending.current || storageTasks.hasHeavyTask()) return inFlightPolicy.current ?? Promise.resolve('ok');
     let outcome: 'ok' | 'blocked' = 'ok';
@@ -761,7 +737,6 @@ export function HistoryStorageSettings({
   }
 
   function openCacheCleanup() {
-    clearPolicyAutoSave();
     if (!available || !storage || cleanup || pending.current || storageTasks.hasHeavyTask()) return;
     clearPolicyDrafts();
     const bytes = storage.cacheBytes ?? 0;
@@ -770,7 +745,6 @@ export function HistoryStorageSettings({
   }
 
   function openTargetCleanup(target: StorageCleanupTarget, label: string, fromTotal = false) {
-    clearPolicyAutoSave();
     if (!available || cleanup || pending.current || storageTasks.hasHeavyTask()) return;
     clearPolicyDrafts();
     void perform('preview-manual', async () => {
@@ -786,14 +760,12 @@ export function HistoryStorageSettings({
 
   function openTotalCleanup() {
     if ((historyTotalCount ?? 0) <= 0) return;
-    const target: StorageCleanupTarget = storageView === 'status' ? 'all' : 'ordinary';
-    openTargetCleanup(target, t('storageHistoryHeading'), true);
+    openTargetCleanup('ordinary', t('storageHistoryHeading'), true);
   }
 
   async function handleResetRetentionClick() {
     if (!available || !storage || cleanup || busy) return;
     if (pending.current || storageTasks.hasHeavyTask()) return;
-    clearPolicyAutoSave();
     clearPolicyDrafts();
     if (savedRetentionIsDefault) return;
     await perform('preview-policy', async () => {
@@ -814,38 +786,13 @@ export function HistoryStorageSettings({
       await invoke('settings_section_reset', { section: 'storageRetention' });
       toast.success(t('clipboardRetentionUpdated'));
       if (!mounted.current) return;
-      clearPolicyAutoSave();
       applyPolicyToStorage(DEFAULT_HISTORY_POLICY);
       reload();
     });
   }
 
-  const latestAutoSaveRef = useRef<() => void>(() => {});
-  latestAutoSaveRef.current = () => {
-    const nextPolicy = buildMergedPolicy();
-    if (nextPolicy) void previewPolicy(nextPolicy);
-  };
-
-  useEffect(() => {
-    if (draftRevision === 0) return;
-    clearPolicyAutoSave();
-    if (!available || !storage || cleanup || busy || hasInvalidDraft || !hasValidPolicyChange) return;
-    policyAutoSaveTimer.current = window.setTimeout(() => {
-      policyAutoSaveTimer.current = null;
-      latestAutoSaveRef.current();
-    }, SETTINGS_AUTO_SAVE_DELAY_MS);
-    return clearPolicyAutoSave;
-    // Intentionally schedule only when user edits a draft so failed saves never loop.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftRevision]);
-
-  useEffect(() => () => {
-    clearPolicyAutoSave();
-  }, []);
-
   const policyFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
   policyFlushRef.current = () => {
-    clearPolicyAutoSave();
     if (inFlightPolicy.current) return inFlightPolicy.current;
     const nextPolicy = buildMergedPolicy();
     if (!nextPolicy) return 'ok';
@@ -855,7 +802,6 @@ export function HistoryStorageSettings({
 
   function close() {
     if (pending.current) return;
-    clearPolicyAutoSave();
     if (cleanup?.mode === 'policy') {
       clearPolicyDrafts();
     }
@@ -863,7 +809,7 @@ export function HistoryStorageSettings({
   }
 
   const hasCustomBookmarkGroups = cleanup?.mode === 'target'
-    && (cleanup.target === 'bookmarks' || cleanup.target === 'all')
+    && cleanup.target === 'bookmarks'
     && (cleanup.preview.bookmarks ?? []).some((item) => item.id !== null);
 
   const selectedBookmarkStats = cleanup?.mode === 'target' && cleanup.target === 'bookmarks'
@@ -964,9 +910,7 @@ export function HistoryStorageSettings({
     setDraft: (value: string | null) => void,
   ) {
     if (event.key === 'Escape' && !busy) {
-      clearPolicyAutoSave();
       setDraft(null);
-      setDraftRevision((v) => v + 1);
       return;
     }
     if (
@@ -981,7 +925,6 @@ export function HistoryStorageSettings({
       const base = valid ? parsed : current;
       const next = Math.min(max, Math.max(0, base + (event.key === 'ArrowUp' ? 1 : -1)));
       setDraft(String(next));
-      setDraftRevision((v) => v + 1);
     }
   }
 
@@ -990,7 +933,6 @@ export function HistoryStorageSettings({
   }
 
   function submitPolicyForm() {
-    clearPolicyAutoSave();
     const next = buildMergedPolicy();
     if (next) previewPolicy(next);
   }
@@ -1014,13 +956,12 @@ export function HistoryStorageSettings({
       invalid,
       parsed,
       onSubmit: submitPolicyForm,
-      onChange: (value: string) => { setDraft(value); setDraftRevision((v) => v + 1); },
+      onChange: (value: string) => { setDraft(value); },
       onRestore: () => {
         restoredFieldOnBlur.current = fieldKey;
         setDraft(null);
-        setDraftRevision((v) => v + 1);
       },
-      onClear: () => { setDraft(null); setDraftRevision((v) => v + 1); },
+      onClear: () => { setDraft(null); },
       onStep: (event: KeyboardEvent<HTMLInputElement>) => stepPolicyInput(event, valid, parsed, current, max, setDraft),
     };
   }
@@ -1220,16 +1161,15 @@ export function HistoryStorageSettings({
         />
         <div className="settings-search-row" data-setting-key="storage.clearOnQuit">
           <SettingsField
+            htmlFor={available ? `${id}-clear-on-quit` : undefined}
             label={t('clipboardClearOnQuit')}
             subtitle={t('clipboardClearOnQuitSubtitle')}
-            labelId={`${id}-clear-on-quit-label`}
           >
             {available
               ? <input
                   id={`${id}-clear-on-quit`}
                   type="checkbox"
                   className="settings-checkbox"
-                  aria-labelledby={`${id}-clear-on-quit-label`}
                   aria-description={t('clipboardClearOnQuitSubtitle')}
                   checked={clearOnQuit}
                   aria-disabled={savingClearOnQuit || undefined}
@@ -1288,8 +1228,8 @@ export function HistoryStorageSettings({
           <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={resettingDataDir || undefined} onClick={closeResetDirDialog}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" aria-disabled={resettingDataDir || undefined} onClick={() => void executeResetDataDir()}>
-            {t('storageResetFolderConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+          <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-disabled={resettingDataDir || undefined} onClick={() => void executeResetDataDir()}>
+            {t('storageResetFolderConfirm')}
           </button>
         </div>
       </SettingsDialog>;
@@ -1361,8 +1301,15 @@ export function HistoryStorageSettings({
           <button type="button" data-dialog-action="cancel" data-initial-focus={!(cleanup.mode === 'target' && cleanup.target === 'bookmarks' && !cleanupDialog.empty) ? true : undefined} className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
             {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
           </button>
-          {!cleanupDialog.empty && <button type="submit" className="settings-action clipboard-confirm-action" aria-keyshortcuts="Enter" disabled={!canConfirmCleanup} aria-disabled={busy || undefined}>
-            {cleanupDialog.confirmLabel}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+          {!cleanupDialog.empty && <button
+            type="submit"
+            className="settings-action clipboard-confirm-action"
+            aria-keyshortcuts={cleanupDialog.destructive ? undefined : 'Enter'}
+            disabled={!canConfirmCleanup}
+            aria-disabled={busy || undefined}
+          >
+            {cleanupDialog.confirmLabel}
+            {!cleanupDialog.destructive && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
           </button>}
         </div>
       </form>
