@@ -831,23 +831,38 @@ pub(super) fn migrate_v19(
     }
 
     if let Some(root) = blob_root {
+        const MIGRATE_V19_BATCH_LIMIT: i64 = 16;
         let threshold = crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES as i64;
-        let large_texts: Vec<(i64, String)> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT sequence, text FROM clipboard_contents WHERE text_blob_path IS NULL AND octet_length(text) > ?1",
+        // Stream large rows in bounded batches by sequence so upgrading a DB with
+        // many multi-MiB rows never materializes the full table in RAM at once.
+        let mut last_text_seq = i64::MIN;
+        loop {
+            let batch: Vec<(i64, String)> = {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "SELECT sequence, text FROM clipboard_contents
+                         WHERE sequence > ?1 AND text_blob_path IS NULL AND octet_length(text) > ?2
+                         ORDER BY sequence ASC LIMIT ?3",
+                    )
+                    .map_err(storage_error)?;
+                let rows = stmt
+                    .query_map(
+                        params![last_text_seq, threshold, MIGRATE_V19_BATCH_LIMIT],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .map_err(storage_error)?;
+                rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+            };
+            if batch.is_empty() {
+                break;
+            }
+            let mut upd = tx
+                .prepare_cached(
+                    "UPDATE clipboard_contents SET text='', text_blob_path=?2, text_blob_bytes=?3 WHERE sequence=?1",
                 )
                 .map_err(storage_error)?;
-            let rows = stmt
-                .query_map([threshold], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(storage_error)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-        };
-        if !large_texts.is_empty() {
-            let mut upd = tx
-                .prepare("UPDATE clipboard_contents SET text='', text_blob_path=?2, text_blob_bytes=?3 WHERE sequence=?1")
-                .map_err(storage_error)?;
-            for (seq, text) in large_texts {
+            for (seq, text) in batch {
+                last_text_seq = seq;
                 let bytes_len = text.len() as i64;
                 let rel = crate::clipboard::store_blob(root, text.as_bytes())?;
                 upd.execute(params![seq, rel, bytes_len])
@@ -856,31 +871,39 @@ pub(super) fn migrate_v19(
         }
 
         if has_table(&tx, "clipboard_text_formatting")? {
-            let large_fmt: Vec<FormattingMigrationRow> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT sequence, html, rtf FROM clipboard_text_formatting
-                         WHERE (html IS NOT NULL AND html_blob_path IS NULL AND length(html) > ?1)
-                            OR (rtf IS NOT NULL AND rtf_blob_path IS NULL AND length(rtf) > ?1)",
-                    )
-                    .map_err(storage_error)?;
-                let rows = stmt
-                    .query_map([threshold], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })
-                    .map_err(storage_error)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-            };
-            if !large_fmt.is_empty() {
+            let mut last_fmt_seq = i64::MIN;
+            loop {
+                let batch: Vec<FormattingMigrationRow> = {
+                    let mut stmt = tx
+                        .prepare_cached(
+                            "SELECT sequence, html, rtf FROM clipboard_text_formatting
+                             WHERE sequence > ?1
+                               AND ((html IS NOT NULL AND html_blob_path IS NULL AND length(html) > ?2)
+                                 OR (rtf IS NOT NULL AND rtf_blob_path IS NULL AND length(rtf) > ?2))
+                             ORDER BY sequence ASC LIMIT ?3",
+                        )
+                        .map_err(storage_error)?;
+                    let rows = stmt
+                        .query_map(
+                            params![last_fmt_seq, threshold, MIGRATE_V19_BATCH_LIMIT],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .map_err(storage_error)?;
+                    rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+                };
+                if batch.is_empty() {
+                    break;
+                }
                 let mut upd = tx
-                    .prepare(
+                    .prepare_cached(
                         "UPDATE clipboard_text_formatting
                          SET html=?2, html_blob_path=COALESCE(?3, html_blob_path), html_blob_bytes=CASE WHEN ?3 IS NOT NULL THEN ?4 ELSE html_blob_bytes END,
                              rtf=?5, rtf_blob_path=COALESCE(?6, rtf_blob_path), rtf_blob_bytes=CASE WHEN ?6 IS NOT NULL THEN ?7 ELSE rtf_blob_bytes END
                          WHERE sequence=?1",
                     )
                     .map_err(storage_error)?;
-                for (seq, html, rtf) in large_fmt {
+                for (seq, html, rtf) in batch {
+                    last_fmt_seq = seq;
                     let (h_inline, h_path, h_bytes) =
                         prepare_binary_storage(Some(root), html.as_deref())?;
                     let (r_inline, r_path, r_bytes) =
@@ -10154,6 +10177,73 @@ mod tests {
         assert!(!expected_path_c.exists());
 
         drop(db);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrate_v19_streams_multiple_large_batches_without_missing_rows() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_p2_migrate_v19_batches_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("nami.sqlite3");
+        {
+            let mut db = HistoryDatabase::open(&db_path).unwrap();
+            let blob_root = db.blob_root().unwrap().to_path_buf();
+            // Insert 20 rows (> batch limit 16) then downgrade schema back to v18 with inline text.
+            for i in 0..20 {
+                let text = format!(
+                    "batch-row-{i:02}-{}",
+                    "x".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 128)
+                );
+                db.clipboard_insert(&record(&format!("m-{i:02}"), &text))
+                    .unwrap();
+            }
+            // Re-inline all text rows and drop v19 columns to simulate a real v18 database.
+            let rows: Vec<(i64, String)> = {
+                let mut stmt = db
+                    .connection
+                    .prepare("SELECT sequence, text_blob_path FROM clipboard_contents WHERE text_blob_path IS NOT NULL")
+                    .unwrap();
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            assert_eq!(rows.len(), 20);
+            for (seq, rel) in rows {
+                let bytes = crate::clipboard::read_blob(&blob_root, &rel, MAX_TEXT_BYTES).unwrap();
+                let full = String::from_utf8(bytes).unwrap();
+                db.connection
+                    .execute(
+                        "UPDATE clipboard_contents SET text=?2, text_blob_path=NULL, text_blob_bytes=0 WHERE sequence=?1",
+                        params![seq, full],
+                    )
+                    .unwrap();
+            }
+            let _ = std::fs::remove_dir_all(&blob_root);
+            db.connection
+                .pragma_update(None, "user_version", 18)
+                .unwrap();
+        }
+
+        let reopened = HistoryDatabase::open(&db_path).unwrap();
+        let externalized: i64 = reopened
+            .connection
+            .query_row(
+                "SELECT count(*) FROM clipboard_contents WHERE text_blob_path IS NOT NULL AND text = ''",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(externalized, 20);
+        for i in 0..20 {
+            let rec = reopened.clipboard_record(&format!("m-{i:02}")).unwrap();
+            assert!(rec.text.starts_with(&format!("batch-row-{i:02}-")));
+        }
+
+        drop(reopened);
         let _ = std::fs::remove_dir_all(&root);
     }
 
