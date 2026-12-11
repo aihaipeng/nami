@@ -92,11 +92,76 @@ fn is_active_staging_entry(path: &Path, active: &HashSet<PathBuf>) -> bool {
     false
 }
 
-fn cleanup_stale_staging_files(staging_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(staging_dir) else {
-        return;
+fn entry_regular_bytes(path: &Path, depth: usize) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() || depth >= 8 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        total = total.saturating_add(entry_regular_bytes(&entry.path(), depth + 1));
+    }
+    total
+}
+
+fn entry_meets_min_age(meta: &std::fs::Metadata, min_age: Option<Duration>) -> bool {
+    let Some(min_age) = min_age.filter(|d| !d.is_zero()) else {
+        return true;
+    };
+    let now = std::time::SystemTime::now();
+    meta.modified()
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age >= min_age)
+}
+
+pub(crate) fn stale_backup_staging_bytes(cache_dir: &Path) -> u64 {
+    let staging_dir = cache_dir.join("backup-staging");
+    let Ok(dir_meta) = std::fs::symlink_metadata(&staging_dir) else {
+        return 0;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(&staging_dir) else {
+        return 0;
     };
     let active = nami::lock_or_recover(active_staging_files()).clone();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_active_staging_entry(&path, &active) {
+            continue;
+        }
+        total = total.saturating_add(entry_regular_bytes(&path, 0));
+    }
+    total
+}
+
+fn cleanup_stale_staging_files_in(staging_dir: &Path, min_age: Option<Duration>) -> (usize, u64) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(staging_dir) else {
+        return (0, 0);
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return (0, 0);
+    }
+    let Ok(entries) = std::fs::read_dir(staging_dir) else {
+        return (0, 0);
+    };
+    let active = nami::lock_or_recover(active_staging_files()).clone();
+    let mut removed = 0usize;
+    let mut bytes = 0u64;
     for entry in entries.flatten() {
         let path = entry.path();
         if is_active_staging_entry(&path, &active) {
@@ -105,14 +170,36 @@ fn cleanup_stale_staging_files(staging_dir: &Path) {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
-            let _ = std::fs::remove_file(&path);
+        if !meta.file_type().is_symlink() && !entry_meets_min_age(&meta, min_age) {
+            continue;
+        }
+        let size = entry_regular_bytes(&path, 0);
+        let ok = if meta.file_type().is_symlink() {
+            std::fs::remove_file(&path).is_ok()
         } else if meta.is_dir() {
-            let _ = std::fs::remove_dir_all(&path);
+            std::fs::remove_dir_all(&path).is_ok()
         } else if meta.is_file() {
-            let _ = std::fs::remove_file(&path);
+            std::fs::remove_file(&path).is_ok()
+        } else {
+            false
+        };
+        if ok {
+            removed += 1;
+            bytes = bytes.saturating_add(size);
         }
     }
+    (removed, bytes)
+}
+
+pub(crate) fn cleanup_stale_backup_staging(
+    cache_dir: &Path,
+    min_age: Option<Duration>,
+) -> (usize, u64) {
+    cleanup_stale_staging_files_in(&cache_dir.join("backup-staging"), min_age)
+}
+
+fn cleanup_stale_staging_files(staging_dir: &Path) {
+    let _ = cleanup_stale_staging_files_in(staging_dir, None);
 }
 
 fn prepare_app_staging_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -872,7 +959,6 @@ pub async fn backup_import_apply(
         state.verified_image_cache.clear();
         crate::clipboard_text::clear_image_text_cache();
         crate::media::remove_file_thumbs(&app);
-        state.cleanup_schedule_notify.notify_one();
 
         let sync_app = app.clone();
         let _ = on_main(&app, move |_| {

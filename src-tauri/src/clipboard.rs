@@ -230,14 +230,8 @@ impl RecordingTypes {
     }
 }
 
-pub const DEFAULT_AUTO_CLEANUP_INTERVAL_HOURS: u32 = 1;
-pub const MAX_AUTO_CLEANUP_INTERVAL_HOURS: u32 = 720;
 pub const MAX_HISTORY_AGE_DAYS: u32 = 3650;
 pub const MAX_HISTORY_STORAGE_MB: u32 = 100_000;
-
-fn default_auto_cleanup_interval_hours() -> u32 {
-    DEFAULT_AUTO_CLEANUP_INTERVAL_HOURS
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -247,8 +241,6 @@ pub struct HistoryPolicy {
     pub max_age_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_storage_mb: Option<u32>,
-    #[serde(default = "default_auto_cleanup_interval_hours")]
-    pub auto_cleanup_interval_hours: u32,
 }
 
 impl Default for HistoryPolicy {
@@ -257,7 +249,6 @@ impl Default for HistoryPolicy {
             limit: 500,
             max_age_days: None,
             max_storage_mb: None,
-            auto_cleanup_interval_hours: DEFAULT_AUTO_CLEANUP_INTERVAL_HOURS,
         }
     }
 }
@@ -282,7 +273,6 @@ impl HistoryPolicy {
             && self
                 .max_storage_mb
                 .is_none_or(|mb| (1..=MAX_HISTORY_STORAGE_MB).contains(&mb))
-            && self.auto_cleanup_interval_hours <= MAX_AUTO_CLEANUP_INTERVAL_HOURS
     }
 
     pub fn max_storage_bytes(self) -> Option<u64> {
@@ -297,7 +287,6 @@ impl HistoryPolicy {
             limit: Option<u32>,
             max_age_days: Option<u32>,
             max_storage_mb: Option<u32>,
-            auto_cleanup_interval_hours: Option<u32>,
         }
         value
             .and_then(|value| serde_json::from_str::<Saved>(&value).ok())
@@ -310,10 +299,6 @@ impl HistoryPolicy {
                     max_storage_mb: value
                         .max_storage_mb
                         .filter(|mb| (1..=MAX_HISTORY_STORAGE_MB).contains(mb)),
-                    auto_cleanup_interval_hours: value
-                        .auto_cleanup_interval_hours
-                        .filter(|hours| *hours <= MAX_AUTO_CLEANUP_INTERVAL_HOURS)
-                        .unwrap_or(DEFAULT_AUTO_CLEANUP_INTERVAL_HOURS),
                 })
             })
             .filter(|policy| policy.valid())

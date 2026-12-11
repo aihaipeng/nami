@@ -9,8 +9,10 @@ pub use backup::{
     MAX_BACKUP_PASSWORD_BYTES,
 };
 pub use clipboard::{
-    unlink_orphan_clipboard_blobs, unlink_orphan_clipboard_images, unlink_pending_clipboard_images,
-    ClipboardStorageBreakdown, StorageCategoryUsage,
+    orphan_clipboard_blob_bytes, unlink_orphan_clipboard_blobs, unlink_orphan_clipboard_images,
+    unlink_pending_clipboard_images, BookmarkStorageBucket, ClipboardStorageBreakdown,
+    DetailedTextBreakdown, StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview,
+    StorageCleanupTarget, StorageStatusBucket,
 };
 
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
@@ -194,6 +196,26 @@ fn migrate_v15(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SqliteCompactPolicy {
+    pub min_reclaimable_bytes: u64,
+    pub truncate_wal_when_clean: bool,
+}
+
+impl SqliteCompactPolicy {
+    /// Unified debounced threshold for post-deletion and 30-minute background maintenance.
+    pub const DEBOUNCED: Self = Self {
+        min_reclaimable_bytes: 256 * 1024,
+        truncate_wal_when_clean: false,
+    };
+
+    /// Explicit manual cache cleanup: vacuum any non-zero freelist so Cache resets to 0 B.
+    pub const FORCE: Self = Self {
+        min_reclaimable_bytes: 1,
+        truncate_wal_when_clean: true,
+    };
+}
+
 impl HistoryDatabase {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut connection = Connection::open(path).map_err(storage_error)?;
@@ -349,6 +371,59 @@ impl HistoryDatabase {
 
     pub fn shrink_memory(&self) {
         let _ = self.connection.execute_batch("PRAGMA shrink_memory;");
+    }
+
+    fn is_file_backed(&self) -> Result<bool, String> {
+        let main_file: String = self
+            .connection
+            .query_row(
+                "SELECT file FROM pragma_database_list WHERE name = 'main'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        Ok(!main_file.is_empty())
+    }
+
+    pub fn sqlite_freelist_bytes(&self) -> Result<u64, String> {
+        if !self.is_file_backed()? {
+            return Ok(0);
+        }
+        let page_size: i64 = self
+            .connection
+            .pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(storage_error)?;
+        let freelist_count: i64 = self
+            .connection
+            .pragma_query_value(None, "freelist_count", |row| row.get(0))
+            .map_err(storage_error)?;
+        let page_size = u64::try_from(page_size).unwrap_or(0);
+        let freelist_count = u64::try_from(freelist_count).unwrap_or(0);
+        Ok(freelist_count.saturating_mul(page_size))
+    }
+
+    pub fn compact_if_needed(&mut self, policy: SqliteCompactPolicy) -> Result<u64, String> {
+        // Skip in-memory databases; only file-backed databases hold disk freelist pages.
+        if !self.is_file_backed()? {
+            return Ok(0);
+        }
+        let reclaimable = self.sqlite_freelist_bytes()?;
+        if reclaimable < policy.min_reclaimable_bytes {
+            if policy.truncate_wal_when_clean {
+                let _ = self
+                    .connection
+                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
+            }
+            return Ok(0);
+        }
+        if let Err(error) = self
+            .connection
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;")
+        {
+            eprintln!("[nami] sqlite compact skipped after error: {error}");
+            return Ok(0);
+        }
+        Ok(reclaimable)
     }
 
     pub(crate) fn schema_flags(&self) -> Result<SchemaFlags, String> {

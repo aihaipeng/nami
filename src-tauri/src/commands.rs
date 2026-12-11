@@ -947,7 +947,6 @@ async fn reset_storage_retention(
         *nami::lock_or_recover(&state.clipboard_options) = next_options;
     }
     *nami::lock_or_recover(&state.last_heavy_retention_sweep) = None;
-    state.cleanup_schedule_notify.notify_one();
     crate::clipboard_preferences::publish_controls(app, state);
     Ok(())
 }
@@ -4053,6 +4052,7 @@ struct ClipboardRecordUpdateOutcome {
     invalidated_id: Option<String>,
     deleted_had_files: bool,
     removed_link_text: Option<String>,
+    unreferenced_blobs: Vec<String>,
     pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
     is_pinned: Option<bool>,
     feedback: Option<&'static str>,
@@ -4139,7 +4139,17 @@ async fn clipboard_record_update_inner(
             }
             _ => (false, None, None, None),
         };
+        let candidate_blobs = if action == "delete" {
+            database.clipboard_record_blobs(&record_id)?
+        } else {
+            Vec::new()
+        };
         database.clipboard_update(&record_id, &action)?;
+        let unreferenced_blobs = if candidate_blobs.is_empty() {
+            Vec::new()
+        } else {
+            database.filter_unreferenced_blobs(candidate_blobs)?
+        };
         let pin_paste_keys = matches!(action.as_str(), "pin" | "delete")
             .then(|| database.clipboard_pin_paste_keys())
             .transpose()?;
@@ -4147,6 +4157,7 @@ async fn clipboard_record_update_inner(
             invalidated_id: (action == "delete").then_some(record_id),
             deleted_had_files,
             removed_link_text,
+            unreferenced_blobs,
             pin_paste_keys,
             is_pinned,
             feedback,
@@ -4179,6 +4190,7 @@ async fn clipboard_record_update_inner(
     }
     crate::clipboard_runtime::changed_immediate(app)?;
     if deleting {
+        crate::clipboard_preferences::unlink_blobs_locked(app, outcome.unreferenced_blobs).await;
         state.verified_image_cache.clear();
         if outcome.deleted_had_files {
             crate::media::remove_file_thumbs(app);
@@ -4326,24 +4338,42 @@ pub async fn bookmark_group_delete(
     let active_detail_id = nami::lock_or_recover(&state.windows)
         .clipboard_detail_id
         .clone();
-    let (removed, had_files, active_detail_deleted, removed_link_texts, groups, pin_paste_keys) =
-        crate::clipboard_runtime::database(&app, move |database| {
-            let (removed, had_files, active_detail_deleted, removed_link_texts) =
-                database.bookmark_group_delete(&id, delete_records, active_detail_id.as_deref())?;
-            let groups = database.bookmark_groups()?;
-            let keys = (delete_records && removed > 0)
-                .then(|| database.clipboard_pin_paste_keys())
-                .transpose()?;
-            Ok((
-                removed,
-                had_files,
-                active_detail_deleted,
-                removed_link_texts,
-                groups,
-                keys,
-            ))
-        })
-        .await?;
+    let (
+        removed,
+        had_files,
+        active_detail_deleted,
+        removed_link_texts,
+        unreferenced_blobs,
+        groups,
+        pin_paste_keys,
+    ) = crate::clipboard_runtime::database(&app, move |database| {
+        let candidate_blobs = if delete_records {
+            database.bookmark_group_blobs(&id)?
+        } else {
+            Vec::new()
+        };
+        let (removed, had_files, active_detail_deleted, removed_link_texts) =
+            database.bookmark_group_delete(&id, delete_records, active_detail_id.as_deref())?;
+        let unreferenced_blobs = if candidate_blobs.is_empty() {
+            Vec::new()
+        } else {
+            database.filter_unreferenced_blobs(candidate_blobs)?
+        };
+        let groups = database.bookmark_groups()?;
+        let keys = (delete_records && removed > 0)
+            .then(|| database.clipboard_pin_paste_keys())
+            .transpose()?;
+        Ok((
+            removed,
+            had_files,
+            active_detail_deleted,
+            removed_link_texts,
+            unreferenced_blobs,
+            groups,
+            keys,
+        ))
+    })
+    .await?;
     for old_text in removed_link_texts {
         crate::link_preview::remove_detail_cache_for_text(&app, &old_text);
     }
@@ -4378,6 +4408,7 @@ pub async fn bookmark_group_delete(
     crate::clipboard_runtime::sync_bookmark_groups(&app, groups)?;
     crate::clipboard_runtime::changed_immediate(&app)?;
     if delete_records && removed > 0 {
+        crate::clipboard_preferences::unlink_blobs_locked(&app, unreferenced_blobs).await;
         state.verified_image_cache.clear();
         if had_files {
             crate::media::remove_file_thumbs(&app);
@@ -5702,7 +5733,6 @@ mod tests {
             limit: 1000,
             max_age_days: None,
             max_storage_mb: None,
-            auto_cleanup_interval_hours: 12,
         };
         let preview = db
             .records_cleanup_preview_with_media(Some(custom_policy), None)

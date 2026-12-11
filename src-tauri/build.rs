@@ -96,6 +96,8 @@ fn main() {
             "records_storage_info",
             "records_cleanup_preview",
             "records_cleanup_apply",
+            "records_storage_cleanup_preview",
+            "records_storage_cleanup_apply",
             "storage_location_info",
             "storage_open_data_dir",
             "storage_open_log_dir",

@@ -727,62 +727,20 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
         .clipboard_version
         .store(platform::clipboard_version(), Ordering::SeqCst);
     let maintenance = app.clone();
-    let initial_cleanup_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     tauri::async_runtime::spawn(async move {
-        supervise_loop("clipboard-retention", || {
+        const MAINTENANCE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+        supervise_loop("clipboard-maintenance", || {
             let maintenance = maintenance.clone();
-            let initial_cleanup_done = initial_cleanup_done.clone();
             async move {
-                // Always run retention cleanup once on launch, even when periodic cleanup is set to 0.
-                if !initial_cleanup_done.load(Ordering::SeqCst) {
-                    let state = maintenance.state::<AppState>();
-                    let _write = state.clipboard_writes.lock().await;
-                    crate::clipboard_preferences::enforce_history(&maintenance, true).await;
-                    initial_cleanup_done.store(true, Ordering::SeqCst);
-                }
-                loop {
-                    let interval_hours =
-                        nami::lock_or_recover(&maintenance.state::<AppState>().clipboard_options)
-                            .history_policy
-                            .auto_cleanup_interval_hours;
-                    if interval_hours == 0 {
-                        maintenance
-                            .state::<AppState>()
-                            .cleanup_schedule_notify
-                            .notified()
-                            .await;
-                        continue;
-                    }
-                    let delay = std::time::Duration::from_secs(u64::from(interval_hours) * 3600);
-                    let state = maintenance.state::<AppState>();
-                    let wakeup = state.cleanup_schedule_notify.notified();
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {
-                            let _write = state.clipboard_writes.lock().await;
-                            crate::clipboard_preferences::enforce_history(&maintenance, true).await;
-                        }
-                        _ = wakeup => {}
-                    }
-                }
-            }
-        })
-        .await;
-    });
-    let cache_maintenance = app.clone();
-    tauri::async_runtime::spawn(async move {
-        const CACHE_CLEANUP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-        supervise_loop("clipboard-cache-cleanup", || {
-            let cache_maintenance = cache_maintenance.clone();
-            async move {
-                // Run lossless cache maintenance independently on launch and every fixed 30 minutes.
+                // Run unified retention + lossless cache maintenance on launch and every 30 minutes.
                 loop {
                     {
-                        let state = cache_maintenance.state::<AppState>();
+                        let state = maintenance.state::<AppState>();
                         let _write = state.clipboard_writes.lock().await;
-                        crate::storage_location::run_auto_cache_cleanup_locked(&cache_maintenance)
-                            .await;
+                        crate::clipboard_preferences::enforce_history(&maintenance, true).await;
+                        crate::storage_location::run_auto_cache_cleanup_locked(&maintenance).await;
                     }
-                    tokio::time::sleep(CACHE_CLEANUP_INTERVAL).await;
+                    tokio::time::sleep(MAINTENANCE_INTERVAL).await;
                 }
             }
         })
