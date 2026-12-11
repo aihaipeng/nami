@@ -206,10 +206,7 @@ impl PreviewQr {
             && windows.preview_qr_revision == self.revision
     }
 
-    async fn acquire(
-        &self,
-        state: &AppState,
-    ) -> Option<tokio::sync::OwnedMutexGuard<ImageTextCache>> {
+    async fn acquire(&self, state: &AppState) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         let turn = state.vision_work.clone().lock_owned().await;
         self.is_current(state).then_some(turn)
     }
@@ -301,10 +298,7 @@ async fn wait_for_explicit_vision_to_drain() {
 async fn acquire_vision_work(
     state: &AppState,
     background: bool,
-) -> (
-    Option<ExplicitVisionGuard>,
-    tokio::sync::MutexGuard<'_, ImageTextCache>,
-) {
+) -> (Option<ExplicitVisionGuard>, tokio::sync::MutexGuard<'_, ()>) {
     if background {
         loop {
             wait_for_explicit_vision_to_drain().await;
