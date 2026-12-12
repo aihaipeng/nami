@@ -690,6 +690,89 @@ pub fn clipboard_detail_view_cycle(window: Webview, app: AppHandle) -> Result<bo
 }
 
 #[tauri::command]
+pub fn clipboard_detail_derived_set(
+    window: Webview,
+    app: AppHandle,
+    active: bool,
+) -> Result<bool, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut regions = nami::lock_or_recover(&state.windows);
+        regions.set_clipboard_detail_derived(active)
+    };
+    if changed {
+        windows::emit_state(&app)?;
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+pub fn clipboard_detail_action_trigger(
+    window: Webview,
+    app: AppHandle,
+    action: String,
+) -> Result<bool, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if action != "copy" && action != "paste" {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let can_trigger = {
+        let regions = nami::lock_or_recover(&state.windows);
+        regions.clipboard_visible
+            && regions.clipboard_detail_visible
+            && !regions.records_editor_open
+    };
+    if !can_trigger {
+        return Ok(false);
+    }
+    let Some(view) = app.get_webview("clipboard-detail") else {
+        return Ok(false);
+    };
+    view.emit("clipboard_detail_action", action)
+        .map_err(|_| "event_emit".to_owned())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn clipboard_feedback_emit(
+    window: Webview,
+    app: AppHandle,
+    kind: String,
+) -> Result<(), String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    const ALLOWED: &[&str] = &[
+        "copied",
+        "pasted",
+        "copiedOcr",
+        "pastedOcr",
+        "copiedFileContent",
+        "pastedFileContent",
+        "copiedPreviewImage",
+        "pastedPreviewImage",
+        "copiedTranslation",
+        "pastedTranslation",
+        "copiedSource",
+        "pastedSource",
+        "copyFileMissing",
+        "copyFileTooLarge",
+        "copyImageMissing",
+        "copyNoText",
+        "previewUnavailable",
+        "copyFailed",
+        "pasteNoText",
+        "pasteFailed",
+        "actionFailed",
+    ];
+    if !ALLOWED.contains(&kind.as_str()) {
+        return Err("invalid_argument".into());
+    }
+    emit_clipboard_feedback(&app, &window, &kind);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn clipboard_detail_mode_forget(
     window: Webview,
     app: AppHandle,
@@ -1293,16 +1376,31 @@ fn emit_clipboard_file_status_changed(
     }
 }
 
+fn emit_paste_feedback_with_success(
+    app: &AppHandle,
+    state: &AppState,
+    source_window: &Webview,
+    result: &OperationResult,
+    success_kind: &'static str,
+) {
+    let allow_success = nami::lock_or_recover(&state.windows).clipboard_pinned;
+    let kind = if result.status == "dispatched" {
+        allow_success.then_some(success_kind)
+    } else {
+        paste_feedback_kind(result, false)
+    };
+    if let Some(kind) = kind {
+        emit_clipboard_feedback(app, source_window, kind);
+    }
+}
+
 fn emit_paste_feedback(
     app: &AppHandle,
     state: &AppState,
     source_window: &Webview,
     result: &OperationResult,
 ) {
-    let allow_success = nami::lock_or_recover(&state.windows).clipboard_pinned;
-    if let Some(kind) = paste_feedback_kind(result, allow_success) {
-        emit_clipboard_feedback(app, source_window, kind);
-    }
+    emit_paste_feedback_with_success(app, state, source_window, result, "pasted");
 }
 
 fn copy_feedback_kind(result: &OperationResult) -> Option<&'static str> {
@@ -3148,14 +3246,11 @@ pub async fn clipboard_record_files_page(
     Ok(page)
 }
 
-#[tauri::command]
-pub async fn clipboard_file_text_preview(
-    window: Webview,
-    app: AppHandle,
+async fn resolve_single_text_file_path(
+    app: &AppHandle,
     record_id: String,
-) -> Result<nami::clipboard::FileTextPreview, String> {
-    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    let detail = crate::clipboard_runtime::database(&app, move |database| {
+) -> Result<String, String> {
+    let detail = crate::clipboard_runtime::database(app, move |database| {
         database.clipboard_detail(&record_id)
     })
     .await?;
@@ -3170,11 +3265,133 @@ pub async fn clipboard_file_text_preview(
     if path.contains('\0') || !std::path::Path::new(&path).is_absolute() {
         return Err("storage_corrupt".into());
     }
+    Ok(path)
+}
+
+#[tauri::command]
+pub async fn clipboard_file_text_preview(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<nami::clipboard::FileTextPreview, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let path = resolve_single_text_file_path(&app, record_id).await?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::clipboard_detail::read_single_file_text_preview(std::path::Path::new(&path))
     })
     .await
     .map_err(|_| "storage_worker".to_owned())?
+}
+
+async fn load_single_file_text_for_action(
+    window: &Webview,
+    app: &AppHandle,
+    record_id: &str,
+    fallback_feedback: &'static str,
+) -> Result<Result<String, OperationResult>, String> {
+    let path = match resolve_single_text_file_path(app, record_id.to_owned()).await {
+        Ok(path) => path,
+        Err(_) => {
+            emit_clipboard_feedback(app, window, fallback_feedback);
+            return Ok(Err(OperationResult::failed(
+                "clipboard_file_unpreviewable",
+                None,
+                platform::clipboard_version(),
+            )));
+        }
+    };
+    match tauri::async_runtime::spawn_blocking(move || {
+        crate::clipboard_detail::read_single_file_text_full(std::path::Path::new(&path))
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())?
+    {
+        Ok(text) => Ok(Ok(text)),
+        Err(code) => {
+            let (feedback, static_code) = match code.as_str() {
+                "clipboard_file_missing" => {
+                    emit_clipboard_file_status_changed(app, Some(window), record_id);
+                    ("copyFileMissing", "clipboard_file_missing")
+                }
+                "clipboard_file_too_large" => ("copyFileTooLarge", "clipboard_file_too_large"),
+                _ => (fallback_feedback, "clipboard_file_unpreviewable"),
+            };
+            emit_clipboard_feedback(app, window, feedback);
+            Ok(Err(OperationResult::failed(
+                static_code,
+                None,
+                platform::clipboard_version(),
+            )))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn clipboard_file_text_copy(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if record_id.is_empty() || record_id.len() > 160 {
+        return Err("invalid_argument".into());
+    }
+    let text =
+        match load_single_file_text_for_action(&window, &app, &record_id, "copyFailed").await? {
+            Ok(text) => text,
+            Err(failed) => return Ok(failed),
+        };
+    match clipboard_text_copy_inner(&app, text, Some(record_id)).await {
+        Ok(()) => {
+            emit_clipboard_feedback(&app, &window, "copiedFileContent");
+            Ok(OperationResult {
+                status: "dispatched",
+                copy_status: "current",
+                code: None,
+            })
+        }
+        Err(_) => {
+            emit_clipboard_feedback(&app, &window, "copyFailed");
+            Ok(OperationResult::failed(
+                "copy_failed",
+                None,
+                platform::clipboard_version(),
+            ))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn clipboard_file_text_paste(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let caps = platform::capabilities();
+    if !caps.auto_paste || !caps.clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if record_id.is_empty() || record_id.len() > 160 {
+        return Err("invalid_argument".into());
+    }
+    let text =
+        match load_single_file_text_for_action(&window, &app, &record_id, "pasteFailed").await? {
+            Ok(text) => text,
+            Err(failed) => return Ok(failed),
+        };
+    clipboard_payload_paste_inner(
+        &window,
+        &app,
+        platform::ClipboardPayload::Text(text),
+        Some(record_id),
+        nami::model::WindowKind::Clipboard,
+        "pastedFileContent",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3765,30 +3982,15 @@ pub async fn translation_screenshot_paste(
     Ok(result)
 }
 
-#[tauri::command]
-pub async fn clipboard_text_copy(
-    window: Webview,
-    app: AppHandle,
+async fn clipboard_text_copy_inner(
+    app: &AppHandle,
     text: String,
     source_record_id: Option<String>,
 ) -> Result<(), String> {
-    authorize(&window, crate::FLOATING_WEBVIEWS)?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
-    if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
-        return Err("invalid_argument".into());
-    }
-    if source_record_id
-        .as_deref()
-        .is_some_and(|id| id.is_empty() || id.len() > 160)
-    {
-        return Err("invalid_argument".into());
-    }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let copied = text.clone();
-    on_main(&app, move |app| {
+    on_main(app, move |app| {
         let version = platform::write_clipboard(&platform::ClipboardPayload::Text(copied))
             .map_err(|(code, _)| code.to_owned())?;
         app.state::<AppState>()
@@ -3798,7 +4000,7 @@ pub async fn clipboard_text_copy(
     })
     .await??;
     if crate::clipboard_runtime::should_persist_internal_text_copy(&state, &text) {
-        match crate::clipboard_runtime::database(&app, move |database| {
+        match crate::clipboard_runtime::database(app, move |database| {
             let inherited_source = source_record_id
                 .as_deref()
                 .and_then(|id| database.clipboard_record(id).ok())
@@ -3810,8 +4012,8 @@ pub async fn clipboard_text_copy(
         .await
         {
             Ok(()) => {
-                crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
-                let _ = crate::clipboard_runtime::changed(&app);
+                crate::clipboard_preferences::enforce_history_live_capture_locked(app).await;
+                let _ = crate::clipboard_runtime::changed(app);
             }
             Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
         }
@@ -3819,33 +4021,15 @@ pub async fn clipboard_text_copy(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn clipboard_text_paste(
-    window: Webview,
-    app: AppHandle,
-    text: String,
+async fn clipboard_payload_paste_inner(
+    window: &Webview,
+    app: &AppHandle,
+    payload: platform::ClipboardPayload,
     source_record_id: Option<String>,
+    caller_kind: nami::model::WindowKind,
+    success_feedback_kind: &'static str,
 ) -> Result<OperationResult, String> {
-    authorize(&window, crate::FLOATING_WEBVIEWS)?;
-    let caller_kind = if window.label() == "translation" {
-        nami::model::WindowKind::Translation
-    } else {
-        nami::model::WindowKind::Clipboard
-    };
-    let caps = platform::capabilities();
-    if !caps.auto_paste || !caps.clipboard_write {
-        return Err("platform_unavailable".into());
-    }
-    if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
-        return Err("invalid_argument".into());
-    }
-    if source_record_id
-        .as_deref()
-        .is_some_and(|id| id.is_empty() || id.len() > 160)
-    {
-        return Err("invalid_argument".into());
-    }
-    let operation = on_main(&app, |app| {
+    let operation = on_main(app, |app| {
         let state = app.state::<AppState>();
         let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
         state.image_text_operation.fetch_add(1, Ordering::SeqCst);
@@ -3854,9 +4038,9 @@ pub async fn clipboard_text_paste(
     .await?;
     let state = app.state::<AppState>();
     let write = state.clipboard_writes.lock().await;
-    let payload = platform::ClipboardPayload::Text(text);
     let feedback_window = window.clone();
-    let initial = on_main(&app, move |app| {
+    let window_for_main = window.clone();
+    let initial = on_main(app, move |app| {
         let state = app.state::<AppState>();
         if state.operation.load(Ordering::SeqCst) != operation {
             return Err(OperationResult::failed(
@@ -3901,7 +4085,7 @@ pub async fn clipboard_text_paste(
         state.clipboard_version.store(version, Ordering::SeqCst);
         let written_at = std::time::Instant::now();
         let return_session = if platform::capabilities().native_history
-            && window.window().is_focused().unwrap_or(false)
+            && window_for_main.window().is_focused().unwrap_or(false)
         {
             pinned_paste_session_for(&nami::lock_or_recover(&state.windows), caller_kind)
         } else {
@@ -3939,26 +4123,32 @@ pub async fn clipboard_text_paste(
     let (target, version, written_at, return_session) = match initial {
         Ok(values) => {
             if let Some(record_id) = promote_record_id {
-                let _ = promote_pasted_record(&app, record_id).await;
+                let _ = promote_pasted_record(app, record_id).await;
             }
             values
         }
         Err(result) => {
             if result.copy_status == "current" {
                 if let Some(record_id) = promote_record_id {
-                    let _ = promote_pasted_record(&app, record_id).await;
+                    let _ = promote_pasted_record(app, record_id).await;
                 }
             }
             drop(write);
             if caller_kind == nami::model::WindowKind::Clipboard {
-                emit_paste_feedback(&app, &state, &feedback_window, &result);
+                emit_paste_feedback_with_success(
+                    app,
+                    &state,
+                    &feedback_window,
+                    &result,
+                    success_feedback_kind,
+                );
             }
             return Ok(result);
         }
     };
     drop(write);
     let result = deliver_pasted_keys(
-        &app,
+        app,
         target,
         version,
         written_at,
@@ -3968,9 +4158,195 @@ pub async fn clipboard_text_paste(
     )
     .await?;
     if caller_kind == nami::model::WindowKind::Clipboard {
-        emit_paste_feedback(&app, &state, &feedback_window, &result);
+        emit_paste_feedback_with_success(
+            app,
+            &state,
+            &feedback_window,
+            &result,
+            success_feedback_kind,
+        );
     }
     Ok(result)
+}
+
+#[tauri::command]
+pub async fn clipboard_text_copy(
+    window: Webview,
+    app: AppHandle,
+    text: String,
+    source_record_id: Option<String>,
+) -> Result<(), String> {
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
+        return Err("invalid_argument".into());
+    }
+    if source_record_id
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
+        return Err("invalid_argument".into());
+    }
+    clipboard_text_copy_inner(&app, text, source_record_id).await
+}
+
+#[tauri::command]
+pub async fn clipboard_text_paste(
+    window: Webview,
+    app: AppHandle,
+    text: String,
+    source_record_id: Option<String>,
+) -> Result<OperationResult, String> {
+    authorize(&window, crate::FLOATING_WEBVIEWS)?;
+    let caller_kind = if window.label() == "translation" {
+        nami::model::WindowKind::Translation
+    } else {
+        nami::model::WindowKind::Clipboard
+    };
+    let caps = platform::capabilities();
+    if !caps.auto_paste || !caps.clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if text.is_empty() || text.contains('\0') || text.len() > nami::clipboard::MAX_TEXT_BYTES {
+        return Err("invalid_argument".into());
+    }
+    if source_record_id
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
+        return Err("invalid_argument".into());
+    }
+    clipboard_payload_paste_inner(
+        &window,
+        &app,
+        platform::ClipboardPayload::Text(text),
+        source_record_id,
+        caller_kind,
+        "pasted",
+    )
+    .await
+}
+
+async fn decode_validated_png_base64(image_base64: String) -> Result<Vec<u8>, String> {
+    if image_base64.is_empty() {
+        return Err("invalid_argument".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes =
+            crate::media::decode_base64_bounded(&image_base64, nami::clipboard::MAX_IMAGE_BYTES)
+                .ok_or("invalid_argument")?;
+        if bytes.is_empty() {
+            return Err("invalid_argument".to_owned());
+        }
+        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
+            .map(|decoded| decoded.png_bytes)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "image_decode_failed".to_owned())?
+}
+
+#[tauri::command]
+pub async fn clipboard_data_image_copy(
+    window: Webview,
+    app: AppHandle,
+    image_base64: String,
+) -> Result<OperationResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    let png_bytes = match decode_validated_png_base64(image_base64).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            emit_clipboard_feedback(&app, &window, "copyFailed");
+            return Ok(OperationResult::failed(
+                "invalid_argument",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+    };
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    let payload_bytes = png_bytes.clone();
+    let written = on_main(&app, move |app| {
+        let version = platform::write_clipboard(&platform::ClipboardPayload::Image {
+            bytes: payload_bytes,
+            extension: "png".into(),
+        })
+        .map_err(|(code, _)| code.to_owned())?;
+        app.state::<AppState>()
+            .clipboard_version
+            .store(version, Ordering::SeqCst);
+        Ok::<_, String>(())
+    })
+    .await?;
+    if written.is_err() {
+        emit_clipboard_feedback(&app, &window, "copyFailed");
+        return Ok(OperationResult::failed(
+            "copy_failed",
+            None,
+            platform::clipboard_version(),
+        ));
+    }
+    if let Err(error) =
+        crate::clipboard_runtime::persist_screenshot_image_copy(&app, png_bytes, None).await
+    {
+        eprintln!("Nami clipboard history after preview image copy: {error}");
+    }
+    emit_clipboard_feedback(&app, &window, "copiedPreviewImage");
+    Ok(OperationResult {
+        status: "dispatched",
+        copy_status: "current",
+        code: None,
+    })
+}
+
+#[tauri::command]
+pub async fn clipboard_data_image_paste(
+    window: Webview,
+    app: AppHandle,
+    image_base64: String,
+    source_record_id: Option<String>,
+) -> Result<OperationResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let caps = platform::capabilities();
+    if !caps.auto_paste || !caps.clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    if source_record_id
+        .as_deref()
+        .is_some_and(|id| id.is_empty() || id.len() > 160)
+    {
+        return Err("invalid_argument".into());
+    }
+    let png_bytes = match decode_validated_png_base64(image_base64).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            emit_clipboard_feedback(&app, &window, "pasteFailed");
+            return Ok(OperationResult::failed(
+                "invalid_argument",
+                None,
+                platform::clipboard_version(),
+            ));
+        }
+    };
+    let payload = platform::prepare_image_paste(platform::ClipboardPayload::Image {
+        bytes: png_bytes,
+        extension: "png".into(),
+    });
+    clipboard_payload_paste_inner(
+        &window,
+        &app,
+        payload,
+        source_record_id,
+        nami::model::WindowKind::Clipboard,
+        "pastedPreviewImage",
+    )
+    .await
 }
 
 #[tauri::command]

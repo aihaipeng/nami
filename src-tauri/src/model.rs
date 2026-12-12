@@ -411,6 +411,7 @@ pub struct WindowState {
     pub records_browsing: bool,
     pub clipboard_detail_id: Option<String>,
     pub clipboard_detail_translate: bool,
+    pub clipboard_detail_derived: bool,
     #[serde(skip)]
     pub clipboard_detail_modes: VecDeque<(String, ClipboardDetailMode)>,
     #[serde(skip)]
@@ -471,6 +472,7 @@ impl Default for WindowState {
             records_browsing: true,
             clipboard_detail_id: None,
             clipboard_detail_translate: false,
+            clipboard_detail_derived: false,
             clipboard_detail_modes: VecDeque::new(),
             detail_selection_revision: 0,
             preview_qr_revision: 0,
@@ -758,31 +760,23 @@ impl WindowState {
         self.clipboard_detail_modes.push_back((record_id, mode));
     }
 
-    fn recalled_clipboard_detail_mode(&mut self, record_id: &str) -> Option<ClipboardDetailMode> {
-        let index = self
-            .clipboard_detail_modes
-            .iter()
-            .position(|(stored, _)| stored == record_id)?;
-        let entry = self.clipboard_detail_modes.remove(index)?;
-        let mode = entry.1;
-        self.clipboard_detail_modes.push_back(entry);
-        Some(mode)
-    }
-
-    fn apply_active_clipboard_detail_mode(&mut self) {
-        let mode = if self.clipboard_visible && self.clipboard_detail_visible {
-            self.clipboard_detail_id
-                .clone()
-                .and_then(|id| self.recalled_clipboard_detail_mode(&id))
-        } else {
-            None
-        };
-        self.clipboard_detail_translate = mode == Some(ClipboardDetailMode::Translate);
-    }
-
     pub fn reset_clipboard_detail_modes(&mut self) {
         self.clipboard_detail_modes.clear();
         self.clipboard_detail_translate = false;
+        self.clipboard_detail_derived = false;
+    }
+
+    pub fn set_clipboard_detail_derived(&mut self, active: bool) -> bool {
+        let next = active
+            && self.clipboard_visible
+            && self.clipboard_detail_visible
+            && !self.clipboard_detail_translate
+            && self.clipboard_detail_id.is_some();
+        if self.clipboard_detail_derived == next {
+            return false;
+        }
+        self.clipboard_detail_derived = next;
+        true
     }
 
     pub fn forget_clipboard_detail_mode(&mut self, record_id: &str) -> (bool, bool) {
@@ -830,7 +824,7 @@ impl WindowState {
     pub fn select_clipboard_detail(&mut self, id: Option<String>) {
         if self.clipboard_detail_id != id {
             self.clipboard_detail_id = id;
-            self.apply_active_clipboard_detail_mode();
+            self.reset_clipboard_detail_modes();
             self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
@@ -839,7 +833,9 @@ impl WindowState {
     fn set_clipboard_detail_visible(&mut self, visible: bool) {
         if self.clipboard_detail_visible != visible {
             self.clipboard_detail_visible = visible;
-            self.apply_active_clipboard_detail_mode();
+            if !visible {
+                self.reset_clipboard_detail_modes();
+            }
             self.detail_selection_revision = self.detail_selection_revision.wrapping_add(1);
             self.invalidate_preview_qr();
         }
@@ -871,11 +867,12 @@ impl WindowState {
     pub fn open_clipboard_translation(&mut self, record_id: String) {
         self.clipboard_visible = true;
         self.records_browsing = true;
-        self.remember_clipboard_detail_mode(record_id.clone(), ClipboardDetailMode::Translate);
-        self.select_clipboard_detail(Some(record_id));
+        self.select_clipboard_detail(Some(record_id.clone()));
         self.set_clipboard_detail_visible(true);
         self.clipboard_detail_width = self.clipboard_detail_width.max(CLIPBOARD_DETAIL_MIN_WIDTH);
-        self.apply_active_clipboard_detail_mode();
+        self.clipboard_detail_derived = false;
+        self.remember_clipboard_detail_mode(record_id, ClipboardDetailMode::Translate);
+        self.clipboard_detail_translate = true;
     }
 
     pub fn close_clipboard_translation(&mut self) {
@@ -1202,8 +1199,7 @@ mod tests {
         assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-1"));
         assert_eq!(state.right_target_width(), CLIPBOARD_DETAIL_DEFAULT_WIDTH);
 
-        // Navigating to another record shows that record's view (normal preview when none remembered)
-        // and returning to img-1 restores its remembered translate mode.
+        // Navigating to another record exits translate mode and returning to img-1 starts in the default raw view.
         state.open_clipboard_translation("img-1".into());
         assert!(state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-2".into()));
@@ -1211,9 +1207,9 @@ mod tests {
         assert!(!state.clipboard_detail_translate);
         assert_eq!(state.clipboard_detail_id.as_deref(), Some("rec-2"));
         state.select_clipboard_detail(Some("img-1".into()));
-        assert!(state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_translate);
 
-        // Collapsing detail hides active flags while preserving remembered mode across re-expand.
+        // Collapsing detail resets translate mode so re-expanding starts in the default raw view.
         state.open_clipboard_translation("rec-2".into());
         state.toggle_clipboard_details();
         assert!(!state.clipboard_detail_visible);
@@ -1221,7 +1217,7 @@ mod tests {
         assert_eq!(state.right_target_width(), 0.0);
         state.toggle_clipboard_details();
         assert!(state.clipboard_detail_visible);
-        assert!(state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_translate);
     }
 
     #[test]
@@ -1520,80 +1516,61 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_detail_modes_preserve_per_record_translate_lifecycle() {
-        let mut state = WindowState::default();
-        state.show_clipboard();
-        state.preview_clipboard_record("rec-1".into());
-        assert!(!state.has_clipboard_detail_mode());
-
-        // Enter translate mode
-        state.open_clipboard_translation("rec-1".into());
-        assert!(state.clipboard_detail_translate);
-        assert!(state.has_clipboard_detail_mode());
-
-        // Switching records preserves per-record translate mode across round-trip and detail collapse,
-        // while explicit clear resets only the active record.
-        state.select_clipboard_detail(Some("rec-2".into()));
-        assert!(!state.clipboard_detail_translate);
-        state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_translate);
-
-        state.toggle_clipboard_details();
-        assert!(!state.clipboard_detail_visible && !state.clipboard_detail_translate);
-        state.toggle_clipboard_details();
-        assert!(state.clipboard_detail_visible && state.clipboard_detail_translate);
-
-        state.open_clipboard_translation("rec-2".into());
-        assert!(state.clear_clipboard_detail_modes());
-        assert!(state.clipboard_detail_visible && !state.has_clipboard_detail_mode());
-        // Returning to rec-1 still recalls translate, while rec-2 stays cleared.
-        state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_translate);
-        state.select_clipboard_detail(Some("rec-2".into()));
-        assert!(!state.has_clipboard_detail_mode());
-    }
-
-    #[test]
-    fn clipboard_detail_modes_enforce_32_entry_lru_and_selective_translate_forget() {
+    fn clipboard_detail_modes_reset_on_record_switch_and_detail_collapse() {
         let mut state = WindowState::default();
         state.show_clipboard();
         assert!(!state.sync_records_session());
-        for idx in 1..=CLIPBOARD_DETAIL_MODE_LIMIT {
-            state.open_clipboard_translation(format!("rec-{idx}"));
-        }
-        // Touch rec-1 so rec-2 becomes the oldest entry.
-        state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_translate);
+        state.preview_clipboard_record("rec-1".into());
+        assert!(!state.has_clipboard_detail_mode());
+        assert!(!state.clipboard_detail_derived);
 
-        // Remembering rec-33 evicts rec-2 (not rec-1).
-        state.open_clipboard_translation("rec-33".into());
+        // Derived view flag toggles only while detail is open and not translating.
+        assert!(state.set_clipboard_detail_derived(true));
+        assert!(state.clipboard_detail_derived);
+
+        // Switching records resets derived view and translate mode cleanly (never auto-restores).
         state.select_clipboard_detail(Some("rec-2".into()));
-        assert!(!state.has_clipboard_detail_mode());
+        assert!(!state.clipboard_detail_derived);
+        assert!(!state.clipboard_detail_translate);
+
+        // Entering translate mode clears derived flag and marks translate active.
+        state.open_clipboard_translation("rec-1".into());
+        assert!(state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_derived);
+        assert!(state.has_clipboard_detail_mode());
+        assert!(!state.set_clipboard_detail_derived(true));
+
+        // Switching away and returning resets to default raw view.
+        state.select_clipboard_detail(Some("rec-2".into()));
+        assert!(!state.clipboard_detail_translate);
         state.select_clipboard_detail(Some("rec-1".into()));
-        assert!(state.clipboard_detail_translate);
+        assert!(!state.clipboard_detail_translate);
 
-        // Selective translate forget removes listed entries without touching others.
-        let (changed, exited) =
-            state.forget_clipboard_detail_translate_modes(&["rec-3".into(), "rec-33".into()]);
-        assert!(!changed && !exited);
-        assert!(state.clipboard_detail_translate);
-        state.select_clipboard_detail(Some("rec-3".into()));
-        assert!(!state.has_clipboard_detail_mode());
-        state.select_clipboard_detail(Some("rec-33".into()));
-        assert!(!state.has_clipboard_detail_mode());
+        // Collapsing detail clears active translate/derived mode as well.
+        state.open_clipboard_translation("rec-1".into());
+        state.toggle_clipboard_details();
+        assert!(!state.clipboard_detail_visible && !state.clipboard_detail_translate);
+        state.toggle_clipboard_details();
+        assert!(state.clipboard_detail_visible && !state.clipboard_detail_translate);
 
-        // Forgetting an active translate record reports active change and clears flag.
+        // Explicit clear and selective forget still clear active translate cleanly.
+        state.open_clipboard_translation("rec-2".into());
+        assert!(state.clear_clipboard_detail_modes());
+        assert!(state.clipboard_detail_visible && !state.has_clipboard_detail_mode());
+
         state.open_clipboard_translation("rec-4".into());
         let (changed, exited) = state.forget_clipboard_detail_translate_modes(&["rec-4".into()]);
         assert!(changed && exited);
         assert!(!state.clipboard_detail_translate);
 
-        // Hiding clipboard clears every remembered sub-view.
+        // Hiding clipboard clears every active mode.
+        state.open_clipboard_translation("rec-5".into());
         state.dismiss();
         assert!(state.sync_records_session());
         state.show_clipboard();
-        state.preview_clipboard_record("rec-1".into());
+        state.preview_clipboard_record("rec-5".into());
         assert!(!state.has_clipboard_detail_mode());
+        assert!(!state.clipboard_detail_derived);
     }
 
     #[test]

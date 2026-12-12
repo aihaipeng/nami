@@ -345,6 +345,65 @@ pub(crate) fn read_single_file_text_preview(
     })
 }
 
+pub(crate) fn read_single_file_text_full(path: &Path) -> Result<String, String> {
+    read_single_file_text_with_limit(path, clipboard::MAX_TEXT_BYTES)
+}
+
+fn read_single_file_text_with_limit(path: &Path, max_bytes: usize) -> Result<String, String> {
+    use std::io::Read;
+
+    if !open_target::is_safe_local_file_path(path) {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    let metadata = std::fs::metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "clipboard_file_missing".to_owned()
+        } else {
+            "clipboard_file_unpreviewable".to_owned()
+        }
+    })?;
+    if !metadata.is_file()
+        || metadata.len() == 0
+        || clipboard::is_dataless_file(&metadata)
+        || clipboard::is_image_file_path(path)
+        || clipboard::is_known_binary_preview_extension(path)
+    {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    if metadata.len() > max_bytes as u64 {
+        return Err("clipboard_file_too_large".into());
+    }
+    let file = std::fs::File::open(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            "clipboard_file_missing".to_owned()
+        } else {
+            "clipboard_file_unpreviewable".to_owned()
+        }
+    })?;
+    let initial_cap = (metadata.len() as usize).min(max_bytes + 1);
+    let mut buf = Vec::with_capacity(initial_cap);
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| "clipboard_file_unpreviewable".to_owned())?;
+    if buf.len() > max_bytes {
+        return Err("clipboard_file_too_large".into());
+    }
+    let probe_len = buf.len().min(clipboard::FILE_TEXT_PROBE_BYTES);
+    let probe_truncated = buf.len() > probe_len;
+    if !clipboard::looks_like_text_bytes(&buf[..probe_len], probe_truncated) {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    let text = clipboard::decode_bounded_preview_text(&buf, false)
+        .ok_or_else(|| "clipboard_file_unpreviewable".to_owned())?;
+    if text.is_empty() || text.contains('\0') {
+        return Err("clipboard_file_unpreviewable".into());
+    }
+    if text.len() > max_bytes {
+        return Err("clipboard_file_too_large".into());
+    }
+    Ok(text)
+}
+
 fn apply_initial_file_entries(
     detail: &mut ClipboardDetail,
     paths: &[String],
@@ -952,6 +1011,13 @@ mod tests {
         assert!(!large_preview.is_code);
         assert!(large_preview.text.len() <= clipboard::MAX_FILE_TEXT_PREVIEW_BYTES);
         assert!(large_preview.text.starts_with(unit));
+        let large_full = read_single_file_text_full(&large_md).unwrap();
+        assert_eq!(large_full, unit.repeat(repeats));
+        assert_eq!(
+            read_single_file_text_with_limit(&large_md, clipboard::MAX_FILE_TEXT_PREVIEW_BYTES)
+                .unwrap_err(),
+            "clipboard_file_too_large"
+        );
 
         // Multi-file omits text_previewable
         let multi = files_detail(&root, &[&html_path, &large_md], true);
