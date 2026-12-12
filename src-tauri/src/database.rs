@@ -4,9 +4,9 @@ mod retention;
 
 pub use backup::{
     decrypt_backup_file, encrypt_backup_file, finalize_backup_snapshot, inspect_backup,
-    inspect_backup_with_password, is_encrypted_backup, prepare_backup_import, BackupImportMode,
-    BackupImportReport, BackupSummary, PreparedBackupImport, TempFileGuard,
-    MAX_BACKUP_PASSWORD_BYTES,
+    inspect_backup_with_password, is_encrypted_backup, prepare_backup_import,
+    publish_backup_snapshot, BackupImportMode, BackupImportReport, BackupSummary,
+    PreparedBackupImport, TempFileGuard, MAX_BACKUP_PASSWORD_BYTES,
 };
 pub use clipboard::{
     orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,

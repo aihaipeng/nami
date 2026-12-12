@@ -71,12 +71,6 @@ impl Drop for TempStagingDirGuard {
     }
 }
 
-#[cfg(unix)]
-fn enforce_file_mode_0600(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-}
-
 pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -163,6 +157,56 @@ fn derive_backup_key(
     Ok(key)
 }
 
+fn encrypted_backup_len(plaintext_len: u64, chunk_size: u32) -> Option<u64> {
+    let tags = plaintext_len
+        .div_ceil(u64::from(chunk_size))
+        .checked_mul(AEAD_TAG_LEN as u64)?;
+    let size = plaintext_len
+        .checked_add(tags)?
+        .checked_add(ENCRYPTED_HEADER_LEN as u64)?;
+    (plaintext_len > 0 && size <= MAX_BACKUP_FILE_BYTES).then_some(size)
+}
+
+fn export_file_size(path: &Path) -> Result<u64, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "backup_export_failed")?;
+    if !meta.is_file() || !(1..=MAX_BACKUP_FILE_BYTES).contains(&meta.len()) {
+        return Err("backup_export_failed".into());
+    }
+    Ok(meta.len())
+}
+
+pub fn publish_backup_snapshot(
+    staging: &Path,
+    destination: &Path,
+    password: Option<&str>,
+) -> Result<u64, String> {
+    let parent = destination.parent().ok_or("backup_export_failed")?;
+    let path = parent.join(format!(
+        ".nami-backup-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    // Register cleanup only after exclusive creation; never unlink a colliding path.
+    let temp = if let Some(password) = password {
+        encrypt_backup_file(staging, &path, password)?;
+        TempFileGuard(path)
+    } else {
+        let size = export_file_size(staging)?;
+        let src = std::fs::File::open(staging).map_err(|_| "backup_export_failed")?;
+        let mut dst = create_restricted_temp_file(&path)?;
+        let temp = TempFileGuard(path);
+        let copied =
+            std::io::copy(&mut src.take(size + 1), &mut dst).map_err(|_| "backup_export_failed")?;
+        if copied != size {
+            return Err("backup_export_failed".into());
+        }
+        dst.sync_all().map_err(|_| "backup_export_failed")?;
+        temp
+    };
+    let size = export_file_size(&temp.0)?;
+    std::fs::rename(&temp.0, destination).map_err(|_| "backup_export_failed")?;
+    Ok(size)
+}
+
 pub fn encrypt_backup_file(
     source: &Path,
     destination: &Path,
@@ -192,11 +236,9 @@ fn encrypt_backup_file_with_params(
     {
         return Err("invalid_argument".into());
     }
-    let meta = std::fs::symlink_metadata(source).map_err(|_| "backup_export_failed")?;
-    let plaintext_len = meta.len();
-    if !meta.is_file() || plaintext_len == 0 || plaintext_len > MAX_BACKUP_FILE_BYTES {
-        return Err("backup_export_failed".into());
-    }
+    let plaintext_len = export_file_size(source)?;
+    let encrypted_len =
+        encrypted_backup_len(plaintext_len, chunk_size).ok_or("backup_export_failed")?;
 
     let rng = SystemRandom::new();
     let mut salt = [0u8; 32];
@@ -226,7 +268,6 @@ fn encrypt_backup_file_with_params(
 
     let write_result = (|| -> Result<u64, String> {
         dst.write_all(&header).map_err(|_| "backup_export_failed")?;
-        let mut total_written = ENCRYPTED_HEADER_LEN as u64;
         let mut remaining = plaintext_len;
         let mut chunk_index = 0u64;
         let mut buffer = Zeroizing::new(Vec::with_capacity(chunk_size as usize + AEAD_TAG_LEN));
@@ -241,17 +282,15 @@ fn encrypt_backup_file_with_params(
             key.seal_in_place_append_tag(nonce, Aad::from(&aad), &mut *buffer)
                 .map_err(|_| "backup_export_failed")?;
             dst.write_all(&buffer).map_err(|_| "backup_export_failed")?;
-            total_written = total_written
-                .checked_add(buffer.len() as u64)
-                .ok_or("backup_export_failed")?;
             buffer.zeroize();
             remaining -= take as u64;
             chunk_index += 1;
         }
         dst.sync_all().map_err(|_| "backup_export_failed")?;
-        Ok(total_written)
+        Ok(encrypted_len)
     })();
 
+    drop(dst);
     if write_result.is_err() {
         let _ = std::fs::remove_file(destination);
     }
@@ -302,11 +341,7 @@ pub fn decrypt_backup_file(
     {
         return Err("backup_invalid".into());
     }
-    let total_chunks = plaintext_len.div_ceil(u64::from(chunk_size));
-    let expected_len = (ENCRYPTED_HEADER_LEN as u64)
-        .checked_add(plaintext_len)
-        .and_then(|v| v.checked_add(total_chunks.checked_mul(AEAD_TAG_LEN as u64)?))
-        .ok_or("backup_invalid")?;
+    let expected_len = encrypted_backup_len(plaintext_len, chunk_size).ok_or("backup_invalid")?;
     if file_len != expected_len {
         return Err("backup_invalid".into());
     }
@@ -435,6 +470,8 @@ fn open_validated_backup(path: &Path) -> Result<(Connection, u64), String> {
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags).map_err(|_| "backup_invalid")?;
+    // Keep validation, image restoration and record import on one snapshot until connection drop.
+    conn.execute_batch("BEGIN DEFERRED").map_err(backup_error)?;
     let app_id: i64 = conn
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(|_| "backup_invalid")?;
@@ -554,87 +591,39 @@ fn load_source_map(conn: &Connection) -> Result<HashMap<i64, String>, String> {
     Ok(map)
 }
 
-fn validate_backup_images(backup: &Connection) -> Result<HashSet<String>, String> {
-    let mut stmt = backup
-        .prepare("SELECT image_path, sha256, data FROM _nami_backup_images")
+// Keep invalid rows visible as NULL, without fetching an oversized BLOB into the result.
+const BACKUP_IMAGE_ROWS: &str = "SELECT image_path, sha256,
+    CASE WHEN typeof(data) = 'blob' AND length(data) BETWEEN 1 AND ?1 THEN data END
+    FROM _nami_backup_images";
+
+fn visit_backup_images(
+    backup: &Connection,
+    mut visit: impl FnMut(String, &str, &str, &[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut stmt = backup.prepare(BACKUP_IMAGE_ROWS).map_err(backup_error)?;
+    let mut rows = stmt
+        .query([clipboard::MAX_IMAGE_BYTES as i64])
         .map_err(backup_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })
-        .map_err(backup_error)?;
-    let mut valid_images = HashSet::new();
-    for row in rows {
-        let (image_path, sha256, data) = row.map_err(backup_error)?;
-        if data.len() > clipboard::MAX_IMAGE_BYTES {
-            return Err("backup_invalid".into());
-        }
+    while let Some(row) = rows.next().map_err(backup_error)? {
+        let data = row
+            .get_ref(2)
+            .map_err(backup_error)?
+            .as_blob()
+            .map_err(|_| "backup_invalid")?;
+        let image_path: String = row.get(0).map_err(backup_error)?;
+        let sha256: String = row.get(1).map_err(backup_error)?;
         let extension =
             clipboard::image_extension_from_path(&image_path).ok_or("backup_invalid")?;
-        if clipboard::detect_raster_image_extension(&data) != Some(extension) {
+        if clipboard::detect_raster_image_extension(data) != Some(extension) {
             return Err("backup_invalid".into());
         }
-        let hash = clipboard::fingerprint("image", &data);
-        if hash != sha256 {
+        let hash = clipboard::fingerprint("image", data);
+        if hash != sha256 || image_path != format!("origin/{}/{}.{}", &hash[..2], hash, extension) {
             return Err("backup_invalid".into());
         }
-        let expected_path = format!("origin/{}/{}.{}", &hash[..2], hash, extension);
-        if expected_path != image_path {
-            return Err("backup_invalid".into());
-        }
-        valid_images.insert(image_path);
+        visit(image_path, extension, &hash, data)?;
     }
-    Ok(valid_images)
-}
-
-fn restore_backup_images(backup: &Connection, image_root: &Path) -> Result<Vec<String>, String> {
-    let mut stmt = backup
-        .prepare("SELECT image_path, sha256, data FROM _nami_backup_images")
-        .map_err(backup_error)?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })
-        .map_err(backup_error)?;
-    let mut created_paths = Vec::new();
-    let result = (|| -> Result<(), String> {
-        for row in rows {
-            let (image_path, sha256, data) = row.map_err(backup_error)?;
-            if data.len() > clipboard::MAX_IMAGE_BYTES {
-                return Err("backup_invalid".into());
-            }
-            let extension =
-                clipboard::image_extension_from_path(&image_path).ok_or("backup_invalid")?;
-            if clipboard::fingerprint("image", &data) != sha256 {
-                return Err("backup_invalid".into());
-            }
-            let (stored_path, created) =
-                clipboard::store_image_with_status(image_root, &data, extension)
-                    .map_err(|_| "backup_invalid")?;
-            if created {
-                created_paths.push(stored_path.clone());
-            }
-            if stored_path != image_path {
-                return Err("backup_invalid".into());
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        for relative in &created_paths {
-            let _ = clipboard::remove_image(image_root, relative);
-        }
-        return Err(error);
-    }
-    Ok(created_paths)
+    Ok(())
 }
 
 pub struct PreparedBackupImport {
@@ -644,31 +633,22 @@ pub struct PreparedBackupImport {
     source_map: HashMap<i64, String>,
     valid_images: HashSet<String>,
     restored_images: usize,
-    created_images: Vec<String>,
-    restored_root: Option<PathBuf>,
 }
 
 impl PreparedBackupImport {
     pub fn restore_images(&mut self, image_root: &Path) -> Result<usize, String> {
-        let created = restore_backup_images(&self.backup, image_root)?;
-        self.restored_images = created.len();
-        self.created_images = created;
-        self.restored_root = Some(image_root.to_path_buf());
-        Ok(self.restored_images)
-    }
-
-    fn rollback_created_images(&mut self) {
-        if let Some(root) = self.restored_root.as_deref() {
-            for relative in self.created_images.drain(..) {
-                let _ = clipboard::remove_image(root, &relative);
-            }
-        }
-    }
-}
-
-impl Drop for PreparedBackupImport {
-    fn drop(&mut self) {
-        self.rollback_created_images();
+        // Live captures can adopt a content-addressed file before commit. Only normal
+        // reference-aware orphan cleanup can safely reclaim files from a failed import.
+        let mut created = 0;
+        visit_backup_images(&self.backup, |_, extension, hash, data| {
+            let (_, new) =
+                clipboard::store_image_with_hash_status(image_root, data, extension, hash)
+                    .map_err(|_| "backup_invalid")?;
+            created += usize::from(new);
+            Ok(())
+        })?;
+        self.restored_images = created;
+        Ok(created)
     }
 }
 
@@ -812,22 +792,17 @@ pub fn finalize_backup_snapshot(
                 .map_err(storage_error)?;
             // Stream each image file directly into SQLite without holding all image blobs in memory.
             for relative in referenced {
-                match clipboard::read_image(image_root, &relative) {
-                    Ok(bytes) => {
-                        // `read_image` already verified SHA-256 against the content-addressed filename stem.
-                        let hash = relative
-                            .rsplit('/')
-                            .next()
-                            .and_then(|name| name.split('.').next())
-                            .ok_or("storage_path")?;
-                        insert_image
-                            .execute(params![relative, hash, bytes])
-                            .map_err(storage_error)?;
-                        image_count += 1;
-                    }
-                    Err(code) if code == "clipboard_image_missing" => continue,
-                    Err(code) => return Err(code),
-                }
+                let bytes = clipboard::read_image(image_root, &relative)?;
+                // read_image verified SHA-256 against the content-addressed filename stem.
+                let hash = relative
+                    .rsplit('/')
+                    .next()
+                    .and_then(|name| name.split('.').next())
+                    .ok_or("storage_path")?;
+                insert_image
+                    .execute(params![relative, hash, bytes])
+                    .map_err(storage_error)?;
+                image_count += 1;
             }
         }
         let meta_entries = [
@@ -848,9 +823,7 @@ pub fn finalize_backup_snapshot(
         tx.commit().map_err(storage_error)?;
         drop(backup);
 
-        let file_size = std::fs::metadata(staging_path)
-            .map_err(|_| "backup_export_failed")?
-            .len();
+        let file_size = export_file_size(staging_path)?;
         Ok(BackupSummary {
             exported_at,
             clipboard_count: clipboard_count.max(0) as usize,
@@ -884,7 +857,11 @@ pub fn prepare_backup_import(
         .as_ref()
         .map_or(backup_path, |guard| guard.0.as_path());
     let (backup, _) = open_validated_backup(effective_path)?;
-    let valid_images = validate_backup_images(&backup)?;
+    let mut valid_images = HashSet::new();
+    visit_backup_images(&backup, |path, _, _, _| {
+        valid_images.insert(path);
+        Ok(())
+    })?;
     let source_map = load_source_map(&backup)?;
     Ok(PreparedBackupImport {
         backup,
@@ -893,8 +870,6 @@ pub fn prepare_backup_import(
         source_map,
         valid_images,
         restored_images: 0,
-        created_images: Vec::new(),
-        restored_root: None,
     })
 }
 
@@ -1076,16 +1051,13 @@ fn validate_imported_record_row(
 impl HistoryDatabase {
     pub fn snapshot_for_backup(&self, staging_path: &Path) -> Result<(), String> {
         let staging_str = staging_path.to_str().ok_or("backup_export_failed")?;
-        if staging_path.exists() {
-            let _ = std::fs::remove_file(staging_path);
-        }
-        self.connection
+        drop(create_restricted_temp_file(staging_path)?);
+        if let Err(error) = self
+            .connection
             .execute("VACUUM INTO ?1", params![staging_str])
-            .map_err(storage_error)?;
-        #[cfg(unix)]
-        if enforce_file_mode_0600(staging_path).is_err() {
+        {
             let _ = std::fs::remove_file(staging_path);
-            return Err("backup_export_failed".into());
+            return Err(storage_error(error));
         }
         Ok(())
     }
@@ -1093,10 +1065,15 @@ impl HistoryDatabase {
     pub fn export_backup(
         &self,
         image_root: &Path,
-        staging_path: &Path,
+        destination: &Path,
     ) -> Result<BackupSummary, String> {
-        self.snapshot_for_backup(staging_path)?;
-        finalize_backup_snapshot(staging_path, image_root)
+        let dir = TempStagingDirGuard::create("nami-backup-export")
+            .map_err(|_| "backup_export_failed")?;
+        let staging = dir.path().join("snapshot.sqlite3");
+        self.snapshot_for_backup(&staging)?;
+        let mut summary = finalize_backup_snapshot(&staging, image_root)?;
+        summary.file_size = publish_backup_snapshot(&staging, destination, None)?;
+        Ok(summary)
     }
 
     pub fn import_backup_with_password(
@@ -1124,7 +1101,7 @@ impl HistoryDatabase {
 
     pub fn commit_prepared_backup_import(
         &mut self,
-        mut prepared: PreparedBackupImport,
+        prepared: PreparedBackupImport,
         mode: BackupImportMode,
     ) -> Result<BackupImportReport, String> {
         let backup = &prepared.backup;
@@ -1621,7 +1598,6 @@ impl HistoryDatabase {
         super::clipboard::sync_pin_paste_keys(&tx)?;
 
         tx.commit().map_err(storage_error)?;
-        prepared.created_images.clear();
 
         let clipboard_total: i64 = self
             .connection
@@ -1679,6 +1655,208 @@ mod tests {
             image_path: Some(rel_img.into()),
             fingerprint: clipboard::fingerprint("image", png),
         }
+    }
+
+    fn check_missing_image_preserves_destination(attachment: bool) {
+        let dir = TempStagingDirGuard::create("nami-backup-missing").unwrap();
+        let root = dir.path();
+        let images = root.join("images");
+        let mut db = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        let png = sample_png();
+        let relative = clipboard::store_image(&images, &png, "png").unwrap();
+        if attachment {
+            let paths = vec!["/fixture.png".to_owned()];
+            let text = serde_json::to_string(&paths).unwrap();
+            let record = clipboard::ClipboardRecord {
+                kind: "files".into(),
+                fingerprint: clipboard::fingerprint("files", text.as_bytes()),
+                ..clip_text("files", &text)
+            };
+            db.clipboard_insert_capture(
+                &record,
+                Some(&clipboard::ClipboardFileRepresentation {
+                    paths,
+                    image_path: relative.clone(),
+                }),
+                None,
+            )
+            .unwrap();
+        } else {
+            db.clipboard_insert(&clip_image("main", &relative, &png))
+                .unwrap();
+        }
+        let target = root.join("backup.namibak");
+        assert_eq!(db.export_backup(&images, &target).unwrap().image_count, 1);
+        let original = std::fs::read(&target).unwrap();
+        clipboard::remove_image(&images, &relative).unwrap();
+        assert!(db.export_backup(&images, &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+    }
+
+    #[test]
+    fn missing_main_image_preserves_destination() {
+        check_missing_image_preserves_destination(false);
+    }
+
+    #[test]
+    fn missing_attachment_image_preserves_destination() {
+        check_missing_image_preserves_destination(true);
+    }
+
+    #[test]
+    fn publication_enforces_final_two_gib_boundary_without_replacing_old_file() {
+        let dir = TempStagingDirGuard::create("nami-backup-boundary").unwrap();
+        let source = dir.path().join("sparse.snapshot");
+        let file = std::fs::File::create(&source).unwrap();
+        let destination = dir.path().join("previous.namibak");
+        std::fs::write(&destination, b"previous").unwrap();
+        let limit = 2 * 1024 * 1024 * 1024u64;
+        file.set_len(limit).unwrap();
+        assert_eq!(export_file_size(&source).unwrap(), limit);
+        file.set_len(limit + 1).unwrap();
+        assert_eq!(
+            publish_backup_snapshot(&source, &destination, None).unwrap_err(),
+            "backup_export_failed"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous");
+
+        // 2048 one-MiB chunks (last partial), each with a 16-byte tag, plus the 72-byte header.
+        let largest_plaintext = limit - 72 - 2048 * 16;
+        assert_eq!(
+            encrypted_backup_len(largest_plaintext, DEFAULT_CHUNK_SIZE),
+            Some(limit)
+        );
+        file.set_len(largest_plaintext + 1).unwrap();
+        assert_eq!(
+            publish_backup_snapshot(&source, &destination, Some("secret")).unwrap_err(),
+            "backup_export_failed"
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    #[ignore = "writes two full 2 GiB outputs; run explicitly for release validation"]
+    fn publish_exact_two_gib_files() {
+        let dir = TempStagingDirGuard::create("nami-full-backup-boundary").unwrap();
+        let source = dir.path().join("sparse.snapshot");
+        let file = std::fs::File::create(&source).unwrap();
+        let dest = dir.path().join("final.namibak");
+        let limit = 2 * 1024 * 1024 * 1024u64;
+        for (length, password) in [(limit, None), (limit - 72 - 2048 * 16, Some("fixture"))] {
+            file.set_len(length).unwrap();
+            assert_eq!(
+                publish_backup_snapshot(&source, &dest, password).unwrap(),
+                limit
+            );
+            assert_eq!(dest.metadata().unwrap().len(), limit);
+            assert_eq!(is_encrypted_backup(&dest).unwrap(), password.is_some());
+        }
+    }
+
+    #[test]
+    fn failed_publish_cleans_private_sibling_in_both_modes() {
+        let dir = TempStagingDirGuard::create("nami-backup-publish").unwrap();
+        let source = dir.path().join("snapshot");
+        std::fs::write(&source, b"sensitive").unwrap();
+        let destination = dir.path().join("existing-directory");
+        std::fs::create_dir(&destination).unwrap();
+        for password in [None, Some("secret")] {
+            assert_eq!(
+                publish_backup_snapshot(&source, &destination, password).unwrap_err(),
+                "backup_export_failed"
+            );
+            assert!(destination.is_dir());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn replace_reads_one_archive_snapshot_after_concurrent_image_deletion() {
+        let dir = TempStagingDirGuard::create("nami-backup-snapshot").unwrap();
+        let images = dir.path().join("source-images");
+        let backup = dir.path().join("archive.sqlite3");
+        let png = sample_png();
+        let path = clipboard::store_image(&images, &png, "png").unwrap();
+        let mut src = HistoryDatabase::open(&dir.path().join("source.sqlite3")).unwrap();
+        src.clipboard_insert(&clip_image("imported", &path, &png))
+            .unwrap();
+        src.export_backup(&images, &backup).unwrap();
+        let writer = Connection::open(&backup).unwrap();
+        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut prepared = prepare_backup_import(&backup, None).unwrap();
+        assert_eq!(
+            writer
+                .execute("DELETE FROM _nami_backup_images", [])
+                .unwrap(),
+            1
+        );
+
+        let mut live = HistoryDatabase::open(&dir.path().join("live.sqlite3")).unwrap();
+        live.clipboard_insert(&clip_text("old", "previous history"))
+            .unwrap();
+        let restored = dir.path().join("restored-images");
+        prepared.restore_images(&restored).unwrap();
+        assert_eq!(
+            writer
+                .execute(
+                    "UPDATE clipboard_records SET id='changed-after-restore'",
+                    []
+                )
+                .unwrap(),
+            1
+        );
+        live.commit_prepared_backup_import(prepared, BackupImportMode::Replace)
+            .unwrap();
+        let imported = live.clipboard_record("imported").unwrap();
+        assert_eq!(
+            clipboard::read_image(&restored, imported.image_path.as_deref().unwrap()).unwrap(),
+            png
+        );
+    }
+
+    #[test]
+    fn oversized_image_is_masked_and_rejected_without_changing_a_prepared_snapshot() {
+        let dir = TempStagingDirGuard::create("nami-backup-blob-limit").unwrap();
+        let images = dir.path().join("images");
+        let source = dir.path().join("source.sqlite3");
+        let backup = dir.path().join("backup.sqlite3");
+        let src_images = dir.path().join("src_images");
+        let png = sample_png();
+        let relative = clipboard::store_image(&src_images, &png, "png").unwrap();
+        let mut db = HistoryDatabase::open(&source).unwrap();
+        db.clipboard_insert(&clip_image("imported", &relative, &png))
+            .unwrap();
+        db.export_backup(&src_images, &backup).unwrap();
+        let mut live = HistoryDatabase::open(&dir.path().join("live.sqlite3")).unwrap();
+        live.clipboard_insert(&clip_image("live", &relative, &png))
+            .unwrap();
+        let conn = Connection::open(&backup).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        let mut prepared = prepare_backup_import(&backup, None).unwrap();
+        conn.execute(
+            "INSERT INTO _nami_backup_images VALUES ('oversize', '', zeroblob(?1))",
+            [clipboard::MAX_IMAGE_BYTES as i64 + 1],
+        )
+        .unwrap();
+        // Check the SQLite projection itself, not just a later Rust rejection of bad content.
+        let masked: bool = conn
+            .query_row(
+                &format!("{BACKUP_IMAGE_ROWS} WHERE image_path='oversize'"),
+                [clipboard::MAX_IMAGE_BYTES as i64],
+                |row| Ok(matches!(row.get_ref(2)?, rusqlite::types::ValueRef::Null)),
+            )
+            .unwrap();
+        assert!(masked);
+        assert_eq!(prepared.restore_images(&images).unwrap(), 1);
+        let live_record = live.clipboard_record("live").unwrap();
+        assert_eq!(
+            clipboard::read_image(&images, live_record.image_path.as_deref().unwrap()).unwrap(),
+            png
+        );
+        assert!(
+            matches!(prepare_backup_import(&backup, None), Err(code) if code == "backup_invalid")
+        );
     }
 
     #[test]
@@ -1917,7 +2095,9 @@ mod tests {
             4096,
         )
         .unwrap();
-        assert!(enc_size > ENCRYPTED_HEADER_LEN as u64);
+        let plain_len = plain_path.metadata().unwrap().len();
+        assert_eq!(enc_size, 72 + plain_len + 16 * plain_len.div_ceil(4096));
+        assert_eq!(enc_size, enc_path.metadata().unwrap().len());
         assert!(is_encrypted_backup(&enc_path).unwrap());
 
         // Missing or wrong password fails cleanly.
@@ -2083,27 +2263,55 @@ mod tests {
         assert_eq!(summary.image_count, 1);
 
         let encrypted_path = root.join("encrypted.namibak");
-        encrypt_backup_file(&snapshot_path, &encrypted_path, "s4-offlock-pass").unwrap();
+        std::fs::write(&encrypted_path, b"previous backup").unwrap();
+        let size =
+            publish_backup_snapshot(&snapshot_path, &encrypted_path, Some("s4-offlock-pass"))
+                .unwrap();
+        assert_eq!(size, encrypted_path.metadata().unwrap().len());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                encrypted_path.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
 
         // Prepare validates decryption, quick_check, and SHA-256 without writing to dst_images yet.
         let mut aborted = prepare_backup_import(&encrypted_path, Some("s4-offlock-pass")).unwrap();
         assert!(!dst_images.join(&rel_img).exists());
         assert_eq!(aborted.restore_images(&dst_images).unwrap(), 1);
         assert!(dst_images.join(&rel_img).exists());
-        // Dropping an uncommitted prepared import rolls back newly created image files.
-        drop(aborted);
-        assert!(!dst_images.join(&rel_img).exists());
+        // Model live capture in the unlocked interval between restore and the replace transaction.
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        let live_image = clipboard::store_image(&dst_images, &png, "png").unwrap();
+        dst.clipboard_insert(&clip_image("live-capture", &live_image, &png))
+            .unwrap();
+        dst.connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_import BEFORE INSERT ON clipboard_records
+            BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
+            )
+            .unwrap();
+        assert!(dst
+            .commit_prepared_backup_import(aborted, BackupImportMode::Replace)
+            .is_err());
+        let live = dst.clipboard_record("live-capture").unwrap();
+        assert_eq!(
+            clipboard::read_image(&dst_images, live.image_path.as_deref().unwrap()).unwrap(),
+            png
+        );
+        dst.connection
+            .execute_batch("DROP TRIGGER fail_import")
+            .unwrap();
 
         let mut prepared = prepare_backup_import(&encrypted_path, Some("s4-offlock-pass")).unwrap();
-        assert_eq!(prepared.restore_images(&dst_images).unwrap(), 1);
-        assert_eq!(prepared.restored_images, 1);
-
-        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        assert_eq!(prepared.restore_images(&dst_images).unwrap(), 0);
         let report = dst
             .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
             .unwrap();
         assert_eq!(report.imported_clipboard, 2);
-        assert_eq!(report.restored_images, 1);
+        assert_eq!(report.restored_images, 0);
         assert_eq!(clipboard::read_image(&dst_images, &rel_img).unwrap(), png);
         assert_eq!(
             dst.preference("appearance").unwrap().as_deref(),
@@ -2137,6 +2345,10 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(snap_mode, 0o600);
+        assert_eq!(
+            src.snapshot_for_backup(&snapshot_path).unwrap_err(),
+            "backup_export_failed"
+        );
 
         finalize_backup_snapshot(&snapshot_path, &src_images).unwrap();
 
