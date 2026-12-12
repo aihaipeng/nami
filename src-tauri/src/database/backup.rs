@@ -696,6 +696,32 @@ pub fn finalize_backup_snapshot(
             })
             .map_err(storage_error)?;
 
+        // Strip derived FTS5 shadow tables/triggers and VACUUM BEFORE writing multi-MiB
+        // images and re-inlined blobs so VACUUM only rewrites the compact base tables and
+        // never duplicates the full archive on disk.
+        {
+            let drop_tx = backup
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            drop_tx
+                .execute_batch(
+                    "DROP TRIGGER IF EXISTS clipboard_insert;
+                     DROP TRIGGER IF EXISTS clipboard_delete;
+                     DROP TRIGGER IF EXISTS clipboard_search_update;
+                     DROP TRIGGER IF EXISTS clipboard_title_insert;
+                     DROP TRIGGER IF EXISTS clipboard_title_delete;
+                     DROP TRIGGER IF EXISTS clipboard_ocr_insert;
+                     DROP TRIGGER IF EXISTS clipboard_ocr_delete;
+                     DROP TRIGGER IF EXISTS clipboard_ocr_update;
+                     DROP TABLE IF EXISTS clipboard_search;
+                     DROP TABLE IF EXISTS clipboard_title_search;
+                     DROP TABLE IF EXISTS clipboard_ocr_search;",
+                )
+                .map_err(storage_error)?;
+            drop_tx.commit().map_err(storage_error)?;
+        }
+        backup.execute_batch("VACUUM;").map_err(storage_error)?;
+
         let tx = backup
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
@@ -788,7 +814,12 @@ pub fn finalize_backup_snapshot(
             for relative in referenced {
                 match clipboard::read_image(image_root, &relative) {
                     Ok(bytes) => {
-                        let hash = clipboard::fingerprint("image", &bytes);
+                        // `read_image` already verified SHA-256 against the content-addressed filename stem.
+                        let hash = relative
+                            .rsplit('/')
+                            .next()
+                            .and_then(|name| name.split('.').next())
+                            .ok_or("storage_path")?;
                         insert_image
                             .execute(params![relative, hash, bytes])
                             .map_err(storage_error)?;
