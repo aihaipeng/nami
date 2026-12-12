@@ -32,6 +32,7 @@ CASE_NAMES['clipboard-capture-burst'] = 'clipboard burst sampling and idle cost'
 CASE_NAMES['clipboard-image-index'] = 'clipboard local image indexing and performance'
 CASE_NAMES['clipboard-details'] = 'clipboard full details and hover navigation'
 CASE_NAMES['cross-app'] = 'cross-process selection and clipboard safety'
+CASE_NAMES['clipboard-deep-scroll'] = 'ordinary row deep scroll and return'
 CASE_NAMES['memory-reclaim'] = 'idle 20s memory reclaim, 10x settings lifecycle, and interactive performance'
 SMOKE_CASES = (
     ('clipboard-shortcuts', True), ('clipboard-translate-shortcut', False), ('clipboard-menu-paste', False), ('selection-open', True),
@@ -78,6 +79,9 @@ def test_native_ui():
     report = target / ('native-ui-visible-report.json' if visible else 'native-ui-report.json')
     smoke = os.environ.get('NAMI_UI_TEST_SMOKE') == '1'
     selected_case = os.environ.get('NAMI_UI_TEST_CASE')
+    if selected_case == 'clipboard-deep-scroll':
+        scroll_mode = os.environ.get('NAMI_UI_TEST_SCROLL_MODE')
+        assert scroll_mode in {'legacy', 'bounded'}, 'Select legacy or bounded explicitly before building'
     cross_mode = os.environ.get('NAMI_UI_TEST_CROSS_APP')
     assert not (smoke and cross_mode in {'full', 'denied'}), 'Run full and denied as targeted checks on the same prebuilt host'
     targeted_external = selected_case == 'cross-app' and cross_mode in {'full', 'denied', 'denied-fresh'}
@@ -90,6 +94,11 @@ def test_native_ui():
     if smoke and os.environ.get('NAMI_UI_TEST_CROSS_APP'):
         cases = (*cases, ('cross-app', True))
     for selected, case_visible in cases:
+        if selected == 'clipboard-deep-scroll':
+            for size in (1000, 5000, 10000):
+                report = target / f'native-ui-deep-scroll-{scroll_mode}-{size}.json'
+                run_native_case(target, report, case_visible, selected, size)
+            continue
         if smoke:
             report = target / f'native-ui-smoke-{selected}-report.json'
         elif selected in {'clipboard-capture-burst', 'clipboard-image-index'}:
@@ -103,10 +112,12 @@ def test_native_ui():
     print('OS mouse live-resize and material/remote-content visual quality remain unverified.')
 
 
-def run_native_case(target, report, visible, selected):
+def run_native_case(target, report, visible, selected, deep_scroll_size=None):
     run_id = uuid.uuid4().hex
     environment = {**os.environ, 'NAMI_UI_TEST_VISIBLE': '1' if visible else '0',
                    'NAMI_UI_TEST_REPORT': str(report), 'NAMI_UI_TEST_RUN_ID': run_id}
+    if deep_scroll_size is not None:
+        environment['NAMI_UI_TEST_SCROLL_ROWS'] = str(deep_scroll_size)
     if selected:
         environment['NAMI_UI_TEST_CASE'] = selected
         print(f'Running native case: {selected}', flush=True)
@@ -130,6 +141,22 @@ def run_native_case(target, report, visible, selected):
     else:
         check_report(result, run_id, visible)
     assert run.returncode == 0, f'Native test process exited with {run.returncode}'
+    if deep_scroll_size is not None:
+        samples = result['domCases'][0]['samples']
+        assert [s['phase'] for s in samples] == ['head', 'tail', 'returned']
+        assert all(s['mode'] == environment['NAMI_UI_TEST_SCROLL_MODE'] and s['fixtureRows'] == deep_scroll_size for s in samples)
+        head, tail, returned = (s['metrics'] for s in samples)
+        assert returned['anchor']['id'] == head['anchor']['id'] and returned['scrollTop'] == 0
+        assert abs(returned['anchor']['offset'] - head['anchor']['offset']) <= 1
+        assert head['firstPageRows'] == 50 and returned['maxContinuationInFlight'] == 1
+        assert 0 < returned['matchedReturnAnchors'] == tail['savedReturnAnchors']
+        if returned['mode'] == 'legacy':
+            assert returned['matchedReturnAnchors'] == deep_scroll_size // head['firstPageRows']
+            assert returned['continuationRequests'] == tail['continuationRequests'] and not returned['newerRequests']
+        else:
+            assert tail['olderRequests'] > 0 and returned['newerRequests'] > tail['newerRequests']
+            assert 0 < returned['maxOrdinaryModels'] <= 250
+        assert 0 < returned['maxSampledDom'] < head['firstPageRows']  # fixed test viewport, short text
     if pairing is not None:
         check_cross_app_permission_evidence(result, mode)
         assert session_host_identity(executable) == pairing['host'], 'Test bundle or console account changed during the run'
