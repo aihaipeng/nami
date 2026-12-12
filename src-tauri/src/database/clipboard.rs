@@ -1886,7 +1886,8 @@ impl HistoryDatabase {
             Some("link" | "email" | "color") => " AND 0",
             Some(_) => " AND kind=:kind",
         };
-        let indexed = !search.advanced && needle.chars().count() >= 3 && !needle.contains('\0');
+        let short_literal = !search.advanced && needle.chars().nth(2).is_none();
+        let indexed = !search.advanced && !short_literal && !needle.contains('\0');
         let favorite = if bookmark_id.is_some() {
             if schema.has_bookmark_groups {
                 " AND bookmark_id=:bookmark_id"
@@ -2033,7 +2034,10 @@ impl HistoryDatabase {
         let total_records = if needle.is_empty() && unfiltered && !self.read_only {
             self.clipboard_total_records
         } else {
-            let matches = (!needle.is_empty() && !search.advanced).then(|| {
+            // Avoid a second full body scan for Mixed's pinned section. Without body search,
+            // keep scanning just the enabled (potentially sparse) note/OCR projections.
+            let count_from_pins = short_literal && pinned == Some(true) && search.options.body;
+            let matches = (!needle.is_empty() && !search.advanced && !count_from_pins).then(|| {
                 search
                     .projections()
                     .map(|(table, index, original)| {
@@ -5373,6 +5377,77 @@ mod tests {
     }
 
     #[test]
+    fn short_mixed_counts_keep_section_fallback_scope_and_ocr_origin() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut image = image_record("image");
+        image.is_pinned = true;
+        db.clipboard_insert(&image).unwrap();
+        db.clipboard_edit("image", "海浪", None).unwrap();
+        db.clipboard_index_image("image", &image.fingerprint, "海浪")
+            .unwrap();
+        let mut pin = record("pin", "海风浪 春细雨");
+        pin.is_pinned = true;
+        pin.is_favorite = true;
+        db.clipboard_insert(&pin).unwrap();
+        db.clipboard_insert(&record("ordinary", "海风浪 春雨"))
+            .unwrap();
+
+        let mixed = ClipboardSearchOptions::default();
+        let body_only = ClipboardSearchOptions {
+            note: false,
+            image_text: false,
+            ..mixed
+        };
+        let exact = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..mixed
+        };
+        for (needle, options, favorite, kind, expected) in [
+            (
+                "海浪",
+                mixed,
+                false,
+                None,
+                vec![("image", true), ("ordinary", false)],
+            ),
+            ("海浪", exact, false, None, vec![("image", true)]),
+            (
+                "海浪",
+                body_only,
+                false,
+                None,
+                vec![("pin", false), ("ordinary", false)],
+            ),
+            ("海浪", mixed, true, Some("text"), vec![("pin", false)]),
+            (
+                "春雨",
+                mixed,
+                false,
+                None,
+                vec![("pin", false), ("ordinary", false)],
+            ),
+        ] {
+            let mut cursor = None;
+            for (index, row) in expected.iter().enumerate() {
+                let page = db
+                    .clipboard_page_with_search(needle, favorite, kind, cursor.as_ref(), 1, options)
+                    .unwrap();
+                assert_eq!(page.total_records, expected.len());
+                assert_eq!(page.records.len(), 1);
+                assert_eq!(
+                    (
+                        page.records[0].id.as_str(),
+                        page.records[0].image_text_match
+                    ),
+                    *row
+                );
+                assert_eq!(page.has_more, index + 1 < expected.len());
+                cursor = page.cursor;
+            }
+        }
+    }
+
+    #[test]
     fn clipboard_search_rules_scope_pagination_and_ocr_origin() {
         let mut db = HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         let mut body = record("body", "Synthetic Notebook 42");
@@ -7826,11 +7901,29 @@ mod tests {
     #[test]
     #[ignore = "explicit isolated 10k/100k clipboard performance measurement"]
     fn benchmark_large_clipboard() {
+        use crate::database::PAGE_SIZE;
+        use ClipboardSearchMode::{Exact, Mixed};
+
+        const P95_LIMIT_MS: f64 = 100.0;
+        const PAGE_BYTES_LIMIT: usize = 70_000;
         fn summary(mut times: Vec<f64>) -> serde_json::Value {
             times.sort_by(f64::total_cmp);
             serde_json::json!({"p50Ms":times[times.len()/2],"p95Ms":times[times.len()*95/100],"samples":times.len()})
         }
+        fn logical_bytes(path: &Path) -> serde_json::Value {
+            let sidecar = |ext| match std::fs::metadata(path.with_extension(ext)) {
+                Ok(metadata) => metadata.len(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(error) => panic!("stat {ext}: {error}"),
+            };
+            serde_json::json!({
+                "db": std::fs::metadata(path).unwrap().len(),
+                "wal": sidecar("sqlite3-wal"),
+                "shm": sidecar("sqlite3-shm"),
+            })
+        }
         let mut reports = Vec::new();
+        let mut failures = Vec::new();
         for size in [10_000usize, 100_000] {
             let directory = std::env::temp_dir()
                 .join(format!("nami-clipboard-benchmark-{}", uuid::Uuid::new_v4()));
@@ -7895,42 +7988,74 @@ mod tests {
             drop(db);
             let mut db = HistoryDatabase::open(&path).unwrap();
             let mut measurements = serde_json::Map::new();
-            for (label, query, favorite, kind) in [
-                ("all", "", false, None),
-                ("favorites", "", true, None),
-                ("sparse", "099999", false, None),
-                ("broad", "common", false, None),
-                ("text", "", false, Some("text")),
-                ("favoriteText", "", true, Some("text")),
-                ("image", "", false, Some("image")),
-                ("broadText", "common", false, Some("text")),
-                ("ocrUnique", "ocr-token-000007", false, None),
-                ("ocrBroad", "e247", false, None),
-                ("ocrShort", "海浪", false, None),
-                ("imageName", "benchmark-image.png", false, None),
+            for (label, query, favorite, kind, mode) in [
+                ("all", "", false, None, Mixed),
+                ("favorites", "", true, None, Mixed),
+                ("sparse", "099999", false, None, Mixed),
+                ("broad", "common", false, None, Mixed),
+                ("text", "", false, Some("text"), Mixed),
+                ("favoriteText", "", true, Some("text"), Mixed),
+                ("image", "", false, Some("image"), Mixed),
+                ("broadText", "common", false, Some("text"), Mixed),
+                ("ocrUniqueExact", "ocr-token-000007", false, None, Exact),
+                ("ocrUniqueMixed", "ocr-token-000007", false, None, Mixed),
+                ("ocrBroad", "e247", false, None, Mixed),
+                ("ocrShort", "海浪", false, None, Mixed),
+                ("imageName", "benchmark-image.png", false, None, Mixed),
             ] {
-                let mut times = Vec::new();
-                for _ in 0..30 {
-                    let started = std::time::Instant::now();
-                    let page = db
-                        .clipboard_page_filtered(query, favorite, kind, None, 100)
+                let reader = HistoryDatabase::open_read_only(&path).unwrap();
+                let options = ClipboardSearchOptions {
+                    mode,
+                    ..Default::default()
+                };
+                let measure = || {
+                    let started = Instant::now();
+                    let page = reader
+                        .clipboard_page_with_search(query, favorite, kind, None, PAGE_SIZE, options)
                         .unwrap();
-                    if label == "ocrUnique" {
-                        assert_eq!(page.total_records, 1);
+                    let _json = serde_json::to_vec(&page).unwrap();
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    assert_eq!(page.records.len(), page.total_records.min(PAGE_SIZE));
+                    if query == "ocr-token-000007" {
+                        // Mixed falls back in the pinned section; the ordinary hit is literal.
+                        let expected: &[&str] = match (mode, size) {
+                            (Exact, _) => &["item-7"],
+                            (Mixed, 10_000) => &["item-7000", "item-0", "item-7"],
+                            (Mixed, 100_000) => &["item-70000", "item-7000", "item-0", "item-7"],
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(page.total_records, expected.len(), "{size} {label}");
+                        let ids: Vec<_> = page.records.iter().map(|row| row.id.as_str()).collect();
+                        assert_eq!(ids, expected, "{size} {label}");
                     } else if matches!(label, "ocrBroad" | "ocrShort" | "imageName") {
                         assert_eq!(page.total_records, size.div_ceil(7));
                     }
-                    let _json = serde_json::to_vec(&page).unwrap();
-                    times.push(started.elapsed().as_secs_f64() * 1000.0);
+                    (ms, page.total_records)
+                };
+                let (first_ms, hits) = measure();
+                let times: Vec<_> = (0..30).map(|_| measure().0).collect();
+                let slow: Vec<_> = times
+                    .iter()
+                    .copied()
+                    .filter(|ms| *ms >= P95_LIMIT_MS)
+                    .collect();
+                let mut stats = summary(times);
+                stats["hotSamplesAtOrAboveLimitMs"] = slow.into();
+                let p95 = stats["p95Ms"].as_f64().unwrap();
+                if p95 >= P95_LIMIT_MS {
+                    failures.push(format!(
+                        "{size} {label}: p95 {p95:.2} ms >= {P95_LIMIT_MS} ms"
+                    ));
                 }
-                let stats = summary(times);
-                assert!(stats["p95Ms"].as_f64().unwrap() < 100.0, "{label}: {stats}");
+                stats["firstQueryMs"] = first_ms.into();
+                stats["totalRecords"] = hits.into();
                 measurements.insert(label.into(), stats);
             }
+            let reader = HistoryDatabase::open_read_only(&path).unwrap();
             let mut cursor = None;
-            for _ in 0..(size / 100 - 1) {
-                cursor = db
-                    .clipboard_page("", false, cursor.as_ref(), 100)
+            for _ in 0..(size / PAGE_SIZE - 1) {
+                cursor = reader
+                    .clipboard_page("", false, cursor.as_ref(), PAGE_SIZE)
                     .unwrap()
                     .cursor;
             }
@@ -7938,8 +8063,12 @@ mod tests {
             let mut writes = Vec::new();
             for index in 0..30 {
                 let started = std::time::Instant::now();
-                db.clipboard_page("", false, cursor.as_ref(), 100).unwrap();
+                let page = reader
+                    .clipboard_page("", false, cursor.as_ref(), PAGE_SIZE)
+                    .unwrap();
+                let _json = serde_json::to_vec(&page).unwrap();
                 deep.push(started.elapsed().as_secs_f64() * 1000.0);
+                assert_eq!(page.records.len(), PAGE_SIZE);
                 let started = std::time::Instant::now();
                 db.clipboard_insert(&record(
                     &format!("write-{index}"),
@@ -7948,22 +8077,40 @@ mod tests {
                 .unwrap();
                 writes.push(started.elapsed().as_secs_f64() * 1000.0);
             }
-            let page = db.clipboard_page("", false, None, 100).unwrap();
+            let page = reader.clipboard_page("", false, None, PAGE_SIZE).unwrap();
             let bytes = serde_json::to_vec(&page).unwrap().len();
-            assert!(bytes < 70_000, "page {bytes}");
+            if bytes >= PAGE_BYTES_LIMIT {
+                failures.push(format!("{size} page: {bytes} bytes >= {PAGE_BYTES_LIMIT}"));
+            }
+            let before_checkpoint = logical_bytes(&path);
+            drop(reader);
             measurements.insert("deepPage".into(), summary(deep));
             measurements.insert("durableWrite".into(), summary(writes));
             db.connection
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
                 .unwrap();
-            reports.push(serde_json::json!({"records":size,"measurements":measurements,"pageBytes":bytes,"databaseBytes":std::fs::metadata(&path).unwrap().len()}));
+            let after_checkpoint = logical_bytes(&path);
+            reports.push(serde_json::json!({
+                "records": size, "measurements": measurements, "pageBytes": bytes,
+                "databaseBytes": after_checkpoint["db"],
+                "logicalBytesBeforeCheckpoint": before_checkpoint,
+                "logicalBytesAfterCheckpoint": after_checkpoint,
+            }));
             drop(db);
             std::fs::remove_dir_all(directory).unwrap();
         }
-        let report = serde_json::json!({"scope":"isolated synthetic clipboard with one indexed image+file representation per seven rows; database+summary JSON, not click-to-frame or physical disk cold start","runs":reports});
-        let output = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/clipboard-benchmark.json");
-        std::fs::write(output, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-        println!("{report}");
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let report = serde_json::json!({
+            "runId": run_id,
+            "scope": "Synthetic DB; image metadata, paths and seeded OCR, no real images. First query on a fresh read-only connection excludes open; hot query p50/p95 cover DB + JSON, not disk cold start or UI latency. File lengths after 30 writes are logical bytes, not allocated blocks.",
+            "pageSize": PAGE_SIZE, "p95LimitMs": P95_LIMIT_MS, "pageBytesLimit": PAGE_BYTES_LIMIT,
+            "failures": failures, "runs": reports,
+        });
+        let output = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("target/clipboard-benchmark-{run_id}.json"));
+        std::fs::write(&output, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        println!("{}: {report}", output.display());
+        assert!(failures.is_empty(), "{}", failures.join("; "));
     }
 
     #[test]
