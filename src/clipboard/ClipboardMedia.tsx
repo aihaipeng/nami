@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type CSSProperties, type RefObject, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { File, Folder, Image } from 'lucide-react';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -65,6 +65,122 @@ function releaseImgElement(img: HTMLImageElement | null) {
   // Never assign `img.src = ''`: in HTML/WebKit an empty string resolves against document.baseURI
   // and fires a bogus fetch of index.html on every virtualized row unmount.
   img.removeAttribute('src');
+}
+
+// Per WebView. Only the first <img> for an exact URL starts a cold load; followers
+// use the same cacheable protocol URL after it succeeds. No extra fetch or bitmap cache.
+const MAX_LIST_IMAGE_LOADS = 2;
+const MAX_PENDING_LIST_URLS = 16;
+const MAX_LIST_JOBS = MAX_LIST_IMAGE_LOADS + MAX_PENDING_LIST_URLS;
+type ImageJob = { leader?: HTMLImageElement; images: Set<HTMLImageElement> };
+const listJobs = new Map<string, ImageJob>();
+let runningListLoads = 0;
+let hasBlockedImages = false;
+let retryScheduled = false;
+
+function showListImage(img: HTMLImageElement, url: string) {
+  img.style.visibility = '';
+  img.src = url;
+}
+
+function pumpListImages() {
+  for (const [url, job] of listJobs) {
+    if (runningListLoads >= MAX_LIST_IMAGE_LOADS) break;
+    if (job.leader) continue;
+    const leader = job.images.values().next().value!;
+    job.leader = leader;
+    runningListLoads++;
+    showListImage(leader, url);
+  }
+}
+
+function scheduleListRefill() {
+  if (retryScheduled) return;
+  retryScheduled = true;
+  // Wait for all rows leaving in the same React commit before promoting a queued image.
+  queueMicrotask(() => {
+    pumpListImages();
+    // Overflow stays on mounted elements, not in a second queue of jobs or retry timers.
+    if (hasBlockedImages && listJobs.size < MAX_LIST_JOBS) {
+      hasBlockedImages = false;
+      for (const img of document.querySelectorAll<HTMLImageElement>('img[data-thumb-blocked]')) {
+        const url = img.dataset.thumbBlocked!;
+        if (listJobs.has(url) || listJobs.size < MAX_LIST_JOBS) requestListImage(img, url);
+        else hasBlockedImages = true;
+      }
+    }
+    retryScheduled = false;
+  });
+}
+
+function requestListImage(img: HTMLImageElement, src: string) {
+  img.removeAttribute('data-thumb-blocked');
+  if (img.getAttribute('src') === src) return;
+  let job = listJobs.get(src);
+  if (!job) {
+    if (listJobs.size >= MAX_LIST_JOBS) {
+      hasBlockedImages = true;
+      img.dataset.thumbBlocked = src;
+      return;
+    }
+    job = { images: new Set() };
+    listJobs.set(src, job);
+  }
+  job.images.add(img);
+  pumpListImages();
+}
+
+function leaveListImage(img: HTMLImageElement, src: string, unmount: boolean) {
+  img.removeAttribute('data-thumb-blocked');
+  const job = listJobs.get(src);
+  if (!job || (!unmount && job.leader === img) || !job.images.delete(img)) return;
+  if (job.leader === img) {
+    job.leader = undefined;
+    runningListLoads--;
+  }
+  if (!job.images.size) listJobs.delete(src);
+  scheduleListRefill();
+}
+
+type ListImageProps = ComponentPropsWithoutRef<'img'> & {
+  src: string; visible: boolean; imgRef: RefObject<HTMLImageElement | null>;
+};
+
+function PreviewImage({ detailScope, visible, imgRef, ...props }: ListImageProps & { detailScope: boolean }) {
+  return detailScope ? <img ref={imgRef} {...props} /> : <ListImage visible={visible} imgRef={imgRef} {...props} />;
+}
+
+function ListImage({ src, visible, imgRef, ...props }: ListImageProps) {
+  useLayoutEffect(() => {
+    const img = imgRef.current!;
+    img.style.visibility = 'hidden';
+    function finish(event: Event) {
+      const job = listJobs.get(src);
+      if (job?.leader !== img || img.getAttribute('src') !== src) return;
+      listJobs.delete(src);
+      runningListLoads--;
+      for (const follower of job.images) {
+        if (follower === img) continue;
+        if (event.type === 'load') showListImage(follower, src);
+        else follower.dispatchEvent(new Event('error'));
+      }
+      scheduleListRefill();
+    }
+    img.addEventListener('load', finish);
+    img.addEventListener('error', finish);
+    return () => {
+      img.removeEventListener('load', finish);
+      img.removeEventListener('error', finish);
+      releaseImgElement(img);
+      leaveListImage(img, src, true);
+    };
+  }, [src, imgRef]);
+  useLayoutEffect(() => {
+    const img = imgRef.current!;
+    if (visible) requestListImage(img, src);
+    else leaveListImage(img, src, false);
+  }, [src, visible, imgRef]);
+  return <img ref={imgRef} {...props} />;
 }
 
 export function invalidateFilesPreview(recordId: string) {
@@ -473,8 +589,10 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
   const imagePending = Boolean(src && !loaded);
 
   const image = src
-    ? <img
-      ref={imgRef}
+    ? <PreviewImage
+      imgRef={imgRef}
+      detailScope={detailScope}
+      visible={active && visible}
       src={src}
       width={boxDimensions?.width}
       height={boxDimensions?.height}
@@ -658,6 +776,8 @@ function SingleImageFileThumb({
   const cacheKey = version !== undefined ? `${recordId}:file-thumb-sq44:${version}` : `${recordId}:file-thumb-sq44`;
   const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
   const [localFailed, setLocalFailed] = useState(false);
+  const failed = localFailed || externalFailed;
+  const thumb = useVisible(native && mediaActive && visible && !failed, true);
   const thumbImgRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => () => {
@@ -693,12 +813,12 @@ function SingleImageFileThumb({
     return () => window.clearTimeout(timer);
   }, [native, mediaActive, visible, recordId, version, cacheKey]);
 
-  const failed = localFailed || externalFailed;
   if (!native || failed) return <ImageFallbackBadge />;
-  if (!src) return <span className="clipboard-row-icon clipboard-file-thumb-pending" aria-hidden="true" />;
-  return <span className="clipboard-file-thumb" data-vector={vector ? 'true' : undefined} aria-hidden="true">
-    <img
-      ref={thumbImgRef}
+  if (!src) return <span ref={thumb.element} className="clipboard-row-icon clipboard-file-thumb-pending" aria-hidden="true" />;
+  return <span ref={thumb.element} className="clipboard-file-thumb" data-vector={vector ? 'true' : undefined} aria-hidden="true">
+    <ListImage
+      visible={active && visible && thumb.visible}
+      imgRef={thumbImgRef}
       src={src}
       alt=""
       decoding="async"

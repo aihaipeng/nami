@@ -711,11 +711,31 @@ fn encode_png(bytes: &[u8]) -> Option<Vec<u8>> {
     (encoded.len() <= LIMIT && png_bytes(&encoded)).then_some(encoded)
 }
 
-/// Losslessly transcodes a single-frame, pixel-bounded uncompressed TIFF image into PNG
-/// when smaller so capture storage avoids 5x-15x disk amplification and future pastes skip
-/// re-encoding, without decoding pixel bombs or silently dropping multi-page TIFF frames.
+// Live TIFF captures already run one at a time under clipboard_writes. This is an
+// admission estimate for the optional conversion, not a limit on ImageIO or process RSS.
+const TIFF_TRANSCODE_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
+
+fn tiff_transcode_fits(width: u32, height: u32, depth: u32, input_bytes: usize) -> bool {
+    let (w, h) = (u64::from(width), u64::from(height));
+    if w == 0
+        || h == 0
+        || w * h > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS
+        || !(1..=16).contains(&depth)
+    {
+        return false;
+    }
+    // Budget RGBA even for grayscale; allow padded rows in either orientation and
+    // four surfaces for decode, bitmap conversion, encoded NSData and its Vec copy.
+    let pixel_bytes = 4 * u64::from(depth.div_ceil(8));
+    let surface = |w: u64, h: u64| (w * pixel_bytes).next_multiple_of(64) * h;
+    let working_bytes = 4 * surface(w, h).max(surface(h, w));
+    working_bytes.saturating_add(input_bytes as u64) <= TIFF_TRANSCODE_BUDGET_BYTES
+}
+
+/// `None` skips only the optional conversion: capture persists the original TIFF.
 pub fn transcode_tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.is_empty() || bytes.len() > LIMIT || png_bytes(bytes) {
+    if bytes.len() > LIMIT || nami::clipboard::detect_raster_image_extension(bytes) != Some("tiff")
+    {
         return None;
     }
     let encoded = with_image_source_from_bytes(bytes, |source| unsafe {
@@ -726,10 +746,25 @@ pub fn transcode_tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
         if CGImageSourceGetCount(source.0) != 1 {
             return Err("clipboard_image_invalid");
         }
-        let (width, height, _) = image_source_frame_dimensions_and_alpha(source.0, 0)
-            .ok_or("clipboard_image_invalid")?;
-        if u64::from(width).saturating_mul(u64::from(height))
-            > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS
+        let props = CGImageSourceCopyPropertiesAtIndex(source.0, 0, std::ptr::null());
+        if props.is_null() {
+            return Err("clipboard_image_invalid");
+        }
+        let props = ImageHandle(props);
+        let dict = props.0.cast::<AnyObject>();
+        let number = |key: *const AnyObject| -> Result<u32, &'static str> {
+            let value: Option<Retained<AnyObject>> = msg_send![dict, objectForKey: key];
+            let value = value.ok_or("clipboard_image_invalid")?;
+            let n: i64 = msg_send![&*value, longLongValue];
+            u32::try_from(n).map_err(|_| "clipboard_image_invalid")
+        };
+        let width = number(kCGImagePropertyPixelWidth)?;
+        let height = number(kCGImagePropertyPixelHeight)?;
+        let depth = number(kCGImagePropertyDepth)?;
+        let model: Option<Retained<NSString>> =
+            msg_send![dict, objectForKey: kCGImagePropertyColorModel];
+        if !model.is_some_and(|m| &*m == ns_string!("RGB") || &*m == ns_string!("Gray"))
+            || !tiff_transcode_fits(width, height, depth, bytes.len())
         {
             return Err("clipboard_image_limit");
         }
@@ -983,6 +1018,8 @@ unsafe extern "C" {
     static kCGImageSourceShouldCacheImmediately: *const AnyObject;
     static kCGImagePropertyPixelWidth: *const AnyObject;
     static kCGImagePropertyPixelHeight: *const AnyObject;
+    static kCGImagePropertyDepth: *const AnyObject;
+    static kCGImagePropertyColorModel: *const AnyObject;
     static kCGImagePropertyOrientation: *const AnyObject;
     static kCGImagePropertyHasAlpha: *const AnyObject;
 }
@@ -3160,6 +3197,112 @@ mod tests {
 
             let _: () = msg_send![board, releaseGlobally];
         }
+    }
+
+    // Single-strip grayscale TIFF: each PackBits pair expands to 128 zero bytes.
+    fn packbits_tiff(width: u32, height: u32, depth: u16, frames: u32) -> Vec<u8> {
+        let row_bytes = width * u32::from(depth) / 8;
+        assert_eq!(row_bytes % 128, 0);
+        let strip_bytes = row_bytes / 128 * height * 2;
+        let ifd_bytes = 2 + 9 * 12 + 4;
+        let strip_offset = 8 + frames * ifd_bytes;
+        let mut bytes = b"II\x2a\0\x08\0\0\0".to_vec();
+        for frame in 0..frames {
+            bytes.extend(9u16.to_le_bytes());
+            for (tag, ty, value) in [
+                (256u16, 4u16, width),
+                (257, 4, height),
+                (258, 3, depth.into()),
+                (259, 3, 32773),
+                (262, 3, 1),
+                (273, 4, strip_offset),
+                (277, 3, 1),
+                (278, 4, height),
+                (279, 4, strip_bytes),
+            ] {
+                bytes.extend(tag.to_le_bytes());
+                bytes.extend(ty.to_le_bytes());
+                bytes.extend(1u32.to_le_bytes());
+                bytes.extend(value.to_le_bytes());
+            }
+            let next = if frame + 1 < frames {
+                8 + (frame + 1) * ifd_bytes
+            } else {
+                0
+            };
+            bytes.extend(next.to_le_bytes());
+        }
+        bytes.extend([129, 0].into_iter().cycle().take(strip_bytes as usize));
+        bytes
+    }
+
+    #[test]
+    fn transcode_tiff_skips_compressed_8k_below_old_pixel_limit() {
+        let tiff = packbits_tiff(7680, 4320, 8, 1);
+        assert!(tiff.len() < 1024 * 1024);
+        let (w, h) = crate::platform::image_dimensions(&tiff).unwrap();
+        assert_eq!((w, h), (7680, 4320));
+        assert!(u64::from(w) * u64::from(h) < nami::clipboard::MAX_LOCAL_IMAGE_PIXELS);
+        assert!(transcode_tiff_to_png(&tiff).is_none());
+
+        let root = std::env::temp_dir().join(format!("nami-tiff-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let mut db =
+            nami::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        crate::clipboard_runtime::persist_capture(
+            &mut db,
+            &root,
+            ClipboardCapture {
+                version: 1,
+                source_app: None,
+                payload: ClipboardPayload::Image {
+                    bytes: tiff.clone(),
+                    extension: "tiff".into(),
+                },
+            },
+        )
+        .unwrap();
+        let page = db
+            .clipboard_page_filtered("", false, Some("image"), None, 1)
+            .unwrap();
+        assert_eq!(page.total_records, 1);
+        let record = db.clipboard_record(&page.records[0].id).unwrap();
+        let path = record.image_path.unwrap();
+        assert!(path.ends_with(".tiff"));
+        let restored = nami::clipboard::read_image(&root, &path).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(restored.as_slice(), tiff.as_slice());
+    }
+
+    #[test]
+    fn transcode_tiff_byte_budget_is_inclusive_and_fails_closed() {
+        // 3072×2048 RGBA8: four 24 MiB buffers leave exactly 32 MiB for the input.
+        let input = 32 * 1024 * 1024;
+        assert!(tiff_transcode_fits(3072, 2048, 8, input - 1));
+        assert!(tiff_transcode_fits(3072, 2048, 8, input));
+        assert!(!tiff_transcode_fits(3072, 2048, 8, input + 1));
+        assert!(!tiff_transcode_fits(0, 2048, 8, 1));
+        assert!(!tiff_transcode_fits(3072, 2048, 0, 1));
+        assert!(!tiff_transcode_fits(16, 16, 32, 1));
+        assert!(!tiff_transcode_fits(u32::MAX, u32::MAX, 16, 1));
+    }
+
+    #[test]
+    fn transcode_tiff_uses_frame_depth_and_rejects_multiple_frames_or_bad_headers() {
+        assert!(transcode_tiff_to_png(&packbits_tiff(512, 512, 16, 1)).is_some());
+        // Identical geometry; only the 16-bit source exceeds the working-byte budget.
+        assert!(transcode_tiff_to_png(&packbits_tiff(2560, 2048, 8, 1)).is_some());
+        assert!(transcode_tiff_to_png(&packbits_tiff(2560, 2048, 16, 1)).is_none());
+        let multipage = packbits_tiff(512, 512, 8, 2);
+        let count = with_image_source_from_bytes(&multipage, |source| unsafe {
+            assert!(!source.is_null());
+            Ok(CGImageSourceGetCount(ImageHandle(source).0))
+        })
+        .unwrap();
+        assert_eq!(count, 2);
+        assert!(transcode_tiff_to_png(&multipage).is_none());
+        assert!(transcode_tiff_to_png(b"II\x2a\0\xff\xff\xff\xff").is_none());
+        assert!(transcode_tiff_to_png(b"not a TIFF").is_none());
     }
 
     #[test]
