@@ -14,6 +14,16 @@ export type ClipboardFeedbackTone = 'success' | 'error';
 export type ClipboardFeedbackKind =
   | 'copied'
   | 'pasted'
+  | 'copiedOcr'
+  | 'pastedOcr'
+  | 'copiedFileContent'
+  | 'pastedFileContent'
+  | 'copiedPreviewImage'
+  | 'pastedPreviewImage'
+  | 'copiedTranslation'
+  | 'pastedTranslation'
+  | 'copiedSource'
+  | 'pastedSource'
   | 'opened'
   | 'pinned'
   | 'unpinned'
@@ -22,7 +32,10 @@ export type ClipboardFeedbackKind =
   | 'saved'
   | 'deleted'
   | 'copyFileMissing'
+  | 'copyFileTooLarge'
   | 'copyImageMissing'
+  | 'copyNoText'
+  | 'previewUnavailable'
   | 'copyFailed'
   | 'pasteNoText'
   | 'pasteFailed'
@@ -34,6 +47,16 @@ export const CLIPBOARD_FEEDBACK_META: Record<
 > = {
   copied: { tone: 'success', label: 'clipboardFeedbackCopied' },
   pasted: { tone: 'success', label: 'clipboardFeedbackPasted' },
+  copiedOcr: { tone: 'success', label: 'clipboardFeedbackCopiedOcr' },
+  pastedOcr: { tone: 'success', label: 'clipboardFeedbackPastedOcr' },
+  copiedFileContent: { tone: 'success', label: 'clipboardFeedbackCopiedFileContent' },
+  pastedFileContent: { tone: 'success', label: 'clipboardFeedbackPastedFileContent' },
+  copiedPreviewImage: { tone: 'success', label: 'clipboardFeedbackCopiedPreviewImage' },
+  pastedPreviewImage: { tone: 'success', label: 'clipboardFeedbackPastedPreviewImage' },
+  copiedTranslation: { tone: 'success', label: 'clipboardFeedbackCopiedTranslation' },
+  pastedTranslation: { tone: 'success', label: 'clipboardFeedbackPastedTranslation' },
+  copiedSource: { tone: 'success', label: 'clipboardFeedbackCopiedSource' },
+  pastedSource: { tone: 'success', label: 'clipboardFeedbackPastedSource' },
   opened: { tone: 'success', label: 'clipboardFeedbackOpened' },
   pinned: { tone: 'success', label: 'clipboardFeedbackPinned' },
   unpinned: { tone: 'success', label: 'clipboardFeedbackUnpinned' },
@@ -42,7 +65,10 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   saved: { tone: 'success', label: 'clipboardFeedbackSaved' },
   deleted: { tone: 'success', label: 'clipboardFeedbackDeleted' },
   copyFileMissing: { tone: 'error', label: 'clipboardFeedbackCopyFileMissing' },
+  copyFileTooLarge: { tone: 'error', label: 'clipboardFeedbackCopyFileTooLarge' },
   copyImageMissing: { tone: 'error', label: 'clipboardFeedbackCopyImageMissing' },
+  copyNoText: { tone: 'error', label: 'clipboardFeedbackCopyNoText' },
+  previewUnavailable: { tone: 'error', label: 'clipboardFeedbackPreviewUnavailable' },
   copyFailed: { tone: 'error', label: 'clipboardFeedbackCopyFailed' },
   pasteNoText: { tone: 'error', label: 'clipboardFeedbackPasteNoText' },
   pasteFailed: { tone: 'error', label: 'clipboardFeedbackPasteFailed' },
@@ -53,11 +79,15 @@ export function isClipboardFeedbackKind(value: unknown): value is ClipboardFeedb
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLIPBOARD_FEEDBACK_META, value);
 }
 
-export function resolveCopyFeedbackKind(result: ClipboardResult | null | undefined): ClipboardFeedbackKind | null {
+export function resolveCopyFeedbackKind(
+  result: ClipboardResult | null | undefined,
+  successKind: ClipboardFeedbackKind = 'copied',
+): ClipboardFeedbackKind | null {
   if (!result) return 'copyFailed';
-  if (result.copyStatus === 'current') return 'copied';
+  if (result.copyStatus === 'current') return successKind;
   if (result.code === 'cancelled') return null;
   if (result.code === 'clipboard_file_missing') return 'copyFileMissing';
+  if (result.code === 'clipboard_file_too_large') return 'copyFileTooLarge';
   if (result.code === 'clipboard_image_missing') return 'copyImageMissing';
   return 'copyFailed';
 }
@@ -65,11 +95,13 @@ export function resolveCopyFeedbackKind(result: ClipboardResult | null | undefin
 export function resolvePasteFeedbackKind(
   result: ClipboardResult | null | undefined,
   allowSuccess: boolean,
+  successKind: ClipboardFeedbackKind = 'pasted',
 ): ClipboardFeedbackKind | null {
   if (!result) return 'pasteFailed';
-  if (result.status === 'dispatched') return allowSuccess ? 'pasted' : null;
+  if (result.status === 'dispatched') return allowSuccess ? successKind : null;
   if (result.code === 'cancelled') return null;
   if (result.code === 'clipboard_file_missing') return 'copyFileMissing';
+  if (result.code === 'clipboard_file_too_large') return 'copyFileTooLarge';
   if (result.code === 'clipboard_image_missing') return 'copyImageMissing';
   if (result.code === 'ocr_no_text') return 'pasteNoText';
   return 'pasteFailed';

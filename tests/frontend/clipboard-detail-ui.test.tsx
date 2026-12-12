@@ -5120,3 +5120,169 @@ it('cycles all top-left detail view tabs with Tab (and cross-webview event) whil
     }),
   });
 });
+
+it('follows active Tab strictly regardless of left/right focus across OCR, File Content, Image Data Preview, and Translate views', async () => {
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  let fileCopyOutcome: unknown = { status: 'dispatched', copyStatus: 'current', code: null };
+  let filePasteOutcome: unknown = { status: 'dispatched', copyStatus: 'current', code: null };
+  let dataImageCopyOutcome: unknown = { status: 'dispatched', copyStatus: 'current', code: null };
+  let dataImagePasteOutcome: unknown = { status: 'dispatched', copyStatus: 'current', code: null };
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_text_copy') return null;
+    if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_file_text_preview') return { text: 'const x = 1;', isCode: true, truncated: true };
+    if (name === 'clipboard_file_text_copy') return fileCopyOutcome;
+    if (name === 'clipboard_file_text_paste') return filePasteOutcome;
+    if (name === 'clipboard_data_image_copy') return dataImageCopyOutcome;
+    if (name === 'clipboard_data_image_paste') return dataImagePasteOutcome;
+    return baseInvoke(name, args);
+  });
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    width: 640,
+    height: 480,
+    size: 12_000,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Banner OCR text',
+    files: [],
+  };
+
+  const rendered = await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+
+  // 1) Image -> Text (OCR): Tab from LEFT list, then ⌘C and Enter from LEFT list operate on OCR text (never original image).
+  const firstRowBtn = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
+  act(() => firstRowBtn.focus());
+  fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Banner OCR text'));
+
+  const recordCopiesBefore = calls('clipboard_record_copy').length;
+  const recordUsesBefore = calls('clipboard_record_use').length;
+  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Banner OCR text', sourceRecordId: 'first' }));
+  expect(calls('clipboard_record_copy')).toHaveLength(recordCopiesBefore);
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedOcr'));
+
+  fireEvent.keyDown(firstRowBtn, { key: 'Enter', code: 'Enter' });
+  await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Banner OCR text', sourceRecordId: 'first' }));
+  expect(calls('clipboard_record_use')).toHaveLength(recordUsesBefore);
+
+  // Empty OCR image on Text tab: left-list ⌘C / Enter emit clear error toast and never fall back to original image.
+  records[1] = { ...records[1], imageIndexStatus: 'empty', ocrText: undefined };
+  await emit('clipboard_changed', 401);
+  expect(await within(pane()).findByText('No text recognized in this image')).toBeTruthy();
+  const usesBeforeEmpty = calls('clipboard_record_use').length;
+  const copiesBeforeEmpty = calls('clipboard_record_copy').length;
+  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copyNoText'));
+  fireEvent.keyDown(firstRowBtn, { key: 'Enter', code: 'Enter' });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('pasteNoText'));
+  expect(calls('clipboard_record_copy')).toHaveLength(copiesBeforeEmpty);
+  expect(calls('clipboard_record_use')).toHaveLength(usesBeforeEmpty);
+
+  // 2) Single text file -> Content: shows 64 KB truncation notice, and left-list ⌘C / Enter use full-file backend commands.
+  records[2] = {
+    ...records[2],
+    id: 'second',
+    kind: 'files',
+    text: JSON.stringify(['/tmp/large.ts']),
+    files: [{ path: '/tmp/large.ts', name: 'large.ts', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 402);
+  const secondRowBtn = row('second').querySelector<HTMLButtonElement>('.history-row-select')!;
+  act(() => secondRowBtn.focus());
+  await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('second'));
+  fireEvent.keyDown(secondRowBtn, { key: 'Tab', code: 'Tab' });
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('const x = 1;'));
+  expect(within(pane()).getByText('Showing first 64 KB · Copy or paste uses full file')).toBeTruthy();
+
+  fireEvent.keyDown(secondRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_file_text_copy').at(-1)?.[1]).toEqual({ recordId: 'second' }));
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedFileContent'));
+
+  fireEvent.keyDown(secondRowBtn, { key: 'Enter', code: 'Enter' });
+  await waitFor(() => expect(calls('clipboard_file_text_paste').at(-1)?.[1]).toEqual({ recordId: 'second' }));
+
+  // Tab back to File -> ⌘C returns to original file record copy.
+  fireEvent.keyDown(secondRowBtn, { key: 'Tab', code: 'Tab' });
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'File' }).getAttribute('aria-selected')).toBe('true'));
+  const copiesBeforeFileTab = calls('clipboard_record_copy').length;
+  fireEvent.keyDown(secondRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(copiesBeforeFileTab + 1));
+  expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'second' });
+
+  // Oversized file error surfaces copyFileTooLarge toast cleanly.
+  fileCopyOutcome = { status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_too_large' };
+  fireEvent.keyDown(secondRowBtn, { key: 'Tab', code: 'Tab' });
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' }).getAttribute('aria-selected')).toBe('true'));
+  fireEvent.keyDown(secondRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copyFileTooLarge'));
+
+  // 3) Image Data URI -> Preview: left-list ⌘C / Enter copy/paste decoded PNG bytes; image load error disables and shows previewUnavailable.
+  const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: `data:image/png;base64,${pngBase64}`,
+    files: [],
+  };
+  await emit('clipboard_changed', 403);
+  act(() => firstRowBtn.focus());
+  await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
+  fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
+  const previewImg = await within(pane()).findByRole('img', { name: 'PNG Preview' });
+
+  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(calls('clipboard_data_image_copy').at(-1)?.[1]).toEqual({ imageBase64: pngBase64 }));
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedPreviewImage'));
+
+  fireEvent.keyDown(firstRowBtn, { key: 'Enter', code: 'Enter' });
+  await waitFor(() => expect(calls('clipboard_data_image_paste').at(-1)?.[1]).toEqual({ imageBase64: pngBase64, sourceRecordId: 'first' }));
+
+  // Load error on Preview tab: hides Copy/Paste and reports previewUnavailable without falling back to raw text.
+  fireEvent.error(previewImg);
+  await waitFor(() => expect(within(pane()).getByText('Unable to preview this image data')).toBeTruthy());
+  expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
+  const copiesBeforeBrokenPreview = calls('clipboard_record_copy').length;
+  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('previewUnavailable'));
+  expect(calls('clipboard_record_copy')).toHaveLength(copiesBeforeBrokenPreview);
+
+  // 4) Dual-webview (macOS nativeHistory): syncs clipboard_detail_derived_set and executes delegated clipboard_detail_action locally.
+  rendered.unmount();
+  bridge.snapshot.capabilities.nativeHistory = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailTranslate = false;
+  bridge.snapshot.window.clipboardDetailDerived = false;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    width: 640,
+    height: 480,
+    size: 12_000,
+    characterCount: null,
+    imageIndexStatus: 'indexed',
+    ocrText: 'Dual OCR',
+    files: [],
+  };
+  await mount('clipboard-detail');
+  await waitFor(() => expect(pane().querySelector('.clipboard-image-preview')).not.toBeNull());
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+  await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: true }));
+  await emit('clipboard_detail_action', 'paste');
+  await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Dual OCR', sourceRecordId: 'first' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Image' }));
+  await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: false }));
+});
