@@ -169,6 +169,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const fullListbox = screen.getByRole('listbox', { name: 'Filter records' });
     expect(within(fullListbox).queryByRole('option', { name: 'Add bookmark' })).toBeNull();
     expect(fullListbox.querySelectorAll('[data-filter-option^="bookmark:"]')).toHaveLength(7);
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    expect(stylesCss).toMatch(/\.history-filter-popover\s+\.language-options\s*\{[^}]*max-height:\s*none;/);
   });
 
   it('creates bookmark groups with 10 colors allowing duplicate colors, rejecting duplicate names, and syncing zh-CN defaults', async () => {

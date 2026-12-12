@@ -495,7 +495,7 @@
   .history-footer .history-filters { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 1px; }
   .history-toolbar > .history-filter-trigger .history-symbol,
   .history-toolbar > .history-filter-trigger .history-filter-svg { width: 14px; height: 14px; flex-shrink: 0; stroke-width: 1.5; }
-  .history-filter-popover .language-options { max-height: min(360px, calc(100vh - 68px)); gap: 1px; }
+  .history-filter-popover .language-options { max-height: none; gap: 1px; }
   .history-filter-popover .language-options > button,
   .history-filter-bookmark-row > button[role=option] { min-height: 26px; padding: 3px 8px; gap: 6px; }
   .history-filter-popover .language-option-label { gap: 7px; min-width: 0; flex: 1 1 auto; }
