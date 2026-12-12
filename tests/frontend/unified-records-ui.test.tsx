@@ -476,27 +476,28 @@ describe('unified records workspace', () => {
     const shortcutsBtn = within(panel()).getByRole('button', { name: 'Shortcuts' });
     await waitFor(() => expect(document.activeElement).toBe(first));
 
-    // Plain Tab opens the filter group menu and focuses the active filter option; Shift-Tab is not swallowed.
-    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(true);
+    // Shift+Tab opens the filter group menu and focuses the active filter option; plain Tab is reserved for detail views.
     expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab' })).toBe(false);
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(false);
     const listbox = await screen.findByRole('listbox', { name: 'Filter records' });
     expect(document.activeElement).toBe(within(listbox).getByRole('option', { name: 'All Types' }));
-    // Pressing Tab again closes the menu and restores focus to the record row.
-    fireEvent.keyDown(document.activeElement!, { key: 'Tab', code: 'Tab' });
+    // Pressing Shift+Tab or Tab inside the open menu closes it and restores focus to the record row.
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab', code: 'Tab', shiftKey: true });
     await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
     expect(document.activeElement).toBe(first);
 
-    // Tab also opens the filter group menu from the search input and restores focus on Esc.
+    // Shift+Tab also opens the filter group menu from the search input and restores focus on Esc.
     const input = search();
     input.focus();
-    fireEvent.keyDown(input, { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(input, { key: 'Tab', code: 'Tab', shiftKey: true });
     await screen.findByRole('listbox', { name: 'Filter records' });
     fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
     expect(document.activeElement).toBe(input);
     expect(trigger.dataset.filter).toBe('all');
 
-    // ArrowDown updates the roving tabIndex to the second row, and Shift-Tab moves backwards cleanly.
+    // ArrowDown updates the roving tabIndex to the second row, and Shift+Tab from detail pane opens the group menu.
     first.focus();
     await user.keyboard('{ArrowDown}');
     const second = panel().querySelectorAll<HTMLButtonElement>('.history-row-select')[1];
@@ -508,8 +509,10 @@ describe('unified records workspace', () => {
     const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
     expect(detailPane).toBeTruthy();
     shortcutsBtn.focus();
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(second);
+    fireEvent.keyDown(shortcutsBtn, { key: 'Tab', code: 'Tab', shiftKey: true });
+    await screen.findByRole('listbox', { name: 'Filter records' });
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 

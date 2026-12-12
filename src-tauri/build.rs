@@ -43,7 +43,7 @@ fn main() {
             "records_editor_escape",
             "records_navigation_resolve",
             "clipboard_detail_mode_exit",
-            "clipboard_detail_preview_set",
+            "clipboard_detail_view_cycle",
             "clipboard_detail_mode_forget",
             "clipboard_width_set",
             "clipboard_record_use",

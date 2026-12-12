@@ -1237,7 +1237,7 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   const sizeRow = () => pane().querySelector('.clipboard-detail-metadata [data-meta="size"]');
   const metaLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
 
-  // Inline SVG: bare full raw text by default with zero eager <img>, toggled on demand via toolbar Preview icon.
+  // Inline SVG: bare full raw text by default with zero eager <img>, toggled on demand via top-left Text | Preview tabs.
   const svgSource = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
   first().text = svgSource;
   const rendered = direct();
@@ -1245,21 +1245,24 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(pane().querySelector('.clipboard-smart-text-card')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-image-card')).toBeNull();
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-toolbar [data-action="preview"]')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode')).not.toBeNull();
   expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
   expect(within(pane()).queryByRole('group', { name: 'SVG' })).toBeNull();
   expect(typeMeta()).toBe('Text');
   expect(sizeRow()).toBeNull();
   expect(metaLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
 
-  const svgPreviewBtn = within(pane()).getByRole('button', { name: 'Preview' });
-  expect(svgPreviewBtn.getAttribute('aria-pressed')).toBe('false');
-  fireEvent.click(svgPreviewBtn);
+  const svgTextTab = within(pane()).getByRole('tab', { name: 'Text' });
+  const svgPreviewTab = within(pane()).getByRole('tab', { name: 'Preview' });
+  expect(svgTextTab.getAttribute('aria-selected')).toBe('true');
+  expect(svgPreviewTab.getAttribute('aria-selected')).toBe('false');
+  fireEvent.click(svgPreviewTab);
   const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' }) as HTMLImageElement;
   expect(svgImg.src.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
-  const svgBackBtn = within(pane()).getByRole('button', { name: 'Back' });
-  expect(svgBackBtn.getAttribute('aria-pressed')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('false');
   fireEvent.error(svgImg);
   expect(await within(pane()).findByText('Unable to preview this image data')).toBeTruthy();
 
@@ -1277,7 +1280,8 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   );
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(secondSvg));
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  expect(within(pane()).getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe('false');
+  expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('false');
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first' } }}
@@ -1290,21 +1294,21 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(svgSource));
   expect(pane().querySelector('.clipboard-smart-image-card')).toBeNull();
 
-  // data:image/png;base64,... URI also defaults to bare raw text and toggles preview on demand.
+  // data:image/png;base64,... URI also defaults to bare raw text and toggles preview via Text | Preview tabs.
   first().text = 'data:image/png;base64,iVBORw0KGgo=';
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('data:image/png;base64,iVBORw0KGgo='));
   expect(pane().querySelector('.clipboard-smart-text-card')).toBeNull();
   expect(within(pane()).queryByRole('img', { name: 'PNG Preview' })).toBeNull();
-  expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode')).not.toBeNull();
   expect(typeMeta()).toBe('Text');
   expect(sizeRow()).toBeNull();
   expect(metaLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   const pngImg = await within(pane()).findByRole('img', { name: 'PNG Preview' }) as HTMLImageElement;
   expect(pngImg.src).toBe('data:image/png;base64,iVBORw0KGgo=');
   expect(sizeRow()).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('data:image/png;base64,iVBORw0KGgo='));
 
   // Cron expression: natural description and three future runs.
@@ -1369,14 +1373,15 @@ it('renders smart structured views and plain text consistently without any Rich/
   expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).queryByRole('button', { name: 'Paste' })).toBeNull();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
 
-  // Inline SVG defaults to bare raw text with toolbar Preview icon, zero eager <img>, and only the 4 text metadata rows (no Size).
+  // Inline SVG defaults to bare raw text with top-left Text | Preview tabs, zero eager <img>, and only the 4 text metadata rows (no Size).
   payload = {
     text: '<svg viewBox="0 0 24 24"><rect width="24" height="24"/></svg>',
     hasRichText: true,
   };
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(payload.text));
-  expect(pane().querySelectorAll('.clipboard-detail-mode')).toHaveLength(0);
+  expect(pane().querySelectorAll('.clipboard-detail-toolbar > .clipboard-detail-mode')).toHaveLength(1);
+  expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-rich')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-text-card')).toBeNull();
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
@@ -1384,7 +1389,7 @@ it('renders smart structured views and plain text consistently without any Rich/
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
   expect([...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent))
     .toEqual(['Application', 'Type', 'Characters', 'Copied']);
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
 
@@ -1988,13 +1993,13 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
     return original(name, args);
   });
 
-  // 1) data:image/png;base64,... defaults to raw text and opens preview/enlarge on demand
+  // 1) data:image/png;base64,... defaults to raw text and opens preview/enlarge via Text | Preview tabs
   const pngPayload = 'iVBORw0KGgo=';
   first().text = `data:image/png;base64,${pngPayload}`;
   direct();
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(`data:image/png;base64,${pngPayload}`));
   expect(within(pane()).queryByRole('img', { name: 'PNG Preview' })).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   await within(pane()).findByRole('img', { name: 'PNG Preview' });
 
   const enlargeBtn = within(pane()).getByRole('button', { name: 'Enlarge' });
@@ -2009,7 +2014,7 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
     naturalHeight: null,
     vector: false,
   }));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(`data:image/png;base64,${pngPayload}`));
 
   // 2) Inline SVG preview opens on demand, rasterizes crisply for Enlarge, and hides Enlarge when broken.
@@ -2018,7 +2023,7 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(svgSource));
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' });
   expectNoCopyButtons();
   expect(within(pane()).queryByRole('button', { name: 'Download' })).toBeNull();
@@ -2418,7 +2423,7 @@ it('omits Size metadata on text records including inline SVG and data URIs, refr
   expect(metadataLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-image-img')).toBeNull();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-image-img')).toBeTruthy());
   const img = pane().querySelector<HTMLImageElement>('.clipboard-smart-image-img')!;
   Object.defineProperties(img, {
@@ -4073,60 +4078,41 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   const metaLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
   const rendered = direct();
 
-  // 1. Default single text file shows ClipboardFilesCard without reading file content eagerly.
+  // 1. Default single text file shows ClipboardFilesCard without reading file content eagerly, with File | Content tabs.
   await waitFor(() => expect(within(pane()).getByText('preview.html')).toBeTruthy());
   expect(calls('clipboard_file_text_preview')).toHaveLength(0);
   expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
+  expect(pane().querySelector('.clipboard-detail-toolbar [data-action="preview"]')).toBeNull();
   expect(metaLabels()).toEqual(['Application', 'Type', 'Size', 'Copied']);
-  const previewBtn = within(pane()).getByRole('button', { name: 'Preview' });
-  expect(previewBtn.getAttribute('aria-pressed')).toBe('false');
+  const fileTab = within(pane()).getByRole('tab', { name: 'File' });
+  const contentTab = within(pane()).getByRole('tab', { name: 'Content' });
+  expect(fileTab.getAttribute('aria-selected')).toBe('true');
+  expect(contentTab.getAttribute('aria-selected')).toBe('false');
 
-  // 2. Clicking Preview reads on demand, renders bare monospace code text, keeps 4 file metadata rows, and syncs preview state.
-  fireEvent.click(previewBtn);
+  // 2. Clicking Content reads on demand, renders bare monospace code text, and keeps 4 file metadata rows.
+  fireEvent.click(contentTab);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(htmlContent));
   expect(calls('clipboard_file_text_preview')).toHaveLength(1);
   expect(pane().querySelector<HTMLElement>('.clipboard-detail-text')?.dataset.filePreview).toBe('code');
   expect(pane().querySelector('.clipboard-smart-file-item')).toBeNull();
   expect(metaLabels()).toEqual(['Application', 'Type', 'Size', 'Copied']);
-  expect(within(pane()).getByRole('button', { name: 'Back' }).getAttribute('aria-pressed')).toBe('true');
-  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: true });
+  expect(within(pane()).getByRole('tab', { name: 'Content' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'File' }).getAttribute('aria-selected')).toBe('false');
 
-  // 3. First Escape exits file text preview back to ClipboardFilesCard without hiding window; second Escape hides window.
-  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
-  expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
-  expect(calls('window_hide')).toHaveLength(0);
-  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: false });
-
+  // 3. Escape while on Content tab hides clipboard directly (consistent with Image | Text tabs).
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(calls('window_hide')).toHaveLength(1));
 
-  // 4. Re-opening hits session cache (no duplicate IPC), and external clipboardDetailPreview true->false closes preview.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  // 4. Switching back to File tab and re-opening Content hits session cache (no duplicate IPC).
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
+  expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(htmlContent));
   expect(calls('clipboard_file_text_preview')).toHaveLength(1);
-  rendered.rerender(
-    <ClipboardDetail
-      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first', clipboardDetailPreview: true } }}
-      native
-      t={translator('en')}
-      command={async (name, args) => { await bridge.invoke(name, args); }}
-      activity={() => {}}
-    />,
-  );
-  rendered.rerender(
-    <ClipboardDetail
-      snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first', clipboardDetailPreview: false } }}
-      native
-      t={translator('en')}
-      command={async (name, args) => { await bridge.invoke(name, args); }}
-      activity={() => {}}
-    />,
-  );
-  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
 
-  // 5. Prose file (.md) renders with data-file-preview="prose"; failure on deleted file stays silent and hides Eye.
+  // 5. Prose file (.md) renders with data-file-preview="prose"; failure on deleted file stays silent and hides File | Content tabs.
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'second' } }}
@@ -4137,23 +4123,23 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
     />,
   );
   await waitFor(() => expect(within(pane()).getByText('notes.md')).toBeTruthy());
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(mdContent));
   expect(pane().querySelector<HTMLElement>('.clipboard-detail-text')?.dataset.filePreview).toBe('prose');
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Back' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
 
-  // Simulate cache invalidation + file disappearing before click: stays silent and hides Eye button.
+  // Simulate cache invalidation + file disappearing before click: stays silent and hides File | Content tabs.
   failPreview = true;
   await emit('clipboard_changed', 10);
-  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Preview' })).toBeTruthy());
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
-  await waitFor(() => expect(within(pane()).queryByRole('button', { name: 'Preview' })).toBeNull());
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' })).toBeTruthy());
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
+  await waitFor(() => expect(within(pane()).queryByRole('tab', { name: 'Content' })).toBeNull());
   expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
   expect(pane().querySelector('.record-feedback')).toBeNull();
   failPreview = false;
 
-  // 6. Non-text binary file (.pdf) does not show Preview button.
+  // 6. Non-text binary file (.pdf) does not show File | Content tabs.
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'third' } }}
@@ -4164,9 +4150,9 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
     />,
   );
   await waitFor(() => expect(within(pane()).getByText('report.pdf')).toBeTruthy());
-  expect(within(pane()).queryByRole('button', { name: 'Preview' })).toBeNull();
+  expect(within(pane()).queryByRole('tab', { name: 'Content' })).toBeNull();
 
-  // 7. Inline SVG preview also exits on first Escape before hiding window.
+  // 7. Inline SVG Preview tab also hides clipboard directly on Escape (consistent with Image | Text tabs).
   rendered.rerender(
     <ClipboardDetail
       snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'svg-inline' } }}
@@ -4177,15 +4163,9 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
     />,
   );
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Preview' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Preview' }));
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
-  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: true });
   const hideCountBeforeSvgEsc = calls('window_hide').length;
-  fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toContain('<svg'));
-  expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  expect(calls('window_hide')).toHaveLength(hideCountBeforeSvgEsc);
-  expect(calls('clipboard_detail_preview_set').at(-1)?.[1]).toEqual({ open: false });
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(calls('window_hide')).toHaveLength(hideCountBeforeSvgEsc + 1));
 });
@@ -4917,7 +4897,7 @@ it('renders invisible whitespace markers only in detail plain-text view without 
     ocrText: undefined,
   };
   await emit('clipboard_changed', 105);
-  fireEvent.click(await within(pane()).findByRole('button', { name: 'Preview' }));
+  fireEvent.click(await within(pane()).findByRole('tab', { name: 'Content' }));
   await waitFor(() => expect(detailText().dataset.filePreview).toBe('code'));
   expect(detailText().textContent).toBe('  file  line\t1\n');
   expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
@@ -5011,4 +4991,132 @@ it('paginates large file lists incrementally, preserves total count and open-tar
   expect(openButtons[81].disabled).toBe(false);
   fireEvent.click(openButtons[81]);
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', fileIndex: 81, execute: true }));
+});
+
+it('cycles all top-left detail view tabs with Tab (and cross-webview event) while forwarding Shift+Tab to open the filter menu', async () => {
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_image') return 'data:image/png;base64,iVBORw0KGgo=';
+    if (name === 'clipboard_image_text_extract') return 'OCR Hello';
+    if (name === 'clipboard_file_text_preview') return { text: 'console.log(1);', isCode: true, truncated: false };
+    if (name === 'clipboard_detail_view_cycle') return true;
+    if (name === 'clipboard_key_forward') return null;
+    if (name === 'clipboard_translation_take') return { recordId: 'first', text: 'Hello world' };
+    if (name === 'translation_run') {
+      const req = args as { requestId: string; target?: string };
+      return {
+        requestId: req.requestId,
+        engine: 'google',
+        detectedSource: 'en',
+        translated: req.target === 'ja' ? 'こんにちは' : '你好世界',
+      };
+    }
+    return baseInvoke(name, args);
+  });
+
+  // 1) Image record: Tab toggles Image <-> Text via clipboard_detail_view_cycle event.
+  records[1] = {
+    ...first(),
+    kind: 'image',
+    text: '',
+    ocrText: 'OCR Hello',
+    files: [],
+    imageIndexStatus: 'indexed',
+  };
+  const rendered = direct();
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Image' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Image' }).getAttribute('aria-selected')).toBe('true'));
+
+  // 2) Inline SVG text: Tab toggles Text <-> Preview.
+  records[1] = {
+    ...first(),
+    kind: 'text',
+    text: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>',
+    files: [],
+    ocrText: undefined,
+    imageIndexStatus: undefined,
+  };
+  await emit('clipboard_changed', 201);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true'));
+  expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+
+  // 3) Single text file: Tab toggles File <-> Content.
+  records[1] = {
+    ...first(),
+    kind: 'files',
+    text: JSON.stringify(['/tmp/demo.ts']),
+    files: [{ path: '/tmp/demo.ts', name: 'demo.ts', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 202);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'File' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' }).getAttribute('aria-selected')).toBe('true'));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('console.log(1);'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'File' }).getAttribute('aria-selected')).toBe('true'));
+
+  // 4) Translate view: Tab cycles Primary -> Secondary -> Source -> Primary.
+  rendered.rerender(
+    <ClipboardDetail
+      snapshot={{
+        ...bridge.snapshot,
+        window: {
+          ...bridge.snapshot.window,
+          clipboardVisible: true,
+          clipboardDetailVisible: true,
+          clipboardDetailTranslate: true,
+          clipboardDetailId: 'first',
+        },
+      }}
+      native
+      t={translator('en')}
+      command={async (name, args) => { await bridge.invoke(name, args); }}
+      activity={() => {}}
+    />,
+  );
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Primary' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Secondary' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Source' }).getAttribute('aria-selected')).toBe('true'));
+  await emit('clipboard_detail_view_cycle', null);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Primary' }).getAttribute('aria-selected')).toBe('true'));
+
+  // 5) Right-pane keyboard bridge: Tab cycles locally without forwarding, while Shift+Tab forwards to open filter menu.
+  rendered.unmount();
+  bridge.snapshot.capabilities.nativeHistory = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailTranslate = false;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  records[1] = {
+    ...first(),
+    kind: 'text',
+    text: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>',
+    files: [],
+  };
+  await mount('clipboard-detail');
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  const forwardsBeforeTab = calls('clipboard_key_forward').length;
+  fireEvent.keyDown(pane(), { key: 'Tab', code: 'Tab' });
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true'));
+  expect(calls('clipboard_key_forward')).toHaveLength(forwardsBeforeTab);
+  fireEvent.keyDown(pane(), { key: 'Tab', code: 'Tab', shiftKey: true });
+  await waitFor(() => expect(calls('clipboard_key_forward')).toHaveLength(forwardsBeforeTab + 1));
+  expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
+    event: expect.objectContaining({
+      eventType: 'keydown',
+      key: 'Tab',
+      code: 'Tab',
+      shiftKey: true,
+      focusClipboard: true,
+    }),
+  });
 });

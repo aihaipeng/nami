@@ -15,7 +15,7 @@ import { cn } from '../lib/utils';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/HistoryList';
-import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
@@ -1144,6 +1144,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const fromRecord = target instanceof HTMLButtonElement && target.classList.contains('history-row-select');
     const inRow = target instanceof Element ? target.closest<HTMLElement>('[data-record-id]') : null;
     const plain = !key.altKey && !key.ctrlKey && !key.metaKey && !key.shiftKey;
+    const shiftOnly = key.shiftKey && !key.altKey && !key.ctrlKey && !key.metaKey;
     const enter = key.key === 'Enter';
     const space = key.key === ' ' || key.code === 'Space';
     if (!fromRecord && target instanceof HTMLButtonElement && plain && (enter || space && !inRow)) {
@@ -1154,9 +1155,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, key));
     if (!action && globalBinding) return;
 
-    if (plain && !action && key.key === 'Tab') {
+    if (shiftOnly && !action && key.key === 'Tab') {
       key.preventDefault();
       if (!key.repeat) setFilterToggle((value) => value + 1);
+      return;
+    }
+
+    if (plain && !action && key.key === 'Tab') {
+      key.preventDefault();
+      if (!key.repeat && snapshot.window.clipboardDetailVisible) {
+        if (native && snapshot.capabilities.nativeHistory) {
+          void invoke('clipboard_detail_view_cycle').catch(() => {});
+        } else {
+          dispatchClipboardDetailAction('cycleView');
+        }
+      }
       return;
     }
 

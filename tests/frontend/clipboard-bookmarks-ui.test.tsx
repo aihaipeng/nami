@@ -240,9 +240,9 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('rec-1')).toBeTruthy());
 
-    // 1. Tab opens group menu without any submenu; built-in categories ignore ←/→ and select only with ↵.
+    // 1. Shift+Tab opens group menu without any submenu; built-in categories ignore ←/→ and select only with ↵.
     rowButton('rec-1').focus();
-    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab', shiftKey: true });
     await screen.findByRole('listbox', { name: 'Filter records' });
     expect(screen.queryByRole('menu')).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown', code: 'ArrowDown' }); // Text
@@ -254,9 +254,9 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await waitFor(() => expect(filterTrigger().dataset.filter).toBe('text'));
     expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
 
-    // 2. Open via Tab, navigate to EmptyTag, press → to edit bookmark; filter menu stays open after Save with focus on edited item.
+    // 2. Open via Shift+Tab, navigate to EmptyTag, press → to edit bookmark; filter menu stays open after Save with focus on edited item.
     rowButton('rec-1').focus();
-    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab' });
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'Tab', code: 'Tab', shiftKey: true });
     await screen.findByRole('listbox', { name: 'Filter records' });
     const emptyOption = document.querySelector<HTMLButtonElement>('.history-filter-popover [data-filter-option="bookmark:bm-empty"]')!;
     act(() => emptyOption.focus());

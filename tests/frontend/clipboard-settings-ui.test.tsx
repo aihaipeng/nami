@@ -165,11 +165,11 @@ describe('clipboard recording settings', () => {
     expect(allRowTitles(clipboardEl)).toEqual([
       'Paste as Plain Text / Path / Image Text', 'Translate', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Delete',
       'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Quick Paste Pinned Items', 'Preview', 'Open Link, Email, or File',
-      'Add / Edit Note', 'Open Group Menu', 'Switch Type or Bookmark',
+      'Add / Edit Note', 'Open Group Menu', 'Switch Detail View', 'Switch Type or Bookmark',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
       '⌘↵', '⌘T', '⌘I', '⌘D', '⌘⌫',
-      '↵', '⌘C', '⌘1-0', '⌘Letter', 'Space', '⌘O', '⌘N', 'Tab', '←/→',
+      '↵', '⌘C', '⌘1-0', '⌘Letter', 'Space', '⌘O', '⌘N', '⇧Tab', 'Tab', '←/→',
     ]);
 
     expect(screen.queryByRole('group', { name: 'Record Actions' })).toBeNull();

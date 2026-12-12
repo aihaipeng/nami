@@ -544,7 +544,8 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
               .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
             ...(clipboard ? [
-              { key: 'open-group-menu', label: t('openFilterMenu'), chords: [['Tab']] },
+              { key: 'open-group-menu', label: t('openFilterMenu'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
+              { key: 'switch-detail-view', label: t('switchDetailView'), chords: [['Tab']] },
               { key: 'switch-category', label: t('switchCategory'), chords: [['←', '→']] },
             ] : []),
             ...localShortcuts

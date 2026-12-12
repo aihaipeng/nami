@@ -968,7 +968,7 @@ fn main() {
             commands::records_editor_escape,
             commands::records_navigation_resolve,
             commands::clipboard_detail_mode_exit,
-            commands::clipboard_detail_preview_set,
+            commands::clipboard_detail_view_cycle,
             commands::clipboard_detail_mode_forget,
             commands::clipboard_width_set,
             commands::clipboard_record_use,
@@ -1841,6 +1841,7 @@ mod shortcut_tests {
             "translation_cancel",
             "translation_preferences_set",
             "clipboard_key_forward",
+            "clipboard_detail_view_cycle",
         ] {
             assert!(
                 acl_by_webview["clipboard-detail"].contains(required),
