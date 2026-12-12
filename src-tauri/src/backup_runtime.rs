@@ -490,30 +490,6 @@ fn validate_export_destination(app_data: &Path, destination: &Path) -> Result<Pa
     Ok(resolved)
 }
 
-fn atomic_publish_file(staging: &Path, destination: &Path) -> Result<(), String> {
-    let parent = destination.parent().ok_or("backup_export_failed")?;
-    let temp = parent.join(format!(
-        ".nami-backup-{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let copy_result = (|| -> Result<(), String> {
-        let mut src = std::fs::File::open(staging).map_err(|_| "backup_export_failed")?;
-        let mut dst = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|_| "backup_export_failed")?;
-        std::io::copy(&mut src, &mut dst).map_err(|_| "backup_export_failed")?;
-        dst.sync_all().map_err(|_| "backup_export_failed")?;
-        std::fs::rename(&temp, destination).map_err(|_| "backup_export_failed")?;
-        Ok(())
-    })();
-    if copy_result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    copy_result
-}
-
 #[tauri::command]
 pub async fn backup_export(
     window: Webview,
@@ -582,18 +558,11 @@ pub async fn backup_export(
             let _image_guard = image_read_guard;
             database::finalize_backup_snapshot(staging.path(), &image_root)?
         };
-        if let Some(password) = password {
-            let encrypted_staging = StagingFileGuard::register(staging_dir.join(format!(
-                "nami-backup-enc-{}.namibak",
-                uuid::Uuid::new_v4().simple()
-            )));
-            let size =
-                database::encrypt_backup_file(staging.path(), encrypted_staging.path(), &password)?;
-            atomic_publish_file(encrypted_staging.path(), &resolved_dest)?;
-            summary.file_size = size;
-        } else {
-            atomic_publish_file(staging.path(), &resolved_dest)?;
-        }
+        summary.file_size = database::publish_backup_snapshot(
+            staging.path(),
+            &resolved_dest,
+            password.as_deref().map(String::as_str),
+        )?;
         Ok(summary)
     })
     .await
