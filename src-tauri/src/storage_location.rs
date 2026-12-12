@@ -422,7 +422,7 @@ fn copy_clipboard_resource_trees(
     target_root: &Path,
     touched_target: &mut bool,
     skip_existing: bool,
-    allow_hardlink: bool,
+    ignore_not_found: bool,
 ) -> Result<(), String> {
     for subdir in ["clipboard-images", "clipboard-blobs"] {
         let source = source_root.join("resources").join(subdir);
@@ -432,7 +432,7 @@ fn copy_clipboard_resource_trees(
             &target,
             touched_target,
             skip_existing,
-            allow_hardlink,
+            ignore_not_found,
         )?;
     }
     Ok(())
@@ -507,6 +507,32 @@ fn copy_dir_recursive_with(
                     .is_some_and(|dst_meta| dst_meta.is_file() && dst_meta.len() == meta.len())
             {
                 continue;
+            }
+            // Verify the source file is readable before attempting a zero-copy same-volume
+            // hard link so unreadable files still abort migration cleanly instead of migrating
+            // broken permissions into the target directory.
+            match fs::File::open(&src_path) {
+                Ok(_) => (),
+                Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(_) => return Err("storage_migrate_failed".into()),
+            }
+            // Content-addressed immutable blobs/images can be zero-copy hard-linked on the same
+            // filesystem; cross-volume migrations transparently fall back to copy + fsync.
+            match fs::hard_link(&src_path, &dst_path) {
+                Ok(()) => continue,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists && skip_existing =>
+                {
+                    continue;
+                }
+                Err(error) if ignore_not_found && error.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(_) => {
+                    let _ = fs::remove_file(&dst_path);
+                }
             }
             match fs::copy(&src_path, &dst_path) {
                 Ok(_) => (),

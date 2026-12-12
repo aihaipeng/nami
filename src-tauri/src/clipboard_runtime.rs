@@ -315,12 +315,30 @@ fn export_png(payload: platform::ClipboardPayload) -> Result<Vec<u8>, String> {
 }
 
 const DRAG_EXPORT_TTL_SECS: u64 = 600;
+const MAX_DRAG_EXPORT_FILES: usize = 32;
+const MAX_DRAG_EXPORT_BYTES: u64 = 128 * 1024 * 1024;
 
 fn prune_stale_drag_exports(directory: &Path) {
+    prune_drag_exports_with_limits(
+        directory,
+        DRAG_EXPORT_TTL_SECS,
+        MAX_DRAG_EXPORT_FILES,
+        MAX_DRAG_EXPORT_BYTES,
+    );
+}
+
+fn prune_drag_exports_with_limits(
+    directory: &Path,
+    ttl_secs: u64,
+    max_files: usize,
+    max_bytes: u64,
+) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
     let now = std::time::SystemTime::now();
+    let mut survivors: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total_bytes = 0u64;
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else {
@@ -329,13 +347,30 @@ fn prune_stale_drag_exports(directory: &Path) {
         if !meta.is_file() {
             continue;
         }
-        let expired = meta
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age.as_secs() >= DRAG_EXPORT_TTL_SECS);
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let expired = now
+            .duration_since(modified)
+            .is_ok_and(|age| age.as_secs() >= ttl_secs);
         if expired {
             let _ = std::fs::remove_file(path);
+        } else {
+            let len = meta.len();
+            total_bytes = total_bytes.saturating_add(len);
+            survivors.push((modified, len, path));
+        }
+    }
+    if survivors.len() <= max_files && total_bytes <= max_bytes {
+        return;
+    }
+    survivors.sort_by_key(|(modified, _, _)| *modified);
+    let mut remaining_files = survivors.len();
+    for (_, len, path) in survivors {
+        if remaining_files <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            remaining_files = remaining_files.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
         }
     }
 }
@@ -3443,5 +3478,32 @@ mod tests {
             &[],
             "0123456789"
         ));
+    }
+
+    #[test]
+    fn drag_export_prune_enforces_file_and_byte_caps() {
+        let dir = std::env::temp_dir().join(format!("nami_p5_drag_prune_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now();
+        for i in 0..5u64 {
+            let file = dir.join(format!("export-{i}.png"));
+            std::fs::write(&file, vec![0u8; 100]).unwrap();
+            let ts = now - std::time::Duration::from_secs(50 - i * 5);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(ts)
+                .unwrap();
+        }
+        // Cap to max 3 files / 250 bytes -> should keep only the 2 newest files (200 bytes).
+        prune_drag_exports_with_limits(&dir, 600, 3, 250);
+        let mut remaining: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        remaining.sort();
+        assert_eq!(remaining, vec!["export-3.png", "export-4.png"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
