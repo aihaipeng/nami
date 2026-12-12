@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
+import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { ClipboardNotePreview, NOTE_COLLAPSE_MS, NOTE_REVEAL_DELAY_MS } from '../../src/clipboard/ClipboardNotePreview';
 import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
@@ -7306,5 +7307,79 @@ describe('clipboard open target', () => {
     expect(invalidPages.has('image:')).toBe(false);
     expect(invalidPages.has('files:')).toBe(false);
     expect(invalidPages.has('text:')).toBe(true);
+  });
+});
+
+describe('list thumbnail admission', () => {
+  it('starts one element for duplicate URLs, promotes a surviving subscriber and does not block detail', async () => {
+    const previews = (leader: boolean) => <>
+      {leader && <ImagePreview key="leader" recordId="shared-thumb" native />}
+      <ImagePreview key="same" recordId="shared-thumb" native />
+      <ImagePreview key="revision" recordId="shared-thumb" cacheBust={2} native />
+      <ImagePreview key="detail" recordId="shared-thumb" native detailScope />
+      <ImagePreview key="third" recordId="third-thumb" native />
+    </>;
+    const view = render(previews(true));
+    const images = () => Array.from(view.container.querySelectorAll('img'));
+    const [leader, follower, revision, detail, third] = images();
+    const url = leader.getAttribute('src');
+    expect(url).toContain('/image/shared-thumb?');
+    expect(follower.hasAttribute('src')).toBe(false);
+    expect(revision.src).toContain('&v=2');
+    expect(detail.src).toContain('&scope=detail');
+    expect(third.hasAttribute('src')).toBe(false);
+    view.rerender(previews(false));
+    await waitFor(() => expect(follower.getAttribute('src')).toBe(url));
+    view.rerender(previews(true));
+    const newFollower = images()[0];
+    expect(newFollower.hasAttribute('src')).toBe(false);
+    fireEvent.load(follower);
+    expect(newFollower.getAttribute('src')).toBe(url);
+    await waitFor(() => expect(third.src).toContain('/image/third-thumb?'));
+  });
+
+  it('cancels the last waiting subscriber on exit and admits a single-file cover again on rapid return', async () => {
+    let observe!: IntersectionObserverCallback;
+    const previous = globalThis.IntersectionObserver;
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(cb: IntersectionObserverCallback) { observe = cb; }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    try {
+      const file = { path: '/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, iconDataUrl: null, mtimeMs: 123 };
+      const view = render(<>
+        <ImagePreview recordId="blocking-a" native /><ImagePreview recordId="blocking-b" native />
+        <FilesPreviewIconSlot recordId="queued-cover" preview={{ entries: [file], totalCount: 1, hasFiles: true, hasFolders: false }} native active visible fallback={null} />
+        <ImagePreview recordId="after-cover" native />
+      </>);
+      const targets = view.container.children;
+      const visibility = (visible: boolean, ...nodes: Element[]) => act(() => observe(nodes.map(target => ({ target, isIntersecting: visible })) as IntersectionObserverEntry[], {} as IntersectionObserver));
+      visibility(true, targets[0], targets[1]);
+      visibility(true, targets[2], targets[3]);
+      const cover = targets[2].querySelector('img')!;
+      expect(cover.hasAttribute('src')).toBe(false);
+      visibility(false, targets[2]);
+      fireEvent.error(targets[0].querySelector('img')!);
+      await waitFor(() => expect(targets[3].querySelector('img')?.src).toContain('/after-cover?'));
+      expect(cover.hasAttribute('src')).toBe(false);
+      visibility(true, targets[2]);
+      fireEvent.load(targets[1].querySelector('img')!);
+      await waitFor(() => expect(cover.getAttribute('src')).toBe('nami-media://localhost/image/queued-cover?w=44&h=44&v=123&fit=cover&trim=1'));
+    } finally { vi.stubGlobal('IntersectionObserver', previous); }
+  });
+
+  it('bounds waiting keys and drains overflow without a new intersection or scroll', async () => {
+    const view = render(<>{Array.from({ length: 23 }, (_, i) => <ImagePreview key={i} recordId={`saturated-${i}`} native />)}</>);
+    const started = () => Array.from(view.container.querySelectorAll<HTMLImageElement>('img[src]'));
+    expect(started()).toHaveLength(2);
+    expect(view.container.querySelectorAll('[data-thumb-blocked]')).toHaveLength(5);
+    const finished = new Set<HTMLImageElement>();
+    while (finished.size < 23) {
+      const batch = started().filter(img => !finished.has(img));
+      expect(batch.length).toBeGreaterThan(0);
+      expect(batch.length).toBeLessThanOrEqual(2);
+      await act(async () => { for (const img of batch) { finished.add(img); fireEvent.load(img); } });
+    }
+    expect(view.container.querySelector('[data-thumb-blocked]')).toBeNull();
   });
 });
