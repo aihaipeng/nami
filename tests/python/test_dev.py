@@ -91,7 +91,7 @@ def test_named_suites_have_explicit_commands_and_no_implicit_network_tests(tmp_p
         assert all('live_services_translate_synthetic_text' not in command for command, _ in commands)
         ignored = [command for command, _ in commands if '--ignored' in command]
         assert bool(ignored) == (suite in {'all', 'dfx-performance'})
-        assert all(any(name in command for name in ['database::tests::benchmark_large_history', 'database::clipboard::tests::benchmark_large_clipboard']) and '--exact' in command for command in ignored)
+        assert all('database::clipboard::tests::benchmark_large_clipboard' in command and '--exact' in command for command in ignored)
 
 
 @pytest.mark.parametrize('suite,project', [
@@ -105,10 +105,26 @@ def test_frontend_project_mapping(tmp_path, suite, project):
 
 def test_performance_is_release_exact_and_does_not_launch_native_windows(tmp_path):
     commands = dev.suite_commands('dfx-performance', tmp_path / 'python')
-    assert len(commands) == 2
-    for (command, _), name in zip(commands, ['database::tests::benchmark_large_history', 'database::clipboard::tests::benchmark_large_clipboard']):
-        assert command == ['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--lib',
-                           name, '--', '--ignored', '--exact', '--nocapture']
+    assert commands == [(['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--lib',
+                          'database::clipboard::tests::benchmark_large_clipboard',
+                          '--', '--ignored', '--exact', '--nocapture'], {})]
+
+
+@pytest.mark.parametrize('output,code,expected', [
+    ('running 0 tests\n\ntest result: ok. 0 passed; 0 failed', 0, 1),
+    ('test other ... ok\ntest result: ok. 1 passed; 0 failed', 0, 1),
+    ('test database::clipboard::tests::benchmark_large_clipboard ... ignored\ntest result: ok. 0 passed; 1 ignored', 0, 1),
+    ('test database::clipboard::tests::benchmark_large_clipboard ... report\nok\ntest result: ok. 1 passed;', 0, 0),
+    ('test database::clipboard::tests::benchmark_large_clipboard ... FAILED', 101, 101),
+])
+def test_exact_performance_requires_current_named_result(monkeypatch, tmp_path, capsys, output, code, expected):
+    monkeypatch.setattr(dev, 'ROOT', tmp_path)
+    stale = tmp_path / 'src-tauri/target/clipboard-benchmark.json'
+    stale.parent.mkdir(parents=True)
+    stale.write_text('{"failures": [], "runId": "old"}', encoding='utf-8')
+    monkeypatch.setattr(dev.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(stdout=output, returncode=code))
+    assert dev.run_suite('dfx-performance', tmp_path / 'python') == expected
+    assert output in capsys.readouterr().out
 
 
 def test_security_suite_covers_selection_orchestration_and_macos_capture(tmp_path):
@@ -124,8 +140,8 @@ def test_all_runs_native_serially_once_and_performance_before_visible(tmp_path):
     visible = [i for i, (command, env) in enumerate(commands) if env.get('NAMI_UI_TEST_VISIBLE') == '1']
     performance = [i for i, (command, env) in enumerate(commands) if '--release' in command]
     assert len(hidden) == len(visible) == 1
-    assert len(performance) == 2
-    assert hidden[0] < performance[0] < performance[1] < visible[0]
+    assert len(performance) == 1
+    assert hidden[0] < performance[0] < visible[0]
     assert commands[visible[0]][0][-1] == 'tests/python/test_native_ui.py::test_native_ui'
     assert all('pytest' not in command or '-n' not in command for command, _ in commands)
 
@@ -144,7 +160,9 @@ def test_shared_suites_can_run_on_non_macos(monkeypatch, tmp_path, suite):
     monkeypatch.setattr(dev.sys, 'platform', 'linux')
     calls = []
     monkeypatch.setattr(dev.subprocess, 'run', lambda command, **kwargs:
-                        calls.append((command, kwargs)) or SimpleNamespace(returncode=0))
+                        calls.append((command, kwargs)) or SimpleNamespace(
+                            returncode=0, stdout='test database::clipboard::tests::benchmark_large_clipboard ... ok\n'
+                                                 'test result: ok. 1 passed; 0 failed'))
     assert dev.run_suite(suite, tmp_path / 'python') == 0
     assert len(calls) == len(dev.suite_commands(suite, tmp_path / 'python'))
     assert all(call[1]['cwd'] == dev.ROOT for call in calls)

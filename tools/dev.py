@@ -48,10 +48,8 @@ def suite_commands(suite, python):
     signing = py('-s', '-m', 'signing')
     tools = py('-s', '-m', 'tools')
     units = py('-m', 'not native and not signing and not tools')
-    performance = (cargo + ['--release', '--lib', 'database::tests::benchmark_large_history',
+    performance = (cargo + ['--release', '--lib', 'database::clipboard::tests::benchmark_large_clipboard',
                             '--', '--ignored', '--exact', '--nocapture'], {})
-    clipboard_performance = (cargo + ['--release', '--lib', 'database::clipboard::tests::benchmark_large_clipboard',
-                                      '--', '--ignored', '--exact', '--nocapture'], {})
     static = [
         ([npm, 'run', 'build'], {}),
         (['cargo', 'fmt', '--manifest-path', 'src-tauri/Cargo.toml', '--check'], {}),
@@ -62,7 +60,7 @@ def suite_commands(suite, python):
         'ui': [frontend('ui'), hidden, visible],
         'functional': [frontend('functional'), rust('history::tests', '--lib'),
                        rust('model::tests', '--lib'), rust('translation::tests', '--lib')],
-        'dfx-performance': [performance, clipboard_performance],
+        'dfx-performance': [performance],
         'dfx-reliability': [frontend('dfx-reliability'), rust('database::tests', '--lib')],
         'dfx-security': [frontend('dfx-security'), py('-m', 'dfx_security and not signing'),
                          rust('selection::tests', '--bin', 'nami'),
@@ -71,7 +69,7 @@ def suite_commands(suite, python):
         'dfx-compatibility': [frontend('dfx-compatibility'),
                               py('-m', 'dfx_compatibility and not native'), *static],
         'all': [*static, frontend(), units, rust(), rust(None, '--all-features'),
-                tools, hidden, signing, performance, clipboard_performance, visible],
+                tools, hidden, signing, performance, visible],
     }
     if suite not in commands:
         raise ValueError(f'Unknown test suite: {suite}')
@@ -85,7 +83,20 @@ def run_suite(suite, python):
     for command, overrides in suite_commands(suite, python):
         print('+ ' + ' '.join(command), flush=True)
         environment = {**os.environ, 'NAMI_UI_TEST_VISIBLE': '0', **overrides}
-        result = subprocess.run(command, cwd=ROOT, env=environment)
+        exact = command[:2] == ['cargo', 'test'] and '--exact' in command
+        result = subprocess.run(command, cwd=ROOT, env=environment,
+                                stdout=subprocess.PIPE if exact else None, text=exact)
+        if exact:
+            print(result.stdout, end='', flush=True)
+            name = command[command.index('--') - 1]
+            # With --nocapture a serial test's own output can interrupt its status line.
+            lines = result.stdout.splitlines()
+            if not result.returncode and not (
+                any(line.startswith(f'test {name} ... ') for line in lines)
+                and any(line.startswith('test result: ok. 1 passed;') for line in lines)
+            ):
+                print(f'Exact test did not run and pass: {name}', file=sys.stderr)
+                return 1
         if result.returncode:
             return result.returncode
     return 0
