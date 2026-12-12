@@ -1,6 +1,10 @@
 mod backup;
 mod clipboard;
 mod retention;
+#[cfg(test)]
+mod short_search_shadow;
+#[cfg(test)]
+mod storage_shadow;
 
 pub use backup::{
     decrypt_backup_file, encrypt_backup_file, finalize_backup_snapshot, inspect_backup,
