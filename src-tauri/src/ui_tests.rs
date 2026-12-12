@@ -8313,6 +8313,76 @@ fn run_clipboard_capture_burst(app: &AppHandle) -> DomCase {
         let cpu_ms = unsafe { clock() }.saturating_sub(cpu_started) as f64 / 1000.0;
         samples.push(serde_json::json!({"phase":"idle", "baseline":baseline, "wallMs":started.elapsed().as_millis(), "processCpuMs":cpu_ms}));
 
+        // Hold the production write gate as if A has just committed. B arrives on the
+        // named pasteboard before A's retention pass, while the sampler cannot run.
+        let pending_copy = format!("Synthetic pending retention {}", uuid::Uuid::new_v4());
+        tauri::async_runtime::block_on(async {
+            let _write = state.clipboard_writes.lock().await;
+            {
+                let mut guard = state.database.lock().unwrap();
+                let db = guard.as_mut().ok_or("test database")?;
+                db.clipboard_insert_text_copy("Synthetic old record".into())?;
+                db.clipboard_insert_text_copy("Synthetic committed A".into())?;
+            }
+            let handled = state.clipboard_version.load(Ordering::SeqCst);
+            let payload = pending_copy.clone();
+            let pending_version = on_main(app, move |_| {
+                crate::platform::write_text(&payload).map_err(|(code, _)| code.to_owned())
+            })?;
+            crate::clipboard_preferences::cleanup_locked(
+                app,
+                Some(nami::clipboard::HistoryPolicy {
+                    limit: 1,
+                    ..Default::default()
+                }),
+                0,
+                false,
+                None,
+                false,
+            )
+            .await?;
+            let survivors = state
+                .database
+                .lock()
+                .unwrap()
+                .as_ref()
+                .ok_or("test database")?
+                .clipboard_page("", false, None, 10)?;
+            if survivors.total_records != 1
+                || pending_version == handled
+                || state.clipboard_version.load(Ordering::SeqCst) != handled
+            {
+                return Err::<(), String>(
+                    "retention acknowledged an uncaptured pasteboard change".into(),
+                );
+            }
+            Ok(())
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let page = state
+                .database
+                .lock()
+                .unwrap()
+                .as_ref()
+                .ok_or("test database")?
+                .clipboard_page("", false, None, 10)?;
+            if page
+                .records
+                .iter()
+                .filter(|r| r.text == pending_copy)
+                .count()
+                == 1
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("copy arriving during retention never became queryable".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        samples.push(serde_json::json!({"phase":"retention-pending-copy", "captured":1}));
+
         let nonce = uuid::Uuid::new_v4();
         let mut observed = std::collections::HashMap::new();
         let observe =

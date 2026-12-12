@@ -462,43 +462,22 @@ impl HistoryDatabase {
     }
 
     pub fn compact_if_needed(&mut self, policy: SqliteCompactPolicy) -> Result<u64, String> {
+        if !policy.truncate_wal_when_clean {
+            let deadline = std::time::Instant::now() + Duration::from_millis(8);
+            return self.compact_incremental_batch(policy.min_reclaimable_bytes, || {
+                std::time::Instant::now() < deadline
+            });
+        }
         // Skip in-memory databases; only file-backed databases hold disk freelist pages.
         if !self.is_file_backed()? {
             return Ok(0);
         }
         let reclaimable = self.sqlite_freelist_bytes()?;
         if reclaimable < policy.min_reclaimable_bytes {
-            if policy.truncate_wal_when_clean {
-                let _ = self
-                    .connection
-                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
-            }
+            let _ = self
+                .connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
             return Ok(0);
-        }
-        let auto_vacuum: i64 = self
-            .connection
-            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
-            .unwrap_or(0);
-        if !policy.truncate_wal_when_clean && auto_vacuum == 2 {
-            // Debounced background compaction uses incremental vacuum so deleting records
-            // reclaims freelist pages without rewriting active B-trees/FTS5 indexes.
-            // Step through all rows of `PRAGMA incremental_vacuum` (each step frees one page).
-            let compact_res = (|| -> rusqlite::Result<()> {
-                let mut stmt = self.connection.prepare("PRAGMA incremental_vacuum")?;
-                let mut rows = stmt.query([])?;
-                while rows.next()?.is_some() {}
-                drop(rows);
-                drop(stmt);
-                self.connection
-                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;")?;
-                Ok(())
-            })();
-            if let Err(error) = compact_res {
-                eprintln!("[nami] sqlite incremental compact skipped after error: {error}");
-                return Ok(0);
-            }
-            let remaining = self.sqlite_freelist_bytes().unwrap_or(0);
-            return Ok(reclaimable.saturating_sub(remaining));
         }
         if let Err(error) = self
             .connection
@@ -508,6 +487,74 @@ impl HistoryDatabase {
             return Ok(0);
         }
         Ok(reclaimable)
+    }
+
+    fn compact_incremental_batch(
+        &mut self,
+        min_bytes: u64,
+        mut within_budget: impl FnMut() -> bool,
+    ) -> Result<u64, String> {
+        if self.read_only || !self.connection.is_autocommit() {
+            return Ok(0);
+        }
+        let timeout_ms: u32 = self
+            .connection
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .map_err(storage_error)?;
+        let checkpoint: i32 = self
+            .connection
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .map_err(storage_error)?;
+        self.connection
+            .busy_timeout(Duration::ZERO)
+            .map_err(storage_error)?;
+        let result = (|| -> Result<u64, String> {
+            let free = self.sqlite_freelist_bytes()?;
+            if free == 0 || free < min_bytes {
+                return Ok(0);
+            }
+            let mode: i32 = self
+                .connection
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .map_err(storage_error)?;
+            if mode != 2 || !within_budget() {
+                return Ok(0);
+            }
+            // Even a PASSIVE autocheckpoint can copy an unbounded WAL on our commit.
+            self.connection
+                .pragma_update(None, "wal_autocheckpoint", 0)
+                .map_err(storage_error)?;
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            let page_size: u32 = tx
+                .pragma_query_value(None, "page_size", |r| r.get(0))
+                .map_err(storage_error)?;
+            let mut pages = 0u64;
+            {
+                let mut stmt = tx
+                    .prepare("PRAGMA main.incremental_vacuum(32)")
+                    .map_err(storage_error)?;
+                let mut rows = stmt.query([]).map_err(storage_error)?;
+                while within_budget() && rows.next().map_err(storage_error)?.is_some() {
+                    pages += 1;
+                }
+            }
+            tx.commit().map_err(storage_error)?;
+            Ok(pages * u64::from(page_size))
+        })();
+        let restore_checkpoint =
+            self.connection
+                .pragma_update(None, "wal_autocheckpoint", checkpoint);
+        self.connection
+            .busy_timeout(Duration::from_millis(timeout_ms.into()))
+            .map_err(storage_error)?;
+        restore_checkpoint.map_err(storage_error)?;
+        match result {
+            Err(error) if error == "storage_busy" => Ok(0),
+            other => other,
+        }
     }
 
     pub(crate) fn schema_flags(&self) -> Result<SchemaFlags, String> {
@@ -613,6 +660,130 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    fn compact_pragma(db: &HistoryDatabase, name: &str) -> u32 {
+        db.connection
+            .pragma_query_value(None, name, |r| r.get(0))
+            .unwrap()
+    }
+
+    fn seed_compact_freelist(db: &HistoryDatabase) {
+        db.connection
+            .execute_batch(
+                "CREATE TABLE compact_fixture(id INTEGER PRIMARY KEY, data BLOB);
+                 INSERT INTO compact_fixture VALUES(1, x'42'), (2, zeroblob(4194304));
+                 DELETE FROM compact_fixture WHERE id=2;
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn compact_background_limits_each_batch_and_defers_wal_checkpoint() {
+        let fixture = Fixture::new();
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        seed_compact_freelist(&db);
+        let page_size = compact_pragma(&db, "page_size");
+        db.connection
+            .pragma_update(None, "wal_autocheckpoint", 1)
+            .unwrap();
+        let db_size = std::fs::metadata(&fixture.0).unwrap().len();
+        for _ in 0..2 {
+            let before = db.sqlite_freelist_bytes().unwrap();
+            let reclaimed = db
+                .compact_if_needed(SqliteCompactPolicy::DEBOUNCED)
+                .unwrap();
+            assert!(
+                (1..=32 * u64::from(page_size)).contains(&reclaimed),
+                "reclaimed {reclaimed}"
+            );
+            assert_eq!(before - reclaimed, db.sqlite_freelist_bytes().unwrap());
+            assert_eq!(std::fs::metadata(&fixture.0).unwrap().len(), db_size);
+        }
+        assert_eq!(compact_pragma(&db, "wal_autocheckpoint"), 1);
+        let remaining = db.sqlite_freelist_bytes().unwrap();
+        assert!(remaining > 0);
+        assert_eq!(
+            db.compact_if_needed(SqliteCompactPolicy::FORCE).unwrap(),
+            remaining
+        );
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), 0);
+        assert!(std::fs::metadata(&fixture.0).unwrap().len() < db_size);
+        let data: Vec<u8> = db
+            .connection
+            .query_row("SELECT data FROM compact_fixture WHERE id=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(data, [0x42]);
+    }
+
+    #[test]
+    fn compact_background_commits_partial_work_when_time_budget_expires() {
+        let fixture = Fixture::new();
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        seed_compact_freelist(&db);
+        let before = db.sqlite_freelist_bytes().unwrap();
+        let page = u64::from(compact_pragma(&db, "page_size"));
+        // Admit the batch and two steps, then expire without relying on host speed.
+        let mut budget_checks = 0..3;
+        let reclaimed = db
+            .compact_incremental_batch(SqliteCompactPolicy::DEBOUNCED.min_reclaimable_bytes, || {
+                budget_checks.next().is_some()
+            })
+            .unwrap();
+        assert_eq!(reclaimed, 2 * page);
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), before - reclaimed);
+    }
+
+    #[test]
+    fn compact_background_yields_to_writer_without_changing_connection_settings() {
+        let fixture = Fixture::new();
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        seed_compact_freelist(&db);
+        db.connection.busy_timeout(Duration::from_secs(3)).unwrap();
+        db.connection
+            .pragma_update(None, "wal_autocheckpoint", 7)
+            .unwrap();
+        let blocker = Connection::open(&fixture.0).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let before = db.sqlite_freelist_bytes().unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            db.compact_if_needed(SqliteCompactPolicy::DEBOUNCED)
+                .unwrap(),
+            0
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "waited for SQLite's busy timeout"
+        );
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), before);
+        assert_eq!(compact_pragma(&db, "busy_timeout"), 3000);
+        assert_eq!(compact_pragma(&db, "wal_autocheckpoint"), 7);
+    }
+
+    #[test]
+    fn compact_background_never_falls_back_to_full_vacuum() {
+        let fixture = Fixture::new();
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        db.connection
+            .execute_batch("PRAGMA auto_vacuum=NONE; VACUUM")
+            .unwrap();
+        seed_compact_freelist(&db);
+        let before = db.sqlite_freelist_bytes().unwrap();
+        assert!(before >= SqliteCompactPolicy::DEBOUNCED.min_reclaimable_bytes);
+        assert_eq!(
+            db.compact_if_needed(SqliteCompactPolicy::DEBOUNCED)
+                .unwrap(),
+            0
+        );
+        assert_eq!(db.sqlite_freelist_bytes().unwrap(), before);
+        assert_eq!(
+            db.compact_if_needed(SqliteCompactPolicy::FORCE).unwrap(),
+            before
+        );
     }
 
     #[test]

@@ -112,13 +112,24 @@ pub(super) fn clipboard_storage_overflow_sequences(
     max_bytes: u64,
     image_root: Option<&Path>,
 ) -> Result<Vec<i64>, String> {
-    struct RowInfo {
-        sequence: i64,
-        protected: bool,
-        db_bytes: u64,
-        images: Vec<String>,
+    fn db_bytes(row: &rusqlite::Row<'_>) -> Result<u64, String> {
+        let bytes: i64 = row.get(1).map_err(storage_error)?;
+        u64::try_from(bytes).map_err(|_| "storage_corrupt".into())
     }
 
+    fn image_paths(row: &rusqlite::Row<'_>) -> rusqlite::Result<impl Iterator<Item = String>> {
+        let primary: Option<String> = row.get(2)?;
+        let file: Option<String> = row.get(3)?;
+        let file = file.filter(|path| Some(path) != primary.as_ref());
+        Ok(primary.into_iter().chain(file))
+    }
+
+    // Preview may run outside the cleanup write transaction; keep both scans on one snapshot.
+    let _snapshot = connection
+        .is_autocommit()
+        .then(|| connection.unchecked_transaction())
+        .transpose()
+        .map_err(storage_error)?;
     let has_blobs =
         super::clipboard::has_column(connection, "clipboard_contents", "text_blob_bytes")?;
     let blob_expr = if has_blobs {
@@ -129,8 +140,6 @@ pub(super) fn clipboard_storage_overflow_sequences(
     let sql = format!(
         "SELECT
             r.sequence,
-            r.is_favorite,
-            r.is_pinned,
             (
                 octet_length(r.id) + octet_length(r.kind) + octet_length(r.summary)
                 + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
@@ -149,76 +158,57 @@ pub(super) fn clipboard_storage_overflow_sequences(
         LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
         LEFT JOIN clipboard_ocr o ON o.sequence = r.sequence
         LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
-        LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence
-        ORDER BY r.created_at ASC, r.sequence ASC"
+        LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = r.sequence"
     );
-    let mut stmt = connection.prepare_cached(&sql).map_err(storage_error)?;
-
-    let mut rows = stmt.query([]).map_err(storage_error)?;
-    let mut remaining = Vec::new();
-    let mut image_refs: HashMap<String, usize> = HashMap::new();
+    let mut images: HashMap<String, (usize, u64)> = HashMap::new();
     let mut total_bytes = 0u64;
-
-    while let Some(row) = rows.next().map_err(storage_error)? {
-        let sequence: i64 = row.get(0).map_err(storage_error)?;
-        if already_removed.contains(&sequence) {
-            continue;
-        }
-        let is_favorite: bool = row.get(1).map_err(storage_error)?;
-        let is_pinned: bool = row.get(2).map_err(storage_error)?;
-        let db_bytes_raw: i64 = row.get(3).map_err(storage_error)?;
-        let db_bytes = u64::try_from(db_bytes_raw).map_err(|_| "storage_corrupt")?;
-        let primary_image: Option<String> = row.get(4).map_err(storage_error)?;
-        let file_image: Option<String> = row.get(5).map_err(storage_error)?;
-
-        let mut images = Vec::new();
-        if let Some(path) = primary_image {
-            images.push(path);
-        }
-        if let Some(path) = file_image {
-            if !images.iter().any(|existing| existing == &path) {
-                images.push(path);
+    {
+        let mut stmt = connection.prepare_cached(&sql).map_err(storage_error)?;
+        let mut rows = stmt.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let sequence = row.get::<_, i64>(0).map_err(storage_error)?;
+            if already_removed.contains(&sequence) {
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(db_bytes(row)?);
+            if image_root.is_some() {
+                for path in image_paths(row).map_err(storage_error)? {
+                    images.entry(path).or_default().0 += 1;
+                }
             }
         }
-        for path in &images {
-            *image_refs.entry(path.clone()).or_insert(0) += 1;
-        }
-        total_bytes = total_bytes.saturating_add(db_bytes);
-        remaining.push(RowInfo {
-            sequence,
-            protected: is_favorite || is_pinned,
-            db_bytes,
-            images,
-        });
     }
-
-    let mut image_sizes: HashMap<String, u64> = HashMap::new();
     if let Some(root) = image_root {
-        for path in image_refs.keys() {
-            let size = disk_image_size(root, path);
-            image_sizes.insert(path.clone(), size);
-            total_bytes = total_bytes.saturating_add(size);
+        for (path, (_, size)) in &mut images {
+            *size = disk_image_size(root, path);
+            total_bytes = total_bytes.saturating_add(*size);
         }
     }
-
     if total_bytes <= max_bytes {
         return Ok(Vec::new());
     }
 
+    let candidates_sql = format!(
+        "{sql} WHERE r.is_favorite=0 AND r.is_pinned=0 ORDER BY r.created_at ASC, r.sequence ASC"
+    );
+    let mut stmt = connection
+        .prepare_cached(&candidates_sql)
+        .map_err(storage_error)?;
+    let mut rows = stmt.query([]).map_err(storage_error)?;
     let mut evicted = Vec::new();
-    for row in remaining {
-        if row.protected {
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let sequence = row.get(0).map_err(storage_error)?;
+        if already_removed.contains(&sequence) {
             continue;
         }
-        evicted.push(row.sequence);
-        total_bytes = total_bytes.saturating_sub(row.db_bytes);
-        for path in row.images {
-            if let Some(count) = image_refs.get_mut(&path) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    if let Some(&size) = image_sizes.get(&path) {
-                        total_bytes = total_bytes.saturating_sub(size);
-                    }
+        evicted.push(sequence);
+        total_bytes = total_bytes.saturating_sub(db_bytes(row)?);
+        if image_root.is_some() {
+            for path in image_paths(row).map_err(storage_error)? {
+                let (refs, size) = images.get_mut(&path).ok_or("storage_corrupt")?;
+                *refs -= 1;
+                if *refs == 0 {
+                    total_bytes = total_bytes.saturating_sub(*size);
                 }
             }
         }
@@ -226,7 +216,6 @@ pub(super) fn clipboard_storage_overflow_sequences(
             break;
         }
     }
-
     Ok(evicted)
 }
 
@@ -403,6 +392,76 @@ impl HistoryDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_budget_matches_remaining_bytes_at_each_eviction_boundary() {
+        let db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let root = std::env::temp_dir().join(format!("nami-retention-{}", uuid::Uuid::new_v4()));
+        let image = |byte: u8, size| {
+            let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+            png.resize(size, byte);
+            crate::clipboard::store_image(&root, &png, "png").unwrap()
+        };
+        let a = image(1, 128);
+        let b = image(2, 256);
+        for (seq, time, favorite, pinned, path) in [
+            (1, 0, 0, 1, Some(&b)),
+            (2, 20, 0, 0, Some(&a)),
+            (3, 0, 1, 0, Some(&b)),
+            (4, 0, 0, 0, Some(&a)), // already removed by another policy
+            (5, 10, 0, 0, Some(&b)),
+            (6, 20, 0, 0, None),
+        ] {
+            db.connection
+                .execute(
+                    "INSERT INTO clipboard_records(sequence,id,kind,summary,date,title,fingerprint,
+                    created_at,is_favorite,is_pinned,image_path)
+                 VALUES(?1,?1,'image','界','d','t','f',?2,?3,?4,?5)",
+                    (seq, time, favorite, pinned, path),
+                )
+                .unwrap();
+        }
+        db.connection
+            .execute(
+                "INSERT INTO clipboard_file_representations(sequence,paths,image_path)
+             VALUES(2,'[]',?1),(5,'[]',?1)",
+                [&a],
+            )
+            .unwrap();
+
+        // Each row has 12 fixed UTF-8 bytes, plus its path strings (even duplicates).
+        let path = a.len() as u64;
+        assert_eq!(a.len(), b.len());
+        for (image_root, a_size, b_size) in [(Some(root.as_path()), 128, 256), (None, 0, 0)] {
+            let protected = 2 * (12 + path) + b_size;
+            let after_two = protected + 12; // row 6 remains, last live A reference gone
+            let after_one = after_two + 12 + 2 * path + 2 + a_size; // row 2 holds A twice
+            let total = after_one + 12 + 2 * path + 2; // row 5 shares A and B
+            for (budget, expected) in [
+                (total + 1, &[][..]),
+                (total, &[]),
+                (total - 1, &[5]),
+                (after_one, &[5]),
+                (after_one - 1, &[5, 2]),
+                (after_two, &[5, 2]),
+                (after_two - 1, &[5, 2, 6]),
+                (0, &[5, 2, 6]),
+            ] {
+                assert_eq!(
+                    clipboard_storage_overflow_sequences(
+                        &db.connection,
+                        &HashSet::from([4]),
+                        budget,
+                        image_root
+                    )
+                    .unwrap(),
+                    expected,
+                    "budget={budget}, image_root={image_root:?}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn age_retention_query_uses_covering_date_index_and_decimal_storage_budget() {
