@@ -1014,7 +1014,7 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(within(pane()).getByText('Relative')).toBeTruthy();
   expectNoCopyButtons();
 
-  // JWT card: status badge and visible Payload/Header JSON stay inside the card (not the toolbar).
+  // JWT card: status badge and both Payload & Header JSON render together in one view without mode toggles.
   const b64u = (obj: object) => {
     const bytes = new TextEncoder().encode(JSON.stringify(obj));
     let bin = '';
@@ -1025,33 +1025,58 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   await emit('clipboard_changed', 3);
   expect(await within(pane()).findByText('Expired')).toBeTruthy();
   expect(within(pane()).getByText('HS256')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-smart-jwt .clipboard-smart-header')).toBeNull();
+  const expRow = pane().querySelector<HTMLElement>('[data-jwt-meta="exp"]')!;
+  expect(within(expRow).getByText('Expired')).toBeTruthy();
+  expect(expRow.querySelector('.clipboard-smart-value')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
-  expect(within(pane()).getByRole('group', { name: 'JWT' }).closest('.clipboard-smart-jwt')).not.toBeNull();
+  expect(pane().querySelector('.clipboard-smart-jwt .clipboard-detail-mode')).toBeNull();
   const smartCode = () => pane().querySelector('.clipboard-smart-code')?.textContent;
-  expect(smartCode()).toBe('{\n  "sub": "u_1",\n  "exp": 1600000000\n}');
-  expectNoCopyButtons();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Header' }));
-  expect(smartCode()).toBe('{\n  "alg": "HS256",\n  "typ": "JWT"\n}');
-  expectNoCopyButtons();
+  const smartCodes = () => [...pane().querySelectorAll('.clipboard-smart-code')].map((el) => el.textContent);
+  expect(smartCodes()).toEqual([
+    '{\n  "alg": "HS256",\n  "typ": "JWT"\n}',
+    '{\n  "sub": "u_1",\n  "exp": 1600000000\n}',
+  ]);
+  expect([...pane().querySelectorAll<HTMLElement>('[data-jwt-section]')].map((el) => el.dataset.jwtSection)).toEqual(['header', 'payload']);
+  expect(within(pane()).getByText('Header')).toBeTruthy();
+  expect(within(pane()).getByText('Payload')).toBeTruthy();
+  const copyHeaderBtn = within(pane()).getByRole('button', { name: 'Copy Header' });
+  const copyPayloadBtn = within(pane()).getByRole('button', { name: 'Copy Payload' });
+  fireEvent.click(copyHeaderBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '{\n  "alg": "HS256",\n  "typ": "JWT"\n}' }));
+  expect(copyHeaderBtn.classList.contains('record-copied')).toBe(true);
+  fireEvent.click(copyPayloadBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '{\n  "sub": "u_1",\n  "exp": 1600000000\n}' }));
+  expect(copyPayloadBtn.classList.contains('record-copied')).toBe(true);
 
-  // Base64 JSON decoded card: defaults to formatted JSON and keeps its toggle inside the card.
+  // JWT pending (future nbf without exp) places Not Active badge on the NBF row.
+  first().text = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: 'u_2', nbf: 4000000000 })}.signature_part`;
+  await emit('clipboard_changed', 30);
+  expect(await within(pane()).findByText('Not Active')).toBeTruthy();
+  expect(pane().querySelector('[data-jwt-meta="exp"]')).toBeNull();
+  expect(within(pane().querySelector<HTMLElement>('[data-jwt-meta="nbf"]')!).getByText('Not Active')).toBeTruthy();
+
+  // Base64 JSON decoded card: renders formatted JSON directly with a header copy button.
   first().text = 'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9';
   await emit('clipboard_changed', 4);
   expect(await within(pane()).findByText('Base64')).toBeTruthy();
   expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
-  expect(within(pane()).getByRole('group', { name: 'Base64' }).closest('.clipboard-smart-decoded')).not.toBeNull();
+  expect(pane().querySelector('.clipboard-smart-decoded .clipboard-detail-mode')).toBeNull();
   expect(smartCode()).toBe('{\n  "user": "nami",\n  "role": "admin"\n}');
-  expectNoCopyButtons();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Original' }));
-  expect(smartCode()).toBe('{"user":"nami","role":"admin"}');
-  expectNoCopyButtons();
+  const copyBase64Btn = within(pane()).getByRole('button', { name: 'Copy Base64' });
+  fireEvent.click(copyBase64Btn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '{\n  "user": "nami",\n  "role": "admin"\n}' }));
+  expect(copyBase64Btn.classList.contains('record-copied')).toBe(true);
 
-  // Unicode escape decoded card
+  // Unicode escape decoded card also provides a header copy button.
   first().text = '\\u4f60\\u597d\\u4e16\\u754c';
   await emit('clipboard_changed', 5);
   expect(await within(pane()).findByText('Unescaped')).toBeTruthy();
   expect(within(pane()).getByText('你好世界')).toBeTruthy();
-  expectNoCopyButtons();
+  const copyUnescapedBtn = within(pane()).getByRole('button', { name: 'Copy Unescaped' });
+  fireEvent.click(copyUnescapedBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '你好世界' }));
+  expect(copyUnescapedBtn.classList.contains('record-copied')).toBe(true);
   // Smart cards rely on the outer detail HistoryList scrollbar rather than nested scroll containers.
   const codeBlock = pane().querySelector('.clipboard-smart-code');
   expect(codeBlock).toBeTruthy();
@@ -1625,17 +1650,11 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   fireEvent.mouseOver(translateButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  // Decoded JSON card mode buttons also omit hover tooltips.
+  // Decoded JSON card renders formatted JSON directly without extra mode buttons.
   records[1] = { ...records[1], kind: 'text', text: 'eyJoZWxsbyI6IndvcmxkIn0=' };
   await emit('clipboard_changed', 100);
-  const formatButton = await within(detail).findByRole('button', { name: 'Format' });
-  const originalButton = within(detail).getByRole('button', { name: 'Original' });
-  expect(formatButton.hasAttribute('data-tooltip')).toBe(false);
-  expect(originalButton.hasAttribute('data-tooltip')).toBe(false);
-  fireEvent.mouseOver(originalButton);
-  expect(screen.queryByRole('tooltip')).toBeNull();
-  fireEvent.mouseOver(formatButton);
-  expect(screen.queryByRole('tooltip')).toBeNull();
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-decoded .clipboard-smart-code')?.textContent).toBe('{\n  "hello": "world"\n}'));
+  expect(detail.querySelector('.clipboard-smart-decoded .clipboard-detail-mode')).toBeNull();
 
   // Switch to a single-image record with palette, QR link, and compact path actions.
   const baseInvoke = bridge.invoke.getMockImplementation()!;

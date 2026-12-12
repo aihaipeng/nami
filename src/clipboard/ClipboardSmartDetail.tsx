@@ -25,8 +25,8 @@ import {
   type SmartUrl,
 } from './smartDetail';
 
-function useCopiedKey(t: Translate) {
-  const { doneKey, announcement, run } = useActionDone();
+function useCopiedKey(t: Translate, resetKey?: string) {
+  const { doneKey, announcement, run } = useActionDone(resetKey);
   return {
     copied: doneKey,
     announcement,
@@ -324,74 +324,98 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
   </div>;
 }
 
-export function ClipboardJwtCard({ jwt, locale, t }: {
+export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
   jwt: SmartJwt;
-  locale: 'zh-CN' | 'en';
+  canCopy: boolean;
+  onCopy: (text: string) => Promise<boolean>;
   t: Translate;
 }) {
-  const [tab, setTab] = useState<'payload' | 'header'>('payload');
-  useEffect(() => { setTab('payload'); }, [jwt]);
-
+  const { copied, announcement, copyValue } = useCopiedKey(t, `${jwt.headerPretty}\0${jwt.payloadPretty}`);
   const now = Date.now();
-  const status = jwt.expiresAtMs !== null
-    ? (jwt.expiresAtMs <= now ? 'expired' : jwt.notBeforeMs !== null && jwt.notBeforeMs > now ? 'pending' : 'valid')
-    : jwt.notBeforeMs !== null && jwt.notBeforeMs > now ? 'pending' : null;
-  const activeJson = tab === 'payload' ? jwt.payloadPretty : jwt.headerPretty;
+  let status: 'expired' | 'pending' | 'valid' | null = null;
+  if (jwt.expiresAtMs !== null && jwt.expiresAtMs <= now) {
+    status = 'expired';
+  } else if (jwt.notBeforeMs !== null && jwt.notBeforeMs > now) {
+    status = 'pending';
+  } else if (jwt.expiresAtMs !== null) {
+    status = 'valid';
+  }
+  const statusRowKey = status === 'pending' ? 'nbf' : status ? 'exp' : null;
+  const statusLabel = status === 'expired'
+    ? t('clipboardJwtExpired')
+    : status === 'pending'
+      ? t('clipboardJwtNotActive')
+      : t('clipboardJwtValid');
   const metaRows: Array<{ key: string; label: string; value: string }> = [];
   if (jwt.algorithm) metaRows.push({ key: 'alg', label: 'ALG', value: jwt.algorithm });
   if (jwt.expiresAtMs !== null) {
     metaRows.push({
       key: 'exp',
       label: 'EXP',
-      value: `${formatLocalTimestamp(new Date(jwt.expiresAtMs))} · ${formatRelativeTime(jwt.expiresAtMs, locale, now)}`,
+      value: formatLocalTimestamp(new Date(jwt.expiresAtMs)),
     });
   }
   if (jwt.issuedAtMs !== null) metaRows.push({ key: 'iat', label: 'IAT', value: formatLocalTimestamp(new Date(jwt.issuedAtMs)) });
   if (jwt.notBeforeMs !== null) metaRows.push({ key: 'nbf', label: 'NBF', value: formatLocalTimestamp(new Date(jwt.notBeforeMs)) });
+  const sections = [
+    { key: 'header', label: t('clipboardJwtHeader'), code: jwt.headerPretty },
+    { key: 'payload', label: t('clipboardJwtPayload'), code: jwt.payloadPretty },
+  ] as const;
 
   return <div className="clipboard-smart-card clipboard-smart-jwt" data-tauri-drag-region="false">
-    <div className="clipboard-smart-header">
-      <div className="clipboard-detail-mode" role="group" aria-label="JWT">
-        <button type="button" aria-pressed={tab === 'payload'} onClick={() => setTab('payload')}>{t('clipboardJwtPayload')}</button>
-        <button type="button" aria-pressed={tab === 'header'} onClick={() => setTab('header')}>{t('clipboardJwtHeader')}</button>
-      </div>
-      {status && <span className={`clipboard-smart-badge clipboard-smart-badge-${status}`}>
-        {t(status === 'expired' ? 'clipboardJwtExpired' : status === 'pending' ? 'clipboardJwtNotActive' : 'clipboardJwtValid')}
-      </span>}
-    </div>
     {metaRows.length > 0 && <div className="clipboard-smart-rows">
-      {metaRows.map((row) => <div className="clipboard-smart-row" key={row.key}>
+      {metaRows.map((row) => <div className="clipboard-smart-row" key={row.key} data-jwt-meta={row.key}>
         <span className="clipboard-smart-key">{row.label}</span>
         <code className="clipboard-smart-value">{row.value}</code>
+        {status && row.key === statusRowKey && <span className={`clipboard-smart-badge clipboard-smart-badge-${status}`}>
+          {statusLabel}
+        </span>}
       </div>)}
     </div>}
-    <pre className="clipboard-smart-code">{activeJson}</pre>
+    {sections.map((section) => (
+      <div className="clipboard-smart-jwt-section" key={section.key} data-jwt-section={section.key}>
+        <div className="clipboard-smart-jwt-section-head">
+          <span className="clipboard-smart-jwt-section-label">{section.label}</span>
+          <SmartCopyButton
+            active={copied === section.key}
+            disabled={!canCopy}
+            label={`${t('copy')} ${section.label}`}
+            onClick={() => { void copyValue(section.key, section.code, onCopy); }}
+          />
+        </div>
+        <pre className="clipboard-smart-code">{section.code}</pre>
+      </div>
+    ))}
+    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
-export function ClipboardDecodedCard({ decoded, t }: {
+export function ClipboardDecodedCard({ decoded, canCopy, onCopy, t }: {
   decoded: SmartDecoded;
+  canCopy: boolean;
+  onCopy: (text: string) => Promise<boolean>;
   t: Translate;
 }) {
-  const [jsonView, setJsonView] = useState(decoded.jsonPretty !== null);
-  useEffect(() => { setJsonView(decoded.jsonPretty !== null); }, [decoded]);
-
   const title = decoded.encoding === 'base64'
     ? t('clipboardDecodedBase64')
     : decoded.encoding === 'url'
       ? t('clipboardDecodedUrl')
       : t('clipboardDecodedEscape');
-  const activeText = decoded.jsonPretty !== null && jsonView ? decoded.jsonPretty : decoded.text;
+  const activeText = decoded.jsonPretty ?? decoded.text;
+  const { copied, announcement, copyValue } = useCopiedKey(t, `${decoded.encoding}\0${activeText}`);
 
   return <div className="clipboard-smart-card clipboard-smart-decoded" data-tauri-drag-region="false">
     <div className="clipboard-smart-header">
       <span className="clipboard-smart-heading">{title}</span>
-      {decoded.jsonPretty !== null && <div className="clipboard-detail-mode" role="group" aria-label={title}>
-        <button type="button" aria-pressed={jsonView} onClick={() => setJsonView(true)}>{t('clipboardJsonFormat')}</button>
-        <button type="button" aria-pressed={!jsonView} onClick={() => setJsonView(false)}>{t('clipboardJsonOriginal')}</button>
-      </div>}
+      <SmartCopyButton
+        active={copied === 'decoded'}
+        disabled={!canCopy}
+        label={`${t('copy')} ${title}`}
+        onClick={() => { void copyValue('decoded', activeText, onCopy); }}
+      />
     </div>
     <pre className="clipboard-smart-code">{activeText}</pre>
+    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
 }
 
