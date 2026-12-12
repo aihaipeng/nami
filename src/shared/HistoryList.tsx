@@ -18,7 +18,10 @@ export interface VirtualMetrics {
   ids: readonly string[];
 }
 
+export interface RowAnchor { id: string; offset: number; order: readonly string[] }
 export interface HistoryListHandle {
+  captureAnchor(): RowAnchor | null;
+  restoreAnchor(anchor: RowAnchor): boolean;
   scrollToId: (id: string, behavior?: ScrollBehavior) => boolean;
   syncScroll: () => void;
   visibleStartId: () => string | null;
@@ -327,7 +330,69 @@ export function HistoryList<T = never>({
   const measureRowsRef = useRef(measureRenderedRows);
   measureRowsRef.current = measureRenderedRows;
 
+  // Virtual offsets position an unmounted target; once mounted, use its actual pixel edge.
+  const settleAnchor = useRef<{ anchor: RowAnchor; top: number } | null>(null);
+  function correctMountedAnchor(scroller: HTMLElement, anchor: RowAnchor) {
+    const rows = itemsRef.current?.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden])');
+    if (!rows) return false;
+    for (const row of rows) {
+      if (row.dataset.recordId !== anchor.id) continue;
+      const rect = row.getBoundingClientRect();
+      if (!rect.height) return false;
+      scroller.scrollTop += rect.top - scroller.getBoundingClientRect().top + anchor.offset;
+      return true;
+    }
+    return false;
+  }
+  useLayoutEffect(() => {
+    const pending = settleAnchor.current;
+    const scroller = list.current;
+    if (!pending || !scroller) return;
+    settleAnchor.current = null;
+    if (Math.abs(scroller.scrollTop - pending.top) < 1 && correctMountedAnchor(scroller, pending.anchor)) measureRef.current();
+  });
   useImperativeHandle(handleRef, () => ({
+    captureAnchor() {
+      const scroller = list.current;
+      if (!scroller || !ids.length || scroller.scrollTop < itemsOffsetTop) return null;
+      const offsets = memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight);
+      const edge = scroller.getBoundingClientRect().top;
+      const origin = itemsRef.current?.getBoundingClientRect();
+      const rows = itemsRef.current?.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden])');
+      if (rows) for (const row of rows) {
+        const rect = row.getBoundingClientRect();
+        if (rect.height && rect.bottom > edge && rect.top <= Math.max(edge, origin?.top ?? edge) + ROW_GAP_PX && row.dataset.recordId) {
+          return { id: row.dataset.recordId, offset: edge - rect.top, order: ids };
+        }
+      }
+      // A scroll event can precede the React commit that mounts its new virtual rows.
+      // Use the live items origin (including container padding), not the previous DOM slice.
+      const relative = origin?.height ? edge - origin.top : scroller.scrollTop - itemsOffsetTop;
+      const index = findIndexAtOffset(offsets, relative);
+      return { id: ids[index], offset: relative - offsets[index], order: ids };
+    },
+    restoreAnchor(anchor) {
+      let index = idToIndex.get(anchor.id);
+      if (index === undefined) {
+        const old = anchor.order.indexOf(anchor.id);
+        for (let d = 1; old >= 0 && d < anchor.order.length && index === undefined; d++) {
+          index = idToIndex.get(anchor.order[old + d]) ?? idToIndex.get(anchor.order[old - d]);
+        }
+        if (index === undefined) return false;
+        anchor = { ...anchor, id: ids[index], offset: Math.min(anchor.offset, (heightsRef.current.get(ids[index]) ?? fallbackHeight) - 1) };
+      }
+      const scroller = list.current;
+      if (!scroller) return false;
+      const offsets = memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight);
+      if (!correctMountedAnchor(scroller, anchor)) {
+        const rect = itemsRef.current?.getBoundingClientRect();
+        const origin = rect?.height ? scroller.scrollTop + rect.top - scroller.getBoundingClientRect().top : itemsOffsetTop;
+        scroller.scrollTop = origin + offsets[index] + anchor.offset;
+        settleAnchor.current = { anchor, top: scroller.scrollTop };
+      }
+      measureRef.current();
+      return true;
+    },
     scrollToId(id: string, behavior: ScrollBehavior = 'instant') {
       if (!virtualItems || !virtual.virtualized) return false;
       const index = idToIndex.get(id);

@@ -19,7 +19,7 @@ import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
 
 let records: ClipboardRecord[];
-let queryHandler: ((args: { query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
+let queryHandler: ((args: { direction?: 'older' | 'newer'; query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
 const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
 function page(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
   const onlyBookmarked = Boolean(favoritesOnly || bookmarkId);
@@ -7307,6 +7307,269 @@ describe('clipboard open target', () => {
     expect(invalidPages.has('image:')).toBe(false);
     expect(invalidPages.has('files:')).toBe(false);
     expect(invalidPages.has('text:')).toBe(true);
+  });
+});
+
+describe('ordinary keyset window', () => {
+  // Equal display dates: only opaque server cursors (including favoriteOrder) can seek.
+  function fixture(pinCount = 3, count = 1200) {
+    const data = Array.from({ length: pinCount + count }, (_, i) => ({ ...records[0], id: `key-${i}`, isPinned: i < pinCount }));
+    const boundary = (i: number) => ({ pinned: i < pinCount, createdAt: 123, sequence: i + 701, favoriteOrder: 1701 - i });
+    const query: NonNullable<typeof queryHandler> = async ({ kind, cursor, direction }) => {
+      if (kind && kind !== 'text') return { ...page(), records: [], totalRecords: 0 };
+      const edge = cursor ? (cursor as ReturnType<typeof boundary>).sequence - 701 : -1;
+      if (cursor) expect(cursor).toEqual(boundary(edge));
+      const newer = direction === 'newer';
+      const start = newer ? Math.max(pinCount, edge - 50) : edge + 1;
+      const end = newer ? edge : Math.min(data.length, start + 50);
+      const rows = data.slice(start, end);
+      const hasMore = newer ? start > pinCount : end < data.length;
+      const first = Math.max(pinCount, start);
+      return { records: rows, totalRecords: data.length, hasMore,
+        cursor: hasMore ? boundary(newer ? start : end - 1) : null,
+        firstOrdinaryCursor: first < end ? boundary(first) : null, lastOrdinaryCursor: first < end ? boundary(end - 1) : null };
+    };
+    queryHandler = query;
+    return { data, query, pinCount };
+  }
+
+  it('seeks in both directions, retains every pin, and refreshes from the resident edge without replaying missing pages', async () => {
+    const { data, pinCount } = fixture(62);
+    const hook = renderHook(({ kind }) => useClipboard(true, '', null, () => true, kind), { initialProps: { kind: null as ClipboardKind | null } });
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(50));
+    const ordinary = () => hook.result.current.page.records.filter(row => !row.isPinned).map(row => row.id);
+    for (let n = 0; n < 20; n++) {
+      await act(async () => hook.result.current.loadMore());
+      expect(ordinary().length).toBeLessThanOrEqual(250);
+    }
+    const deep = ordinary();
+    expect(deep).toEqual(data.slice(800, 1050).map(row => row.id));
+    expect(hook.result.current.page.records.filter(row => row.isPinned)).toEqual(data.slice(0, pinCount).map(row => ({ ...row, sourceApp: null })));
+    expect(hook.result.current.page.homeSlotIds).toEqual(data.slice(pinCount, pinCount + 10).map(row => row.id));
+    const before = calls('clipboard_query').length;
+    await act(async () => Promise.all([hook.result.current.loadMore('newer'), hook.result.current.loadMore('newer')]).then(() => {}));
+    expect(calls('clipboard_query')).toHaveLength(before + 1);
+    expect(ordinary()).toEqual(data.slice(750, 1000).map(row => row.id));
+    await act(async () => hook.result.current.loadMore());
+    expect(ordinary()).toEqual(deep);
+    hook.rerender({ kind: 'image' });
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(0));
+    hook.rerender({ kind: null });
+    expect(ordinary()).toEqual(deep);
+    const reload = calls('clipboard_query').length;
+    await emit('clipboard_changed', { immediate: true });
+    await waitFor(() => expect(hook.result.current.loading).toBe(false));
+    expect(ordinary()).toEqual(deep);
+    const reads = calls('clipboard_query').slice(reload).map(([, args]) => args as { cursor: { sequence: number } | null });
+    expect(reads[0].cursor!.sequence).toBe(701 + 799);
+    expect(reads.length).toBeLessThanOrEqual(7); // five resident pages and two head pages for pins/slots
+    expect(reads.every(({ cursor }) => !cursor || cursor.sequence <= 701 + 49 || cursor.sequence >= 701 + 799)).toBe(true);
+    for (let i = 0; i < 20 && hook.result.current.page.hasNewer; i++) await act(async () => hook.result.current.loadMore('newer'));
+    expect(ordinary()[0]).toBe(data[pinCount].id);
+    expect(hook.result.current.page.hasNewer).toBe(false);
+    expect(hook.result.current.page.hasMore).toBe(true);
+  });
+
+  it('restores an evicted category by boundary and keeps changed home slots separate from deep rows', async () => {
+    const { data } = fixture(0);
+    const hook = renderHook(({ kind }) => useClipboard(true, '', null, () => true, kind), { initialProps: { kind: null as ClipboardKind | null } });
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(50));
+    for (let i = 0; i < 12; i++) await act(async () => hook.result.current.loadMore());
+    const old = hook.result.current.page.records.map(row => row.id);
+    for (const kind of ['image', 'link', 'color', 'files'] as const) {
+      hook.rerender({ kind });
+      await waitFor(() => expect(hook.result.current.displayReady).toBe(true));
+    }
+    data[0] = { ...data[0], id: 'new-home-id' };
+    const before = calls('clipboard_query').length;
+    hook.rerender({ kind: null });
+    await waitFor(() => expect(hook.result.current.displayReady).toBe(true));
+    expect(calls('clipboard_query').length - before).toBe(6);
+    expect(calls('clipboard_query')[before][1]).toMatchObject({ cursor: { sequence: 701 + 399 } });
+    expect(hook.result.current.page.records.map(row => row.id)).toEqual(old);
+    expect(hook.result.current.page.homeSlotIds?.[0]).toBe('new-home-id');
+  });
+
+  it('keeps older-only hosts navigable beyond the reversible budget without inventing reverse cursors', async () => {
+    const { query } = fixture(0);
+    queryHandler = async args => {
+      const { firstOrdinaryCursor: _first, lastOrdinaryCursor: _last, ...legacy } = await query(args);
+      return legacy;
+    };
+    const hook = renderHook(() => useClipboard(true, '', null));
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(50));
+    for (let i = 0; i < 6; i++) await act(async () => hook.result.current.loadMore());
+    expect(hook.result.current.page.records).toHaveLength(350);
+    expect(hook.result.current.page.records[0].id).toBe('key-0');
+    const reads = calls('clipboard_query').length;
+    await act(async () => hook.result.current.loadMore('newer'));
+    expect(calls('clipboard_query')).toHaveLength(reads);
+  });
+
+  it('compensates scroll by ID and pixel offset, restores a category, and keeps digit slots on its home page', async () => {
+    fixture(2);
+    await mount('clipboard');
+    const items = document.querySelector<HTMLElement>('.history-items')!;
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('48'));
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => Number(items.dataset.loadedCount) * 34 },
+    });
+    async function older() {
+      list.scrollTop = list.scrollHeight - 117;
+      const before = calls('clipboard_query').length;
+      await act(async () => { fireEvent.scroll(list); });
+      expect(calls('clipboard_query')).toHaveLength(before + 1);
+    }
+    for (let i = 0; i < 4; i++) await older();
+    expect(items.dataset.loadedCount).toBe('248');
+    await older();
+    // First partial ordinary page (48 rows) was evicted, not the pinned prefix.
+    const anchoredTop = 248 * 34 - 117 - 48 * 34;
+    expect(list.scrollTop).toBe(anchoredTop);
+    expect(row('key-246')).not.toBeNull();
+    expect(row('key-0')).not.toBeNull();
+    selectFooterFilter('image');
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('0'));
+    selectFooterFilter('all');
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('250'));
+    expect(list.scrollTop).toBe(anchoredTop);
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: '1', code: 'Digit1', metaKey: true });
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'key-2', action: 'paste' });
+  });
+
+  it('does not retarget implicit shortcuts when the locked detail leaves the ordinary window', async () => {
+    fixture(0, 300);
+    await mount('clipboard');
+    const items = document.querySelector<HTMLElement>('.history-items')!;
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('50'));
+    await windowState({ clipboardDetailVisible: true, clipboardDetailId: 'key-0', recordsBrowsing: false });
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => Number(items.dataset.loadedCount) * 34 },
+    });
+    for (let i = 0; i < 5; i++) {
+      list.scrollTop = list.scrollHeight - 100;
+      await act(async () => { fireEvent.scroll(list); });
+    }
+    expect(items.dataset.loadedCount).toBe('250');
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('key-0');
+    const search = screen.getByRole('searchbox');
+    act(() => search.focus());
+    fireEvent.copy(search);
+    fireEvent.keyDown(search, { key: 'c', code: 'KeyC', metaKey: true });
+    await act(async () => { fireEvent.keyDown(search, { key: 'Backspace', code: 'Backspace', metaKey: true }); });
+    expect([...calls('clipboard_record_copy'), ...calls('clipboard_record_update')]).toEqual([]);
+
+    fireEvent.copy(row('key-249'));
+    expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'key-249' });
+  });
+
+  it('uses the scroll-time geometry when the requested viewport is not mounted yet and measured layout changes before the reply', async () => {
+    const { query } = fixture(0);
+    await mount('clipboard');
+    const items = document.querySelector<HTMLElement>('.history-items')!;
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('50'));
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => Number(items.dataset.loadedCount) * 34 + 12 },
+    });
+    let padding = 4;
+    const rect = (top: number, height: number) => new DOMRect(0, top, 300, height);
+    const real = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === list) return rect(100, 100);
+      const origin = 100 + padding - list.scrollTop;
+      if (this === items) return rect(origin, list.scrollHeight - 12);
+      if (this.parentElement === items && this.dataset.recordId) return rect(origin + Number(this.dataset.recordId.slice(4)) * 34, 32);
+      return real.call(this);
+    });
+    try {
+      let finish!: () => void;
+      queryHandler = async args => { await new Promise<void>(resolve => { finish = resolve; }); return query(args); };
+      const top = 46 * 34 + 7;
+      list.scrollTop = top;
+      expect(row('key-46')).toBeNull();
+      fireEvent.scroll(list);
+      padding += 6;
+      await act(async () => finish());
+      expect(items.dataset.loadedCount).toBe('100');
+      expect(list.scrollTop).toBe(top + 6);
+      expect(row('key-46').getBoundingClientRect().top - list.getBoundingClientRect().top).toBe(-3);
+    } finally { geometry.mockRestore(); }
+  });
+
+  it('reanchors an invalidated page to the nearest surviving neighbor when the visible row and its immediate neighbors disappear', async () => {
+    const { data } = fixture(0);
+    await mount('clipboard');
+    const items = document.querySelector<HTMLElement>('.history-items')!;
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('50'));
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 50 * 34 },
+    });
+    list.scrollTop = 11 * 34 + 7;
+    fireEvent.scroll(list);
+    data.splice(9, 5); // key-8 and key-14 tie; prefer the following row
+    data.splice(1, 1);
+    await emit('clipboard_changed', { immediate: true });
+    await waitFor(() => expect(row('key-11')).toBeNull());
+    expect(data[8].id).toBe('key-14');
+    expect(list.scrollTop).toBe(8 * 34 + 7);
+  });
+
+  it('continues ArrowDown and ArrowUp across pending page edges without jumping to the pins', async () => {
+    const { query } = fixture(2);
+    await mount('clipboard');
+    const items = document.querySelector<HTMLElement>('.history-items')!;
+    const list = document.querySelector<HTMLElement>('.history-list')!;
+    await waitFor(() => expect(items.dataset.loadedCount).toBe('48'));
+    Object.defineProperties(list, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, get: () => Number(items.dataset.loadedCount) * 34 },
+    });
+    for (let i = 0; i < 4; i++) {
+      list.scrollTop = list.scrollHeight - 100;
+      await act(async () => { fireEvent.scroll(list); });
+    }
+    let finish!: () => void;
+    queryHandler = async args => { await new Promise<void>(resolve => { finish = resolve; }); return query(args); };
+    async function cross(top: number, from: string, key: string, to: string) {
+      list.scrollTop = top;
+      fireEvent.scroll(list); // starts the edge request before the key arrives
+      const button = row(from).querySelector<HTMLButtonElement>('button')!;
+      act(() => button.focus());
+      const reads = calls('clipboard_query').length;
+      fireEvent.keyDown(button, { key });
+      expect(calls('clipboard_query')).toHaveLength(reads);
+      await act(async () => finish());
+      expect(document.activeElement?.closest<HTMLElement>('.history-row')?.dataset.recordId).toBe(to);
+    }
+    await cross(list.scrollHeight - 100, 'key-249', 'ArrowDown', 'key-250');
+    await cross(3, 'key-50', 'ArrowUp', 'key-49');
+  });
+
+  it('does not evict under a drag started while an older page was in flight', async () => {
+    const { query } = fixture(0);
+    let frozen = false;
+    const hook = renderHook(() => useClipboard(true, '', null, undefined, null, '', true, { frozen: () => frozen, scrollTop: () => 0, capture: () => null }));
+    await waitFor(() => expect(hook.result.current.page.records).toHaveLength(50));
+    for (let i = 0; i < 4; i++) await act(async () => hook.result.current.loadMore());
+    const resident = hook.result.current.page;
+    let finish!: () => void;
+    queryHandler = async args => { await new Promise<void>(resolve => { finish = resolve; }); return query(args); };
+    act(() => { void hook.result.current.loadMore(); });
+    frozen = true;
+    await act(async () => finish());
+    expect(hook.result.current.page).toBe(resident);
+    frozen = false;
+    queryHandler = query;
+    await act(async () => hook.result.current.loadMore());
+    expect(hook.result.current.page.records[0].id).toBe('key-50');
   });
 });
 

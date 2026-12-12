@@ -14,7 +14,7 @@ import { useRecordBrowser } from '../shared/useRecordBrowser';
 import { cn } from '../lib/utils';
 import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
 import { useClipboardReorder } from './useClipboardReorder';
-import { HistoryList, type HistoryListHandle } from '../shared/HistoryList';
+import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
@@ -335,7 +335,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     active,
     list,
     () => clipboard.displayReady,
-    () => clipboard.page.records,
+    () => clipboard.page.bands ? true : clipboard.page.records,
     kindFilter,
     () => listHandle.current?.syncScroll(),
     keepSearchOnHide,
@@ -344,7 +344,26 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const searchOptions = snapshot.clipboardControls.search;
   const searchKey = searchOptions && (searchOptions.mode !== 'exact' || !searchOptions.body || !searchOptions.note || !searchOptions.imageText)
     ? `${searchOptions.mode}:${+searchOptions.body}${+searchOptions.note}${+searchOptions.imageText}` : '';
-  const clipboard = useClipboard(native, query, bookmarkId, () => (list.current?.scrollTop ?? 0) > 0, kindFilter, searchKey, active);
+  const categoryAnchors = useRef(new Map<string, RowAnchor>());
+  const windowAnchor = useRef<{ key: string; anchor: RowAnchor } | null>(null);
+  const windowKey = JSON.stringify([query, searchKey, kindFilter, bookmarkId]);
+  const nativeDrag = useRef(false);
+  const dragSession = useRef<() => boolean>(() => false);
+  const clipboard = useClipboard(native, query, bookmarkId, () => (list.current?.scrollTop ?? 0) > 0, kindFilter, searchKey, active, {
+    scrollTop: () => list.current?.scrollTop ?? 0,
+    capture: () => {
+      const anchor = listHandle.current?.captureAnchor();
+      return anchor ? { id: anchor.id, preserve: () => { windowAnchor.current = { key: windowKey, anchor }; } } : null;
+    },
+    frozen: () => nativeDrag.current || dragSession.current(),
+  });
+  useLayoutEffect(() => {
+    const pending = windowAnchor.current;
+    if (!pending || !clipboard.displayReady || clipboard.loading) return;
+    windowAnchor.current = null;
+    if (pending.key === windowKey && listHandle.current?.restoreAnchor(pending.anchor)) remember();
+  }, [windowKey, clipboard.page, clipboard.displayReady, clipboard.loading]);
+  useEffect(() => { categoryAnchors.current.clear(); }, [query, searchKey, snapshot.window.recordsSession]);
   const bookmarkColorById = useMemo(
     () => new Map(snapshot.bookmarkGroups.map((group) => [group.id, bookmarkColorVar(group.color)])),
     [snapshot.bookmarkGroups],
@@ -400,8 +419,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     })
     : undefined;
   const quickPasteCandidates = useMemo(
-    () => ordinary.slice(0, QUICK_PASTE_DIGITS.length),
-    [ordinary],
+    () => clipboard.page.homeSlotIds ?? ordinary.slice(0, QUICK_PASTE_DIGITS.length).map(row => row.id),
+    [ordinary, clipboard.page.homeSlotIds],
   );
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const bookmarkModalOpen = groupDialog !== null || deleteGroupDialog !== null || pickerTarget !== null;
@@ -430,6 +449,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ? (snapshot.window.clipboardDetailId ?? selected)
     : (selected ?? (snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : null));
   const keyboardId = clipboard.displayReady ? (activeRecordId && visibleIds.has(activeRecordId) ? activeRecordId : first?.id) : undefined;
+  const implicitActionId = (detailLocked ? snapshot.window.clipboardDetailId : null) ?? keyboardId;
   const hoverPreviewContext = useRef<{
     active: boolean;
     clipboardVisible: boolean;
@@ -740,13 +760,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const epoch = feedbackEpoch.current;
     setPastingOcr(false);
     try {
+      nativeDrag.current = true;
       await invoke('clipboard_record_drag', { recordId });
     } catch (error) {
       if (isClipboardFileMissingError(error)) {
         notifyFileMissing(recordId);
         showFeedback('copyFileMissing', epoch);
       }
-    }
+    } finally { nativeDrag.current = false; clipboard.thaw(); }
   }
 
   async function processRecord(recordId: string, action: 'translate'): Promise<boolean> {
@@ -802,6 +823,23 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     if (listHandle.current?.scrollToId(id, 'instant')) pendingFocus.current = id;
   }
+  function focusKeyboardRow(id: string) {
+    const previousActive = document.activeElement;
+    focusRow(id);
+    if (snapshot.window.recordsBrowsing === false || (previousActive === rowRefs.current.get(id) && snapshot.window.clipboardDetailId !== id)) {
+      previewRecord(id, snapshot.window.recordsBrowsing === false);
+    }
+  }
+  const edgeFocus = useRef<{ id: string; step: number; key: string; origin: Element | null } | null>(null);
+  useLayoutEffect(() => {
+    const edge = edgeFocus.current;
+    if (!edge || clipboard.loading) return;
+    edgeFocus.current = null;
+    if (!active || edge.key !== windowKey || (document.activeElement !== edge.origin && document.activeElement !== document.body)) return;
+    const index = ordered.findIndex(row => row.id === edge.id);
+    const next = index >= 0 ? ordered[index + edge.step] : null;
+    if (next && (edge.step > 0 || !next.isPinned)) focusKeyboardRow(next.id);
+  }, [clipboard.loading, ordered, windowKey, active]);
   const returnFocus = useEffectEvent((id: string | null) => {
     if (!active || editorBlocked || pendingDelete) return;
     if (clipboard.displayReady && id && visibleIds.has(id)) focusRow(id);
@@ -917,7 +955,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   ) {
     if (nextBookmarkId === bookmarkId && nextKind === kindFilter) return;
     remember();
-    if (options.scrollToFirst) clearPosition(nextBookmarkId, nextKind);
+    const nextKey = JSON.stringify([query, searchKey, nextKind, nextBookmarkId]);
+    categoryAnchors.current.delete(windowKey);
+    if (clipboard.page.bands && clipboard.displayReady && (clipboard.page.hasNewer || (list.current?.scrollTop ?? 0) > 0)) {
+      const anchor = listHandle.current?.captureAnchor();
+      if (anchor) categoryAnchors.current.set(windowKey, anchor);
+      if (categoryAnchors.current.size > 16) categoryAnchors.current.delete(categoryAnchors.current.keys().next().value!);
+    }
+    if (options.scrollToFirst) {
+      clearPosition(nextBookmarkId, nextKind);
+      clipboard.forgetWindow(nextKind, nextBookmarkId);
+      categoryAnchors.current.delete(nextKey);
+    }
+    const saved = categoryAnchors.current.get(nextKey);
+    windowAnchor.current = saved ? { key: nextKey, anchor: saved } : null;
     setSelected(null);
     setBookmarkId(nextBookmarkId);
     setKindFilter(nextKind);
@@ -1112,8 +1163,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const quickSlot = quickPaste && isQuickPasteModifier(key) ? quickPasteDigitSlot(key.code, shortcuts, snapshot) : null;
     if (quickSlot !== null) {
       key.preventDefault();
-      const record = quickPasteCandidates[quickSlot - 1];
-      if (!key.repeat && clipboard.displayReady && !clipboard.error && record) void useRecord(record.id, 'paste');
+      const id = quickPasteCandidates[quickSlot - 1];
+      if (!key.repeat && clipboard.displayReady && !clipboard.error && id) void useRecord(id, 'paste');
       return;
     }
     const letter = /^Key([BEGHIJLMQRUY])$/.exec(key.code)?.[1];
@@ -1151,7 +1202,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    const id = inRow?.dataset.recordId ?? keyboardId;
+    const navigating = plain && !action && (key.key === 'ArrowDown' || key.key === 'ArrowUp');
+    const id = inRow?.dataset.recordId ?? (navigating ? keyboardId : implicitActionId);
     const rowButton = id ? rowRefs.current.get(id) : undefined;
     const index = ordered.findIndex((record) => record.id === id);
     const record = clipboard.displayReady ? ordered[index] : undefined;
@@ -1165,18 +1217,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    if (plain && !action && (key.key === 'ArrowDown' || key.key === 'ArrowUp')) {
+    if (navigating) {
       key.preventDefault();
       if (!record) return;
       cancelHoverPreview();
       cancelHoverSelect();
-      const next = ordered[index + (key.key === 'ArrowDown' ? 1 : -1)];
+      const step = key.key === 'ArrowDown' ? 1 : -1;
+      const next = ordered[index + step];
+      const seekNewer = step < 0 && record.id === ordinary[0]?.id && clipboard.page.hasNewer;
+      if (seekNewer || (step > 0 && !next && clipboard.page.hasMore)) {
+        edgeFocus.current = { id: record.id, step, key: windowKey, origin: document.activeElement };
+        void clipboard.loadMore(seekNewer ? 'newer' : 'older');
+        return;
+      }
       if (next) {
-        const previousActive = document.activeElement;
-        focusRow(next.id);
-        if (snapshot.window.recordsBrowsing === false || (previousActive === rowRefs.current.get(next.id) && snapshot.window.clipboardDetailId !== next.id)) {
-          previewRecord(next.id, snapshot.window.recordsBrowsing === false);
-        }
+        focusKeyboardRow(next.id);
       } else if (!fromRecord) {
         focusRow(record.id);
       }
@@ -1266,7 +1321,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (hasActiveTextSelection(rawTarget)) return;
     if (isClipboardCopyBindingTaken(shortcuts, snapshot)) return;
     const inRow = targetElement?.closest<HTMLElement>('[data-record-id]') ?? null;
-    const id = inRow?.dataset.recordId ?? keyboardId;
+    const id = inRow?.dataset.recordId ?? implicitActionId;
     const index = ordered.findIndex((record) => record.id === id);
     const record = clipboard.displayReady ? ordered[index] : undefined;
     if (record && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite) {
@@ -1340,7 +1395,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     suppressedHoverRow.current = null;
   }
   function loadNearEnd(element: HTMLDivElement) {
-    if (element.clientHeight > 0 && element.scrollHeight - element.scrollTop - element.clientHeight < 180) void clipboard.loadMore();
+    if (!element.clientHeight) return;
+    const top = listHandle.current?.getVirtualMetrics().itemsOffsetTop ?? 0;
+    if (clipboard.page.hasNewer && element.scrollTop - top < 180) void clipboard.loadMore('newer');
+    else if (element.scrollHeight - element.scrollTop - element.clientHeight < 180) void clipboard.loadMore();
   }
   const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const canReorderBase = native && !query.trim() && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && !clipboard.error && processing === null;
@@ -1369,6 +1427,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     },
     onNearEnd: loadNearEnd,
   });
+
+  dragSession.current = reorder.isReordering;
+  useEffect(() => { if (!reorder.activeDragId) clipboard.thaw(); }, [reorder.activeDragId]);
 
   function scheduleNoteReveal(event: ReactMouseEvent<HTMLElement>, record: ClipboardRecord) {
     if (reorder.isReordering()) return;
@@ -1502,7 +1563,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       for (let i = 0; i < quickPasteCandidates.length; i += 1) {
         const digit = QUICK_PASTE_DIGITS[i];
         if (!isQuickPasteDigitTaken(digit, shortcuts, snapshot)) {
-          map.set(quickPasteCandidates[i].id, String(digit));
+          map.set(quickPasteCandidates[i], String(digit));
         }
       }
     }

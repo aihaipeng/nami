@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { mergeWindow, reloadWindow, ORDINARY_LIMIT, ORDINARY_PAGE_SIZE, type Band, type PageDirection, type WindowPosition } from './ordinaryWindow';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
@@ -50,7 +51,7 @@ export function pruneInactiveFilterBuckets(
 ) {
   for (const [candidate, cached] of pages) {
     if (candidate === activeKey || candidate === pinnedKey) continue;
-    if (cached.records.length > maxInactiveRecords) {
+    if (!cached.bands && cached.records.length > maxInactiveRecords) {
       pages.delete(candidate);
       invalidPages.delete(candidate);
     }
@@ -77,8 +78,19 @@ const matchesCache = (record: ClipboardRecord, key: string) => {
   return kindMatches && bookmarkMatches;
 };
 export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence: number; favoriteOrder?: number }
-export interface ClipboardPage { records: ClipboardRecord[]; pinPasteKeys?: { id: string; key: string }[]; cursor: ClipboardCursor | null; hasMore: boolean; totalRecords: number }
-interface ClipboardWirePage extends Omit<ClipboardPage, 'records'> {
+export interface ClipboardPage {
+  firstOrdinaryCursor?: ClipboardCursor | null;
+  lastOrdinaryCursor?: ClipboardCursor | null;
+  bands?: Band[];
+  hasNewer?: boolean;
+  homeSlotIds?: string[];
+  records: ClipboardRecord[];
+  pinPasteKeys?: { id: string; key: string }[];
+  cursor: ClipboardCursor | null;
+  hasMore: boolean;
+  totalRecords: number;
+}
+interface ClipboardWirePage extends Omit<ClipboardPage, 'records' | 'bands' | 'hasNewer' | 'homeSlotIds'> {
   records: (Omit<ClipboardRecord, 'sourceApp' | 'imagePath'> & { sourceAppId: number | null })[];
   sources: Record<string, NonNullable<ClipboardRecord['sourceApp']>>;
 }
@@ -224,7 +236,7 @@ function applyPinPasteKeys(
   };
 }
 
-export function useClipboard(native: boolean, query: string, bookmarkId: string | null, deferRefresh?: () => boolean, kind: ClipboardKind | null = null, rulesKey = '', panelActive = true) {
+export function useClipboard(native: boolean, query: string, bookmarkId: string | null, deferRefresh?: () => boolean, kind: ClipboardKind | null = null, rulesKey = '', panelActive = true, viewport?: { capture(): { id: string; preserve(): void } | null; scrollTop(): number; frozen(): boolean }) {
   const searchKey = query.trim() ? rulesKey : '';
   const [page, setPage] = useState(emptyPage);
   const [loading, setLoading] = useState(native);
@@ -244,7 +256,17 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const resetPending = useRef(false);
   const pages = useRef(new Map<string, ClipboardPage>());
   const invalidPages = useRef(new Map<string, number>());
+  // Same bound as the browser's saved category positions. No record payloads here.
+  const positions = useRef(new Map<string, WindowPosition>());
   const setCachedPage = useCallback((key: string, value: ClipboardPage) => {
+    positions.current.delete(key);
+    if ((value.bands?.length && (value.hasNewer || value.bands.length > 1 || value.bands[0].input))
+      || (value.firstOrdinaryCursor === null && value.records.length > ORDINARY_PAGE_SIZE)) {
+      const { input = null, direction = 'older' } = value.bands?.[0] ?? {};
+      const count = value.records.reduce((n, row) => n + Number(!row.isPinned), 0);
+      positions.current.set(key, { edge: { input, direction }, count, pins: value.records.length - count });
+      if (positions.current.size > 16) positions.current.delete(positions.current.keys().next().value!);
+    }
     pages.current.delete(key);
     pages.current.set(key, value);
     const activeKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
@@ -264,8 +286,15 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const panelActiveRef = useRef(panelActive);
   panelActiveRef.current = panelActive;
 
-  const fetchPage = useCallback(async (append = false, animate = true) => {
+  const view = useRef(viewport);
+  view.current = viewport;
+  const frozenRefresh = useRef(false);
+  const fetchPage = useCallback(async (append = false, animate = true, direction: PageDirection = 'older') => {
     if (!native || !active.current || !ready.current) return;
+    if (view.current?.frozen() && latest.current.bands && (!append || latest.current.records.filter(row => !row.isPinned).length + ORDINARY_PAGE_SIZE > ORDINARY_LIMIT)) {
+      if (!append) frozenRefresh.current = true;
+      return;
+    }
     if (hibernating.current) {
       if (!append) hiddenDirty.current = true;
       return;
@@ -277,38 +306,52 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       pages.current.clear();
       invalidPages.current.clear();
     }
-    if (append && (morePending.current || resetPending.current || loadedFilters.current.query !== filters.current.query || loadedFilters.current.searchKey !== filters.current.searchKey || loadedFilters.current.bookmarkId !== filters.current.bookmarkId || loadedFilters.current.kind !== filters.current.kind || !latest.current.hasMore)) return;
+    const loaded = loadedFilters.current;
+    const scope = filters.current;
+    const sameFilter = loaded.query === scope.query && loaded.searchKey === scope.searchKey && loaded.bookmarkId === scope.bookmarkId && loaded.kind === scope.kind;
+    if (append && (morePending.current || resetPending.current || !sameFilter || !(direction === 'older' ? latest.current.hasMore : latest.current.hasNewer))) return;
     const current = append ? request.current : ++request.current;
     const epochAtStart = copyEpoch.current;
-    const cursor = append ? latest.current.cursor : null;
+    const cursor = append ? (direction === 'newer' ? latest.current.firstOrdinaryCursor : latest.current.cursor) ?? null : null;
+    const preserve = sameFilter && latest.current.bands && (append || latest.current.hasNewer || shouldDefer.current?.());
+    const startTop = view.current?.scrollTop();
+    const startAnchor = preserve ? view.current?.capture() : null;
     const queryFilters = { ...filters.current };
     const cacheRevision = defaultRevision.current;
     if (append) morePending.current = true;
     else { resetPending.current = true; morePending.current = false; }
     setLoading(true); setShowActivity(animate); setQueryError(null);
     try {
-      const result = await invoke<{ page: ClipboardWirePage; alternate: ClipboardWirePage | null }>('clipboard_query', { query: queryFilters.query, favoritesOnly: Boolean(queryFilters.bookmarkId), ...(queryFilters.bookmarkId ? { bookmarkId: queryFilters.bookmarkId } : {}), ...(queryFilters.kind ? { kind: queryFilters.kind } : {}), cursor });
-      if (!active.current || current !== request.current) return;
-      let next = hydrate(result.page);
       const targetKey = cacheKey(queryFilters.kind, queryFilters.bookmarkId);
-      const reloadCount = append ? 0 : invalidPages.current.get(targetKey) ?? 0;
-      while (next.hasMore && next.records.length < reloadCount) {
-        const continuation = await invoke<{ page: ClipboardWirePage }>('clipboard_query', { query: queryFilters.query, favoritesOnly: Boolean(queryFilters.bookmarkId), ...(queryFilters.bookmarkId ? { bookmarkId: queryFilters.bookmarkId } : {}), ...(queryFilters.kind ? { kind: queryFilters.kind } : {}), cursor: next.cursor });
+      const queryPage = (cursor: ClipboardCursor | null, direction: PageDirection) => invoke<{ page: ClipboardWirePage }>('clipboard_query', {
+        query: queryFilters.query, favoritesOnly: Boolean(queryFilters.bookmarkId),
+        ...(queryFilters.bookmarkId ? { bookmarkId: queryFilters.bookmarkId } : {}),
+        ...(queryFilters.kind ? { kind: queryFilters.kind } : {}), cursor,
+        ...(direction === 'newer' ? { direction } : {}),
+      });
+      const position = append ? undefined : positions.current.get(targetKey);
+      const input = position?.edge.input ?? cursor;
+      const order = position?.edge.direction ?? direction;
+      const result = await queryPage(input, order);
+      if (!active.current || current !== request.current) return;
+      const resident = sameFilter ? latest.current : null;
+      let merged = mergeWindow(append ? latest.current : null, hydrate(result.page), input, order);
+      const reloadCount = invalidPages.current.get(targetKey) ?? 0;
+      if (!append && (position || reloadCount > merged.records.length)) {
+        merged = await reloadWindow(merged, async (cursor, direction = 'older') => {
+          const next = await queryPage(cursor, direction);
+          if (!active.current || current !== request.current) throw new Error('superseded');
+          return hydrate(next.page);
+        }, position, reloadCount);
         if (!active.current || current !== request.current) return;
-        const page = hydrate(continuation.page);
-        next = { ...page, records: [...next.records, ...page.records] };
       }
-      const merged = { ...next };
-      if (append) {
-        const records = [...latest.current.records];
-        const ids = new Set(records.map(({ id }) => id));
-        for (const record of next.records) {
-          if (ids.has(record.id)) continue;
-          ids.add(record.id);
-          records.push(record);
-        }
-        merged.records = records;
+      if (view.current?.frozen() && resident?.bands) {
+        if (!append) { frozenRefresh.current = true; return; }
+        if (resident.bands.some(band => !merged.bands?.includes(band))) return;
       }
+      const anchor = startTop === view.current?.scrollTop() ? startAnchor : preserve ? view.current?.capture() : null;
+      if (append && anchor && !merged.records.some(row => row.id === anchor.id)) return;
+      anchor?.preserve();
       if (epochAtStart === copyEpoch.current && copiedMark.current) {
         const applied = retainCopied(merged.records, copiedMark.current, Boolean(queryFilters.bookmarkId));
         merged.records = applied.records;
@@ -316,7 +359,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       }
       if (!append) {
         loadedFilters.current = queryFilters;
-        const home = queryFilters.bookmarkId ? null : next;
+        const home = queryFilters.bookmarkId || merged.hasNewer ? null : merged;
         if (!queryFilters.query && !queryFilters.kind && home && home.records.length <= 100 && cacheRevision === defaultRevision.current) defaultPage.current = { page: home, revision: cacheRevision };
       }
       setCachedPage(targetKey, merged);
@@ -411,7 +454,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       setLoading(false); setShowActivity(false);
 
       // A sliced prefix has no authoritative continuation cursor until the first page is fetched again.
-      const retained = trim ? { ...current, records: current.records.slice(0, HIBERNATE_RETAINED_RECORDS), cursor: null, hasMore: false } : current;
+      const retained = trim ? { ...current, records: [...current.records.filter(row => row.isPinned), ...current.records.filter(row => !row.isPinned).slice(0, HIBERNATE_RETAINED_RECORDS)], cursor: null, hasMore: false } : current;
       const keepCurrent = !hiddenDirty.current && pages.current.has(key);
       const evictedCache = pages.current.size > (keepCurrent ? 1 : 0)
         || ((!keepCurrent || defaultPage.current?.page.records !== retained.records) && defaultPage.current !== null);
@@ -435,6 +478,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const queryChanged = filters.current.query !== query || filters.current.searchKey !== searchKey;
     if (!queryChanged && !bookmarkChanged && !kindChanged) return;
     if (queryChanged) {
+      positions.current.clear();
       pages.current.clear();
       invalidPages.current.clear();
       setQueryError(null);
@@ -445,7 +489,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     if (!ready.current) return;
     const targetKey = cacheKey(kind, bookmarkId);
     const cached = (!queryChanged && !invalidPages.current.has(targetKey) ? pages.current.get(targetKey) : undefined)
-      ?? (!query && !kind && !bookmarkId && defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : undefined);
+      ?? (!positions.current.has(targetKey) && !query && !kind && !bookmarkId && defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : undefined);
     if (cached) {
       latest.current = cached;
       loadedFilters.current = { query, bookmarkId, kind, searchKey };
@@ -466,7 +510,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         ? defaultPage.current.page
         : latest.current;
       const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && (!kind || recordFilterKind(record) === kind));
-      const preview = { ...latest.current, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
+      const preview = { ...emptyPage, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
       pruneInactiveFilterBuckets(pages.current, invalidPages.current, targetKey);
       latest.current = preview;
       setPage(preview);
@@ -485,7 +529,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     previous: ClipboardRecord | undefined,
     prevDefaultRevision: number,
   ) => {
-    if (!previous) {
+    if (!previous || latest.current.hasNewer) {
       pages.current.clear(); invalidPages.current.clear(); deferred.current = null; void fetchPage(false, false);
       return;
     }
@@ -510,6 +554,10 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       const before = matchesCache(previous, key);
       const after = matchesCache(updated, key);
       const totalRecords = cached.totalRecords + Number(after) - Number(before);
+      if (cached.bands && after && !cached.records.some(row => row.id === recordId)) {
+        pages.current.delete(key);
+        continue;
+      }
       if (invalidPages.current.has(key)) {
         invalidPages.current.set(key, invalidPages.current.get(key)! + Number(after) - Number(before));
         pages.current.set(key, { ...cached, totalRecords });
@@ -536,7 +584,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       pages.current.set(key, { ...cached, records, totalRecords });
     }
     const next = pages.current.get(cacheKey(filters.current.kind, filters.current.bookmarkId));
-    if (next) { latest.current = next; setPage(next); }
+    if (next) { if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve(); latest.current = next; setPage(next); }
   }, [fetchPage]);
 
   const setBookmark = useCallback(async (
@@ -599,7 +647,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         : undefined;
       if (action === 'pin') copiedMark.current = null;
       const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
-      const canPatchInPlace = previous !== undefined
+      const canPatchInPlace = !latest.current.hasNewer && !(action === 'pin' && latest.current.bands) && previous !== undefined
         && (shouldDefer.current?.()
           || action === 'favorite'
           || (action === 'delete' && !latest.current.hasMore));
@@ -661,6 +709,10 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
             invalidPages.current.set(key, invalidPages.current.get(key)! + Number(after) - Number(before));
             pages.current.set(key, applyPinPasteKeys({ ...cached, totalRecords }, serverPinKeys, clearedPinId)); continue;
           }
+          if (cached.bands && (action === 'pin' || cached.hasNewer || (after && !cached.records.some(row => row.id === recordId)))) {
+            pages.current.delete(key);
+            continue;
+          }
           const records = cached.records.filter((record) => record.id !== recordId);
           if (after && updated) {
             if (action === 'pin') {
@@ -684,7 +736,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
           pages.current.set(key, applyPinPasteKeys({ ...cached, records, totalRecords }, serverPinKeys, clearedPinId));
         }
         const next = pages.current.get(cacheKey(filters.current.kind, filters.current.bookmarkId));
-        if (next) { latest.current = next; setPage(next); }
+        if (next) { if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve(); latest.current = next; setPage(next); }
       }
       onSettled?.({ ok: true, ...(resolvedPinned !== undefined ? { isPinned: resolvedPinned } : {}) });
       return true;
@@ -721,7 +773,15 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     copyEpoch.current += 1;
     const mark = { id: recordId, date: new Date().toISOString(), previousDate: latest.current.records.find(({ id }) => id === recordId)?.date };
     copiedMark.current = mark;
+    if (latest.current.bands) {
+      copiedMark.current = null;
+      pages.current.clear();
+      defaultPage.current = null;
+      void fetchPage(false, false);
+      return;
+    }
     for (const [key, cached] of pages.current) {
+      if (cached.bands) { pages.current.delete(key); continue; }
       pages.current.set(key, { ...cached, records: placeCopied(cached.records, mark, keyHasBookmark(key)) });
     }
     if (defaultPage.current) {
@@ -732,7 +792,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     }
     latest.current = { ...latest.current, records: placeCopied(latest.current.records, mark, Boolean(filters.current.bookmarkId)) };
     setPage(latest.current);
-  }, []);
+  }, [fetchPage]);
 
   const reorder = useCallback(async (
     scope: 'pinned' | 'favorites',
@@ -793,7 +853,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     try {
       await invoke('clipboard_record_reorder', { scope, recordId, beforeId, afterId });
       if (!active.current || session !== lifecycle.current) return false;
-      if (touchedTail && latest.current.hasMore) {
+      if ((scope === 'favorites' && latest.current.bands) || (touchedTail && latest.current.hasMore)) {
         const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
         invalidPages.current.set(currentKey, latest.current.records.length);
         void fetchPage(false, false);
@@ -854,18 +914,19 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       pages.current.set(key, patch(cached, key));
     }
     const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
+    if (latest.current.bands && shouldDefer.current?.()) view.current?.capture()?.preserve();
     latest.current = pages.current.get(currentKey) ?? patch(latest.current, currentKey);
     setPage(latest.current);
   }
 
   const restoringDefault = !query && !kind && !bookmarkId && (loadedFilters.current.query !== query || loadedFilters.current.bookmarkId !== bookmarkId || loadedFilters.current.kind !== kind);
   const clearingSearch = !query && loadedFilters.current.query !== '';
-  const home = defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : null;
+  const home = !positions.current.has(cacheKey(kind, bookmarkId)) && defaultPage.current?.revision === defaultRevision.current ? defaultPage.current.page : null;
   const searchChanged = loadedFilters.current.searchKey !== searchKey;
   const sameQueryCache = !searchChanged && loadedFilters.current.query === query && !invalidPages.current.has(cacheKey(kind, bookmarkId))
     ? pages.current.get(cacheKey(kind, bookmarkId))
     : undefined;
-  const restoredDefaultPage = restoringDefault ? (home ?? sameQueryCache ?? null) : null;
+  const restoredDefaultPage = restoringDefault ? (sameQueryCache ?? home ?? null) : null;
   let displayedPage: ClipboardPage;
   if (restoringDefault) {
     displayedPage = restoredDefaultPage ?? emptyPage;
@@ -889,13 +950,15 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const wantPinned = displayedPinned <= VIRTUALIZE_THRESHOLD;
     if (!wantUnpinned && !wantPinned) return displayedPage.records;
     const extra = new Map<string, ClipboardRecord>();
+    let ordinaryCount = displayedUnpinned;
     const collect = (source: readonly ClipboardRecord[]) => {
       for (const record of source) {
         if (displayedIds.has(record.id) || extra.has(record.id)) continue;
         if (record.isPinned) {
           if (!wantPinned) continue;
-        } else if (!wantUnpinned) {
-          continue;
+        } else {
+          if (!wantUnpinned || ordinaryCount >= ORDINARY_LIMIT) continue;
+          ordinaryCount++;
         }
         extra.set(record.id, record);
       }
@@ -929,5 +992,21 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     invalidPages.current.clear();
     if (ready.current) void fetchPage(false, false);
   }, [fetchPage]);
-  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred: () => { if (deferred.current && !shouldDefer.current?.()) { deferred.current = null; pages.current.clear(); invalidPages.current.clear(); void fetchPage(false, false); } }, loadMore: () => fetchPage(true), refresh };
+  function thaw() {
+    if (!frozenRefresh.current || view.current?.frozen()) return;
+    frozenRefresh.current = false;
+    void fetchPage(false, false);
+  }
+  function forgetWindow(kind: ClipboardKind | null, bookmark: string | null) {
+    const key = cacheKey(kind, bookmark);
+    positions.current.delete(key);
+    if (pages.current.get(key)?.hasNewer) pages.current.delete(key);
+  }
+  function refreshDeferred() {
+    if (!deferred.current || latest.current.hasNewer || shouldDefer.current?.()) return;
+    deferred.current = null;
+    pages.current.clear(); invalidPages.current.clear();
+    void fetchPage(false, false);
+  }
+  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), thaw, forgetWindow, refresh };
 }
