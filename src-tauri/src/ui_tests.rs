@@ -12950,9 +12950,11 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
         on_main(app, |app| hide(app, "clipboard"))?;
         std::thread::sleep(Duration::from_millis(150));
         let mut summon_ms = Vec::with_capacity(5);
+        let mut show_dispatch_ms = Vec::with_capacity(5);
         for _ in 0..5 {
             let started = std::time::Instant::now();
             on_main(app, |app| resume_navigation(app, "clipboard"))?;
+            show_dispatch_ms.push(started.elapsed().as_secs_f64() * 1000.0);
             let ready = wait_records(
                 app,
                 r#"const p=document.querySelector('.clipboard-panel'),rows=[...p?.querySelectorAll('.history-row:not([hidden])')??[]];return {ready:!!p&&rows.length>0&&p.querySelector('.history-record-count')?.textContent==='152 records',rows:rows.length};"#,
@@ -12965,8 +12967,26 @@ fn run_memory_reclaim(app: &AppHandle) -> DomCase {
             std::thread::sleep(Duration::from_millis(150));
         }
 
-        // Stage 2b: 90-frame virtualized list scroll smoothness in real WKWebView.
+        // Measure JS-to-Rust query round trips separately, not as part of a summon.
         on_main(app, |app| resume_navigation(app, "clipboard"))?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+window.__namiIpcProbe={ready:false};
+(async()=>{const ms=[];try{for(let i=0;i<30;i++){
+ const start=performance.now();
+ const {page}=await window.__TAURI_INTERNALS__.invoke('clipboard_query',{query:'',favoritesOnly:false,cursor:null});
+ ms.push(performance.now()-start);
+ if(page.records.length!==50||page.totalRecords!==152) throw Error('unexpected synthetic page');
+}window.__namiIpcProbe={ready:true,ms};}catch(e){window.__namiIpcProbe={ready:true,error:String(e)};}})();return true;"#,
+        )?;
+        let ipc = wait_records(app, "return window.__namiIpcProbe;")?;
+        if ipc["ms"].as_array().map(Vec::len) != Some(30) {
+            return Err(format!("query round-trip probe failed: {}", ipc["error"]));
+        }
+
+        // Stage 2b: 90-frame virtualized list scroll smoothness in real WKWebView.
         wait_records(
             app,
             "return {ready:!!document.querySelector('.clipboard-panel .history-list')};",
@@ -13101,6 +13121,8 @@ return {value:input.value};
         samples.push(serde_json::json!({
             "phase": "interactive-perf",
             "summonMs": summon_ms,
+            "showDispatchMs": show_dispatch_ms,
+            "queryRoundTripMs": ipc["ms"],
             "summonP50Ms": percentile_ms(&summon_ms, 0.50),
             "summonP95Ms": percentile_ms(&summon_ms, 0.95),
             "scroll": scroll_bench,
@@ -13498,6 +13520,9 @@ return {value:input.value};
     }
 }
 
+#[path = "ui_tests/deep_scroll.rs"]
+mod deep_scroll;
+
 pub fn start(app: &AppHandle) -> Result<(), String> {
     let identity = app.config().identifier.as_str();
     let fresh_denial = identity == "dev.local.nami.ui-tests.denial"
@@ -13541,6 +13566,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             "selection-open",
             "cross-app",
             "memory-reclaim",
+            "clipboard-deep-scroll",
         ]
         .contains(&case.as_str())
         {
@@ -13552,6 +13578,8 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                 run_selection_open(&app)
             } else if case == "memory-reclaim" {
                 run_memory_reclaim(&app)
+            } else if case == "clipboard-deep-scroll" {
+                deep_scroll::run(&app)
             } else if case == "cross-app" {
                 run_cross_app(&app)
             } else if case == "records-open" {
