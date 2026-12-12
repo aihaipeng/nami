@@ -44,6 +44,40 @@ private enum RequestedStrategy {
 
 private let placeholderRegex = try! NSRegularExpression(pattern: #"\[NAMIX*[0-9]+\]"#)
 
+@available(macOS 15.0, *)
+private final class InstalledPairCache: @unchecked Sendable {
+    static let shared = InstalledPairCache()
+    private let lock = NSLock()
+    private var entries: [String: Date] = [:]
+    private let maxEntries = 64
+    private let ttl: TimeInterval = 60
+
+    func isInstalledCached(key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        guard let expiresAt = entries[key] else { return false }
+        if expiresAt <= now {
+            entries.removeValue(forKey: key)
+            return false
+        }
+        return true
+    }
+
+    func markInstalled(key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        if entries.count >= maxEntries {
+            entries = entries.filter { $0.value > now }
+            if entries.count >= maxEntries, let oldest = entries.min(by: { $0.value < $1.value })?.key {
+                entries.removeValue(forKey: oldest)
+            }
+        }
+        entries[key] = now.addingTimeInterval(ttl)
+    }
+}
+
 private func encodeResponse(_ response: BridgeResponse) -> String {
     let encoder = JSONEncoder()
     guard let data = try? encoder.encode(response),
@@ -269,7 +303,8 @@ private func classifyHanScript(_ hanSample: String) -> String {
 }
 
 private func detectLanguage(for text: String) -> (identifier: String, score: Double?)? {
-    let cleaned = text.replacingOccurrences(of: #"\[NAMIX*[0-9]+\]"#, with: " ", options: .regularExpression)
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    let cleaned = placeholderRegex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: " ")
     let counts = analyzeScripts(cleaned)
     guard counts.totalLetters > 0 else { return nil }
 
@@ -752,20 +787,32 @@ private func translateGroup(
     #if compiler(>=6.2)
     if let sourceLanguage, #available(macOS 26.4, *) {
         let preferred: TranslationSession.Strategy = strategy == .lowLatency ? .lowLatency : .highFidelity
+        let preferredTag = strategy == .lowLatency ? "low" : "high"
+        let pairBase = "\(sourceIdentifier ?? "")->\(targetIdentifier)"
         var effectiveStrategy = preferred
-        var status = await LanguageAvailability(preferredStrategy: preferred)
-            .status(from: sourceLanguage, to: targetLanguage)
-        // If auto-detect produced one of the 6 extended languages while lowLatency was requested,
-        // seamlessly fall back to highFidelity before declaring the pair unsupported.
-        if status == .unsupported && preferred == .lowLatency {
-            let highStatus = await LanguageAvailability(preferredStrategy: .highFidelity)
+        let cachedPreferred = InstalledPairCache.shared.isInstalledCached(key: "26.4:\(preferredTag):\(pairBase)")
+        let cachedHighFallback = !cachedPreferred
+            && preferred == .lowLatency
+            && InstalledPairCache.shared.isInstalledCached(key: "26.4:high:\(pairBase)")
+        if cachedHighFallback {
+            effectiveStrategy = .highFidelity
+        } else if !cachedPreferred {
+            var status = await LanguageAvailability(preferredStrategy: preferred)
                 .status(from: sourceLanguage, to: targetLanguage)
-            if highStatus != .unsupported {
-                effectiveStrategy = .highFidelity
-                status = highStatus
+            // If auto-detect produced one of the 6 extended languages while lowLatency was requested,
+            // seamlessly fall back to highFidelity before declaring the pair unsupported.
+            if status == .unsupported && preferred == .lowLatency {
+                let highStatus = await LanguageAvailability(preferredStrategy: .highFidelity)
+                    .status(from: sourceLanguage, to: targetLanguage)
+                if highStatus != .unsupported {
+                    effectiveStrategy = .highFidelity
+                    status = highStatus
+                }
             }
+            try requireInstalled(status)
+            let effectiveTag = effectiveStrategy == .lowLatency ? "low" : "high"
+            InstalledPairCache.shared.markInstalled(key: "26.4:\(effectiveTag):\(pairBase)")
         }
-        try requireInstalled(status)
         try Task.checkCancellation()
         let session = TranslationSession(
             installedSource: sourceLanguage,
@@ -785,7 +832,11 @@ private func translateGroup(
 
     let availability = LanguageAvailability()
     if let sourceLanguage {
-        try requireInstalled(await availability.status(from: sourceLanguage, to: targetLanguage))
+        let pairKey = "base:\(sourceIdentifier ?? "")->\(targetIdentifier)"
+        if !InstalledPairCache.shared.isInstalledCached(key: pairKey) {
+            try requireInstalled(await availability.status(from: sourceLanguage, to: targetLanguage))
+            InstalledPairCache.shared.markInstalled(key: pairKey)
+        }
     } else {
         for text in texts {
             try Task.checkCancellation()
