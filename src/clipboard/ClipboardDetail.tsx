@@ -1478,11 +1478,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                 {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
                 {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
                 {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} locale={language} t={t} />}
+                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
                 {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
                 {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
                 {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} t={t} />}
+                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
               </>
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>

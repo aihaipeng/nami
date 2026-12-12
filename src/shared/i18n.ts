@@ -484,8 +484,6 @@ export const messages = {
   storageUnitMb: ['MB', 'MB'],
   clipboardStorageLimit: ['存储空间上限', 'Storage Limit'],
   clipboardStorageLimitHelp: ['0–100,000 MB（0 为不限，按历史总大小计算）', '0–100,000 MB (0 means no limit; counts total history size)'],
-  clipboardJsonFormat: ['格式化', 'Format'],
-  clipboardJsonOriginal: ['原文', 'Original'],
   clipboardTimestampLocal: ['本地时间', 'Local'],
   clipboardTimestampIso: ['ISO', 'ISO'],
   clipboardTimestampRelative: ['相对时间', 'Relative'],
