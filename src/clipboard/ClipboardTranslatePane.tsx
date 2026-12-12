@@ -13,6 +13,7 @@ import { appleLanguagePackMissing, availableTranslationServices, localizeTransla
 import { createTargetSlot } from '../shared/translationCache';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import { dispatchLocalClipboardFeedback, type ClipboardFeedbackKind } from './clipboardFeedback';
 import { countUnicodeScalars } from './previewText';
 import type { ClipboardTranslationSession, TranslationTab } from './translationSession';
 
@@ -221,6 +222,14 @@ export function ClipboardDetailTranslate({
   const copyEnabled = contentActionsReady && canCopy;
   const pasteEnabled = contentActionsReady && canPaste;
 
+  function emitTranslateFeedback(kind: ClipboardFeedbackKind) {
+    if (!snapshot.capabilities.nativeHistory) {
+      dispatchLocalClipboardFeedback(kind);
+    } else if (native) {
+      void invoke('clipboard_feedback_emit', { kind }).catch(() => {});
+    }
+  }
+
   const handleTranslateAction = useEffectEvent((event: Event) => {
     if (!active) return;
     const actionType = (event as CustomEvent<string>).detail;
@@ -231,14 +240,18 @@ export function ClipboardDetailTranslate({
       selectTab(nextTab);
       return;
     }
-    if (actionType !== 'copy' && actionType !== 'paste') return;
+    if (actionType !== 'copy' && actionType !== 'paste' && actionType !== 'derivedCopy' && actionType !== 'derivedPaste') return;
     event.preventDefault();
-    if (actionType === 'copy') {
+    if (actionType === 'copy' || actionType === 'derivedCopy') {
       if (copyEnabled) {
         void run('copy', copyCurrentText, { lockWhileDone: true, announcement: t('copiedToClipboard') });
+      } else {
+        emitTranslateFeedback('copyFailed');
       }
     } else if (pasteEnabled) {
       void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') });
+    } else {
+      emitTranslateFeedback('pasteFailed');
     }
   });
 
@@ -253,13 +266,16 @@ export function ClipboardDetailTranslate({
     if (!canCopy) return false;
     const revision = copyPasteRevision.current;
     const text = displayedText;
+    const feedbackKind: ClipboardFeedbackKind = currentTab === 'source' ? 'copiedSource' : 'copiedTranslation';
     try {
       await invoke(
         'clipboard_text_copy',
         currentTab === 'source' && recordId ? { text, sourceRecordId: recordId } : { text },
       );
+      emitTranslateFeedback(feedbackKind);
       return copyPasteRevision.current === revision;
     } catch {
+      emitTranslateFeedback('copyFailed');
       return false;
     }
   }
@@ -268,13 +284,20 @@ export function ClipboardDetailTranslate({
     if (!canPaste) return false;
     const revision = copyPasteRevision.current;
     const text = displayedText;
+    const feedbackKind: ClipboardFeedbackKind = currentTab === 'source' ? 'pastedSource' : 'pastedTranslation';
     try {
       const result = await invoke<ClipboardResult>(
         'clipboard_text_paste',
         recordId ? { text, sourceRecordId: recordId } : { text },
       );
+      if (result.status === 'dispatched') {
+        if (snapshot.window.clipboardPinned) emitTranslateFeedback(feedbackKind);
+      } else if (result.code !== 'cancelled') {
+        emitTranslateFeedback('pasteFailed');
+      }
       return copyPasteRevision.current === revision && result.status === 'dispatched';
     } catch {
+      emitTranslateFeedback('pasteFailed');
       return false;
     }
   }

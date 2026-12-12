@@ -19,7 +19,7 @@ export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .cl
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
-export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'cycleView';
+export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'derivedCopy' | 'derivedPaste' | 'cycleView';
 
 export function dispatchClipboardDetailAction(action: ClipboardDetailAction): boolean {
   const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
@@ -156,7 +156,7 @@ export function classifyClipboardRightKey(
     if (inTranslateView) {
       return { focusClipboard: false, repeatable: false, localAction: 'paste', noForward: true };
     }
-    return { focusClipboard: false, repeatable: false };
+    return { focusClipboard: false, repeatable: false, localAction: 'paste' };
   }
 
   if (action && clipboardShortcutAvailable(snapshot, native, action)) {

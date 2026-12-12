@@ -177,47 +177,56 @@ describe('clipboard detail translate view', () => {
     expect(calls('clipboard_detail_mode_exit')).toHaveLength(exitsBeforeRetranslate + 1);
   });
 
-  it('preserves per-record translate state and cached results across hover/arrow switching and detail collapse, and resets on clipboard hide', async () => {
+  it('resets view to default raw preview on hover/arrow switch and detail collapse while keeping translation cached when re-opening Translate, and resets on clipboard hide', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    // Switch to Secondary tab on first record to verify tab state is also restored.
+    // Switch to Secondary tab on first record to verify tab state is also preserved in cache.
     fireEvent.click(within(translateView()).getByRole('tab', { name: 'Secondary' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy());
     const runsAfterFirst = calls('translation_run').length;
     const cancelsBefore = calls('translation_cancel').length;
 
-    // Hovering another record shows that record's own normal preview (never auto-translates it)
-    // without cancelling or discarding first record's translation.
+    // Hovering another record exits translate to that record's normal preview without discarding first record's cache.
     fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
     expect(calls('translation_cancel')).toHaveLength(cancelsBefore);
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
 
-    // Hovering back to first record restores its translate view, Secondary tab, and cached text with 0 extra translation_run calls!
+    // Hovering back to first record starts in its default raw preview (never silently resurrects translate view);
+    // re-entering Translate restores Secondary tab and cached text with 0 extra translation_run calls.
     fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
     expect(within(translateView()).getByRole('tab', { name: 'Secondary' }).getAttribute('aria-selected')).toBe('true');
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
 
-    // Arrow-navigating to second record shows normal preview; navigating back restores cached translate view with 0 extra requests.
+    // Arrow-navigating to second record and back starts in raw preview; re-opening Translate reuses cache.
     act(() => listRow('first').querySelector<HTMLButtonElement>('.history-row-select')!.focus());
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown', code: 'ArrowDown' });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
+    await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
 
-    // Collapsing and re-expanding detail pane while main clipboard stays open preserves remembered translate view & cache.
+    // Collapsing and re-expanding detail pane resets to default raw preview, while Translate reuses cache.
     fireEvent.click(screen.getByRole('button', { name: 'Collapse preview' }));
     await waitFor(() => expect(bridge.snapshot.window.clipboardDetailVisible).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+    await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy();
     expect(calls('translation_run')).toHaveLength(runsAfterFirst);
@@ -281,6 +290,9 @@ describe('clipboard detail translate view', () => {
     });
     const runsAfterInflight = calls('translation_run').length;
     fireEvent.mouseMove(listRow('rec-1'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(within(detailPane()).getByText('Record body 1')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(within(translateView()).getByText('Cached inflight result')).toBeTruthy();
     expect(calls('translation_run')).toHaveLength(runsAfterInflight);
@@ -1609,8 +1621,11 @@ describe('clipboard detail translate view', () => {
       resolveDelayedTake({ recordId: 'first', text: 'Hello world', error: null });
     });
 
-    // Returning to 'first' renders the translated text instead of a blank pane.
+    // Returning to 'first' shows raw preview; re-opening Translate renders the cached translated text immediately.
     fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
     // Now trigger translate on 'second' while take() rejects -> shows clipboardReadError with a working Retry button.
@@ -1786,12 +1801,15 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Result:zh-CN')).toBeTruthy());
     expect(translateView().querySelector('[data-tab="secondary"]')?.getAttribute('aria-selected')).toBe('true');
 
-    // User manually clicks Primary; switching to another record and hovering back preserves Primary.
+    // User manually clicks Primary; switching to another record resets to raw preview, and re-opening Translate preserves Primary.
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
     expect(within(translateView()).getByText('Result:en')).toBeTruthy();
     fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
+    await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());
+    expect(detailPane().dataset.translateView).toBeUndefined();
+    fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(translateView().querySelector('[data-tab="primary"]')?.getAttribute('aria-selected')).toBe('true');
     expect(within(translateView()).getByText('Result:en')).toBeTruthy();
@@ -1905,5 +1923,28 @@ describe('clipboard detail translate view', () => {
     expect(translateView().querySelector('[data-tab="primary"]')?.getAttribute('aria-description')).toBe('Japanese');
 
     await act(async () => { releasePrefSave(); });
+  });
+
+  it('copies and pastes the active translation tab when pressing ⌘C or Enter while focus stays on the left list', async () => {
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+
+    const rowBtn = listRow('first').querySelector<HTMLButtonElement>('.history-row-select')!;
+    act(() => rowBtn.focus());
+    fireEvent.keyDown(rowBtn, { key: 'Tab', code: 'Tab' });
+    await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy());
+
+    const recordCopiesBefore = calls('clipboard_record_copy').length;
+    const recordUsesBefore = calls('clipboard_record_use').length;
+    fireEvent.keyDown(rowBtn, { key: 'c', code: 'KeyC', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2' }));
+    expect(calls('clipboard_record_copy')).toHaveLength(recordCopiesBefore);
+    await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedTranslation'));
+
+    fireEvent.keyDown(rowBtn, { key: 'Enter', code: 'Enter' });
+    await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2', sourceRecordId: 'first' }));
+    expect(calls('clipboard_record_use')).toHaveLength(recordUsesBefore);
   });
 });

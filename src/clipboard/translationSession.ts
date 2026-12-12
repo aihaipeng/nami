@@ -246,8 +246,23 @@ export function useClipboardTranslationSession({
   const readErrorTextRef = useRef(clipboardReadError);
   const translationFailedTextRef = useRef(translationFailed);
   const transientEntryRef = useRef<CachedClipboardTranslation | null>(null);
+  const justEnteredTranslateForRef = useRef<string | null>(null);
+  const prevTranslateIdentityRef = useRef<{ active: boolean; id: string | null }>({ active: false, id: null });
   const mountedRef = useRef(true);
+  const applyPreferencesToEntryRef = useRef<((
+    targetId: string,
+    previous: Pick<TranslationPreferences, 'sourceLanguage' | 'primaryLanguage' | 'secondaryLanguage'> & { autoFallback?: boolean },
+    preferences: TranslationPreferences,
+    usePendingInFlight?: boolean,
+  ) => void) | null>(null);
   const takeQueueRef = useRef(createSerializedQueue());
+
+  if (translateActive && recordId && (!prevTranslateIdentityRef.current.active || prevTranslateIdentityRef.current.id !== recordId)) {
+    justEnteredTranslateForRef.current = recordId;
+  } else if (!translateActive) {
+    justEnteredTranslateForRef.current = null;
+  }
+  prevTranslateIdentityRef.current = { active: translateActive, id: recordId };
 
   snapshotRef.current = snapshot;
   nativeRef.current = native;
@@ -997,6 +1012,33 @@ export function useClipboardTranslationSession({
 
   const receiveContext = useCallback((context: ClipboardTranslationContext) => {
     setPopupResetSeq((seq) => seq + 1);
+    const enteringFromPreview = !translateActiveRef.current
+      || recordIdRef.current !== context.recordId
+      || justEnteredTranslateForRef.current === context.recordId;
+    if (justEnteredTranslateForRef.current === context.recordId) {
+      justEnteredTranslateForRef.current = null;
+    }
+    const existing = enteringFromPreview ? readEntry(context.recordId, true) : null;
+    if (
+      existing
+      && !context.error
+      && !existing.serviceError
+      && context.text.trim()
+      && existing.draft === context.text
+    ) {
+      const prefs = snapshotRef.current.translationPreferences;
+      if (
+        existing.syncedPreferences.sourceLanguage !== prefs.sourceLanguage
+        || existing.syncedPreferences.primaryLanguage !== prefs.primaryLanguage
+        || existing.syncedPreferences.secondaryLanguage !== prefs.secondaryLanguage
+        || (existing.syncedPreferences.autoFallback ?? true) !== (prefs.autoFallback ?? true)
+      ) {
+        applyPreferencesToEntryRef.current?.(context.recordId, existing.syncedPreferences, prefs);
+      } else {
+        bump();
+      }
+      return;
+    }
     variantCacheRef.current.deleteByScope(context.recordId);
     const snap = snapshotRef.current;
     const preferred = snap.translationPreferences;
@@ -1016,7 +1058,7 @@ export function useClipboardTranslationSession({
       cancelBackendIfOwned(context.recordId);
       writeEntry(context.recordId, fresh, { keepTransientIfOversized: true });
     }
-  }, [bumpEpoch, cancelBackendIfOwned, translateEntry, writeEntry]);
+  }, [bump, bumpEpoch, cancelBackendIfOwned, readEntry, translateEntry, writeEntry]);
 
   const applyPreferencesToEntry = useCallback((
     targetId: string,
@@ -1077,6 +1119,7 @@ export function useClipboardTranslationSession({
       });
     }
   }, [readEntry, translateEntry, translateSingleSlot, writeEntry]);
+  applyPreferencesToEntryRef.current = applyPreferencesToEntry;
 
   // Clear entire session cache when clipboard window hides or recordsSession advances.
   useEffect(() => {

@@ -153,23 +153,45 @@ beforeEach(() => {
       deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       return;
     }
-    const applyDetailMode = (state: WindowState) => {
-      const activeId = state.clipboardVisible && state.clipboardDetailVisible ? state.clipboardDetailId : null;
-      const mode = activeId ? bridge.detailModes.get(activeId) : undefined;
-      if (activeId && mode) {
-        bridge.detailModes.delete(activeId);
-        bridge.detailModes.set(activeId, mode);
-      }
-      state.clipboardDetailTranslate = mode === 'translate';
-    };
     if (name === 'clipboard_details_select') {
       const browsing = (args as { browsing?: boolean }).browsing;
       if (browsing !== undefined) bridge.snapshot.window.recordsBrowsing = browsing;
       else if (bridge.snapshot.window.recordsBrowsing === false) return;
       const nextId = (args as { recordId: string | null }).recordId;
-      bridge.snapshot.window.clipboardDetailId = nextId;
-      applyDetailMode(bridge.snapshot.window);
+      if (bridge.snapshot.window.clipboardDetailId !== nextId) {
+        bridge.snapshot.window.clipboardDetailId = nextId;
+        bridge.detailModes.clear();
+        bridge.snapshot.window.clipboardDetailTranslate = false;
+        bridge.snapshot.window.clipboardDetailDerived = false;
+      }
       deliver('window_state', structuredClone(bridge.snapshot.window));
+    }
+    if (name === 'clipboard_detail_derived_set') {
+      const state = bridge.snapshot.window;
+      const active = Boolean((args as { active?: boolean } | undefined)?.active)
+        && state.clipboardVisible
+        && state.clipboardDetailVisible
+        && !state.clipboardDetailTranslate
+        && state.clipboardDetailId !== null;
+      if (Boolean(state.clipboardDetailDerived) !== active) {
+        state.clipboardDetailDerived = active;
+        deliver('window_state', structuredClone(state));
+        return true;
+      }
+      return false;
+    }
+    if (name === 'clipboard_detail_action_trigger') {
+      const action = (args as { action?: string } | undefined)?.action;
+      if (action !== 'copy' && action !== 'paste') return false;
+      const state = bridge.snapshot.window;
+      if (!state.clipboardVisible || !state.clipboardDetailVisible || state.recordsEditorOpen) return false;
+      deliver('clipboard_detail_action', action);
+      return true;
+    }
+    if (name === 'clipboard_feedback_emit') {
+      const kind = (args as { kind?: string } | undefined)?.kind;
+      if (kind) deliver('clipboard_feedback', kind);
+      return;
     }
     if (name === 'clipboard_detail_mode_exit') {
       const state = bridge.snapshot.window;
@@ -217,15 +239,25 @@ beforeEach(() => {
       const state = bridge.snapshot.window;
       state.recordsBrowsing = true;
       state.clipboardVisible = true;
-      state.clipboardDetailVisible = !state.clipboardDetailVisible || Boolean(recordId && state.clipboardDetailId !== recordId);
+      const nextVisible = !state.clipboardDetailVisible || Boolean(recordId && state.clipboardDetailId !== recordId);
+      const changedRecord = Boolean(recordId && state.clipboardDetailId !== recordId);
+      state.clipboardDetailVisible = nextVisible;
       if (recordId) state.clipboardDetailId = recordId;
-      applyDetailMode(state);
+      if (!nextVisible || changedRecord) {
+        bridge.detailModes.clear();
+        state.clipboardDetailTranslate = false;
+        state.clipboardDetailDerived = false;
+      }
       state.clipboardExtent = state.clipboardWidth;
       state.rightExtent = rightExtentFor(state);
       deliver('window_state', structuredClone(state));
       if (returnFocus && !state.clipboardDetailVisible) deliver('clipboard_focus_requested', state.clipboardDetailId ?? null);
     }
     if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_file_text_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_file_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_data_image_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'clipboard_data_image_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;

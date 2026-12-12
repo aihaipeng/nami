@@ -240,6 +240,17 @@
 .clipboard-detail .history-list { padding: 8px 14px; }
 .clipboard-detail .history-items { margin: 0; padding: 0; clip-path: none; }
 .clipboard-detail-content { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.clipboard-file-preview-notice {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--history-card-bg);
+  border: 1px solid var(--history-card-border);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--history-secondary);
+}
+
 .clipboard-detail-text { --detail-line-height: 1.38; font-size: 13px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 28px; user-select: text; -webkit-user-select: text; }
 .clipboard-detail-chunk { content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--chunk-lines, 80) * var(--detail-line-height, 1.38) * 1em); }
 .clipboard-invis-space, .clipboard-invis-tab { position: relative; }

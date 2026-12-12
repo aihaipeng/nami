@@ -424,24 +424,49 @@ export function ClipboardImageDataPreview({
   src,
   canEnlarge = false,
   onEnlarge,
+  onImageReady,
+  onLoadStateChange,
   t,
 }: {
   imageData: SmartImageData;
   src: string;
   canEnlarge?: boolean;
   onEnlarge?: (img: HTMLImageElement | null) => Promise<boolean>;
+  onImageReady?: (img: HTMLImageElement | null) => void;
+  onLoadStateChange?: (state: 'loading' | 'ready' | 'error') => void;
   t: Translate;
 }) {
   const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
-  useEffect(() => { setFailed(false); }, [src]);
+  useEffect(() => {
+    setFailed(false);
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      onImageReady?.(img);
+      onLoadStateChange?.('ready');
+    } else {
+      onImageReady?.(null);
+      onLoadStateChange?.('loading');
+    }
+    return () => {
+      onImageReady?.(null);
+    };
+  }, [src]);
   const enlargeable = !failed && canEnlarge && Boolean(onEnlarge);
   const imgEl = <img
     ref={imgRef}
     className="clipboard-smart-image-img"
     src={src}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
-    onError={() => { setFailed(true); }}
+    onLoad={() => {
+      onImageReady?.(imgRef.current);
+      onLoadStateChange?.('ready');
+    }}
+    onError={() => {
+      setFailed(true);
+      onImageReady?.(null);
+      onLoadStateChange?.('error');
+    }}
   />;
   return <div className="clipboard-smart-card clipboard-smart-image-card" data-tauri-drag-region="false">
     {failed

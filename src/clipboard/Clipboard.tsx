@@ -219,6 +219,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const feedbackSeq = useRef(0);
   const feedbackEpoch = useRef(0);
   const copyKeydownHandled = useRef(false);
+  const lastDetailCycleAtRef = useRef(0);
   const processingRevision = useRef(0);
   const mounted = useRef(true);
   const activeRef = useRef(active);
@@ -1132,6 +1133,22 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     });
   }
 
+  function delegateDetailCopyOrPaste(targetRecordId: string, actionType: 'copy' | 'paste'): boolean {
+    if (!snapshot.window.clipboardVisible
+      || !snapshot.window.clipboardDetailVisible
+      || snapshot.window.clipboardDetailId !== targetRecordId) {
+      return false;
+    }
+    if (native && snapshot.capabilities.nativeHistory) {
+      const recentCycle = Date.now() - lastDetailCycleAtRef.current < 250;
+      if (snapshot.window.clipboardDetailTranslate || snapshot.window.clipboardDetailDerived || recentCycle) {
+        void invoke('clipboard_detail_action_trigger', { action: actionType }).catch(() => {});
+        return true;
+      }
+      return false;
+    }
+    return dispatchClipboardDetailAction(actionType === 'copy' ? 'derivedCopy' : 'derivedPaste');
+  }
   const handleClipboardKeyDown = useEffectEvent((key: KeyboardEvent) => {
     if (!active || menuOpen || editorBlocked || pendingDelete || key.defaultPrevented || composing.current || key.isComposing || key.keyCode === 229 || key.key === 'Dead') return;
     if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
@@ -1164,6 +1181,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (plain && !action && key.key === 'Tab') {
       key.preventDefault();
       if (!key.repeat && snapshot.window.clipboardDetailVisible) {
+        lastDetailCycleAtRef.current = Date.now();
         if (native && snapshot.capabilities.nativeHistory) {
           void invoke('clipboard_detail_view_cycle').catch(() => {});
         } else {
@@ -1274,6 +1292,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!action && enter) {
       if (plain || target instanceof HTMLButtonElement) key.preventDefault();
       if (record && !key.repeat && plain) {
+        if (delegateDetailCopyOrPaste(record.id, 'paste')) return;
         previewRecord(record.id, true);
         void useRecord(record.id, 'activate');
       }
@@ -1286,7 +1305,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         key.preventDefault();
         copyKeydownHandled.current = true;
         queueMicrotask(() => { copyKeydownHandled.current = false; });
-        if (!key.repeat) void copyRecord(record.id);
+        if (!key.repeat) {
+          if (delegateDetailCopyOrPaste(record.id, 'copy')) return;
+          void copyRecord(record.id);
+        }
       }
       return;
     }
@@ -1339,6 +1361,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const record = clipboard.displayReady ? ordered[index] : undefined;
     if (record && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite) {
       event.preventDefault();
+      if (delegateDetailCopyOrPaste(record.id, 'copy')) return;
       void copyRecord(record.id);
     }
   });
