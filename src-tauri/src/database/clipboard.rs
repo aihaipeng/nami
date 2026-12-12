@@ -922,6 +922,43 @@ pub(super) fn migrate_v19(
     tx.commit().map_err(storage_error)
 }
 
+/// Schema v20:
+/// - Adds partial indexes for external blob paths and `source_app_id` so blob ref-checks
+///   and source app reclamation avoid full table scans.
+/// - Upgrades file-backed databases to `auto_vacuum = INCREMENTAL` once so routine deletions
+///   reclaim freelist pages incrementally instead of triggering full-DB blocking `VACUUM`.
+///   (FTS5 `trigram` keeps default `detail=full` because SQLite requires position lists for
+///   >3-char trigram phrase matching.)
+pub(super) fn migrate_v20(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if has_column(&tx, "clipboard_contents", "text_blob_path")? {
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS clipboard_text_blob_resources ON clipboard_contents(text_blob_path) WHERE text_blob_path IS NOT NULL",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    if has_table(&tx, "clipboard_text_formatting")?
+        && has_column(&tx, "clipboard_text_formatting", "html_blob_path")?
+    {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS clipboard_html_blob_resources ON clipboard_text_formatting(html_blob_path) WHERE html_blob_path IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS clipboard_rtf_blob_resources ON clipboard_text_formatting(rtf_blob_path) WHERE rtf_blob_path IS NOT NULL;",
+        )
+        .map_err(storage_error)?;
+    }
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS clipboard_source_app_refs ON clipboard_records(source_app_id) WHERE source_app_id IS NOT NULL",
+        [],
+    )
+    .map_err(storage_error)?;
+    tx.pragma_update(None, "user_version", 20)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 pub(super) fn migrate_legacy_bookmark_colors(connection: &Connection) -> Result<(), String> {
     if !has_table(connection, "bookmark_groups")? {
         return Ok(());

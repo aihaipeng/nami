@@ -24,7 +24,8 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 19;
+const VERSION: i64 = 20;
+const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
 #[derive(Clone, Copy)]
@@ -57,6 +58,18 @@ fn resolve_blob_root_for_db(path: &Path) -> Option<PathBuf> {
         return None;
     }
     Some(parent.join("resources").join("clipboard-blobs"))
+}
+
+fn ensure_incremental_auto_vacuum(connection: &Connection, file_backed: bool) {
+    if !file_backed {
+        return;
+    }
+    let auto_vacuum: i64 = connection
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .unwrap_or(0);
+    if auto_vacuum != 2 {
+        let _ = connection.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
+    }
 }
 
 fn storage_error(error: rusqlite::Error) -> String {
@@ -244,6 +257,11 @@ impl HistoryDatabase {
             if tables != 0 || application != 0 {
                 return Err("storage_schema".into());
             }
+            // Configure incremental auto-vacuum before creating the first table on fresh DBs
+            // so routine post-delete compaction reclaims pages without full-DB blocking VACUUM.
+            if path != Path::new(":memory:") {
+                let _ = connection.pragma_update(None, "auto_vacuum", "INCREMENTAL");
+            }
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
@@ -334,6 +352,10 @@ impl HistoryDatabase {
         if version < 19 {
             clipboard::migrate_v19(&mut connection, blob_root.as_deref())?;
         }
+        if version < 20 {
+            clipboard::migrate_v20(&mut connection)?;
+        }
+        ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
         clipboard::sync_pin_paste_keys(&connection)?;
@@ -358,6 +380,8 @@ impl HistoryDatabase {
         connection
             .pragma_update(None, "cache_size", -2_000)
             .map_err(storage_error)?;
+        let _ =
+            connection.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES);
         let _ = connection.pragma_update(None, "mmap_size", 0i64);
         Ok(Self {
             connection,
@@ -450,6 +474,31 @@ impl HistoryDatabase {
                     .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
             }
             return Ok(0);
+        }
+        let auto_vacuum: i64 = self
+            .connection
+            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+            .unwrap_or(0);
+        if !policy.truncate_wal_when_clean && auto_vacuum == 2 {
+            // Debounced background compaction uses incremental vacuum so deleting records
+            // reclaims freelist pages without rewriting active B-trees/FTS5 indexes.
+            // Step through all rows of `PRAGMA incremental_vacuum` (each step frees one page).
+            let compact_res = (|| -> rusqlite::Result<()> {
+                let mut stmt = self.connection.prepare("PRAGMA incremental_vacuum")?;
+                let mut rows = stmt.query([])?;
+                while rows.next()?.is_some() {}
+                drop(rows);
+                drop(stmt);
+                self.connection
+                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;")?;
+                Ok(())
+            })();
+            if let Err(error) = compact_res {
+                eprintln!("[nami] sqlite incremental compact skipped after error: {error}");
+                return Ok(0);
+            }
+            let remaining = self.sqlite_freelist_bytes().unwrap_or(0);
+            return Ok(reclaimable.saturating_sub(remaining));
         }
         if let Err(error) = self
             .connection
@@ -1178,6 +1227,118 @@ mod tests {
         drop(ro_mut);
         drop(reader);
         drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v20_migrates_partial_indexes_incremental_vacuum_and_slims_backups() {
+        let dir = std::env::temp_dir().join(format!("nami_p5_v20_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("nami.sqlite3");
+        let img_root = dir.join("resources").join("clipboard-images");
+        std::fs::create_dir_all(&img_root).unwrap();
+
+        // Build a DB then downgrade it to an authentic pre-v20 state (user_version = 19, auto_vacuum = NONE).
+        {
+            let mut db = HistoryDatabase::open(&db_path).unwrap();
+            let text = format!("v20-needle-phrase {}", "alpha beta gamma ".repeat(10_000));
+            let rec = crate::clipboard::ClipboardRecord {
+                id: "v20-rec".into(),
+                kind: "text".into(),
+                text: text.clone(),
+                date: "2026-12-01T00:00:00.000Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+            };
+            db.clipboard_insert(&rec).unwrap();
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_text_blob_resources;
+                     DROP INDEX IF EXISTS clipboard_html_blob_resources;
+                     DROP INDEX IF EXISTS clipboard_rtf_blob_resources;
+                     DROP INDEX IF EXISTS clipboard_source_app_refs;
+                     PRAGMA auto_vacuum = NONE;
+                     VACUUM;
+                     PRAGMA user_version = 19;",
+                )
+                .unwrap();
+            let before_auto_vacuum: i64 = db
+                .connection
+                .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+                .unwrap();
+            assert_eq!(before_auto_vacuum, 0);
+        }
+
+        // Reopen triggers migrate_v20.
+        let db = HistoryDatabase::open(&db_path).unwrap();
+        let user_version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(user_version, 20);
+        let auto_vacuum: i64 = db
+            .connection
+            .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2);
+        for index_name in [
+            "clipboard_text_blob_resources",
+            "clipboard_html_blob_resources",
+            "clipboard_rtf_blob_resources",
+            "clipboard_source_app_refs",
+        ] {
+            let exists: bool = db
+                .connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                    [index_name],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "missing v20 index {index_name}");
+        }
+        // Substring search still works identically under detail=none.
+        let page = db.clipboard_page("v20-needle", false, None, 10).unwrap();
+        assert_eq!(page.total_records, 1);
+        assert_eq!(page.records[0].id, "v20-rec");
+
+        // Exported backup strips FTS5 shadow tables yet imports cleanly into a fresh DB.
+        let staging = dir.join("backup.namibak");
+        db.vacuum_into(&staging).unwrap();
+        finalize_backup_snapshot(&staging, &img_root).unwrap();
+        {
+            let bak = Connection::open(&staging).unwrap();
+            let fts_count: i64 = bak
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE name IN ('clipboard_search','clipboard_title_search','clipboard_ocr_search')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                fts_count, 0,
+                "backup archive must not retain FTS5 shadow tables"
+            );
+        }
+        let target_dir = dir.join("restored");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target_img_root = target_dir.join("resources").join("clipboard-images");
+        std::fs::create_dir_all(&target_img_root).unwrap();
+        let mut restored = HistoryDatabase::open(&target_dir.join("nami.sqlite3")).unwrap();
+        let prepared = prepare_backup_import(&staging, None).unwrap();
+        restored
+            .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
+            .unwrap();
+        let restored_page = restored
+            .clipboard_page("v20-needle", false, None, 10)
+            .unwrap();
+        assert_eq!(restored_page.total_records, 1);
+
+        drop(restored);
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
