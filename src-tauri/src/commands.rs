@@ -2916,6 +2916,7 @@ async fn partial_translation_fixture(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn clipboard_query(
     window: Webview,
     app: AppHandle,
@@ -2924,11 +2925,12 @@ pub async fn clipboard_query(
     bookmark_id: Option<String>,
     kind: Option<String>,
     cursor: Option<nami::clipboard::ClipboardCursor>,
-) -> Result<nami::clipboard::ClipboardQueryResult, String> {
+    direction: Option<nami::clipboard::ClipboardPageDirection>,
+) -> Result<nami::clipboard::ClipboardQueryResult<nami::clipboard::ClipboardKeysetPage>, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database_read(&app, move |database| {
-        let mut page = database.clipboard_page_with_bookmark(
+        let mut page = database.clipboard_keyset_page(
             &query,
             favorites_only,
             bookmark_id.as_deref(),
@@ -2936,8 +2938,9 @@ pub async fn clipboard_query(
             cursor.as_ref(),
             crate::database::PAGE_SIZE,
             search,
+            direction.unwrap_or_default(),
         )?;
-        crate::media::rewrite_page_source_icons(&mut page);
+        crate::media::rewrite_page_source_icons(&mut page.page);
         Ok(nami::clipboard::ClipboardQueryResult {
             page,
             alternate: None,

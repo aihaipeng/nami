@@ -412,6 +412,14 @@ pub struct ClipboardCursor {
     pub favorite_order: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipboardPageDirection {
+    #[default]
+    Older,
+    Newer,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipboardReorderScope {
     Pinned,
@@ -501,7 +509,7 @@ pub struct PinPasteKey {
     pub key: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardPage {
     pub records: Vec<ClipboardSummary>,
@@ -514,11 +522,22 @@ pub struct ClipboardPage {
     pub pin_paste_keys: Vec<PinPasteKey>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardKeysetPage {
+    #[serde(flatten)]
+    pub page: ClipboardPage,
+    /// First displayed non-pinned row; pass to `newer` to prepend its neighbors.
+    pub first_ordinary_cursor: Option<ClipboardCursor>,
+    /// Last displayed non-pinned row; pass to `older` to append its neighbors.
+    pub last_ordinary_cursor: Option<ClipboardCursor>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClipboardQueryResult {
-    pub page: ClipboardPage,
-    pub alternate: Option<ClipboardPage>,
+pub struct ClipboardQueryResult<P = ClipboardPage> {
+    pub page: P,
+    pub alternate: Option<P>,
 }
 
 #[derive(Clone, Debug, Serialize)]

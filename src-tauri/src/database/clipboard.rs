@@ -2,9 +2,10 @@ use super::retention::{check_cleanup, clipboard_cleanup_sequences, persist_limit
 use super::{storage_error, HistoryDatabase};
 use crate::clipboard::{
     normalize_bookmark_name, valid_bookmark_color, valid_image_name, BookmarkGroup,
-    ClipboardCursor, ClipboardFileRepresentation, ClipboardPage, ClipboardRecord,
-    ClipboardReorderScope, ClipboardSearchMode, ClipboardSearchOptions, ClipboardTextFormatting,
-    HistoryPolicy, MAX_BOOKMARK_GROUPS, MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
+    ClipboardCursor, ClipboardFileRepresentation, ClipboardKeysetPage, ClipboardPage,
+    ClipboardPageDirection, ClipboardRecord, ClipboardReorderScope, ClipboardSearchMode,
+    ClipboardSearchOptions, ClipboardTextFormatting, HistoryPolicy, MAX_BOOKMARK_GROUPS,
+    MAX_FILE_COUNT, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
 };
 use rusqlite::{
     functions::FunctionFlags, params, Connection, OptionalExtension, Row, TransactionBehavior,
@@ -1371,6 +1372,7 @@ struct ClipboardPageScope<'a> {
     favorites_only: bool,
     bookmark_id: Option<&'a str>,
     kind: Option<&'a str>,
+    direction: ClipboardPageDirection,
     cursor: Option<&'a ClipboardCursor>,
     limit: usize,
     pinned: Option<bool>,
@@ -1664,6 +1666,34 @@ impl HistoryDatabase {
         limit: usize,
         options: ClipboardSearchOptions,
     ) -> Result<ClipboardPage, String> {
+        self.clipboard_keyset_page(
+            query,
+            favorites_only,
+            bookmark_id,
+            kind,
+            cursor,
+            limit,
+            options,
+            ClipboardPageDirection::Older,
+        )
+        .map(|result| result.page)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn clipboard_keyset_page(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        bookmark_id: Option<&str>,
+        kind: Option<&str>,
+        cursor: Option<&ClipboardCursor>,
+        limit: usize,
+        options: ClipboardSearchOptions,
+        direction: ClipboardPageDirection,
+    ) -> Result<ClipboardKeysetPage, String> {
+        if direction == ClipboardPageDirection::Newer && cursor.is_none_or(|c| c.pinned) {
+            return Err("invalid_argument".into());
+        }
         if query.chars().count() > 4096 || !(1..=200).contains(&limit) || !options.has_scope() {
             return Err("invalid_argument".into());
         }
@@ -1677,6 +1707,7 @@ impl HistoryDatabase {
         }
         let query = query.trim();
         let scope = ClipboardPageScope {
+            direction,
             favorites_only,
             bookmark_id,
             kind,
@@ -1729,7 +1760,7 @@ impl HistoryDatabase {
                     Some(&pin_paste_keys),
                     Some(&exact_fts_empty),
                 ) {
-                    Ok(page) if page.total_records > 0 => return Ok(page),
+                    Ok(page) if page.page.total_records > 0 => return Ok(page),
                     Ok(_) => continue,
                     Err(error)
                         if mode == ClipboardSearchMode::Regex
@@ -1758,31 +1789,26 @@ impl HistoryDatabase {
                 ..scope
             })?
         } else {
-            ClipboardPage {
-                records: Vec::new(),
-                sources: std::collections::BTreeMap::new(),
-                cursor: None,
-                has_more: false,
-                total_records: 0,
-                pin_paste_keys: Vec::new(),
-            }
+            ClipboardKeysetPage::default()
         };
-        let remaining = limit - pinned.records.len();
+        let remaining = limit - pinned.page.records.len();
         let ordinary = section(ClipboardPageScope {
             pinned: Some(false),
             limit: remaining.max(1),
             ..scope
         })?;
-        pinned.total_records += ordinary.total_records;
+        pinned.page.total_records += ordinary.page.total_records;
         if remaining == 0 {
-            pinned.has_more |= !ordinary.records.is_empty();
+            pinned.page.has_more |= !ordinary.page.records.is_empty();
         } else {
-            pinned.has_more |= ordinary.has_more;
-            pinned.cursor = ordinary.cursor.or(pinned.cursor);
-            pinned.records.extend(ordinary.records);
-            pinned.sources.extend(ordinary.sources);
+            pinned.page.has_more |= ordinary.page.has_more;
+            pinned.first_ordinary_cursor = ordinary.first_ordinary_cursor;
+            pinned.last_ordinary_cursor = ordinary.last_ordinary_cursor;
+            pinned.page.cursor = ordinary.page.cursor.or(pinned.page.cursor);
+            pinned.page.records.extend(ordinary.page.records);
+            pinned.page.sources.extend(ordinary.page.sources);
         }
-        pinned.pin_paste_keys = pin_paste_keys;
+        pinned.page.pin_paste_keys = pin_paste_keys;
         Ok(pinned)
     }
 
@@ -1794,7 +1820,7 @@ impl HistoryDatabase {
         budget: &OnceCell<Arc<AdvancedSearchBudget>>,
         shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
-    ) -> Result<ClipboardPage, String> {
+    ) -> Result<ClipboardKeysetPage, String> {
         let folded = (options.mode != ClipboardSearchMode::Regex).then(|| query.to_lowercase());
         let needle = folded.as_deref().unwrap_or(query);
         let search = ClipboardSearch {
@@ -1863,8 +1889,9 @@ impl HistoryDatabase {
         scope: ClipboardPageScope<'_>,
         shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
-    ) -> Result<ClipboardPage, String> {
+    ) -> Result<ClipboardKeysetPage, String> {
         let ClipboardPageScope {
+            direction,
             favorites_only,
             bookmark_id,
             kind,
@@ -1936,13 +1963,12 @@ impl HistoryDatabase {
                     Some(_) => Vec::new(),
                     None => self.clipboard_pin_paste_keys()?,
                 };
-                return Ok(ClipboardPage {
-                    records: Vec::new(),
-                    sources: std::collections::BTreeMap::new(),
-                    cursor: None,
-                    has_more: false,
-                    total_records: 0,
-                    pin_paste_keys,
+                return Ok(ClipboardKeysetPage {
+                    page: ClipboardPage {
+                        pin_paste_keys,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 });
             }
             count == 1024
@@ -2078,18 +2104,19 @@ impl HistoryDatabase {
                 .query_row(count_filters.as_slice(), |row| row.get::<_, i64>(0))
                 .map_err(storage_error)? as usize
         };
-        if total_records == 0 {
+        let newer = direction == ClipboardPageDirection::Newer;
+        if total_records == 0 || (newer && pinned == Some(true)) {
             let pin_paste_keys = match shared_pin_keys {
                 Some(_) => Vec::new(),
                 None => self.clipboard_pin_paste_keys()?,
             };
-            return Ok(ClipboardPage {
-                records: Vec::new(),
-                sources: std::collections::BTreeMap::new(),
-                cursor: None,
-                has_more: false,
-                total_records: 0,
-                pin_paste_keys,
+            return Ok(ClipboardKeysetPage {
+                page: ClipboardPage {
+                    total_records,
+                    pin_paste_keys,
+                    ..Default::default()
+                },
+                ..Default::default()
             });
         }
         let fav_order_col = if schema.has_favorite_order {
@@ -2105,19 +2132,20 @@ impl HistoryDatabase {
         let mut records = Vec::with_capacity(limit);
         let mut out_cursor = None;
         let mut has_more = false;
-        let run_section = |hint: &str,
-                           keyset_where: &str,
-                           extra_where: &str,
-                           order_inner: &str,
-                           order_outer: &str,
-                           use_favorite_cursor: bool,
-                           start_pinned: Option<i64>,
-                           start_primary: i64,
-                           start_sequence: i64,
-                           section_limit: usize,
-                           records: &mut Vec<crate::clipboard::ClipboardSummary>,
-                           out_cursor: &mut Option<ClipboardCursor>,
-                           has_more: &mut bool|
+        let mut first_ordinary = None;
+        let mut run_section = |hint: &str,
+                               keyset_where: &str,
+                               extra_where: &str,
+                               order_inner: &str,
+                               order_outer: &str,
+                               use_favorite_cursor: bool,
+                               start_pinned: Option<i64>,
+                               start_primary: i64,
+                               start_sequence: i64,
+                               section_limit: usize,
+                               records: &mut Vec<crate::clipboard::ClipboardSummary>,
+                               out_cursor: &mut Option<ClipboardCursor>,
+                               has_more: &mut bool|
          -> Result<(), String> {
             let sql = format!(
                 "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
@@ -2188,7 +2216,15 @@ impl HistoryDatabase {
                         .then(|| row.get(16).map_err(storage_error))
                         .transpose()?,
                 });
+                if !record.is_pinned && first_ordinary.is_none() {
+                    first_ordinary = out_cursor.clone();
+                }
                 records.push(record);
+            }
+            #[cfg(test)]
+            {
+                drop(rows);
+                tests::capture_keyset_sql(&statement);
             }
             Ok(())
         };
@@ -2202,7 +2238,8 @@ impl HistoryDatabase {
             } else {
                 " INDEXED BY clipboard_favorites_order"
             };
-            let run_pinned = pinned.is_none_or(|value| value) && cursor.is_none_or(|c| c.pinned);
+            let run_pinned =
+                !newer && pinned.is_none_or(|value| value) && cursor.is_none_or(|c| c.pinned);
             if run_pinned {
                 let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
                 let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
@@ -2232,10 +2269,22 @@ impl HistoryDatabase {
                 };
                 run_section(
                     fav_order_hint,
-                    "(favorite_order,sequence)<(:created,:sequence)",
+                    if newer {
+                        "(favorite_order,sequence)>(:created,:sequence)"
+                    } else {
+                        "(favorite_order,sequence)<(:created,:sequence)"
+                    },
                     " AND is_pinned=0",
-                    "favorite_order DESC,sequence DESC",
-                    "r.favorite_order DESC,r.sequence DESC",
+                    if newer {
+                        "favorite_order ASC,sequence ASC"
+                    } else {
+                        "favorite_order DESC,sequence DESC"
+                    },
+                    if newer {
+                        "r.favorite_order ASC,r.sequence ASC"
+                    } else {
+                        "r.favorite_order DESC,r.sequence DESC"
+                    },
                     true,
                     None,
                     start_fav,
@@ -2246,6 +2295,23 @@ impl HistoryDatabase {
                     &mut has_more,
                 )?;
             }
+        } else if newer {
+            let anchor = cursor.ok_or("invalid_argument")?;
+            run_section(
+                hint,
+                "(created_at,sequence)>(:created,:sequence)",
+                " AND is_pinned=0",
+                "created_at ASC,sequence ASC",
+                "r.created_at ASC,r.sequence ASC",
+                false,
+                None,
+                anchor.created_at,
+                anchor.sequence,
+                limit,
+                &mut records,
+                &mut out_cursor,
+                &mut has_more,
+            )?;
         } else {
             let start_pinned = cursor.map_or(2i64, |c| i64::from(c.pinned));
             let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
@@ -2266,7 +2332,13 @@ impl HistoryDatabase {
                 &mut has_more,
             )?;
         }
-        let cursor = out_cursor;
+        let mut last_ordinary = out_cursor.as_ref().filter(|c| !c.pinned).cloned();
+        if newer {
+            // SQLite sought the nearest newer neighbors in ascending order, not display order.
+            records.reverse();
+            std::mem::swap(&mut first_ordinary, &mut last_ordinary);
+            out_cursor = last_ordinary.clone();
+        }
         let mut sources = std::collections::BTreeMap::new();
         let mut source_ids: Vec<i64> = records
             .iter()
@@ -2310,13 +2382,17 @@ impl HistoryDatabase {
             Some(_) => Vec::new(),
             None => self.clipboard_pin_paste_keys()?,
         };
-        Ok(ClipboardPage {
-            records,
-            cursor,
-            has_more,
-            total_records,
-            sources,
-            pin_paste_keys,
+        Ok(ClipboardKeysetPage {
+            page: ClipboardPage {
+                records,
+                cursor: out_cursor,
+                has_more,
+                total_records,
+                sources,
+                pin_paste_keys,
+            },
+            first_ordinary_cursor: first_ordinary,
+            last_ordinary_cursor: last_ordinary,
         })
     }
 
@@ -5288,6 +5364,306 @@ mod tests {
             source_app: None,
             image_path: None,
             fingerprint: fingerprint("text", text.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn ordinary_keyset_mixed_bookmark_ties_and_section_boundaries() {
+        use ClipboardPageDirection::{Newer, Older};
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group = db.bookmark_group_create("Work", "crimson").unwrap();
+        for (id, text, pinned, bookmarked, order) in [
+            ("pin", "a.b literal", true, true, 0),
+            ("miss-pin", "axb pinned regex", true, true, 1),
+            ("r1", "axb one", false, true, 8),
+            ("r2", "axb two", false, true, 9),
+            ("r3", "axb three", false, true, 8),
+            ("r4", "axb four", false, true, 6),
+            ("r5", "axb five", false, true, 9),
+            ("miss-fuzzy", "a---.---b", false, true, 7),
+            ("miss-bookmark", "a.b outside", false, false, 8),
+            ("miss-kind", "https://example.com/a.b", false, true, 9),
+        ] {
+            let mut item = record(id, text);
+            item.is_pinned = pinned;
+            db.clipboard_insert(&item).unwrap();
+            if bookmarked {
+                db.clipboard_set_bookmark(id, Some(&group.id)).unwrap();
+            }
+            db.connection
+                .execute(
+                    "UPDATE clipboard_records SET favorite_order=?1,created_at=42 WHERE id=?2",
+                    params![order, id],
+                )
+                .unwrap();
+        }
+        let page = |cursor: Option<&ClipboardCursor>, direction, limit| {
+            db.clipboard_keyset_page(
+                "a.b",
+                false,
+                Some(&group.id),
+                Some("text"),
+                cursor,
+                limit,
+                Default::default(),
+                direction,
+            )
+            .unwrap()
+        };
+        let check = |p: &ClipboardKeysetPage, ids: &[&str], more| {
+            assert_eq!(
+                p.page
+                    .records
+                    .iter()
+                    .map(|r| r.id.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            assert_eq!(p.page.total_records, 6);
+            assert_eq!(p.page.has_more, more);
+        };
+        let pin = page(None, Older, 1);
+        check(&pin, &["pin"], true);
+        assert!(pin.page.cursor.unwrap().pinned);
+        assert!(pin.first_ordinary_cursor.is_none() && pin.last_ordinary_cursor.is_none());
+        let top = page(None, Older, 2);
+        check(&top, &["pin", "r5"], true);
+        let wire = serde_json::to_value(&top).unwrap();
+        assert_eq!(wire["firstOrdinaryCursor"]["createdAt"], 42);
+        assert_eq!(wire["firstOrdinaryCursor"]["favoriteOrder"], 9);
+        assert_eq!(wire["cursor"], wire["lastOrdinaryCursor"]);
+        let middle = page(top.last_ordinary_cursor.as_ref(), Older, 2);
+        check(&middle, &["r2", "r3"], true);
+        let bottom = page(middle.last_ordinary_cursor.as_ref(), Older, 2);
+        check(&bottom, &["r1", "r4"], false);
+        let back = page(bottom.first_ordinary_cursor.as_ref(), Newer, 2);
+        check(&back, &["r2", "r3"], true);
+        check(
+            &page(back.last_ordinary_cursor.as_ref(), Older, 2),
+            &["r1", "r4"],
+            false,
+        );
+        let head = page(back.first_ordinary_cursor.as_ref(), Newer, 2);
+        check(&head, &["r5"], false);
+        let empty = page(head.first_ordinary_cursor.as_ref(), Newer, 2);
+        check(&empty, &[], false);
+        let wire = serde_json::to_value(empty).unwrap();
+        for key in ["cursor", "firstOrdinaryCursor", "lastOrdinaryCursor"] {
+            assert!(wire.get(key).unwrap().is_null());
+        }
+    }
+
+    struct KeysetFixture(std::path::PathBuf);
+
+    impl KeysetFixture {
+        fn seed(size: usize) -> Self {
+            let dir = std::env::temp_dir().join(format!("nami-keyset-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            let fixture = Self(dir);
+            let mut db = HistoryDatabase::open(&fixture.0.join("test.sqlite3")).unwrap();
+            for start in (1..=size).step_by(10_000) {
+                let end = (start + 9999).min(size);
+                let tx = db.connection.transaction().unwrap();
+                tx.execute("WITH RECURSIVE n(i) AS (VALUES(?1) UNION ALL SELECT i+1 FROM n WHERE i<?2)
+                    INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,fingerprint)
+                    SELECT CAST(i AS TEXT),'text','fixture '||i,'2026-01-01T00:00:00Z',i/80,0,i%100=0,CAST(i AS TEXT) FROM n", params![start as i64,end as i64]).unwrap();
+                tx.execute("INSERT INTO clipboard_contents(sequence,text,search_folded)
+                    SELECT sequence,summary,summary FROM clipboard_records WHERE sequence BETWEEN ?1 AND ?2",params![start as i64,end as i64]).unwrap();
+                tx.commit().unwrap();
+            }
+            fixture
+        }
+
+        fn reader(&self) -> HistoryDatabase {
+            HistoryDatabase::open_read_only(&self.0.join("test.sqlite3")).unwrap()
+        }
+    }
+
+    impl Drop for KeysetFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    thread_local! {
+        static KEYSET_SQL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn capture_keyset_sql(statement: &rusqlite::Statement<'_>) {
+        KEYSET_SQL.with_borrow_mut(|sql| {
+            if sql.is_some() {
+                *sql = statement.expanded_sql();
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "explicit 1M capacity check; only six anchored page queries"]
+    fn ordinary_keyset_million_anchors_and_plans() {
+        use ClipboardPageDirection::{Newer, Older};
+        const SIZE: usize = 1_000_000;
+        const LIMIT: usize = 50;
+        let fixture = KeysetFixture::seed(SIZE);
+        let root = fixture.0.clone();
+        let reader = fixture.reader();
+        for seq in [SIZE - 1, SIZE / 2 - 1, 1] {
+            let anchor = reader.connection.query_row("SELECT created_at,sequence FROM clipboard_records WHERE sequence=?1 AND is_pinned=0", [seq as i64], |r| Ok(ClipboardCursor {pinned: false, created_at:r.get(0)?, sequence:r.get(1)?, favorite_order:None})).unwrap();
+            for direction in [Older, Newer] {
+                KEYSET_SQL.set(Some(String::new()));
+                let start = Instant::now();
+                let p = reader
+                    .clipboard_keyset_page(
+                        "",
+                        false,
+                        None,
+                        None,
+                        Some(&anchor),
+                        LIMIT,
+                        Default::default(),
+                        direction,
+                    )
+                    .unwrap();
+                let elapsed = start.elapsed();
+                let mut expected: Vec<_> = if direction == Older {
+                    (1..seq)
+                        .rev()
+                        .filter(|i| i % 100 != 0)
+                        .take(LIMIT + 1)
+                        .collect()
+                } else {
+                    (seq + 1..=SIZE)
+                        .filter(|i| i % 100 != 0)
+                        .take(LIMIT + 1)
+                        .collect()
+                };
+                assert_eq!(p.page.total_records, SIZE);
+                assert_eq!(p.page.has_more, expected.len() > LIMIT);
+                expected.truncate(LIMIT);
+                if direction == Newer {
+                    expected.reverse();
+                }
+                assert!(p
+                    .page
+                    .records
+                    .iter()
+                    .map(|r| r.id.parse::<usize>().unwrap())
+                    .eq(expected.iter().copied()));
+                assert_eq!(
+                    p.first_ordinary_cursor.map(|c| c.sequence as usize),
+                    expected.first().copied()
+                );
+                assert_eq!(
+                    p.last_ordinary_cursor.map(|c| c.sequence as usize),
+                    expected.last().copied()
+                );
+                let sql = KEYSET_SQL.take().unwrap();
+                let plan = reader
+                    .connection
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .unwrap()
+                    .query_map([], |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                assert!(
+                    plan.iter().any(|line| line
+                        .contains("SEARCH clipboard_records USING COVERING INDEX clipboard_order")),
+                    "{plan:?}"
+                );
+                println!(
+                    "1M seq={seq} {direction:?} rows={} hasMore={} DB={elapsed:?} plan={plan:?}",
+                    expected.len(),
+                    p.page.has_more
+                );
+            }
+        }
+        drop(reader);
+        drop(fixture);
+        assert!(
+            !root.exists(),
+            "synthetic DB directory and sidecars must be reclaimed"
+        );
+    }
+
+    #[test]
+    #[ignore = "explicit full bidirectional traversal of isolated 10k/100k synthetic databases"]
+    fn ordinary_keyset_large_round_trip() {
+        use ClipboardPageDirection::{Newer, Older};
+        const LIMIT: usize = 50;
+        for size in [10_000usize, 100_000] {
+            let fixture = KeysetFixture::seed(size);
+            let reader = fixture.reader();
+            let pinned = (1..=size).rev().filter(|i| i % 100 == 0);
+            let ordinary: Vec<_> = (1..=size).rev().filter(|i| i % 100 != 0).collect();
+            let all: Vec<_> = pinned.chain(ordinary.iter().copied()).collect();
+            let mut older_us = Vec::new();
+            let mut newer_us = Vec::new();
+            let mut fetch =
+                |anchor: Option<&ClipboardCursor>, direction, expected: &[usize], more| {
+                    let start = Instant::now();
+                    let p = reader
+                        .clipboard_keyset_page(
+                            "",
+                            false,
+                            None,
+                            None,
+                            anchor,
+                            LIMIT,
+                            Default::default(),
+                            direction,
+                        )
+                        .unwrap();
+                    (if direction == Older {
+                        &mut older_us
+                    } else {
+                        &mut newer_us
+                    })
+                    .push(start.elapsed().as_micros());
+                    assert_eq!(p.page.total_records, size);
+                    assert_eq!(p.page.has_more, more);
+                    assert!(p
+                        .page
+                        .records
+                        .iter()
+                        .map(|r| r.id.parse::<usize>().unwrap())
+                        .eq(expected.iter().copied()));
+                    let edges = [
+                        p.first_ordinary_cursor.as_ref(),
+                        p.last_ordinary_cursor.as_ref(),
+                    ];
+                    let mut ord = expected.iter().copied().filter(|i| i % 100 != 0);
+                    for (edge, id) in edges.into_iter().zip([ord.clone().next(), ord.next_back()]) {
+                        assert_eq!(
+                            edge.map(|c| (c.sequence, c.created_at)),
+                            id.map(|i| (i as i64, (i / 80) as i64))
+                        );
+                    }
+                    p
+                };
+            let mut p = ClipboardKeysetPage::default();
+            for (i, chunk) in all.chunks(LIMIT).enumerate() {
+                p = fetch(p.page.cursor.as_ref(), Older, chunk, (i + 1) * LIMIT < size);
+            }
+            for (i, chunk) in ordinary[..ordinary.len() - LIMIT]
+                .rchunks(LIMIT)
+                .enumerate()
+            {
+                p = fetch(
+                    p.first_ordinary_cursor.as_ref(),
+                    Newer,
+                    chunk,
+                    (i + 2) * LIMIT < ordinary.len(),
+                );
+            }
+            fetch(p.first_ordinary_cursor.as_ref(), Newer, &[], false);
+            for (direction, mut samples) in [("older", older_us), ("newer", newer_us)] {
+                samples.sort_unstable();
+                println!(
+                    "{size} {direction}: {} pages, DB p95 {} us",
+                    samples.len(),
+                    samples[samples.len() * 95 / 100]
+                );
+            }
         }
     }
 
@@ -9438,6 +9814,7 @@ mod tests {
         .unwrap();
 
         let scope = ClipboardPageScope {
+            direction: ClipboardPageDirection::Older,
             favorites_only: false,
             bookmark_id: None,
             kind: None,
