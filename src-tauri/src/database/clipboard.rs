@@ -8753,7 +8753,7 @@ mod tests {
             0
         );
 
-        // Bulk deletion leaves >= 256 KB freelist, so DEBOUNCED reclaims disk space cleanly.
+        // Background maintenance returns after a partial batch. Manual cleanup drains the rest.
         let bulk_freelist = db.sqlite_freelist_bytes().unwrap();
         assert!(
             bulk_freelist >= 256 * 1024,
@@ -8762,7 +8762,14 @@ mod tests {
         let reclaimed = db
             .compact_if_needed(crate::database::SqliteCompactPolicy::DEBOUNCED)
             .unwrap();
-        assert_eq!(reclaimed, bulk_freelist);
+        assert!(reclaimed > 0 && reclaimed < bulk_freelist);
+        let remaining = db.sqlite_freelist_bytes().unwrap();
+        assert_eq!(reclaimed + remaining, bulk_freelist);
+        assert_eq!(
+            db.compact_if_needed(crate::database::SqliteCompactPolicy::FORCE)
+                .unwrap(),
+            remaining
+        );
         assert_eq!(db.sqlite_freelist_bytes().unwrap(), 0);
         let size_after = std::fs::metadata(&db_path).unwrap().len();
         assert!(

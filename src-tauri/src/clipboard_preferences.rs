@@ -1804,13 +1804,14 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Option<u64>>,
 {
+    let Some(before) = before_bytes else {
+        return cleared_cache_bytes;
+    };
     if !notify || (removed == 0 && !has_images && !clear_cache) {
         return cleared_cache_bytes;
     }
     if let Some(after_bytes) = fetch_and_publish().await {
-        if let Some(before) = before_bytes {
-            return before.saturating_sub(after_bytes).max(cleared_cache_bytes);
-        }
+        return before.saturating_sub(after_bytes).max(cleared_cache_bytes);
     }
     cleared_cache_bytes
 }
@@ -1994,7 +1995,9 @@ pub(crate) async fn cleanup_locked(
         });
     }
 
-    let before_bytes = if notify {
+    // Only a confirmed user operation reports reclaimed bytes. Periodic retention
+    // must not inventory the entire history while holding the capture gate.
+    let before_bytes = if notify && token.is_some() {
         storage_usage_snapshot(app)
             .await
             .ok()
@@ -2068,15 +2071,6 @@ async fn finish_deleted_records_locked(
     if notify && removed > 0 {
         let _ = changed_immediate(app);
     }
-    if removed > 0 && platform::capabilities().clipboard_write {
-        let _ = on_main(app, move |app| {
-            let version = platform::clipboard_version();
-            app.state::<AppState>()
-                .clipboard_version
-                .store(version, Ordering::SeqCst);
-        })
-        .await;
-    }
     let media_cleanup_failed = if notify || !images.is_empty() {
         retry_image_deletions_locked(app, root)
             .await
@@ -2090,6 +2084,9 @@ async fn finish_deleted_records_locked(
             Ok(())
         })
         .await;
+    }
+    if notify && removed > 0 && before_bytes.is_none() {
+        crate::tray_menu::refresh_disk_usage(app, 100);
     }
     let reclaimed_bytes = finalize_cleanup_usage(
         notify,
@@ -2539,6 +2536,11 @@ mod tests {
         })
         .await;
         assert_eq!(live_reclaimed, 0);
+        let background = finalize_cleanup_usage(true, 3, true, false, None, 0, || async {
+            panic!("scheduled retention has no user-visible reclaimed byte count");
+        })
+        .await;
+        assert_eq!(background, 0);
 
         let mut published = false;
         let explicit_reclaimed =
