@@ -227,7 +227,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': 'Tab', 'Switch Type or Bookmark': '← →', 'Quick Paste Top 10 Unpinned': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Bookmark': '← →', 'Quick Paste Top 10 Unpinned': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -239,7 +239,7 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Preview', 'Open Group Menu', 'Switch Type or Bookmark',
+        'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Preview', 'Open Group Menu', 'Switch Detail View', 'Switch Type or Bookmark',
         'Paste as Plain Text / Path / Image Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Add / Edit Note', 'Delete',
       ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
@@ -254,7 +254,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': '⇧ Tab', '切换详情视图': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -1094,13 +1094,6 @@ describe('clipboard text processing', () => {
     expect(calls('window_hide')).toHaveLength(0);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(calls('window_hide').at(-1)?.[1]).toEqual({ region: 'clipboard' }));
-
-    // First Escape from clipboard list also exits detail Preview (single file / inline SVG) before hiding clipboard.
-    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: false, clipboardDetailPreview: true, clipboardDetailId: 'pinned' });
-    const hidesBeforePreviewEsc = calls('window_hide').length;
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(calls('clipboard_detail_mode_exit')).toHaveLength(2));
-    expect(calls('window_hide')).toHaveLength(hidesBeforePreviewEsc);
   });
 });
 

@@ -9846,7 +9846,7 @@ return {
                 "wideOverview": wide_geo,
                 "tallOverview": tall_geo,
             }));
-            // Single text/code file: default file card + on-demand Eye preview + cross-WebView Escape exit.
+            // Single text/code file: default File tab + Content tab via top-left segmented mode & cross-WebView Tab cycle.
             evaluate_view_dom(
                 app,
                 "clipboard",
@@ -9857,16 +9857,18 @@ return {
                 r#"
 const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
 const cardName=card?.querySelector('.clipboard-smart-file-head .clipboard-file-name')?.textContent??'';
+const fileTab=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode [data-tab="file"]');
+const contentTab=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode [data-tab="content"]');
 const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
 const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent);
-const ready=Boolean(cardName==='preview.html'&&previewBtn&&!previewBtn.disabled&&previewBtn.getAttribute('aria-pressed')==='false'&&labels.join('|')==='Application|Type|Size|Copied');
+const ready=Boolean(cardName==='preview.html'&&!previewBtn&&fileTab?.getAttribute('aria-selected')==='true'&&contentTab?.getAttribute('aria-selected')==='false'&&labels.join('|')==='Application|Type|Size|Copied');
 return {ready,cardName,labels};
 "#,
             )?);
             evaluate_view_dom(
                 app,
-                "translation",
-                r#"document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button')?.click();return true;"#,
+                "clipboard",
+                r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',code:'Tab',bubbles:true,cancelable:true}));return true;"#,
             )?;
             samples.push(wait_dom(
                 app,
@@ -9874,58 +9876,33 @@ return {ready,cardName,labels};
                     r#"
 const textEl=document.querySelector('.clipboard-detail .clipboard-detail-text');
 const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
-const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
+const contentTab=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode [data-tab="content"]');
 const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent);
-const ready=Boolean(textEl&&textEl.dataset.filePreview==='code'&&textEl.textContent==={local_html_content:?}&&!card&&previewBtn?.getAttribute('aria-pressed')==='true'&&labels.join('|')==='Application|Type|Size|Copied');
+const ready=Boolean(textEl&&textEl.dataset.filePreview==='code'&&textEl.textContent==={local_html_content:?}&&!card&&contentTab?.getAttribute('aria-selected')==='true'&&labels.join('|')==='Application|Type|Size|Copied');
 return {{ready,filePreview:textEl?.dataset.filePreview??null,labels}};
 "#
                 ),
             )?);
-            // Wait until Rust window state reflects clipboard_detail_preview=true, then press Escape from the list WebView.
-            let preview_synced = {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                loop {
-                    if app
-                        .state::<AppState>()
-                        .windows
-                        .lock()
-                        .unwrap()
-                        .clipboard_detail_preview
-                    {
-                        break true;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        break false;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            };
-            if !preview_synced {
-                return Err("clipboard_detail_preview did not sync to window state".into());
-            }
             evaluate_view_dom(
                 app,
                 "clipboard",
-                r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return true;"#,
+                r#"window.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',code:'Tab',bubbles:true,cancelable:true}));return true;"#,
             )?;
             samples.push(wait_dom(
                 app,
                 r#"
 const card=document.querySelector('.clipboard-detail .clipboard-smart-file-item');
 const textEl=document.querySelector('.clipboard-detail .clipboard-detail-text');
-const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
-const ready=Boolean(card&&!textEl&&previewBtn?.getAttribute('aria-pressed')==='false');
+const fileTab=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode [data-tab="file"]');
+const ready=Boolean(card&&!textEl&&fileTab?.getAttribute('aria-selected')==='true');
 return {ready,hasCard:Boolean(card),hasText:Boolean(textEl)};
 "#,
             )?);
             {
                 let state = app.state::<AppState>();
                 let windows = state.windows.lock().unwrap();
-                if !windows.clipboard_visible
-                    || !windows.clipboard_detail_visible
-                    || windows.clipboard_detail_preview
-                {
-                    return Err("Escape from list failed to exit file preview cleanly".into());
+                if !windows.clipboard_visible || !windows.clipboard_detail_visible {
+                    return Err("Tab cycle from list should keep clipboard detail visible".into());
                 }
             }
             Ok::<(), String>(())
@@ -11027,6 +11004,8 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-se
             r#"
 const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
 const toolbarMode=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode');
+const textTab=toolbarMode?.querySelector('[data-tab="text"]');
+const previewTab=toolbarMode?.querySelector('[data-tab="preview"]');
 const bodyMode=document.querySelector('.clipboard-detail-content .clipboard-detail-mode');
 const textCard=document.querySelector('.clipboard-detail .clipboard-smart-text-card');
 const eagerImg=document.querySelector('.clipboard-detail .clipboard-smart-image-trigger');
@@ -11034,14 +11013,14 @@ const sourceText=document.querySelector('.clipboard-detail .clipboard-detail-tex
 const sizeRow=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"]');
 const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent??'');
 const type=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent??'';
-return {ready:!!previewBtn&&!previewBtn.disabled&&!toolbarMode&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&!sizeRow&&labels.join('|')==='Application|Type|Characters|Copied'&&type==='Text',labels,type};
+return {ready:!previewBtn&&!!toolbarMode&&textTab?.getAttribute('aria-selected')==='true'&&previewTab?.getAttribute('aria-selected')==='false'&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&!sizeRow&&labels.join('|')==='Application|Type|Characters|Copied'&&type==='Text',labels,type};
 "#,
         )?;
         samples.push(serde_json::json!({"svgDetailLabels": svg_meta["labels"]}));
         evaluate_view_dom(
             app,
             "translation",
-            r#"document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button')?.click();return true;"#,
+            r#"document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode [data-tab="preview"]')?.click();return true;"#,
         )?;
         wait_dom(
             app,

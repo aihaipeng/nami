@@ -1,7 +1,7 @@
 // Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
 import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
-import { CircleCheck, ClipboardPaste, Eye, Send, Undo2 } from 'lucide-react';
+import { CircleCheck, ClipboardPaste, Send, Undo2 } from 'lucide-react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { OpenExternalIcon } from './OpenExternalIcon';
 import { useActionDone } from './useActionDone';
@@ -10,10 +10,9 @@ import { useReducedMotion } from './useReducedMotion';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DELETE_EXIT_MS = 160;
 
-export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onPreview, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; noted?: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
-  onPreview?: { active: boolean; label: string; backLabel: string; onClick: () => void };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
@@ -82,13 +81,6 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
     },
   }] : [];
   const leadingActions = [
-    ...(onPreview ? [{
-      id: 'preview',
-      label: onPreview.active ? onPreview.backLabel : onPreview.label,
-      customIcon: onPreview.active ? <Undo2 aria-hidden="true" /> : <Eye aria-hidden="true" />,
-      pressed: onPreview.active,
-      onClick: onPreview.onClick,
-    }] : []),
     ...(detailMode ? translateAction : []),
     ...(onOpenTarget ? [{
       id: 'openTarget',

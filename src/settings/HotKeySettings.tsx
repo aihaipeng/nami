@@ -250,7 +250,8 @@ export function HotKeySettings({
           {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
             platformUnavailable(snapshot.capabilities.clipboardOpenTarget))}
           {readOnlyRow('shortcuts.note', t(clipboardShortcutLabels.note), [keyLabels(fixedClipboardDefaults.note.binding)])}
-          {readOnlyRow('shortcuts.openFilterMenu', t('openFilterMenu'), [['Tab']])}
+          {readOnlyRow('shortcuts.openFilterMenu', t('openFilterMenu'), [keyLabels({ code: 'Tab', modifiers: ['shift'] })])}
+          {readOnlyRow('shortcuts.switchDetailView', t('switchDetailView'), [['Tab']])}
           {readOnlyRow('shortcuts.switchCategory', t('switchCategory'), [['←'], ['→']])}
         </>)}
 

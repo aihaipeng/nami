@@ -669,21 +669,24 @@ pub fn clipboard_detail_mode_exit(window: Webview, app: AppHandle) -> Result<boo
 }
 
 #[tauri::command]
-pub fn clipboard_detail_preview_set(
-    window: Webview,
-    app: AppHandle,
-    open: bool,
-) -> Result<bool, String> {
+pub fn clipboard_detail_view_cycle(window: Webview, app: AppHandle) -> Result<bool, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let state = app.state::<AppState>();
-    let changed = {
-        let mut regions = nami::lock_or_recover(&state.windows);
-        regions.set_clipboard_detail_preview(open)
+    let can_cycle = {
+        let regions = nami::lock_or_recover(&state.windows);
+        regions.clipboard_visible
+            && regions.clipboard_detail_visible
+            && !regions.records_editor_open
     };
-    if changed {
-        windows::emit_state(&app)?;
+    if !can_cycle {
+        return Ok(false);
     }
-    Ok(changed)
+    let Some(view) = app.get_webview("clipboard-detail") else {
+        return Ok(false);
+    };
+    view.emit("clipboard_detail_view_cycle", ())
+        .map_err(|_| "event_emit".to_owned())?;
+    Ok(true)
 }
 
 #[tauri::command]

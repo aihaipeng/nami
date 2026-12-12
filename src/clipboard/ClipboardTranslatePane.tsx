@@ -224,6 +224,13 @@ export function ClipboardDetailTranslate({
   const handleTranslateAction = useEffectEvent((event: Event) => {
     if (!active) return;
     const actionType = (event as CustomEvent<string>).detail;
+    if (actionType === 'cycleView') {
+      event.preventDefault();
+      const index = TRANSLATE_TABS.indexOf(currentTab);
+      const nextTab = TRANSLATE_TABS[(index + 1) % TRANSLATE_TABS.length];
+      selectTab(nextTab);
+      return;
+    }
     if (actionType !== 'copy' && actionType !== 'paste') return;
     event.preventDefault();
     if (actionType === 'copy') {

@@ -246,7 +246,7 @@ export function RecordToolbar({
       aria-haspopup="dialog"
       aria-expanded={filterOpen}
       aria-controls={filterOpen ? filterListboxId : undefined}
-      aria-keyshortcuts="Tab"
+      aria-keyshortcuts="Shift+Tab"
       onPointerDown={(event) => { filterPointer.current = { x: event.clientX, y: event.clientY }; }}
       onClick={() => {
         setFilterOpen((current) => {

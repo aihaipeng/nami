@@ -19,6 +19,17 @@ export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .cl
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
+export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'cycleView';
+
+export function dispatchClipboardDetailAction(action: ClipboardDetailAction): boolean {
+  const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
+    detail: action,
+    cancelable: true,
+  });
+  window.dispatchEvent(detailEvent);
+  return detailEvent.defaultPrevented;
+}
+
 export interface ForwardedClipboardKey {
   eventType: 'keydown' | 'keyup';
   key: string;
@@ -34,7 +45,7 @@ export interface ForwardedClipboardKey {
 export interface ClipboardRightKeyDecision {
   focusClipboard: boolean;
   repeatable: boolean;
-  localAction?: 'note' | 'delete' | 'favorite' | 'copy' | 'paste';
+  localAction?: ClipboardDetailAction;
   noForward?: boolean;
 }
 
@@ -73,6 +84,7 @@ export function classifyClipboardRightKey(
   }
 
   const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  const shiftOnly = event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
   if (plain && event.key === 'Escape') return null;
 
   const shortcuts = clipboardPanelShortcuts(snapshot);
@@ -123,7 +135,11 @@ export function classifyClipboardRightKey(
     }
   }
 
-  if (plain && !action && event.key === 'Tab' && !inTranslateView) {
+  if (plain && !action && event.key === 'Tab') {
+    return { focusClipboard: false, repeatable: false, localAction: 'cycleView', noForward: true };
+  }
+
+  if (shiftOnly && !action && event.key === 'Tab') {
     return { focusClipboard: true, repeatable: false };
   }
 
@@ -239,12 +255,7 @@ export function useClipboardRightKeyBridge({
         copyKeydownHandled.current = true;
         queueMicrotask(() => { copyKeydownHandled.current = false; });
       }
-      const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
-        detail: decision.localAction,
-        cancelable: true,
-      });
-      window.dispatchEvent(detailEvent);
-      if (detailEvent.defaultPrevented) return;
+      if (dispatchClipboardDetailAction(decision.localAction)) return;
     }
     if (decision.noForward) return;
     if (decision.focusClipboard) syncCommandHeld(false);
@@ -274,11 +285,7 @@ export function useClipboardRightKeyBridge({
     if (isClipboardCopyBindingTaken(shortcuts, snapshot)) return;
     event.preventDefault();
     if (!dualWebview) event.stopPropagation();
-    const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
-      detail: 'copy',
-      cancelable: true,
-    });
-    window.dispatchEvent(detailEvent);
+    dispatchClipboardDetailAction('copy');
   });
 
   const onKeyUp = useEffectEvent((event: KeyboardEvent) => {

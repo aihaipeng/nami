@@ -221,14 +221,14 @@ export default function App() {
           window: {
             ...value.window,
             clipboardDetailId: nextId,
-            ...(value.window.clipboardDetailId !== nextId ? { clipboardDetailTranslate: false, clipboardDetailPreview: false } : {}),
+            ...(value.window.clipboardDetailId !== nextId ? { clipboardDetailTranslate: false } : {}),
           },
         };
       });
       if (name === 'records_details_toggle') setSnapshot((value) => {
         const recordId = args?.recordId as string | undefined;
         const visible = !value.window.clipboardDetailVisible || Boolean(recordId && value.window.clipboardDetailId !== recordId);
-        const next: WindowState = { ...value.window, clipboardVisible: true, clipboardDetailVisible: visible, clipboardDetailTranslate: false, clipboardDetailPreview: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
+        const next: WindowState = { ...value.window, clipboardVisible: true, clipboardDetailVisible: visible, clipboardDetailTranslate: false, clipboardExtent: value.window.clipboardWidth, recordsBrowsing: true, ...(recordId ? { clipboardDetailId: recordId } : {}) };
         return { ...value, window: { ...next, rightExtent: rightExtentFor(next) } };
       });
       if (name === 'clipboard_detail_mode_exit') setSnapshot((value) => ({
@@ -236,14 +236,6 @@ export default function App() {
         window: {
           ...value.window,
           clipboardDetailTranslate: false,
-          clipboardDetailPreview: false,
-        },
-      }));
-      if (name === 'clipboard_detail_preview_set') setSnapshot((value) => ({
-        ...value,
-        window: {
-          ...value.window,
-          clipboardDetailPreview: Boolean(args?.open) && value.window.clipboardVisible && value.window.clipboardDetailVisible && !value.window.clipboardDetailTranslate,
         },
       }));
       if (name === 'clipboard_detail_mode_forget') return;

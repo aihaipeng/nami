@@ -685,20 +685,21 @@ pub fn validate_fixed_builtin_reservation(
         return Err("shortcut_reserved_fixed".into());
     }
     if !global
-        && binding.modifiers.is_empty()
-        && matches!(
-            binding.code.as_str(),
-            "Escape"
-                | "Tab"
-                | "Enter"
-                | "Space"
-                | "ArrowUp"
-                | "ArrowDown"
-                | "ArrowLeft"
-                | "ArrowRight"
-                | "Home"
-                | "End"
-        )
+        && ((binding.modifiers.is_empty()
+            && matches!(
+                binding.code.as_str(),
+                "Escape"
+                    | "Tab"
+                    | "Enter"
+                    | "Space"
+                    | "ArrowUp"
+                    | "ArrowDown"
+                    | "ArrowLeft"
+                    | "ArrowRight"
+                    | "Home"
+                    | "End"
+            ))
+            || (binding.code == "Tab" && binding.modifiers == ["shift"]))
     {
         return Err("shortcut_reserved_fixed".into());
     }
@@ -1397,6 +1398,14 @@ mod tests {
         )
         .is_ok());
         assert!(validate_clipboard_binding(KeyBinding::new("KeyL", &["alt"]), &shortcuts).is_ok());
+
+        assert_eq!(
+            validate_fixed_builtin_reservation(&KeyBinding::new("Tab", &["shift"]), false),
+            Err("shortcut_reserved_fixed".into())
+        );
+        assert!(
+            validate_fixed_builtin_reservation(&KeyBinding::new("Tab", &["shift"]), true).is_ok()
+        );
 
         let legacy_json = serde_json::json!({
             "selection": { "code": "Escape", "modifiers": [] },
