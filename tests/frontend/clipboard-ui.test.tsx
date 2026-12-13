@@ -466,7 +466,7 @@ describe('clipboard type filters', () => {
     expect(trigger.querySelector<HTMLElement>('.history-symbol')?.dataset.symbol).toBe('list.bullet');
     fireEvent.click(trigger);
     expect(within(screen.getByRole('listbox', { name: '筛选记录' })).getAllByRole('option').map((opt) => opt.textContent)).toEqual([
-      '全部', '文本', '图片', '文件', '链接', '邮箱', '色值', 'Tag 1',
+      '全部', '文本', '图片', '文件', '网址', '邮箱', '色值', 'Tag 1',
     ]);
     fireEvent.click(screen.getByRole('option', { name: '全部' }));
     expect(onFilterChange).toHaveBeenCalledTimes(callCount);
@@ -5874,7 +5874,7 @@ describe('clipboard open target', () => {
     records = [
       { id: 'truncated-plain', kind: 'text', text: truncatedPlainSummary, date: '2026-12-02T10:05:00Z', isFavorite: false, isPinned: false },
       { id: 'truncated-link', kind: 'text', textSubtype: 'link', text: truncatedTrueLink, date: '2026-12-02T10:04:00Z', isFavorite: false, isPinned: false },
-      { id: 'ftp-link', kind: 'text', textSubtype: 'link', text: 'ftp://ftp.example.com/pub/archive.tar.gz', date: '2026-12-02T10:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'ftp-link', kind: 'text', text: 'ftp://ftp.example.com/pub/archive.tar.gz', date: '2026-12-02T10:03:00Z', isFavorite: false, isPinned: false },
       { id: 'bare-gh', kind: 'text', textSubtype: 'link', text: 'github.com/aihaipeng/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
       { id: 'mailto-row', kind: 'text', textSubtype: 'email', text: 'mailto:team@example.com', date: '2026-12-02T10:01:00Z', isFavorite: false, isPinned: false },
       { id: 'pkg-ver', kind: 'text', text: 'react@19.3.1', date: '2026-12-02T10:00:30Z', isFavorite: false, isPinned: false },
@@ -5903,9 +5903,10 @@ describe('clipboard open target', () => {
     expect(row('truncated-link').querySelector('.clipboard-link-host')?.textContent).toBe('docs.example.com');
     await waitFor(() => expect(prefetchedHosts).toContain('docs.example.com'));
 
-    // ftp:// is a Link with fallback link icon and must never request favicons; truncated plain must not either.
-    expect(row('ftp-link').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('link');
-    expect(row('ftp-link').querySelector('.clipboard-link-host')?.textContent).toBe('ftp.example.com');
+    // ftp:// belongs to Text with the Lucide FolderNetwork icon and must never request favicons; truncated plain must not either.
+    expect(row('ftp-link').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('ftp');
+    expect(row('ftp-link').querySelector('.clipboard-row-icon svg.clipboard-row-icon-svg')).not.toBeNull();
+    expect(row('ftp-link').querySelector('.clipboard-link-host')).toBeNull();
     expect(prefetchedHosts).not.toContain('ftp.example.com');
     expect(prefetchedHosts).not.toContain('multiline.example.com');
 
@@ -6450,13 +6451,15 @@ describe('clipboard open target', () => {
       { id: 'r-id', kind: 'text', text: '550e8400-e29b-41d4-a716-446655440000', date: '2026-12-02T12:06:00Z', isFavorite: false, isPinned: false },
       { id: 'r-num', kind: 'text', text: '0x1A_2B', date: '2026-12-02T12:05:00Z', isFavorite: false, isPinned: false },
       { id: 'r-path', kind: 'text', text: '~/Documents/notes.md', date: '2026-12-02T12:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-ftp', kind: 'text', text: 'ftp://ftp.example.com/pub/release.tar.gz', date: '2026-12-02T12:03:30Z', isFavorite: false, isPinned: false },
+      { id: 'r-ftps', kind: 'text', text: 'ftps://files.example.org/backup', date: '2026-12-02T12:03:15Z', isFavorite: false, isPinned: false },
       { id: 'r-curl', kind: 'text', text: 'curl -X POST https://api.example.test/v1/orders -H "Accept: application/json"', date: '2026-12-02T12:03:00Z', isFavorite: false, isPinned: false },
       { id: 'r-svg', kind: 'text', text: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', date: '2026-12-02T12:02:00Z', isFavorite: false, isPinned: false },
       { id: 'r-b64', kind: 'text', text: 'SGVsbG8sIE5hbWkh', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
       { id: 'r-chmod', kind: 'text', text: 'chmod 755 deploy.sh', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(11));
+    await waitFor(() => expect(listRows()).toHaveLength(13));
 
     const expected: Array<[string, string]> = [
       ['r-md', 'markdown'],
@@ -6466,6 +6469,8 @@ describe('clipboard open target', () => {
       ['r-id', 'id'],
       ['r-num', 'number'],
       ['r-path', 'filePath'],
+      ['r-ftp', 'ftp'],
+      ['r-ftps', 'ftp'],
       ['r-curl', 'curl'],
       ['r-svg', 'imageData'],
       ['r-b64', 'decoded'],
