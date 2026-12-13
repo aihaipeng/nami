@@ -1169,12 +1169,30 @@ export function useClipboardTranslationSession({
       if (transientEntryRef.current?.recordId === prev.id) transientEntryRef.current = null;
       cancelBackendIfOwned(prev.id);
       bump();
+    } else if (prev.translate && prev.id != null && (!curr.visible || (curr.translate && prev.id !== curr.id))) {
+      const existingPrev = readEntry(prev.id);
+      const prevInFlight = activeBackendRecordRef.current === prev.id
+        || Boolean(existingPrev && (existingPrev.slots.some((slot) => slot.pending) || existingPrev.retryingSlots.some(Boolean)));
+      if (prevInFlight) {
+        bumpEpoch(prev.id);
+        if (existingPrev) {
+          const nextSlots: [typeof existingPrev.slots[0], typeof existingPrev.slots[1]] = [
+            existingPrev.slots[0].pending ? { ...existingPrev.slots[0], pending: false } : existingPrev.slots[0],
+            existingPrev.slots[1].pending ? { ...existingPrev.slots[1], pending: false } : existingPrev.slots[1],
+          ];
+          writeEntry(prev.id, { ...existingPrev, slots: nextSlots, retryingSlots: [false, false] }, { keepTransientIfOversized: false });
+        }
+        cancelBackendIfOwned(prev.id);
+        bump();
+      }
     }
   }, [
     snapshot.window.clipboardDetailVisible,
     snapshot.window.clipboardDetailId,
     snapshot.window.clipboardDetailTranslate,
     bumpEpoch,
+    readEntry,
+    writeEntry,
     cancelBackendIfOwned,
     bump,
   ]);

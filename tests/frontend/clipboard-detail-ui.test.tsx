@@ -529,7 +529,7 @@ describe('clipboard details', () => {
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete clipboard record' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
-    expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered.');
+    expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered once deleted.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
     expect(document.activeElement).toBe(deleteBtn);
@@ -785,7 +785,7 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
   expect(color.getByRole('button', { name: 'Copy RGB' })).toBeTruthy();
   expect(color.getByRole('button', { name: 'Copy HSL' })).toBeTruthy();
 
-  // JSON defaults to raw text with top-left Raw | Pretty | Minify tabs and resets to Raw when switching records.
+  // JSON defaults to raw text with top-left Raw | Pretty | Minified tabs and resets to Raw when switching records.
   const originalJson = '{"b": 2, "a": 1}';
   const formattedJson = '{\n  "b": 2,\n  "a": 1\n}';
   const minifiedJson = '{"b":2,"a":1}';
@@ -798,11 +798,11 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
   const jsonTablist = pane().querySelector<HTMLElement>('.clipboard-detail-toolbar > .clipboard-detail-mode');
   expect(jsonTablist).not.toBeNull();
   expect(pane().querySelector('.clipboard-detail-content .clipboard-detail-mode')).toBeNull();
-  expect([...jsonTablist!.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(['Raw', 'Pretty', 'Minify']);
+  expect([...jsonTablist!.querySelectorAll('[role="tab"]')].map((el) => el.textContent)).toEqual(['Raw', 'Pretty', 'Minified']);
   expect(within(jsonTablist!).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
   fireEvent.click(within(jsonTablist!).getByRole('tab', { name: 'Pretty' }));
   await waitFor(() => expect(detailText()?.textContent).toBe(formattedJson));
-  fireEvent.click(within(jsonTablist!).getByRole('tab', { name: 'Minify' }));
+  fireEvent.click(within(jsonTablist!).getByRole('tab', { name: 'Minified' }));
   await waitFor(() => expect(detailText()?.textContent).toBe(minifiedJson));
   expectNoCopyButtons();
   expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).queryByRole('button', { name: 'Paste' })).toBeNull();
@@ -4160,14 +4160,16 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
 
-  // Simulate cache invalidation + file disappearing before click: stays silent and hides File | Content tabs.
+  // Simulate cache invalidation + file disappearing before click: keeps File | Content tabs mounted, syncs missing status, and shows File not found.
   failPreview = true;
   await emit('clipboard_changed', 10);
   await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' })).toBeTruthy());
   fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
-  await waitFor(() => expect(within(pane()).queryByRole('tab', { name: 'Content' })).toBeNull());
-  expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy();
-  expect(pane().querySelector('.record-feedback')).toBeNull();
+  await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('File not found'));
+  expect(within(pane()).getByRole('tab', { name: 'File' })).toBeTruthy();
+  expect(within(pane()).getByRole('tab', { name: 'Content' }).getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
   failPreview = false;
 
   // 6. Non-text binary file (.pdf) does not show File | Content tabs.
@@ -5381,7 +5383,7 @@ it('provides row-level copy buttons across Color, Timestamp, DateTime, Cron, Mat
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '0x1ED' }));
 });
 
-it('cycles JSON Raw | Pretty | Minify via Tab and copies/pastes active JSON view across left/right focus and dual-webview', async () => {
+it('cycles JSON Raw | Pretty | Minified via Tab and copies/pastes active JSON view across left/right focus and dual-webview', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
     if (name === 'clipboard_text_copy') return null;
@@ -5435,11 +5437,11 @@ it('cycles JSON Raw | Pretty | Minify via Tab and copies/pastes active JSON view
   await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: prettyJson, sourceRecordId: 'first' }));
   expect(calls('clipboard_record_use')).toHaveLength(usesBeforePretty);
 
-  // Tab -> Minify: right-pane focus ⌘C / Enter copy/paste minified JSON.
+  // Tab -> Minified: right-pane focus ⌘C / Enter copy/paste minified JSON.
   act(() => pane().focus());
   fireEvent.keyDown(pane(), { key: 'Tab', code: 'Tab' });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(minifiedJson));
-  expect(within(pane()).getByRole('tab', { name: 'Minify' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'Minified' }).getAttribute('aria-selected')).toBe('true');
 
   fireEvent.keyDown(pane(), { key: 'c', code: 'KeyC', metaKey: true });
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: minifiedJson, sourceRecordId: 'first' }));
@@ -5463,7 +5465,7 @@ it('cycles JSON Raw | Pretty | Minify via Tab and copies/pastes active JSON view
   bridge.snapshot.window.clipboardDetailId = 'first';
   await mount('clipboard-detail');
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(rawJson));
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Minify' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Minified' }));
   await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: true }));
   await emit('clipboard_detail_action', 'copy');
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: minifiedJson, sourceRecordId: 'first' }));
@@ -5977,4 +5979,74 @@ it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, expor
   await emit('clipboard_changed', 3);
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe('https://example.test/list?page=2'));
   expect(within(pane()).queryByRole('tab', { name: 'Params' })).toBeNull();
+});
+
+it('reports failures on derived smart-card copy, missing-image enlarge, and empty/unavailable single-file Content preview', async () => {
+  bridge.snapshot.capabilities.nativeChrome = true;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  let previewResponse: { text: string; isCode: boolean; truncated: boolean } | Error = { text: '', isCode: false, truncated: false };
+  let enlargeError: Error | null = new Error('clipboard_file_missing');
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_text_copy') throw new Error('copy_failed');
+    if (name === 'clipboard_image_enlarge' && enlargeError) throw enlargeError;
+    if (name === 'clipboard_file_text_preview') {
+      if (previewResponse instanceof Error) throw previewResponse;
+      return previewResponse;
+    }
+    return baseInvoke(name, args);
+  });
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: '#FF3366',
+    files: [],
+  };
+  await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+
+  // 1) Smart card derived copy failure emits copyFailed toast.
+  const copyHexBtn = await within(pane()).findByRole('button', { name: 'Copy HEX' });
+  fireEvent.click(copyHexBtn);
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copyFailed'));
+
+  // 2) Enlarge on missing image file emits copyFileMissing toast; generic error emits previewUnavailable.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'image',
+    text: '',
+    files: [{ path: '/tmp/missing.png', name: 'missing.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 11);
+  const enlargeBtn = await within(pane()).findByRole('button', { name: 'Enlarge' });
+  fireEvent.click(enlargeBtn);
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copyFileMissing'));
+
+  enlargeError = new Error('image_too_large');
+  fireEvent.click(enlargeBtn);
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('previewUnavailable'));
+
+  // 3) Single text file: empty content and unavailable content keep File | Content tabs visible with clear message and hide toolbar Copy/Paste.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: JSON.stringify(['/tmp/empty.txt']),
+    files: [{ path: '/tmp/empty.txt', name: 'empty.txt', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 12);
+  fireEvent.click(await within(pane()).findByRole('tab', { name: 'Content' }));
+  await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('This file is empty'));
+  expect(within(pane()).getByRole('tab', { name: 'File' })).toBeTruthy();
+  expect(pane().querySelector('[data-action="copy"]')).toBeNull();
+
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
+  previewResponse = new Error('clipboard_file_unpreviewable');
+  await emit('clipboard_changed', 13);
+  fireEvent.click(await within(pane()).findByRole('tab', { name: 'Content' }));
+  await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('Unable to preview file content'));
+  expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('previewUnavailable');
 });

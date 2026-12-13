@@ -39,6 +39,7 @@ export function ClipboardDetailTranslate({
   const capabilities = snapshot.capabilities;
   const entry = session.entry;
   const copyPasteRevision = useRef(0);
+  const tablistRef = useRef<HTMLDivElement>(null);
   const resultList = useRef<HTMLDivElement>(null);
   const resultPinned = useRef<HTMLDivElement>(null);
 
@@ -140,11 +141,21 @@ export function ClipboardDetailTranslate({
 
   const languagePackAction = (error: string | null | undefined) => !activeSlotAllowFallback && capabilities.appleTranslation && appleLanguagePackMissing(error) &&
     <button type="button" onClick={() => void command('translation_language_settings_open')}>{t('openTranslationLanguages')}</button>;
+  const focusActiveTabOnRetry = () => {
+    tablistRef.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  };
   const showCurrentRetry = Boolean(activeSlot.error || (contextServiceError && native));
-  const retryPending = isContextOnlyError ? anyRetrying : activeSlotRetrying;
   const retryCurrent = showCurrentRetry &&
-    <button type="button" disabled={retryPending || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, undefined, activeSlotIndex); }}>{t(retryPending ? 'translationRetrying' : 'retry')}</button>;
-  const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={activeSlotRetrying || !!snapshot.storageError} onClick={() => { if (recordId) session.retryTranslation(recordId, code, activeSlotIndex); }}>
+    <button type="button" disabled={!!snapshot.storageError} onClick={() => {
+      if (!recordId) return;
+      focusActiveTabOnRetry();
+      session.retryTranslation(recordId, undefined, activeSlotIndex);
+    }}>{t('retry')}</button>;
+  const retryElsewhere = retryServices.map(({ code, retry }) => <button key={code} type="button" disabled={activeSlotRetrying || !!snapshot.storageError} onClick={() => {
+    if (!recordId) return;
+    focusActiveTabOnRetry();
+    session.retryTranslation(recordId, code, activeSlotIndex);
+  }}>
     {t(retry)}
   </button>);
 
@@ -302,11 +313,14 @@ export function ClipboardDetailTranslate({
     }
   }
 
+  const dropdownsDisabled = !entry || Boolean(snapshot.storageError);
+
   return <>
     <ActivityBeam label={t('working')} active={active && (coldLoading || anyTranslating || anyRetrying || busy)} delay={0} />
     <header className="clipboard-detail-toolbar" data-tauri-drag-region>
       <div
         key={recordId ?? ''}
+        ref={tablistRef}
         className="clipboard-detail-mode clipboard-translate-tabs"
         role="tablist"
         aria-label={t('translateViewTabs')}
@@ -361,6 +375,7 @@ export function ClipboardDetailTranslate({
             iconTrigger={<Globe aria-hidden="true" />}
             side="bottom"
             align="end"
+            disabled={dropdownsDisabled}
             swallowOutside
             showTooltip={false}
             open={popup === 'language'}
@@ -383,6 +398,7 @@ export function ClipboardDetailTranslate({
             iconTrigger={<ArrowLeftRight aria-hidden="true" />}
             side="bottom"
             align="end"
+            disabled={dropdownsDisabled}
             swallowOutside
             showTooltip={false}
             open={popup === 'engine'}
