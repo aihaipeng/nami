@@ -443,6 +443,15 @@ pub fn resolve(
     Ok(None)
 }
 
+/// Resolves an inline URL or `mailto:` target for `clipboard_open_url` without allowing file paths.
+pub fn resolve_url_execution(url: &str) -> Result<OpenExecution, String> {
+    match resolve("text", url, None)? {
+        Some(OpenTarget::Link(link)) => Ok(OpenExecution::Link(link)),
+        Some(OpenTarget::Email(email)) => Ok(OpenExecution::Email(email)),
+        _ => Err("invalid_argument".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,6 +740,29 @@ mod tests {
                 parse_local_path_for(rejected, Some(r"C:\Users\Alice"), true),
                 None,
                 "expected Windows rejection for {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_url_execution_supports_links_and_mailto_and_rejects_files_or_unsafe_schemes() {
+        assert_eq!(
+            resolve_url_execution("https://example.test/docs").unwrap(),
+            OpenExecution::Link(Url::parse("https://example.test/docs").unwrap())
+        );
+        assert_eq!(
+            resolve_url_execution("mailto:support@example.com").unwrap(),
+            OpenExecution::Email(Url::parse("mailto:support@example.com").unwrap())
+        );
+        for rejected in [
+            "/tmp/secret.txt",
+            "file:///tmp/secret.txt",
+            "javascript:alert(1)",
+            "ftp://ftp.example.com/pub",
+        ] {
+            assert_eq!(
+                resolve_url_execution(rejected),
+                Err("invalid_argument".into())
             );
         }
     }
