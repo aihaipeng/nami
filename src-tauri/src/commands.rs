@@ -976,7 +976,6 @@ async fn reset_clipboard_display_preview(app: &AppHandle, state: &AppState) -> R
     })
     .await?;
     nami::lock_or_recover(&state.clipboard_options).apply_display_preview_reset();
-    state.link_preview.reset_favicon_state();
     crate::clipboard_preferences::publish_controls(app, state);
     Ok(())
 }

@@ -2919,14 +2919,14 @@ pub(crate) fn emit_cache_cleared(app: &AppHandle) {
 
 fn favicon_write_still_valid(app: &AppHandle, epoch: u64) -> bool {
     let state = app.state::<AppState>();
-    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled();
     enabled && nami::lock_or_recover(&state.link_preview.favicon_state).epoch == epoch
 }
 
 fn detail_stage2_still_valid(app: &AppHandle, generation: u64) -> bool {
     let state = app.state::<AppState>();
     state.link_preview.detail_generation.load(Ordering::SeqCst) == generation
-        && nami::lock_or_recover(&state.clipboard_options).link_preview_enabled
+        && nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled()
 }
 
 fn pop_next_favicon_job(favicon_state: &Mutex<FaviconQueueState>) -> Option<(String, u64)> {
@@ -2992,7 +2992,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
                             let enabled = nami::lock_or_recover(
                                 &inner_app.state::<AppState>().clipboard_options,
                             )
-                            .link_preview_enabled;
+                            .effective_link_preview_enabled();
                             if !enabled {
                                 let state = inner_app.state::<AppState>();
                                 nami::lock_or_recover(&state.link_preview.favicon_state)
@@ -3079,7 +3079,7 @@ fn spawn_resolved_host_favicon_backfill(
         return;
     }
     let state = app.state::<AppState>();
-    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled();
     if !enabled {
         return;
     }
@@ -3173,7 +3173,7 @@ fn spawn_resolved_host_favicon_backfill(
 
 pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> FaviconPrefetchResult {
     let state = app.state::<AppState>();
-    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled();
     if !enabled {
         return FaviconPrefetchResult::default();
     }
@@ -3740,7 +3740,7 @@ struct Stage2Job {
 
 fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root: PathBuf) {
     let state = app.state::<AppState>();
-    if !nami::lock_or_recover(&state.clipboard_options).link_preview_enabled {
+    if !nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled() {
         return;
     }
     let should_refresh = {
@@ -3788,7 +3788,7 @@ fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root
             cancel_rx,
             move || {
                 nami::lock_or_recover(&check_app.state::<AppState>().clipboard_options)
-                    .link_preview_enabled
+                    .effective_link_preview_enabled()
             },
         )
         .await;
@@ -3866,7 +3866,7 @@ pub(crate) async fn load_detail_preview(
     raw_text: &str,
 ) -> LinkPreviewResult {
     let state = app.state::<AppState>();
-    let enabled = nami::lock_or_recover(&state.clipboard_options).link_preview_enabled;
+    let enabled = nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled();
     if !enabled {
         return LinkPreviewResult::default();
     }
