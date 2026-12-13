@@ -1022,6 +1022,7 @@ fn main() {
             clipboard_preferences::clipboard_ignored_regex_remove,
             clipboard_preferences::clipboard_behavior_set,
             clipboard_preferences::clipboard_link_preview_set,
+            clipboard_preferences::clipboard_smart_views_set,
             clipboard_preferences::clipboard_search_set,
             clipboard_preferences::records_open_focus_set,
             clipboard_preferences::records_preview_lines_set,

@@ -97,6 +97,7 @@ fn main() {
             "clipboard_ignore_secrets_set",
             "clipboard_behavior_set",
             "clipboard_link_preview_set",
+            "clipboard_smart_views_set",
             "clipboard_search_set",
             "records_open_focus_set",
             "records_preview_lines_set",

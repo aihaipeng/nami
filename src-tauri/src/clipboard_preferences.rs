@@ -154,6 +154,150 @@ pub(crate) const MIN_IMAGE_HEIGHT: u16 = 32;
 pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 50;
 pub(crate) const MAX_IMAGE_HEIGHT: u16 = 200;
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartViewsOptions {
+    #[serde(default = "default_true")]
+    pub docs_utilities: bool,
+    #[serde(default = "default_true")]
+    pub urls: bool,
+    #[serde(default = "default_true")]
+    pub images_colors: bool,
+    #[serde(default = "default_true")]
+    pub dev_debugging: bool,
+    #[serde(default = "default_true")]
+    pub markdown: bool,
+    #[serde(default = "default_true")]
+    pub table: bool,
+    #[serde(default = "default_true")]
+    pub file_preview: bool,
+    #[serde(default = "default_true")]
+    pub date_time: bool,
+    #[serde(default = "default_true")]
+    pub math: bool,
+    #[serde(default = "default_true")]
+    pub url_params: bool,
+    #[serde(default = "default_true")]
+    pub inline_image: bool,
+    #[serde(default = "default_true")]
+    pub image_qr: bool,
+    #[serde(default = "default_true")]
+    pub image_palette: bool,
+    #[serde(default = "default_true")]
+    pub color: bool,
+    #[serde(default = "default_true")]
+    pub json: bool,
+    #[serde(default = "default_true")]
+    pub curl: bool,
+    #[serde(default = "default_true")]
+    pub decoded: bool,
+    #[serde(default = "default_true")]
+    pub jwt: bool,
+    #[serde(default = "default_true")]
+    pub cron: bool,
+    #[serde(default = "default_true")]
+    pub number_base: bool,
+    #[serde(default = "default_true")]
+    pub identifier: bool,
+    #[serde(default = "default_true")]
+    pub ip_cidr: bool,
+}
+
+impl Default for SmartViewsOptions {
+    fn default() -> Self {
+        Self {
+            docs_utilities: true,
+            urls: true,
+            images_colors: true,
+            dev_debugging: true,
+            markdown: true,
+            table: true,
+            file_preview: true,
+            date_time: true,
+            math: true,
+            url_params: true,
+            inline_image: true,
+            image_qr: true,
+            image_palette: true,
+            color: true,
+            json: true,
+            curl: true,
+            decoded: true,
+            jwt: true,
+            cron: true,
+            number_base: true,
+            identifier: true,
+            ip_cidr: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartViewsPatch {
+    pub docs_utilities: Option<bool>,
+    pub urls: Option<bool>,
+    pub images_colors: Option<bool>,
+    pub dev_debugging: Option<bool>,
+    pub markdown: Option<bool>,
+    pub table: Option<bool>,
+    pub file_preview: Option<bool>,
+    pub date_time: Option<bool>,
+    pub math: Option<bool>,
+    pub url_params: Option<bool>,
+    pub inline_image: Option<bool>,
+    pub image_qr: Option<bool>,
+    pub image_palette: Option<bool>,
+    pub color: Option<bool>,
+    pub json: Option<bool>,
+    pub curl: Option<bool>,
+    pub decoded: Option<bool>,
+    pub jwt: Option<bool>,
+    pub cron: Option<bool>,
+    pub number_base: Option<bool>,
+    pub identifier: Option<bool>,
+    pub ip_cidr: Option<bool>,
+}
+
+impl SmartViewsPatch {
+    fn apply_to(&self, target: &mut SmartViewsOptions) -> bool {
+        let mut changed = false;
+        let mut apply = |slot: &mut bool, next: Option<bool>| {
+            if let Some(value) = next {
+                *slot = value;
+                changed = true;
+            }
+        };
+        apply(&mut target.docs_utilities, self.docs_utilities);
+        apply(&mut target.urls, self.urls);
+        apply(&mut target.images_colors, self.images_colors);
+        apply(&mut target.dev_debugging, self.dev_debugging);
+        apply(&mut target.markdown, self.markdown);
+        apply(&mut target.table, self.table);
+        apply(&mut target.file_preview, self.file_preview);
+        apply(&mut target.date_time, self.date_time);
+        apply(&mut target.math, self.math);
+        apply(&mut target.url_params, self.url_params);
+        apply(&mut target.inline_image, self.inline_image);
+        apply(&mut target.image_qr, self.image_qr);
+        apply(&mut target.image_palette, self.image_palette);
+        apply(&mut target.color, self.color);
+        apply(&mut target.json, self.json);
+        apply(&mut target.curl, self.curl);
+        apply(&mut target.decoded, self.decoded);
+        apply(&mut target.jwt, self.jwt);
+        apply(&mut target.cron, self.cron);
+        apply(&mut target.number_base, self.number_base);
+        apply(&mut target.identifier, self.identifier);
+        apply(&mut target.ip_cidr, self.ip_cidr);
+        changed
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ClipboardOptions {
@@ -170,6 +314,7 @@ pub(crate) struct ClipboardOptions {
     pub hover_preview_enabled: bool,
     pub hover_preview_delay_ms: u32,
     pub link_preview_enabled: bool,
+    pub smart_views: SmartViewsOptions,
     pub promote_on_paste: bool,
     pub delete_confirm_policy: DeleteConfirmPolicy,
     pub keep_search_on_hide: bool,
@@ -214,6 +359,7 @@ impl Default for ClipboardOptions {
             hover_preview_enabled: true,
             hover_preview_delay_ms: DEFAULT_HOVER_PREVIEW_DELAY_MS,
             link_preview_enabled: true,
+            smart_views: SmartViewsOptions::default(),
             promote_on_paste: true,
             delete_confirm_policy: DeleteConfirmPolicy::Marked,
             keep_search_on_hide: true,
@@ -296,6 +442,10 @@ impl ClipboardOptions {
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
         options.link_preview_enabled =
             db.preference("clipboard_link_preview_enabled")?.as_deref() != Some("false");
+        options.smart_views = db
+            .preference("clipboard_smart_views")?
+            .and_then(|value| serde_json::from_str::<SmartViewsOptions>(&value).ok())
+            .unwrap_or_default();
         options.promote_on_paste =
             db.preference("clipboard_promote_on_paste")?.as_deref() != Some("false");
         options.delete_confirm_policy = db
@@ -401,12 +551,15 @@ impl ClipboardOptions {
         self.delete_confirm_policy = DeleteConfirmPolicy::Marked;
     }
 
+    pub(crate) fn effective_link_preview_enabled(&self) -> bool {
+        self.smart_views.urls && self.link_preview_enabled
+    }
+
     pub(crate) fn apply_display_preview_reset(&mut self) {
         self.image_height = DEFAULT_IMAGE_HEIGHT;
         self.show_invisible_characters = false;
         self.hover_preview_enabled = true;
         self.hover_preview_delay_ms = DEFAULT_HOVER_PREVIEW_DELAY_MS;
-        self.link_preview_enabled = true;
     }
 
     pub(crate) fn apply_window_search_reset(&mut self) {
@@ -453,7 +606,6 @@ pub(crate) fn display_preview_reset_entries() -> Vec<(&'static str, String)> {
             "clipboard_hover_preview_delay_ms",
             DEFAULT_HOVER_PREVIEW_DELAY_MS.to_string(),
         ),
-        ("clipboard_link_preview_enabled", "true".into()),
     ]
 }
 
@@ -1013,6 +1165,7 @@ pub(crate) struct ClipboardControls {
     hover_preview_enabled: bool,
     hover_preview_delay_ms: u32,
     link_preview_enabled: bool,
+    smart_views: SmartViewsOptions,
     auto_image_ocr: bool,
     promote_on_paste: bool,
     delete_confirm_policy: DeleteConfirmPolicy,
@@ -1035,6 +1188,7 @@ impl ClipboardOptions {
             hover_preview_enabled: self.hover_preview_enabled,
             hover_preview_delay_ms: self.hover_preview_delay_ms,
             link_preview_enabled: self.link_preview_enabled,
+            smart_views: self.smart_views,
             auto_image_ocr: self.auto_image_ocr,
             promote_on_paste: self.promote_on_paste,
             delete_confirm_policy: self.delete_confirm_policy,
@@ -1282,8 +1436,12 @@ pub async fn clipboard_link_preview_set(
         db.preference_set("clipboard_link_preview_enabled", &value)
     })
     .await?;
-    nami::lock_or_recover(&state.clipboard_options).link_preview_enabled = enabled;
-    if enabled {
+    let effective_enabled = {
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
+        options.link_preview_enabled = enabled;
+        options.effective_link_preview_enabled()
+    };
+    if effective_enabled {
         state.link_preview.reset_favicon_state();
     } else {
         state.link_preview.on_clipboard_hidden();
@@ -1291,6 +1449,40 @@ pub async fn clipboard_link_preview_set(
     }
     publish_controls(&app, &state);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn clipboard_smart_views_set(
+    window: Webview,
+    app: AppHandle,
+    patch: SmartViewsPatch,
+) -> Result<SmartViewsOptions, String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let mut next = nami::lock_or_recover(&state.clipboard_options).smart_views;
+    if !patch.apply_to(&mut next) {
+        return Err("invalid_argument".into());
+    }
+    let value = serde_json::to_string(&next).map_err(|_| "storage_record")?;
+    database(&app, move |db| {
+        db.preference_set("clipboard_smart_views", &value)
+    })
+    .await?;
+    let (was_effective, is_effective) = {
+        let mut options = nami::lock_or_recover(&state.clipboard_options);
+        let was_effective = options.effective_link_preview_enabled();
+        options.smart_views = next;
+        (was_effective, options.effective_link_preview_enabled())
+    };
+    if was_effective && !is_effective {
+        state.link_preview.on_clipboard_hidden();
+        crate::link_preview::clear_http_clients();
+    } else if !was_effective && is_effective {
+        state.link_preview.reset_favicon_state();
+    }
+    publish_controls(&app, &state);
+    Ok(next)
 }
 
 #[tauri::command]
@@ -2437,6 +2629,56 @@ mod tests {
     }
 
     #[test]
+    fn loads_smart_views_preferences_and_computes_effective_link_preview() {
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        let fresh = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(fresh.smart_views, SmartViewsOptions::default());
+        assert!(fresh.effective_link_preview_enabled());
+
+        // Forward-compatible partial JSON fills omitted fields with true.
+        db.preference_set("clipboard_smart_views", r#"{"urls":false,"json":false}"#)
+            .unwrap();
+        let partial = ClipboardOptions::load(&db).unwrap();
+        assert!(!partial.smart_views.urls);
+        assert!(!partial.smart_views.json);
+        assert!(partial.smart_views.docs_utilities);
+        assert!(partial.smart_views.markdown);
+        assert!(!partial.effective_link_preview_enabled());
+
+        // Malformed JSON falls back to all-enabled defaults.
+        db.preference_set("clipboard_smart_views", "{broken-json")
+            .unwrap();
+        let malformed = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(malformed.smart_views, SmartViewsOptions::default());
+        assert!(malformed.effective_link_preview_enabled());
+
+        // Patch helper updates only provided fields and rejects empty patches.
+        let mut target = SmartViewsOptions::default();
+        assert!(!SmartViewsPatch::default().apply_to(&mut target));
+        let applied = SmartViewsPatch {
+            dev_debugging: Some(false),
+            color: Some(false),
+            ..Default::default()
+        }
+        .apply_to(&mut target);
+        assert!(applied);
+        assert!(!target.dev_debugging);
+        assert!(!target.color);
+        assert!(target.urls);
+        assert!(target.markdown);
+
+        // Effective link preview requires both urls group and link_preview_enabled.
+        let mut opts = ClipboardOptions::default();
+        assert!(opts.effective_link_preview_enabled());
+        opts.smart_views.urls = false;
+        assert!(!opts.effective_link_preview_enabled());
+        opts.smart_views.urls = true;
+        opts.link_preview_enabled = false;
+        assert!(!opts.effective_link_preview_enabled());
+    }
+
+    #[test]
     fn loads_image_height_preference_with_safe_default_and_bounds() {
         let mut db =
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
@@ -3250,7 +3492,7 @@ mod tests {
             after_display.hover_preview_delay_ms,
             DEFAULT_HOVER_PREVIEW_DELAY_MS
         );
-        assert!(after_display.link_preview_enabled);
+        assert!(!after_display.link_preview_enabled);
         assert!(matches!(
             after_display.records_open_focus,
             RecordsOpenFocus::List
