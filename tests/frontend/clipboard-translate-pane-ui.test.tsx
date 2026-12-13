@@ -1542,13 +1542,13 @@ describe('clipboard detail translate view', () => {
       const smartCopy = vi.fn().mockResolvedValue(true);
       const urlView = render(
         <ClipboardUrlCard
-          url={{ kind: 'url', cleanUrl: 'https://example.test/clean', removedTrackingCount: 1 }}
+          url={{ kind: 'url', cleanUrl: 'https://example.test/clean', removedTrackingCount: 1, hasQueryParams: false }}
           canCopy
           onCopy={smartCopy}
           t={en}
         />,
       );
-      fireEvent.click(within(urlView.container).getByRole('button', { name: 'Copy Clean URL' }));
+      fireEvent.click(within(urlView.container).getByRole('button', { name: 'Copy Clean' }));
       await waitFor(() => expect(urlView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
       expect(urlView.container.querySelector('.record-feedback')).toBeNull();
       urlView.unmount();
