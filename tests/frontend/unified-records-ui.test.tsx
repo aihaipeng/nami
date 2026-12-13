@@ -481,7 +481,7 @@ describe('unified records workspace', () => {
     expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
     expect(fireEvent.keyDown(first, { key: 'Tab', code: 'Tab', shiftKey: true })).toBe(false);
     const listbox = await screen.findByRole('listbox', { name: 'Filter records' });
-    expect(document.activeElement).toBe(within(listbox).getByRole('option', { name: 'All Types' }));
+    expect(document.activeElement).toBe(within(listbox).getByRole('option', { name: 'All' }));
     // Pressing Shift+Tab or Tab inside the open menu closes it and restores focus to the record row.
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', code: 'Tab', shiftKey: true });
     await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
@@ -792,7 +792,7 @@ describe('unified records workspace', () => {
   it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
     await mount('clipboard');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All Types', 'Pin records', 'Expand preview']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Pin records', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
     const trigger = filterTrigger();

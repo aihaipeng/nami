@@ -148,7 +148,7 @@ describe('clipboard recording settings', () => {
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(windowEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(windowEl)).toEqual([
-      'Close Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
+      'Hide Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
     ]);
     expect(allRowKeys(windowEl)).toEqual(['Esc', '⌘F', '↑/↓', '⌘P', '⌘K', '⌘,']);
     expect(document.querySelectorAll('.settings-shortcut-sep')).toHaveLength(2);

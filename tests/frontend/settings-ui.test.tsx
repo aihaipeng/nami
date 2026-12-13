@@ -1221,7 +1221,7 @@ describe('Settings', () => {
 
     // Jumping from search to Window shortcut auto-expands the Window disclosure group.
     const searchInput = screen.getByRole<HTMLInputElement>('combobox', { name: 'Search settings (⌘F)' });
-    fireEvent.change(searchInput, { target: { value: 'Close Window' } });
+    fireEvent.change(searchInput, { target: { value: 'Hide Window' } });
     fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
     const windowGroup = await within(screen.getByRole('region', { name: 'In-App Reference' })).findByRole('group', { name: 'Window' });
     const closeRow = windowGroup.querySelector<HTMLElement>('[data-setting-key="shortcuts.closeWindow"]')!;
