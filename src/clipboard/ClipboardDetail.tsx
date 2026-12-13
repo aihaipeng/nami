@@ -1791,7 +1791,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (showingUrlParamsPreview && urlParamsPreview) {
       return <ClipboardUrlParamsPreview
         parsed={urlParamsPreview}
-        cleanUrl={smart?.kind === 'url' ? smart.cleanUrl : null}
         recordKey={recordKey}
         canCopy={canCopyDerived}
         onCopy={copyDerivedText}

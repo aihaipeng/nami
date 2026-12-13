@@ -503,7 +503,6 @@
 .clipboard-curl-header-rows .clipboard-smart-key { max-width: 140px; }
 
 .clipboard-url-params-preview { gap: 8px; }
-.clipboard-url-params-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .clipboard-url-params-heading { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .clipboard-url-params-count { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 16px; padding: 0 5px; border-radius: 999px; background: hsl(var(--foreground) / .08); color: var(--history-secondary); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .clipboard-url-params-rows { grid-template-columns: minmax(64px, max-content) minmax(0, 1fr) auto; }

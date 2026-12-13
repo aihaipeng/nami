@@ -5904,25 +5904,25 @@ it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, expor
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(richUrl));
   expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
   expect(within(pane()).getByRole('tab', { name: 'Params' }).getAttribute('aria-selected')).toBe('false');
-  expect(within(pane()).getByText(expectedCleanUrl)).toBeTruthy();
+  const rawCleanRow = pane().querySelector('.clipboard-smart-url [data-meta="clean-url"]')!;
+  expect(rawCleanRow.querySelector('.clipboard-smart-key')?.textContent).toBe('Clean');
+  expect(rawCleanRow.querySelector('.clipboard-smart-value')?.textContent).toBe(expectedCleanUrl);
+  fireEvent.click(within(rawCleanRow as HTMLElement).getByRole('button', { name: 'Copy Clean' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: expectedCleanUrl }));
   expect(pane().querySelector('.clipboard-url-params-preview')).toBeNull();
 
-  // Tab switches to Params tab: Clean URL leads first when tracking params exist, followed by decoded rows, repeated keys, empty value placeholder without copy button, zero native title.
+  // Tab switches to Params tab: omits duplicate Clean row and shows decoded rows, repeated keys, empty value placeholder without copy button, zero native title.
   const firstRowBtn = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
   act(() => firstRowBtn.focus());
   fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
   await waitFor(() => expect(pane().querySelector('.clipboard-url-params-preview')).toBeTruthy());
   expect(within(pane()).getByRole('tab', { name: 'Params' }).getAttribute('aria-selected')).toBe('true');
   expect(pane().querySelector('.clipboard-url-params-preview [title]')).toBeNull();
-  const cleanRow = pane().querySelector('.clipboard-url-params-preview [data-meta="clean-url"]')!;
-  expect(cleanRow.querySelector('.clipboard-smart-key')?.textContent).toBe('Clean');
-  expect(cleanRow.querySelector('.clipboard-smart-value')?.textContent).toBe(expectedCleanUrl);
-  fireEvent.click(within(cleanRow as HTMLElement).getByRole('button', { name: 'Copy Clean' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: expectedCleanUrl }));
+  expect(pane().querySelector('.clipboard-url-params-preview [data-meta="clean-url"]')).toBeNull();
 
   expect(pane().querySelector('.clipboard-url-params-heading')?.textContent).toBe('Query Params6');
 
-  const rows = [...pane().querySelectorAll('.clipboard-url-params-section .clipboard-smart-row')];
+  const rows = [...pane().querySelectorAll('.clipboard-url-params-preview .clipboard-url-params-rows .clipboard-smart-row')];
   expect(rows).toHaveLength(6);
   expect(rows.map((r) => [
     r.querySelector('.clipboard-smart-key')?.textContent,
