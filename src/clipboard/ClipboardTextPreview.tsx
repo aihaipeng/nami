@@ -1,5 +1,16 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Table2, Terminal, Type } from 'lucide-react';
+import {
+  ApiTextIcon,
+  Base64TextIcon,
+  FilePathTextIcon,
+  IdTextIcon,
+  IpTextIcon,
+  MarkdownTextIcon,
+  MathTextIcon,
+  NumberTextIcon,
+  SvgTextIcon,
+} from './TextKindIcons';
 import { resolveBuiltinSite } from './builtinSite';
 
 const LazyBuiltinBrandIcon = lazy(() =>
@@ -323,6 +334,16 @@ const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentTy
   token: KeyRound,
   time: Clock,
   code: Code2,
+  markdown: MarkdownTextIcon,
+  table: Table2,
+  math: MathTextIcon,
+  ip: IpTextIcon,
+  id: IdTextIcon,
+  number: NumberTextIcon,
+  filePath: FilePathTextIcon,
+  curl: ApiTextIcon,
+  imageData: SvgTextIcon,
+  decoded: Base64TextIcon,
 };
 
 export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
