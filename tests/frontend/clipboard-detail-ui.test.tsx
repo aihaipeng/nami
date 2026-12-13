@@ -3108,7 +3108,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
     return original(name, args);
   });
 
-  // 1. ftp:// belongs to Text (not Link) and must NEVER trigger clipboard_link_preview_get.
+  // 1. ftp:// belongs to Text (not Link), never triggers clipboard_link_preview_get, and omits Translate.
   records[1] = {
     ...first(),
     id: 'first',
@@ -3127,7 +3127,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('40');
-  expect(within(detail).queryByRole('button', { name: 'Translate' })).not.toBeNull();
+  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 
@@ -6049,4 +6049,78 @@ it('reports failures on derived smart-card copy, missing-image enlarge, and empt
   fireEvent.click(await within(pane()).findByRole('tab', { name: 'Content' }));
   await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('Unable to preview file content'));
   expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('previewUnavailable');
+});
+
+it('shows detail toolbar Translate only for plain, markdown, table, json, and code text records', async () => {
+  const allowedSamples = [
+    { id: 'plain', text: 'Background sync paused until verification completes.' },
+    { id: 'plain-entity', text: '&lt;p&gt;Scheduled maintenance notice&lt;/p&gt;' },
+    { id: 'plain-escape', text: 'First line\\nSecond line' },
+    { id: 'markdown', text: '## Release Notes\n\n- **Faster startup** on Apple Silicon.' },
+    { id: 'table', text: 'Plan,Price,Storage\nStarter,$9,50 GB\nPro,$29,500 GB' },
+    { id: 'json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
+    { id: 'code-html', text: '<div class="banner"><h3>Maintenance Notice</h3></div>' },
+    { id: 'code-ts', text: 'export async function fetchProfile(id: string) {\n  return request(`/api/users/${id}`);\n}' },
+  ];
+  const excludedSamples = [
+    { id: 'token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
+    { id: 'token-jwt', text: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U' },
+    { id: 'image-data', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>' },
+    { id: 'decoded-b64', text: 'SGVsbG8sIE5hbWkh' },
+    { id: 'ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
+    { id: 'file-path', text: '~/Documents/notes.txt' },
+    { id: 'time', text: '0 9 * * 1-5' },
+    { id: 'number', text: '0xdeadbeef' },
+    { id: 'ip', text: '192.168.1.0/24' },
+    { id: 'id', text: '550e8400-e29b-41d4-a716-446655440000' },
+    { id: 'math', text: '(128 + 256) * 2' },
+    { id: 'terminal', text: 'git status --short' },
+    { id: 'sql', text: 'SELECT id, title FROM clipboard_records;' },
+    { id: 'curl', text: 'curl -X POST https://api.example.test/v1/items -H "Accept: application/json"' },
+  ];
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: undefined,
+    text: allowedSamples[0].text,
+    characterCount: allowedSamples[0].text.length,
+    files: [],
+  };
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+  let revision = 1;
+  const checkSample = async (sample: { id: string; text: string }, expectTranslate: boolean) => {
+    records[1] = {
+      ...first(),
+      id: 'first',
+      kind: 'text',
+      textSubtype: undefined,
+      text: sample.text,
+      characterCount: sample.text.length,
+      files: [],
+    };
+    await emit('clipboard_changed', ++revision);
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(sample.text));
+    const translateBtn = within(detail).queryByRole('button', { name: 'Translate' });
+    if (expectTranslate) {
+      expect(translateBtn, `allowed: ${sample.id}`).not.toBeNull();
+    } else {
+      expect(translateBtn, `excluded: ${sample.id}`).toBeNull();
+    }
+  };
+
+  for (const sample of allowedSamples) {
+    await checkSample(sample, true);
+  }
+  for (const sample of excludedSamples) {
+    await checkSample(sample, false);
+  }
 });
