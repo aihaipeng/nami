@@ -1675,8 +1675,15 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   expect(within(detail).queryByRole('button', { name: 'Rich' })).toBeNull();
   expect(within(detail).queryByRole('button', { name: 'Format' })).toBeNull();
   expect(within(detail).queryByRole('button', { name: 'Original' })).toBeNull();
+  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
 
+  // Plain text exposes Translate without hover tooltip or native title.
+  records[1] = { ...records[1], kind: 'text', text: 'Hello plain detail' };
+  await emit('clipboard_changed', 99);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Hello plain detail'));
   const translateButton = within(detail).getByRole('button', { name: 'Translate' });
+  expect(translateButton.hasAttribute('data-tooltip')).toBe(false);
+  expect(translateButton.getAttribute('title')).toBeNull();
   fireEvent.mouseOver(translateButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -6051,18 +6058,19 @@ it('reports failures on derived smart-card copy, missing-image enlarge, and empt
   expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('previewUnavailable');
 });
 
-it('shows detail toolbar Translate only for plain, markdown, table, json, and code text records', async () => {
+it('shows detail toolbar Translate only for plain, markdown, and table text records', async () => {
   const allowedSamples = [
     { id: 'plain', text: 'Background sync paused until verification completes.' },
     { id: 'plain-entity', text: '&lt;p&gt;Scheduled maintenance notice&lt;/p&gt;' },
     { id: 'plain-escape', text: 'First line\\nSecond line' },
+    { id: 'plain-percent', text: 'Scheduled%20maintenance%20notice' },
     { id: 'markdown', text: '## Release Notes\n\n- **Faster startup** on Apple Silicon.' },
     { id: 'table', text: 'Plan,Price,Storage\nStarter,$9,50 GB\nPro,$29,500 GB' },
+  ];
+  const excludedSamples = [
     { id: 'json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
     { id: 'code-html', text: '<div class="banner"><h3>Maintenance Notice</h3></div>' },
     { id: 'code-ts', text: 'export async function fetchProfile(id: string) {\n  return request(`/api/users/${id}`);\n}' },
-  ];
-  const excludedSamples = [
     { id: 'token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
     { id: 'token-jwt', text: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U' },
     { id: 'image-data', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>' },

@@ -4310,17 +4310,20 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('exposes Translate menu and ⌘T only for plain, markdown, table, json, and code records', async () => {
+  it('exposes Translate menu and ⌘T only for plain, markdown, and table records', async () => {
     const longJwtSummary = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'a'.repeat(230);
     const longImageDataSummary = 'data:image/png;base64,' + 'A'.repeat(250);
+    const longJsonSummary = '{"error":{"code":"RATE_LIMITED","message":"' + 'Too many requests from this workspace. '.repeat(8);
     const allowedSamples = [
       { id: 'allow-plain', text: 'Background sync paused because the local index is rebuilding.' },
       { id: 'allow-md', text: '## Release Notes\n\n- **Faster startup** across Apple Silicon.' },
       { id: 'allow-table', text: 'Plan,Price,Limit\nStarter,$9,50 GB\nPro,$29,500 GB' },
-      { id: 'allow-json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
-      { id: 'allow-code', text: '<div class="banner"><h3>Maintenance Notice</h3></div>' },
     ];
     const excludedSamples = [
+      { id: 'deny-json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
+      { id: 'deny-json-long', text: longJsonSummary },
+      { id: 'deny-code-html', text: '<div class="banner"><h3>Maintenance Notice</h3></div>' },
+      { id: 'deny-code-ts', text: 'export async function fetchProfile(id: string) {\n  return request(`/api/users/${id}`);\n}' },
       { id: 'deny-token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
       { id: 'deny-token-long-jwt', text: longJwtSummary },
       { id: 'deny-token-pem', text: '-----BEGIN RSA PRIVATE KEY-----\n' + 'MIIEowIBAAKCAQEA'.repeat(18) },

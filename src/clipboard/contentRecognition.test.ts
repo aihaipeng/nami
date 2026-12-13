@@ -567,12 +567,14 @@ describe('clipboard L1 text content recognition', () => {
     expect(normalizeTextOpenTargetKind(null)).toBeNull();
   });
 
-  it('restricts text translation to plain, markdown, table, json, and code', () => {
-    const allowed: RecognizedText['kind'][] = ['plain', 'markdown', 'table', 'json', 'code'];
+  it('restricts text translation to plain, markdown, and table', () => {
+    const allowed: RecognizedText['kind'][] = ['plain', 'markdown', 'table'];
     const excluded: RecognizedText['kind'][] = [
       'link',
       'email',
       'color',
+      'json',
+      'code',
       'token',
       'imageData',
       'decoded',
