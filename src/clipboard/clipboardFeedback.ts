@@ -24,6 +24,14 @@ export type ClipboardFeedbackKind =
   | 'pastedTranslation'
   | 'copiedSource'
   | 'pastedSource'
+  | 'copiedJsonPretty'
+  | 'pastedJsonPretty'
+  | 'copiedJsonMinified'
+  | 'pastedJsonMinified'
+  | 'copiedDecoded'
+  | 'pastedDecoded'
+  | 'copiedPlainText'
+  | 'pastedPlainText'
   | 'opened'
   | 'pinned'
   | 'unpinned'
@@ -57,6 +65,14 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   pastedTranslation: { tone: 'success', label: 'clipboardFeedbackPastedTranslation' },
   copiedSource: { tone: 'success', label: 'clipboardFeedbackCopiedSource' },
   pastedSource: { tone: 'success', label: 'clipboardFeedbackPastedSource' },
+  copiedJsonPretty: { tone: 'success', label: 'clipboardFeedbackCopiedJsonPretty' },
+  pastedJsonPretty: { tone: 'success', label: 'clipboardFeedbackPastedJsonPretty' },
+  copiedJsonMinified: { tone: 'success', label: 'clipboardFeedbackCopiedJsonMinified' },
+  pastedJsonMinified: { tone: 'success', label: 'clipboardFeedbackPastedJsonMinified' },
+  copiedDecoded: { tone: 'success', label: 'clipboardFeedbackCopiedDecoded' },
+  pastedDecoded: { tone: 'success', label: 'clipboardFeedbackPastedDecoded' },
+  copiedPlainText: { tone: 'success', label: 'clipboardFeedbackCopiedPlainText' },
+  pastedPlainText: { tone: 'success', label: 'clipboardFeedbackPastedPlainText' },
   opened: { tone: 'success', label: 'clipboardFeedbackOpened' },
   pinned: { tone: 'success', label: 'clipboardFeedbackPinned' },
   unpinned: { tone: 'success', label: 'clipboardFeedbackUnpinned' },
