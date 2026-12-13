@@ -80,11 +80,21 @@ describe('theme catalog and compiler', () => {
     expect(contrastRatio('#B12424', '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio('#006B4F', '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
 
+    // Local clipboard semantic badges & feedback icon contrast guards.
+    expect(contrastRatio('#FFFFFF', '#1B873F')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#0B2914', '#30D158')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#FFFFFF', '#D92D20')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#FFFFFF', '#D9382E')).toBeGreaterThanOrEqual(4.5);
+    expect(clipboardCss).not.toContain(':root[data-theme=dark]');
+
     for (const theme of rawThemes) {
       expect(theme.name['zh-CN']).not.toMatch(COLOR_WORDS_ZH);
       expect(theme.name.en).not.toMatch(COLOR_WORDS_EN);
       for (const [modeName, dark] of [['light', false], ['dark', true]] as const) {
         const resolved = resolveThemeMode(theme[modeName], dark, `${theme.id}.${modeName}`);
+        const noteTitleColor = dark ? '#5EEAD4' : '#065F63';
+        const linkColor = dark ? '#6EB5FF' : '#07418F';
+        const curlPutText = dark ? '#F5B749' : '#7A3E00';
         const surfaces = [
           ['background', resolved.background],
           ['backgroundSecondary', resolved.backgroundSecondary],
@@ -108,6 +118,22 @@ describe('theme catalog and compiler', () => {
         expect(
           contrastRatio(resolved.destructiveForeground, resolved.destructive),
           `${theme.id}.${modeName} destructiveFg vs destructive`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(noteTitleColor, resolved.backgroundSecondary),
+          `${theme.id}.${modeName} noteTitle vs bgSecondary`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(linkColor, resolved.backgroundSecondary),
+          `${theme.id}.${modeName} linkColor vs bgSecondary`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(linkColor, mixHex(resolved.backgroundSecondary, linkColor, 0.14)),
+          `${theme.id}.${modeName} linkColor vs tinted bgSecondary`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(curlPutText, resolved.backgroundSecondary),
+          `${theme.id}.${modeName} curlPut vs bgSecondary`,
         ).toBeGreaterThanOrEqual(4.5);
 
         const mutedAlpha = dark ? mutedAlphas.dark : mutedAlphas.light;
