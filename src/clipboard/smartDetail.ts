@@ -1,6 +1,7 @@
 import {
   classifyPlainTextKind,
   decodeSmartBase64Text,
+  hasPriorityNonStructuredPrefix,
   parseStructuredJson,
   type RecognizedText,
   type TextRecognitionResult,
@@ -160,9 +161,15 @@ export interface SmartJwt {
   expiresAtMs: number | null;
 }
 
+export type SmartDecodedEncoding = 'escape' | 'base64' | 'url' | 'html';
+
 export interface SmartDecoded {
   kind: 'decoded';
-  encoding: 'escape' | 'base64' | 'url' | 'html';
+  encoding: SmartDecodedEncoding;
+}
+
+export interface ResolvedSmartDecoded {
+  encoding: SmartDecodedEncoding;
   text: string;
   jsonPretty: string | null;
 }
@@ -717,8 +724,8 @@ function parseJwtClaimEpochMs(value: unknown): number | null {
 
 export function parseSmartJwt(trimmed: string): SmartJwt | null {
   const len = trimmed.length;
-  if (len < 20 || len > MAX_SMART_TEXT_CHARS) return null;
-  // First 8 chars must be valid Base64URL (rejects <svg, data:, prose, paths in O(1) before scanning for '.').
+  if (len < 20 || len > MAX_SMART_TEXT_CHARS || !trimmed.startsWith('eyJ')) return null;
+  // First 8 chars must be valid Base64URL (rejects malformed prefixes before scanning for '.').
   if (!isBase64UrlSlice(trimmed, 0, 8)) return null;
   const dot1 = trimmed.indexOf('.', 8);
   if (dot1 === -1) return null;
@@ -880,7 +887,7 @@ function unescapeTextSequences(input: string): {
   };
 }
 
-export function parseSmartEscape(trimmed: string): SmartDecoded | null {
+function decodeSmartEscapeText(trimmed: string): string | null {
   if (trimmed.length < 4 || trimmed.length > MAX_SMART_TEXT_CHARS || !trimmed.includes('\\')) return null;
 
   // 1. Valid JSON-quoted string literal (e.g. "{\"ok\":true,\n\"n\":1}" or "C:\\Users\\Alice").
@@ -893,7 +900,7 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (typeof parsed === 'string' && parsed !== trimmed.slice(1, -1) && isPrintableDecodedText(parsed)) {
-        return { kind: 'decoded', encoding: 'escape', text: parsed, jsonPretty: tryPrettyJson(parsed) };
+        return parsed;
       }
     } catch {
       // Fall through to unquoted escape handling.
@@ -954,7 +961,11 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
 
   const minLength = unescaped.unicodeCount > 0 ? 1 : 2;
   if (unescaped.text === trimmed || !isPrintableDecodedText(unescaped.text, minLength)) return null;
-  return { kind: 'decoded', encoding: 'escape', text: unescaped.text, jsonPretty: tryPrettyJson(unescaped.text) };
+  return unescaped.text;
+}
+
+export function parseSmartEscape(trimmed: string): SmartDecoded | null {
+  return decodeSmartEscapeText(trimmed) !== null ? { kind: 'decoded', encoding: 'escape' } : null;
 }
 
 const MAX_HTML_ENTITY_TOKEN_LEN = 12;
@@ -1035,7 +1046,7 @@ function decodeHtmlEntityToken(token: string): {
   };
 }
 
-export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
+function decodeSmartHtmlEntitiesText(trimmed: string): string | null {
   const len = trimmed.length;
   if (len < 4 || len > MAX_SMART_TEXT_CHARS || !trimmed.includes('&') || !trimmed.includes(';')) {
     return null;
@@ -1095,10 +1106,14 @@ export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
   if (plainStart < len) parts.push(trimmed.slice(plainStart));
   const decoded = parts.length === 1 ? parts[0] : parts.join('');
   if (decoded === trimmed || !isPrintableDecodedText(decoded, 1)) return null;
-  return { kind: 'decoded', encoding: 'html', text: decoded, jsonPretty: tryPrettyJson(decoded) };
+  return decoded;
 }
 
-export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false): SmartDecoded | null {
+export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
+  return decodeSmartHtmlEntitiesText(trimmed) !== null ? { kind: 'decoded', encoding: 'html' } : null;
+}
+
+function decodeSmartPercentEncodedText(trimmed: string, knownNotLink = false): string | null {
   const len = trimmed.length;
   if (len < 3 || len > MAX_SMART_TEXT_CHARS || !trimmed.includes('%') || hasLineBreak(trimmed)) return null;
   if (!knownNotLink && (parseClipboardLinkTrimmed(trimmed) || isClipboardFtpUrlTrimmed(trimmed))) return null;
@@ -1121,16 +1136,40 @@ export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false):
   try {
     const decoded = decodeURIComponent(trimmed);
     if (decoded === trimmed || !isPrintableDecodedText(decoded)) return null;
-    return { kind: 'decoded', encoding: 'url', text: decoded, jsonPretty: tryPrettyJson(decoded) };
+    return decoded;
   } catch {
     return null;
   }
 }
 
+export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false): SmartDecoded | null {
+  return decodeSmartPercentEncodedText(trimmed, knownNotLink) !== null ? { kind: 'decoded', encoding: 'url' } : null;
+}
+
 export function parseSmartBase64(trimmed: string): SmartDecoded | null {
-  const decoded = decodeSmartBase64Text(trimmed);
-  if (!decoded) return null;
-  return { kind: 'decoded', encoding: 'base64', text: decoded, jsonPretty: tryPrettyJson(decoded) };
+  return decodeSmartBase64Text(trimmed) !== null ? { kind: 'decoded', encoding: 'base64' } : null;
+}
+
+/**
+ * On-demand lazy decoder called only when the user switches to the Decoded tab.
+ */
+export function resolveSmartDecoded(raw: string, encoding: SmartDecodedEncoding): ResolvedSmartDecoded | null {
+  if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
+  const { trimmed } = trimClassifyNoiseBounds(raw);
+  if (!trimmed) return null;
+
+  let text: string | null = null;
+  if (encoding === 'escape') text = decodeSmartEscapeText(trimmed);
+  else if (encoding === 'html') text = decodeSmartHtmlEntitiesText(trimmed);
+  else if (encoding === 'url') text = decodeSmartPercentEncodedText(trimmed, true);
+  else text = decodeSmartBase64Text(trimmed);
+
+  if (text === null) return null;
+  return {
+    encoding,
+    text,
+    jsonPretty: tryPrettyJson(text),
+  };
 }
 
 const IMAGE_DATA_URI_HEADER_RE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)((?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*)(;base64)?$/i;
@@ -1303,22 +1342,28 @@ export function buildSmartImageDataSrc(raw: string): string | null {
 }
 
 function analyzeNonStructuredSmartDetail(trimmed: string, raw: string): SmartDetailMatch | null {
-  return parseSmartTimestamp(trimmed)
+  const primary = parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
     ?? parseSmartJwt(trimmed)
     ?? parseSmartImageData(trimmed)
     ?? parseSmartNumber(trimmed)
-    ?? parseSmartMath(trimmed)
     ?? parseSmartCron(trimmed)
+    ?? parseSmartMath(trimmed)
     ?? parseSmartId(trimmed)
     ?? parseSmartIp(trimmed)
-    ?? parseSmartEscape(trimmed)
+    ?? parseSmartCurl(trimmed);
+  if (primary) return primary;
+
+  if (!hasPriorityNonStructuredPrefix(trimmed)) {
+    const structured = parseSmartBase64(trimmed)
+      ?? parseSmartTable(raw)
+      ?? parseSmartMarkdown(trimmed);
+    if (structured) return structured;
+  }
+
+  return parseSmartEscape(trimmed)
     ?? parseSmartHtmlEntities(trimmed)
-    ?? parseSmartPercentEncoded(trimmed, true)
-    ?? parseSmartBase64(trimmed)
-    ?? parseSmartCurl(trimmed)
-    ?? parseSmartTable(raw)
-    ?? parseSmartMarkdown(trimmed);
+    ?? parseSmartPercentEncoded(trimmed, true);
 }
 
 function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
@@ -1342,7 +1387,7 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
   if (smart?.kind === 'decoded' && smart.encoding === 'base64') {
     return { kind: 'decoded' };
   }
-  return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) };
+  return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true, skipStructured: true }) };
 }
 
 /**

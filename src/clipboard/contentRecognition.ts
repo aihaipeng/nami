@@ -1,4 +1,4 @@
-import { parseSmartCurl } from './smartCurl';
+import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
 import { parseSmartMarkdown } from './smartMarkdown';
 import { parseSmartMath } from './smartMath';
@@ -159,6 +159,12 @@ function isWordChar(code: number): boolean {
   );
 }
 
+function skipSpaces(text: string, index: number): number {
+  let i = index;
+  while (i < text.length && text.charCodeAt(i) === 32) i += 1;
+  return i;
+}
+
 function skipHorizontalSpaces(text: string, index: number): number {
   let i = index;
   while (i < text.length) {
@@ -240,40 +246,63 @@ function isJsonText(value: string, sample: string, summaryTruncated: boolean): b
 
 // --- Token / Secret / JWT / Key ---
 
-function isValidJwtHeader(segment: string): boolean {
-  if (segment.length < 8 || segment.length > 256 || !BASE64URL_RE.test(segment)) return false;
+function parseJwtJsonSegment(segment: string): Record<string, unknown> | null {
+  if (segment.length < 2 || segment.length % 4 === 1 || !BASE64URL_RE.test(segment)) return null;
   const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
   const padLen = (4 - (normalized.length % 4)) % 4;
-  if (padLen === 3) return false;
+  if (padLen === 3) return null;
   const padded = padLen ? `${normalized}${'='.repeat(padLen)}` : normalized;
   try {
-    const decoded = atob(padded);
-    if (decoded.length < 6 || decoded.charCodeAt(0) !== 123) return false;
+    const binary = atob(padded);
+    if (binary.length < 2) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const decoded = UTF8_STRICT_DECODER.decode(bytes);
+    if (decoded.length < 2 || decoded.charCodeAt(0) !== 123) return null;
     const parsed: unknown = JSON.parse(decoded);
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
-    const record = parsed as Record<string, unknown>;
-    return typeof record.alg === 'string' || typeof record.typ === 'string';
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function isJwtToken(sample: string, summaryTruncated: boolean): boolean {
-  if (sample.length < 20 || !sample.startsWith('eyJ') || hasAnyWhitespace(sample)) return false;
-  const dot1 = sample.indexOf('.');
-  if (dot1 < 8 || dot1 > 256) return false;
-  if (!isValidJwtHeader(sample.slice(0, dot1))) return false;
-  const dot2 = sample.indexOf('.', dot1 + 1);
-  if (dot2 === -1) {
-    if (!summaryTruncated) return false;
-    const payload = sample.slice(dot1 + 1);
-    return payload.length >= 8 && BASE64URL_RE.test(payload);
+function isJwtToken(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (summaryTruncated) {
+    if (sample.length < 20 || !sample.startsWith('eyJ') || hasAnyWhitespace(sample)) return false;
+    const dot1 = sample.indexOf('.');
+    if (dot1 < 8 || dot1 > 256) return false;
+    const header = parseJwtJsonSegment(sample.slice(0, dot1));
+    if (!header || (typeof header.alg !== 'string' && typeof header.typ !== 'string')) return false;
+    const dot2 = sample.indexOf('.', dot1 + 1);
+    if (dot2 === -1) {
+      const payload = sample.slice(dot1 + 1);
+      return payload.length >= 8 && BASE64URL_RE.test(payload);
+    }
+    if (dot2 - dot1 - 1 < 8) return false;
+    if (!BASE64URL_RE.test(sample.slice(dot1 + 1, dot2))) return false;
+    if (sample.indexOf('.', dot2 + 1) !== -1) return false;
+    const sig = sample.slice(dot2 + 1);
+    return sig.length === 0 || BASE64URL_RE.test(sig);
   }
-  if (dot2 - dot1 - 1 < 8) return false;
-  if (!BASE64URL_RE.test(sample.slice(dot1 + 1, dot2))) return false;
-  if (sample.indexOf('.', dot2 + 1) !== -1) return false;
-  const sig = sample.slice(dot2 + 1);
-  return sig.length === 0 || BASE64URL_RE.test(sig);
+
+  if (
+    value.length < 20
+    || value.length > MAX_SMART_VISUAL_TEXT_CHARS
+    || !value.startsWith('eyJ')
+    || hasAnyWhitespace(value)
+  ) {
+    return false;
+  }
+  const dot1 = value.indexOf('.', 8);
+  if (dot1 === -1) return false;
+  const dot2 = value.indexOf('.', dot1 + 1);
+  if (dot2 - dot1 - 1 < 8 || value.indexOf('.', dot2 + 1) !== -1) return false;
+  const sig = value.slice(dot2 + 1);
+  if (sig.length > 0 && !BASE64URL_RE.test(sig)) return false;
+  const header = parseJwtJsonSegment(value.slice(0, dot1));
+  if (!header || (typeof header.alg !== 'string' && typeof header.typ !== 'string')) return false;
+  return parseJwtJsonSegment(value.slice(dot1 + 1, dot2)) !== null;
 }
 
 function isPemBlock(sample: string): boolean {
@@ -302,8 +331,15 @@ const TOKEN_PREFIX_MIN_LEN: ReadonlyArray<readonly [prefix: string, minLen: numb
   ['sk-', 24],
 ];
 
-function isTokenByFirstWord(sample: string, word: string, wordEnd: number, summaryTruncated: boolean): boolean {
-  if (sample.startsWith('eyJ') && isJwtToken(sample, summaryTruncated)) return true;
+function isTokenByFirstWord(
+  value: string,
+  sample: string,
+  word: string,
+  wordEnd: number,
+  summaryTruncated: boolean,
+  skipJwt = false,
+): boolean {
+  if (!skipJwt && sample.startsWith('eyJ') && isJwtToken(value, sample, summaryTruncated)) return true;
 
   if (
     word === 'ssh-ed25519'
@@ -568,9 +604,9 @@ function isCronText(value: string): boolean {
 // --- Terminal / CLI ---
 
 function isTerminalCommand(sample: string, cmd: string, cmdEnd: number): boolean {
-  if (!CLI_ALL_COMMANDS.has(cmd)) return false;
-  const argStart = skipHorizontalSpaces(sample, cmdEnd);
-  if (argStart === cmdEnd || argStart >= sample.length) return false;
+  if (!CLI_ALL_COMMANDS.has(cmd) || sample.charCodeAt(cmdEnd) !== 32) return false;
+  const argStart = skipSpaces(sample, cmdEnd);
+  if (argStart >= sample.length) return false;
 
   if (cmd === 'npx') {
     const ch = sample.charCodeAt(argStart);
@@ -584,8 +620,10 @@ function isTerminalCommand(sample: string, cmd: string, cmdEnd: number): boolean
   if (cmd === 'go') return CLI_GO_SUBS.has(next.word);
   if (cmd === 'docker') {
     if (next.word === 'compose') {
-      const subStart = skipHorizontalSpaces(sample, next.end);
-      if (subStart === next.end || subStart >= sample.length) return true;
+      if (next.end === sample.length) return true;
+      if (sample.charCodeAt(next.end) !== 32) return false;
+      const subStart = skipSpaces(sample, next.end);
+      if (subStart >= sample.length) return true;
       const sub = readWord(sample, subStart);
       return CLI_DOCKER_SUBS.has(sub.word);
     }
@@ -603,14 +641,15 @@ function isTerminalCommand(sample: string, cmd: string, cmdEnd: number): boolean
 function tryMatchTerminal(sample: string): boolean {
   let pos = 0;
   if (sample.charCodeAt(0) === 36) { // '$'
-    const afterDollar = skipHorizontalSpaces(sample, 1);
-    if (afterDollar === 1 || afterDollar >= sample.length) return false;
-    pos = afterDollar;
+    if (sample.charCodeAt(1) !== 32) return false;
+    pos = skipSpaces(sample, 1);
+    if (pos >= sample.length) return false;
   }
   let first = readWord(sample, pos);
   if (first.word === 'sudo') {
-    const afterSudo = skipHorizontalSpaces(sample, first.end);
-    if (afterSudo === first.end || afterSudo >= sample.length) return false;
+    if (sample.charCodeAt(first.end) !== 32) return false;
+    const afterSudo = skipSpaces(sample, first.end);
+    if (afterSudo >= sample.length) return false;
     first = readWord(sample, afterSudo);
   }
   return first.word.length > 0 && isTerminalCommand(sample, first.word, first.end);
@@ -619,8 +658,9 @@ function tryMatchTerminal(sample: string): boolean {
 // --- SQL ---
 
 function isSqlText(sample: string, firstWordLower: string, wordEnd: number): boolean {
-  if (!SQL_FIRST_WORDS.has(firstWordLower)) return false;
-  if (wordEnd >= sample.length || sample.charCodeAt(wordEnd) > 32) return false;
+  if (!SQL_FIRST_WORDS.has(firstWordLower) || wordEnd >= sample.length) return false;
+  const sep = sample.charCodeAt(wordEnd);
+  if (sep !== 32 && sep !== 10 && sep !== 13) return false;
   const rest = sample.slice(wordEnd);
   if (firstWordLower === 'select') return /\bFROM\b/i.test(rest);
   if (firstWordLower === 'insert') return /^\s+INTO\b/i.test(rest);
@@ -903,13 +943,9 @@ function isImageDataUriText(value: string, sample: string, summaryTruncated: boo
   return isInlineSvgText(decoded, decoded.slice(0, MAX_SAMPLE_CHARS), false);
 }
 
-function stripShellPrompt(text: string): string {
-  return text.startsWith('$') ? text.slice(skipHorizontalSpaces(text, 1)) : text;
-}
-
 function isCurlCommandText(value: string, sample: string, summaryTruncated: boolean): boolean {
   if (!summaryTruncated) {
-    return parseSmartCurl(stripShellPrompt(value)) !== null;
+    return parseSmartCurl(value) !== null;
   }
   const normalizedSample = stripShellPrompt(sample);
   if (parseSmartCurl(normalizedSample) !== null) return true;
@@ -1028,9 +1064,16 @@ function isTableText(value: string, sample: string, summaryTruncated: boolean): 
     return value.length <= MAX_SMART_TABLE_CHARS && parseSmartTable(value) !== null;
   }
   const lastNl = sample.lastIndexOf('\n');
-  if (lastNl === -1) return false;
+  if (lastNl === -1) {
+    return sample.indexOf('\t') !== -1 && parseSmartTable(sample) !== null;
+  }
   const completePrefix = sample.slice(0, lastNl);
-  return completePrefix.indexOf('\n') !== -1 && parseSmartTable(completePrefix) !== null;
+  if (completePrefix.indexOf('\n') !== -1) {
+    return parseSmartTable(completePrefix) !== null;
+  }
+  return completePrefix.indexOf('\t') !== -1
+    && sample.indexOf('\t', lastNl + 1) !== -1
+    && parseSmartTable(completePrefix) !== null;
 }
 
 function isMarkdownText(value: string, sample: string, summaryTruncated: boolean): boolean {
@@ -1045,19 +1088,80 @@ function classifyStructuredFallback(
   sample: string,
   multiline: boolean,
   summaryTruncated: boolean,
+  rawTableInput?: string,
+  skipStructured = false,
 ): PlainTextVisualKind {
-  if (isTableText(value, sample, summaryTruncated)) return 'table';
-  if (isMarkdownText(value, sample, summaryTruncated)) return 'markdown';
+  if (!skipStructured) {
+    const tableValue = rawTableInput ?? value;
+    const tableSample = tableValue === value
+      ? sample
+      : (tableValue.length > MAX_SAMPLE_CHARS ? tableValue.slice(0, MAX_SAMPLE_CHARS) : tableValue);
+    if (isTableText(tableValue, tableSample, summaryTruncated)) return 'table';
+    if (isMarkdownText(value, sample, summaryTruncated)) return 'markdown';
+  }
   return multiline && isMultilineCode(sample) ? 'code' : 'plain';
 }
 
 // --- Unified O(1)-dispatched classifier ---
 
+function startsWithLocalFilePath(
+  value: string,
+  sample: string,
+  c0: number,
+  multiline: boolean,
+): boolean {
+  return !multiline
+    && (c0 === 47 || c0 === 126 || c0 === 92 || c0 === 34 || c0 === 39
+      || (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && sample.charCodeAt(1) === 58))
+    && isLocalFilePathText(value);
+}
+
+export function hasPriorityNonStructuredPrefix(trimmed: string): boolean {
+  const len = trimmed.length;
+  if (len < 2) return false;
+
+  const sample = len > MAX_SAMPLE_CHARS ? trimmed.slice(0, MAX_SAMPLE_CHARS) : trimmed;
+  const c0 = sample.charCodeAt(0);
+  const multiline = sample.indexOf('\n') !== -1;
+
+  if (startsWithLocalFilePath(trimmed, sample, c0, multiline)) {
+    return true;
+  }
+
+  if (len < 3) return false;
+  if (c0 === 91) return !multiline && SINGLE_LINE_CSS_RE.test(sample);
+  if (c0 === 60) return isHtmlMarkup(sample);
+  if (c0 === 35) {
+    return sample.charCodeAt(1) === 33
+      || (sample.startsWith('#include') && CODE_START_RE.test(sample))
+      || (!multiline && SINGLE_LINE_CSS_RE.test(sample));
+  }
+  if (c0 === 45) return isPemBlock(sample);
+  if (c0 === 46 || c0 === 64 || c0 === 58) {
+    return (c0 === 64 && CODE_START_RE.test(sample)) || (!multiline && SINGLE_LINE_CSS_RE.test(sample));
+  }
+  if (c0 === 36) return tryMatchTerminal(sample);
+
+  if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
+    const { word, end } = readWord(sample, 0);
+    const lowerWord = word.toLowerCase();
+    if (isTokenByFirstWord(trimmed, sample, word, end, false, true)) return true;
+    if ((word === 'sudo' || CLI_ALL_COMMANDS.has(word)) && tryMatchTerminal(sample)) return true;
+    if (SQL_FIRST_WORDS.has(lowerWord) && isSqlText(sample, lowerWord, end)) return true;
+    if (sample.charCodeAt(end) !== 9 && CODE_START_WORDS.has(word) && CODE_START_RE.test(sample)) return true;
+    if (!multiline && sample.indexOf('{') !== -1 && SINGLE_LINE_CSS_RE.test(sample)) return true;
+  }
+
+  return false;
+}
+
 export function classifyPlainTextKind(
   value: string,
   summaryTruncated = false,
-  options?: { skipJson?: boolean },
+  options?: { skipJson?: boolean; skipStructured?: boolean; rawTableInput?: string },
 ): PlainTextVisualKind {
+  const rawTableInput = options?.rawTableInput;
+  const skipStructured = options?.skipStructured ?? false;
   const len = value.length;
   if (len < 2) return 'plain';
 
@@ -1066,12 +1170,7 @@ export function classifyPlainTextKind(
   const multiline = sample.indexOf('\n') !== -1;
 
   // 0. Local file paths ('/', '~/', '~\', 'C:\', 'C:/', '\\?\C:\', or symmetrically quoted)
-  if (
-    !multiline
-    && (c0 === 47 || c0 === 126 || c0 === 92 || c0 === 34 || c0 === 39
-      || (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && sample.charCodeAt(1) === 58))
-    && isLocalFilePathText(value)
-  ) {
+  if (startsWithLocalFilePath(value, sample, c0, multiline)) {
     return 'filePath';
   }
 
@@ -1081,14 +1180,14 @@ export function classifyPlainTextKind(
   if (c0 === 123 || c0 === 91) {
     if (!options?.skipJson && isJsonText(value, sample, summaryTruncated)) return 'json';
     if (c0 === 91 && !multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 2. Inline SVG / HTML / XML ('<')
   if (c0 === 60) {
     if (isInlineSvgText(value, sample, summaryTruncated)) return 'imageData';
     if (isHtmlMarkup(sample)) return 'code';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 3. Shebang / #include / #id CSS / Markdown heading ('#')
@@ -1096,14 +1195,14 @@ export function classifyPlainTextKind(
     if (sample.charCodeAt(1) === 33) return 'terminal'; // '#!'
     if (sample.startsWith('#include') && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 4. PEM block / negative math / Markdown list ('-')
   if (c0 === 45) {
     if (isPemBlock(sample)) return 'token';
     if (!multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 5. Numeric, '*', '(', '+' start -> time / number / ip / id / math / base64
@@ -1118,11 +1217,11 @@ export function classifyPlainTextKind(
       if (c0 >= 48 && c0 <= 57 && isIpv4OrCidr(value)) return 'ip';
       if (c0 >= 48 && c0 <= 57 && len >= 24 && len <= 52 && parseSmartId(value) !== null) return 'id';
       if (c0 !== 42 && parseSmartMath(value) !== null) return 'math';
-      if (c0 >= 48 && c0 <= 57 && decodeSmartBase64Text(value) !== null) return 'decoded';
-    } else if (c0 >= 48 && c0 <= 57 && !summaryTruncated && decodeSmartBase64Text(value) !== null) {
+      if (c0 >= 48 && c0 <= 57 && !skipStructured && decodeSmartBase64Text(value) !== null) return 'decoded';
+    } else if (c0 >= 48 && c0 <= 57 && !summaryTruncated && !skipStructured && decodeSmartBase64Text(value) !== null) {
       return 'decoded';
     }
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 6. CSS selector / at-rule / leading decimal math ('.', '@', ':')
@@ -1130,25 +1229,27 @@ export function classifyPlainTextKind(
     if (c0 === 64 && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
     if (c0 === 46 && !multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 7. Non-ASCII start (e.g. CJK prose / CJK table / CJK markdown)
   if (c0 >= 0x80) {
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 8. '$' shell prompt prefix (including '$ curl ...')
   if (c0 === 36) {
-    const afterDollar = skipHorizontalSpaces(sample, 1);
-    if (afterDollar > 1 && afterDollar < sample.length) {
-      const cmd = readWord(sample, afterDollar).word.toLowerCase();
-      if ((cmd === 'curl' || cmd === 'curl.exe') && isCurlCommandText(value, sample, summaryTruncated)) {
-        return 'curl';
+    if (sample.charCodeAt(1) === 32) {
+      const afterDollar = skipSpaces(sample, 1);
+      if (afterDollar < sample.length) {
+        const cmd = readWord(sample, afterDollar).word.toLowerCase();
+        if ((cmd === 'curl' || cmd === 'curl.exe') && isCurlCommandText(value, sample, summaryTruncated)) {
+          return 'curl';
+        }
       }
+      if (tryMatchTerminal(sample)) return 'terminal';
     }
-    if (tryMatchTerminal(sample)) return 'terminal';
-    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
   // 9. ASCII letter start -> O(1) first-word dispatch
@@ -1167,7 +1268,7 @@ export function classifyPlainTextKind(
     const lowerWord = word.toLowerCase();
 
     // 9b. Token / JWT / SSH / Bearer / API key
-    if (isTokenByFirstWord(sample, word, end, summaryTruncated)) return 'token';
+    if (isTokenByFirstWord(value, sample, word, end, summaryTruncated)) return 'token';
 
     // 9c. Structured cURL HTTP request (bare `curl https://...` falls through to terminal)
     if (lowerWord === 'curl' && isCurlCommandText(value, sample, summaryTruncated)) {
@@ -1195,7 +1296,7 @@ export function classifyPlainTextKind(
     }
 
     // 9h. Code start declarations
-    if (CODE_START_WORDS.has(word) && CODE_START_RE.test(sample)) {
+    if (sample.charCodeAt(end) !== 9 && CODE_START_WORDS.has(word) && CODE_START_RE.test(sample)) {
       return 'code';
     }
 
@@ -1205,13 +1306,13 @@ export function classifyPlainTextKind(
     }
 
     // 9j. Decodable Base64 text
-    if (!summaryTruncated && decodeSmartBase64Text(value) !== null) {
+    if (!summaryTruncated && !skipStructured && decodeSmartBase64Text(value) !== null) {
       return 'decoded';
     }
   }
 
   // 10. Structured fallback (table / markdown / multiline code)
-  return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
+  return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
 }
 
 export function isCodeText(value: string): boolean {
@@ -1269,6 +1370,6 @@ export function recognizeClipboardText(raw: string, summaryTruncated = false): T
 
   const color = parseClipboardColorTrimmed(trimmed);
   if (color) return { leading, trimmed, trailing, match: color };
-  const plainKind = classifyPlainTextKind(trimmed, summaryTruncated);
+  const plainKind = classifyPlainTextKind(trimmed, summaryTruncated, { rawTableInput: raw });
   return { leading, trimmed, trailing, match: { kind: plainKind } };
 }

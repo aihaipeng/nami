@@ -1,4 +1,4 @@
-import { parseClipboardLinkTrimmed } from './textClassify';
+import { parseClipboardLinkTrimmed, trimClassifyNoiseBounds } from './textClassify';
 
 export type SmartCurl = {
   kind: 'curl';
@@ -403,14 +403,22 @@ function scanCurlTokens(tokens: string[], collectPayload: boolean): ScannedCurl 
   return { method, url, hasStructuredDetails, headers, body };
 }
 
+export function stripShellPrompt(text: string): string {
+  if (!text.startsWith('$') || text.charCodeAt(1) !== 32) return text;
+  let i = 2;
+  while (i < text.length && text.charCodeAt(i) === 32) i += 1;
+  return i < text.length ? text.slice(i) : '';
+}
+
 /**
  * Lightweight detection marker for cURL commands.
  * Performs O(1) prefix & size rejection, allocates no formatted JSON or retained headers.
  */
 export function parseSmartCurl(trimmed: string): SmartCurl | null {
-  if (!trimmed || trimmed.length > MAX_SMART_CURL_CHARS) return null;
-  if (!CURL_PREFIX_RE.test(trimmed)) return null;
-  const tokens = tokenizeShell(trimmed);
+  const normalized = stripShellPrompt(trimmed);
+  if (!normalized || normalized.length > MAX_SMART_CURL_CHARS) return null;
+  if (!CURL_PREFIX_RE.test(normalized)) return null;
+  const tokens = tokenizeShell(normalized);
   if (!tokens) return null;
   return scanCurlTokens(tokens, false) ? { kind: 'curl' } : null;
 }
@@ -419,10 +427,11 @@ export function parseSmartCurl(trimmed: string): SmartCurl | null {
  * On-demand lazy parser called only when the user switches to the Request tab.
  */
 export function parseCurlRequest(raw: string): ParsedCurlRequest | null {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_SMART_CURL_CHARS) return null;
-  if (!CURL_PREFIX_RE.test(trimmed)) return null;
-  const tokens = tokenizeShell(trimmed);
+  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const normalized = stripShellPrompt(trimmed);
+  if (!normalized || normalized.length > MAX_SMART_CURL_CHARS) return null;
+  if (!CURL_PREFIX_RE.test(normalized)) return null;
+  const tokens = tokenizeShell(normalized);
   if (!tokens) return null;
   const scanned = scanCurlTokens(tokens, true);
   if (!scanned) return null;

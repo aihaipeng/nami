@@ -315,6 +315,7 @@ describe('clipboard L1 text content recognition', () => {
       'sk-1234',
       'eyJnot_a_jwt_because_spaces here',
       'eyJbm90X2pzb259.eyJhIjoxfQ.sig',
+      'eyJhbGciOiJIUzI1NiJ9.not_valid_json_payload.sig123456',
       '13800138000',
       '9999999999',
       '2026-02-30',
@@ -384,12 +385,27 @@ describe('clipboard L1 text content recognition', () => {
       'Name\tRole\tCity\nAlice\tEngineer\tShanghai\nBob\tDesigner\tTokyo',
       'name,role,city\nAlice,Engineer,Shanghai\nBob,Designer,Tokyo',
       '101\tAlice\tActive',
+      'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t',
+      '\tPhone\tCity\nAlice\t13800138000\tTokyo\nBob\t13900139000\tOsaka',
+      'type\tname\tprice\nPro\tPlan A\t29',
+      'select\titem\tfrom\tqty\n1\tBook\tCN\t2',
+      'sudo\tgit status\tok',
+      '$\tgit status\t100',
+      'docker compose\tup\tprod',
     ]) {
       expect(recognizeClipboardText(table).match.kind, table).toBe('table');
     }
     expect(
       recognizeClipboardText('name,role,city\nAlice,Engineer,Shanghai\nBob,Desig', true).match.kind,
       'truncated csv table',
+    ).toBe('table');
+    expect(
+      recognizeClipboardText(`Alpha\t${'x'.repeat(245)}\tGamma`, true).match.kind,
+      'truncated wide single-row tsv',
+    ).toBe('table');
+    expect(
+      recognizeClipboardText(`ColA\t${'x'.repeat(170)}\tColC\nRow1\t${'y'.repeat(60)}`, true).match.kind,
+      'truncated 2-row wide tsv',
     ).toBe('table');
 
     for (const math of [

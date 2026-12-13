@@ -54,7 +54,7 @@ import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
-import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, formatSmartJson, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, type SmartImageData } from './smartDetail';
+import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, formatSmartJson, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, resolveSmartDecoded, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type MessageKey, type Translate } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
 import type { ClipboardResult } from '../shared/contracts';
@@ -658,9 +658,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const canSwitchDecodedView = Boolean(current?.kind === 'text' && smart?.kind === 'decoded');
   const activeDecodedMode = canSwitchDecodedView ? decodedViewMode : 'raw';
   const showingDecodedView = canSwitchDecodedView && activeDecodedMode === 'decoded';
-  const derivedDecodedText = showingDecodedView && smart?.kind === 'decoded'
-    ? (smart.jsonPretty ?? smart.text)
-    : null;
+  const resolvedDecoded = useMemo(
+    () => (showingDecodedView && current && smart?.kind === 'decoded'
+      ? resolveSmartDecoded(current.text, smart.encoding)
+      : null),
+    [showingDecodedView, current?.text, smart],
+  );
+  const derivedDecodedText = resolvedDecoded ? (resolvedDecoded.jsonPretty ?? resolvedDecoded.text) : null;
   const canSwitchMarkdownView = Boolean(current?.kind === 'text' && smart?.kind === 'markdown');
   const activeMarkdownMode = canSwitchMarkdownView ? markdownViewMode : 'raw';
   const showingMarkdownPreview = canSwitchMarkdownView && activeMarkdownMode === 'preview';
