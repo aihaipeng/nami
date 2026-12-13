@@ -5,6 +5,7 @@ import { parseSmartMath } from './smartMath';
 import { isIpv4OrCidr } from './smartNetwork';
 import { MAX_SMART_TABLE_CHARS, parseSmartTable } from './smartTable';
 import {
+  isClipboardFtpUrlTrimmed,
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
   parseClipboardLinkTrimmed,
@@ -26,6 +27,7 @@ export type PlainTextVisualKind =
   | 'id'
   | 'number'
   | 'filePath'
+  | 'ftp'
   | 'curl'
   | 'imageData'
   | 'decoded';
@@ -48,6 +50,7 @@ export type RecognizedText =
   | { kind: 'id' }
   | { kind: 'number' }
   | { kind: 'filePath' }
+  | { kind: 'ftp' }
   | { kind: 'curl' }
   | { kind: 'imageData' }
   | { kind: 'decoded' };
@@ -1153,6 +1156,11 @@ export function classifyPlainTextKind(
     // 9a. Image data URI ('data:image/...')
     if ((c0 === 100 || c0 === 68) && isImageDataUriText(value, sample, summaryTruncated)) {
       return 'imageData';
+    }
+
+    // 9a'. FTP / FTPS transfer URL ('ftp://...' or 'ftps://...')
+    if ((c0 === 102 || c0 === 70) && isClipboardFtpUrlTrimmed(value, summaryTruncated)) {
+      return 'ftp';
     }
 
     const { word, end } = readWord(sample, 0);

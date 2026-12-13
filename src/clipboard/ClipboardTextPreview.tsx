@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, Image, KeyRound, Link2, Table2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Link2, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
   Base64TextIcon,
@@ -341,6 +341,7 @@ const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentTy
   id: IdTextIcon,
   number: NumberTextIcon,
   filePath: FilePathTextIcon,
+  ftp: FolderNetwork,
   curl: ApiTextIcon,
   imageData: SvgTextIcon,
   decoded: Base64TextIcon,

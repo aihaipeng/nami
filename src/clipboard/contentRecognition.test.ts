@@ -73,14 +73,6 @@ describe('clipboard L1 text content recognition', () => {
     });
     expect(wikiParts!.leading + wikiParts!.prefix + wikiParts!.host + wikiParts!.rest + wikiParts!.trailing).toBe(truncatedWiki);
 
-    const truncatedFtp = `ftp://ftp.example.com/archive/${'b'.repeat(230)}`;
-    expect(extractTruncatedLinkDisplay(truncatedFtp)).toMatchObject({
-      prefix: 'ftp://',
-      host: 'ftp.example.com',
-      canonicalHost: 'ftp.example.com',
-      httpPreviewable: false,
-    });
-
     const truncatedBare = `github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`;
     expect(extractTruncatedLinkDisplay(truncatedBare)).toMatchObject({
       prefix: '',
@@ -152,10 +144,6 @@ describe('clipboard L1 text content recognition', () => {
       [
         'github.com/aihaipeng/nami',
         { kind: 'link', prefix: '', host: 'github.com', rest: '/aihaipeng/nami', canonicalHost: 'github.com', httpPreviewable: true },
-      ],
-      [
-        'ftp://ftp.example.com/pub',
-        { kind: 'link', prefix: 'ftp://', host: 'ftp.example.com', rest: '/pub', canonicalHost: 'ftp.example.com', httpPreviewable: false },
       ],
       [
         'HTTPS://Docs.Example.Test',
@@ -463,6 +451,30 @@ describe('clipboard L1 text content recognition', () => {
       expect(recognizeClipboardText(notFp).match.kind, notFp).not.toBe('filePath');
     }
 
+    for (const ftp of [
+      'ftp://ftp.example.com/pub',
+      'ftps://files.example.org/backup/2026.tar.gz',
+      'FTP://192.168.1.10:2121/share',
+      'ftps://[::1]:990/docs',
+      'ftp://localhost/pub',
+      'ftp://nas:21/media',
+    ]) {
+      expect(recognizeClipboardText(ftp).match.kind, ftp).toBe('ftp');
+    }
+    expect(
+      recognizeClipboardText(`ftp://ftp.example.com/archive/${'b'.repeat(230)}(`, true).match.kind,
+      'truncated ftp url',
+    ).toBe('ftp');
+    for (const notFtp of [
+      'ftp://user:pass@ftp.example.com/pub',
+      'ftp:///pub',
+      'ftp://12345',
+      'ftp://nas',
+      'ftp://ftp.example.com/pub extra',
+    ]) {
+      expect(recognizeClipboardText(notFtp).match.kind, notFtp).not.toBe('ftp');
+    }
+
     for (const curl of [
       'curl -X POST https://api.example.test/v1/orders -H "Content-Type: application/json" -d \'{"id":1}\'',
       '$ curl https://api.example.test/v1/search?q=nami',
@@ -514,7 +526,6 @@ describe('clipboard L1 text content recognition', () => {
       '  http://localhost:8080  ',
       'www.example.test/abc',
       'github.com/aihaipeng/nami',
-      'ftp://ftp.example.com/pub',
       'mailto:team@example.com',
       'a+b@example.test',
       '/Users/demo/My File.png',
@@ -533,6 +544,8 @@ describe('clipboard L1 text content recognition', () => {
       '',
       '   ',
       'Hello world',
+      'ftp://ftp.example.com/pub',
+      'ftps://files.example.org/backup',
       'example.test',
       'README.md',
       'react@19.3.1',
