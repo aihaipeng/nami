@@ -4363,18 +4363,19 @@ pub async fn clipboard_open_url(
     app: AppHandle,
     url: String,
 ) -> Result<(), String> {
-    use nami::clipboard::open_target::{self, OpenExecution, OpenTarget};
+    use nami::clipboard::open_target;
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
-    let Some(OpenTarget::Link(url)) = open_target::resolve("text", &url, None)? else {
-        return Err("invalid_argument".into());
+    let execution = match open_target::resolve_url_execution(&url) {
+        Ok(execution) => execution,
+        Err(error) => {
+            emit_clipboard_feedback(&app, &window, "actionFailed");
+            return Err(error);
+        }
     };
-    let result = on_main(&app, move |_| {
-        platform::open_clipboard_target(OpenExecution::Link(url))
-    })
-    .await?;
+    let result = on_main(&app, move |_| platform::open_clipboard_target(execution)).await?;
     match result {
         Ok(()) => {
             emit_clipboard_feedback(&app, &window, "opened");
