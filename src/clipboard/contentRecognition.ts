@@ -1223,8 +1223,6 @@ const TRANSLATABLE_TEXT_KINDS: ReadonlySet<RecognizedText['kind']> = new Set([
   'plain',
   'markdown',
   'table',
-  'json',
-  'code',
 ]);
 
 export function isTranslatableTextKind(kind: RecognizedText['kind'] | null | undefined): boolean {
