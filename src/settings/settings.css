@@ -2064,6 +2064,66 @@ html:root[data-window="settings"] *:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.smart-views-settings .settings-field-lead {
+  gap: 10px;
+}
+
+.smart-views-settings .settings-field-icon {
+  color: var(--s-text-secondary);
+}
+
+.settings-info-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--s-warning-icon);
+  cursor: help;
+}
+
+.settings-info-trigger:hover,
+.settings-info-trigger:focus-visible {
+  background: var(--s-fg-10);
+  outline: none;
+}
+
+.settings-info-trigger svg {
+  display: block;
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.settings-info-tooltip {
+  position: fixed;
+  z-index: 90;
+  max-width: 260px;
+  padding: 6px 10px;
+  border: 1px solid var(--s-popover-border);
+  border-radius: 9px;
+  background: var(--s-popover-bg);
+  color: var(--s-text-primary);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.42;
+  box-shadow: var(--s-popover-shadow), var(--s-popover-highlight);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+}
+
+.settings-info-tooltip[data-visible=true] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
 .clipboard-section-heading {
   padding-inline-end: 2px;
 }
@@ -2708,6 +2768,12 @@ html:root[data-window="settings"] *:focus-visible {
   }
   .settings-toast-host {
     transition: top 160ms ease-out;
+  }
+  .settings-info-trigger {
+    transition: background-color 120ms ease-out, opacity 120ms ease-out;
+  }
+  .settings-info-tooltip {
+    transition: opacity 140ms ease-out, transform 140ms ease-out;
   }
   .settings-disclosure-chevron {
     transition: transform 150ms ease;
