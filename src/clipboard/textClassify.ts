@@ -3,7 +3,7 @@ export type ClipboardSubtype = 'link' | 'email' | 'color';
 export interface ParsedClipboardLink {
   kind: 'link';
   url: URL;
-  scheme: 'http' | 'https' | 'ftp' | 'ftps';
+  scheme: 'http' | 'https';
   canonicalHost: string;
   httpPreviewable: boolean;
   prefix: string;
@@ -238,16 +238,21 @@ function splitAuthorityHostPort(authority: string): { host: string; port: number
   return { host: authority, port: null };
 }
 
-function explicitLinkScheme(value: string): { scheme: 'http' | 'https' | 'ftp' | 'ftps'; end: number } | null {
+function explicitLinkScheme(value: string): { scheme: 'http' | 'https'; end: number } | null {
   if (value.length < 7) return null;
-  const c0 = value.charCodeAt(0) | 32;
-  if (c0 !== 104 && c0 !== 102) return null; // 'h' or 'f'
+  if ((value.charCodeAt(0) | 32) !== 104) return null; // 'h'
   const head = value.slice(0, 8).toLowerCase();
   if (head.startsWith('https://')) return { scheme: 'https', end: 8 };
   if (head.startsWith('http://')) return { scheme: 'http', end: 7 };
-  if (head.startsWith('ftps://')) return { scheme: 'ftps', end: 7 };
-  if (head.startsWith('ftp://')) return { scheme: 'ftp', end: 6 };
   return null;
+}
+
+function explicitFtpSchemeEnd(value: string): number {
+  if (value.length < 7 || (value.charCodeAt(0) | 32) !== 102) return 0; // 'f'
+  const head = value.slice(0, 7).toLowerCase();
+  if (head.startsWith('ftps://')) return 7;
+  if (head.startsWith('ftp://')) return 6;
+  return 0;
 }
 
 function findAuthorityEnd(afterScheme: string): number {
@@ -258,48 +263,75 @@ function findAuthorityEnd(afterScheme: string): number {
   return afterScheme.length;
 }
 
+function parseExplicitSchemeUrl(
+  value: string,
+  schemeEnd: number,
+): { url: URL; canonicalHost: string; authority: string; rest: string } | null {
+  const afterScheme = value.slice(schemeEnd);
+  if (!afterScheme || afterScheme[0] === '/') return null;
+  const authorityEnd = findAuthorityEnd(afterScheme);
+  const authority = afterScheme.slice(0, authorityEnd);
+  const parsedAuthority = splitAuthorityHostPort(authority);
+  if (!parsedAuthority) return null;
+  const { host: rawHost, port } = parsedAuthority;
+  if (hasInvalidRawHostShape(rawHost)) return null;
+  const isIpv6 = rawHost.startsWith('[');
+  const isIpv4 = !isIpv6 && isStrictIpv4Literal(rawHost);
+  if (!isIpv6 && !isIpv4 && looksLikeNumericOrHexIp(rawHost)) return null;
+
+  const parsed = parseUncredentialedUrl(value);
+  if (!parsed) return null;
+  const { url, canonicalHost } = parsed;
+  if (isIpv6) {
+    if (!canonicalHost.startsWith('[') || !canonicalHost.endsWith(']')) return null;
+  } else if (isIpv4) {
+    if (canonicalHost !== rawHost) return null;
+  } else if (canonicalHost === 'localhost') {
+    // Valid loopback host.
+  } else if (canonicalHost.includes('.')) {
+    if (!isValidAsciiDomain(canonicalHost)) return null;
+  } else if (port === null || !isValidAsciiDnsLabel(canonicalHost) || ASCII_DIGITS_RE.test(canonicalHost)) {
+    return null;
+  }
+
+  return {
+    url,
+    canonicalHost,
+    authority,
+    rest: afterScheme.slice(authorityEnd),
+  };
+}
+
+export function isClipboardFtpUrlTrimmed(value: string, summaryTruncated = false): boolean {
+  const schemeEnd = explicitFtpSchemeEnd(value);
+  if (schemeEnd === 0 || !validSingleTokenBounds(value)) return false;
+  if (hasValidLinkSyntax(value) && parseExplicitSchemeUrl(value, schemeEnd) !== null) {
+    return true;
+  }
+  if (!summaryTruncated) return false;
+  const afterScheme = value.slice(schemeEnd);
+  if (!afterScheme || afterScheme[0] === '/') return false;
+  const authorityEnd = findAuthorityEnd(afterScheme);
+  return parseExplicitSchemeUrl(value.slice(0, schemeEnd + authorityEnd), schemeEnd) !== null;
+}
+
 export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | null {
   if (value.indexOf('.') === -1 && value.indexOf(':') === -1) return null;
   if (!validSingleTokenBounds(value) || !hasValidLinkSyntax(value)) return null;
 
   const explicit = explicitLinkScheme(value);
   if (explicit) {
-    const afterScheme = value.slice(explicit.end);
-    if (!afterScheme || afterScheme[0] === '/') return null;
-    const authorityEnd = findAuthorityEnd(afterScheme);
-    const authority = afterScheme.slice(0, authorityEnd);
-    const parsedAuthority = splitAuthorityHostPort(authority);
-    if (!parsedAuthority) return null;
-    const { host: rawHost, port } = parsedAuthority;
-    if (hasInvalidRawHostShape(rawHost)) return null;
-    const isIpv6 = rawHost.startsWith('[');
-    const isIpv4 = !isIpv6 && isStrictIpv4Literal(rawHost);
-    if (!isIpv6 && !isIpv4 && looksLikeNumericOrHexIp(rawHost)) return null;
-
-    const parsed = parseUncredentialedUrl(value);
+    const parsed = parseExplicitSchemeUrl(value, explicit.end);
     if (!parsed) return null;
-    const { url, canonicalHost } = parsed;
-    if (isIpv6) {
-      if (!canonicalHost.startsWith('[') || !canonicalHost.endsWith(']')) return null;
-    } else if (isIpv4) {
-      if (canonicalHost !== rawHost) return null;
-    } else if (canonicalHost === 'localhost') {
-      // Valid loopback host.
-    } else if (canonicalHost.includes('.')) {
-      if (!isValidAsciiDomain(canonicalHost)) return null;
-    } else if (port === null || !isValidAsciiDnsLabel(canonicalHost) || ASCII_DIGITS_RE.test(canonicalHost)) {
-      return null;
-    }
-
     return {
       kind: 'link',
-      url,
+      url: parsed.url,
       scheme: explicit.scheme,
-      canonicalHost,
-      httpPreviewable: explicit.scheme === 'http' || explicit.scheme === 'https',
+      canonicalHost: parsed.canonicalHost,
+      httpPreviewable: true,
       prefix: value.slice(0, explicit.end),
-      host: authority,
-      rest: afterScheme.slice(authorityEnd),
+      host: parsed.authority,
+      rest: parsed.rest,
     };
   }
 
@@ -389,7 +421,7 @@ export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay |
   if (!authority || authority.includes('@')) return null;
   const parsedAuthority = splitAuthorityHostPort(authority);
   if (!parsedAuthority) return null;
-  const httpPreviewable = explicit ? (explicit.scheme === 'http' || explicit.scheme === 'https') : true;
+  const httpPreviewable = true;
   let canonicalHost: string | null = null;
   try {
     const probe = new URL(`${explicit ? `${explicit.scheme}://` : 'https://'}${authority}`);

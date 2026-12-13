@@ -10,7 +10,7 @@ export type TextOpenTargetKind = 'link' | 'email' | 'file';
 
 export const TEXT_SUMMARY_MAX_CHARS = 256;
 const OPEN_TARGET_CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
-const TRUNCATED_TARGET_PREFIXES = ['http://', 'https://', 'ftp://', 'ftps://', 'mailto:', 'www.'] as const;
+const TRUNCATED_TARGET_PREFIXES = ['http://', 'https://', 'mailto:', 'www.'] as const;
 
 export function normalizeTextOpenTargetKind(kind: unknown): TextOpenTargetKind | null {
   return kind === 'file' || kind === 'link' || kind === 'email' ? kind : null;

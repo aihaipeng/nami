@@ -28,7 +28,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 20;
+const VERSION: i64 = 21;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
@@ -215,6 +215,36 @@ fn migrate_v15(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+fn migrate_v21(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if clipboard::has_column(&tx, "clipboard_records", "text_subtype")? {
+        let mut select = tx
+            .prepare(
+                "SELECT r.sequence, c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='text' AND r.text_subtype='link'",
+            )
+            .map_err(storage_error)?;
+        let mut update = tx
+            .prepare("UPDATE clipboard_records SET text_subtype=?1 WHERE sequence=?2")
+            .map_err(storage_error)?;
+        let mut rows = select.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let sequence: i64 = row.get(0).map_err(storage_error)?;
+            let text: String = row.get(1).map_err(storage_error)?;
+            let subtype = crate::clipboard::classify::classify_text_subtype(&text).unwrap_or("");
+            if subtype != "link" {
+                update
+                    .execute(rusqlite::params![subtype, sequence])
+                    .map_err(storage_error)?;
+            }
+        }
+    }
+    tx.pragma_update(None, "user_version", 21)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteCompactPolicy {
     pub min_reclaimable_bytes: u64,
@@ -358,6 +388,9 @@ impl HistoryDatabase {
         }
         if version < 20 {
             clipboard::migrate_v20(&mut connection)?;
+        }
+        if version < 21 {
+            migrate_v21(&mut connection)?;
         }
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
@@ -1052,7 +1085,7 @@ mod tests {
             .map(|r| r.id)
             .collect();
         link_ids.sort();
-        assert_eq!(link_ids, vec!["bare-domain", "ftp-link"]);
+        assert_eq!(link_ids, vec!["bare-domain"]);
 
         let email_ids: Vec<_> = db
             .clipboard_page_filtered("", false, Some("email"), None, 20)
@@ -1077,7 +1110,8 @@ mod tests {
                 "false-email",
                 "false-link-int",
                 "false-link-paren",
-                "file-md"
+                "file-md",
+                "ftp-link"
             ]
         );
     }
@@ -1178,10 +1212,7 @@ mod tests {
             ids.sort();
             ids
         };
-        assert_eq!(
-            ids_for("link"),
-            vec!["bare-domain", "ftp-link", "https-link"]
-        );
+        assert_eq!(ids_for("link"), vec!["bare-domain", "https-link"]);
         assert_eq!(ids_for("email"), vec!["email-addr", "mailto-email"]);
         assert_eq!(ids_for("color"), vec!["hex-color"]);
         assert_eq!(
@@ -1191,6 +1222,7 @@ mod tests {
                 "false-link-int",
                 "false-link-paren",
                 "file-md",
+                "ftp-link",
                 "plain-note",
                 "short-num",
             ]
@@ -1453,7 +1485,7 @@ mod tests {
             .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(user_version, 20);
+        assert_eq!(user_version, VERSION);
         let auto_vacuum: i64 = db
             .connection
             .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
@@ -1515,5 +1547,61 @@ mod tests {
         drop(restored);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_v20_to_v21_reclassifies_legacy_ftp_links_as_text() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text, stale_subtype) in [
+                ("https-link", "https://example.com/docs", "link"),
+                ("ftp-link", "ftp://ftp.example.com/pub", "link"),
+                ("ftps-link", "ftps://files.example.org/backup", "link"),
+                ("plain-note", "Hello", ""),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-13T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+                db.connection
+                    .execute(
+                        "UPDATE clipboard_records SET text_subtype=?1 WHERE id=?2",
+                        rusqlite::params![stale_subtype, id],
+                    )
+                    .unwrap();
+            }
+            db.connection
+                .pragma_update(None, "user_version", 20)
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |subtype: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(subtype), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids_for("link"), vec!["https-link"]);
+        assert_eq!(ids_for("text"), vec!["ftp-link", "ftps-link", "plain-note"]);
     }
 }

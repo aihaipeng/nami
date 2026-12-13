@@ -463,12 +463,6 @@ mod tests {
             ))
         );
         assert_eq!(
-            text("ftp://ftp.example.com/pub"),
-            Some(OpenTarget::Link(
-                Url::parse("ftp://ftp.example.com/pub").unwrap()
-            ))
-        );
-        assert_eq!(
             text("a+b?c%0a@example.test"),
             Some(OpenTarget::Email(
                 Url::parse("mailto:a%2Bb%3Fc%250a@example.test").unwrap()
@@ -481,6 +475,8 @@ mod tests {
             ))
         );
         for value in [
+            "ftp://ftp.example.com/pub",
+            "ftps://files.example.org/backup",
             "example.test",
             "README.md",
             "main.rs",

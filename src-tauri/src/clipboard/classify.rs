@@ -14,7 +14,7 @@ const MAX_LINK_OR_EMAIL_UTF16: usize = 4096;
 /// (`.md`, `.py`, `.rs`, `.sh`, `.pl`, `.cc`, `.so`, `.ml`, `.zip`, `.mov`, `.app`, `.pub`)
 /// or frequent code member names (`.id`, `.in`, `.is`, `.it`, `.at`, `.to`, `.do`, `.by`,
 /// `.name`, `.info`, `.host`, `.run`, `.top`, `.link`, `.page`, `.store`, `.email`).
-/// Those domains remain recognized whenever written with `http(s)://`, `ftp(s)://`, or `www.`.
+/// Those domains remain recognized whenever written with `http(s)://` or `www.`.
 const BARE_DOMAIN_TLDS: &[&str] = &[
     // Sorted alphabetically for binary_search.
     "ae", "aero", "ai", "asia", "au", "biz", "blog", "br", "ca", "ch", "cloud", "cn", "co", "com",
@@ -468,12 +468,7 @@ fn split_authority_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
 }
 
 fn explicit_link_scheme(value: &str) -> Option<(&'static str, usize)> {
-    for (prefix, scheme) in [
-        ("https://", "https"),
-        ("http://", "http"),
-        ("ftps://", "ftps"),
-        ("ftp://", "ftp"),
-    ] {
+    for (prefix, scheme) in [("https://", "https"), ("http://", "http")] {
         if starts_with_ignore_ascii_case(value, prefix) {
             return Some((scheme, prefix.len()));
         }

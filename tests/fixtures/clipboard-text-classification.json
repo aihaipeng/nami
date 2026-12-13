@@ -28,8 +28,6 @@
     { "input": "t.me/telegram", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "t.me" },
     { "input": "google.co.jp/search?q=nami", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "google.co.jp" },
     { "input": "github.com/@owner/repo", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "github.com" },
-    { "input": "ftp://ftp.example.com/pub/file.tar.gz", "subtype": "link", "openTarget": "link", "httpPreviewable": false, "canonicalHost": "ftp.example.com" },
-    { "input": "ftps://files.example.org/backup", "subtype": "link", "openTarget": "link", "httpPreviewable": false, "canonicalHost": "files.example.org" },
 
     { "input": "user@example.com", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "  first.last+tag@sub.example.co.uk ", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
@@ -95,6 +93,8 @@
     { "input": "youtu.be/dQw4w9WgXcQ", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "package.json", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "Cargo.toml", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "ftp://ftp.example.com/pub/file.tar.gz", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "ftps://files.example.org/backup", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "file:///tmp/test.txt", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "javascript:alert(1)", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "data:text/html,<h1>hi</h1>", "subtype": null, "openTarget": null, "httpPreviewable": false },
