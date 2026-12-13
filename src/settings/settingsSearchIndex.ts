@@ -775,7 +775,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'networkProxyHeading',
     titleKey: 'proxyScopeLinkPreview',
     extraKeys: ['proxyScope'],
-    keywords: ['network', 'proxy', 'link', 'preview', 'web', '网络', '代理', '网页', '链接', '预览'],
+    keywords: ['network', 'proxy', 'link', 'preview', 'web', '网络', '代理', '网页', '网址', '链接', '预览'],
   },
   {
     key: 'system.logDir',

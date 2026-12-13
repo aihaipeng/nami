@@ -60,7 +60,7 @@ describe('clipboard recording settings', () => {
     await emit('locale_changed', 'zh-CN');
     const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页信息' });
     expect(zhLinkToggle.checked).toBe(false);
-    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('联网获取公网链接的图标、标题、封面与目标链接；关闭后清除缓存');
+    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('联网获取公网网址的图标、标题、封面与目标链接；关闭后清除缓存');
   });
 
   it('saves the shared opening focus from Clipboard settings', async () => {
@@ -3070,7 +3070,7 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await emit('locale_changed', 'zh-CN');
     const zhCaptureGroup = await screen.findByRole('group', { name: '记录类型' });
-    expect(within(zhCaptureGroup).getByText('含纯文本、链接、邮箱、色值与富文本')).toBeTruthy();
+    expect(within(zhCaptureGroup).getByText('含纯文本、网址、邮箱、色值与富文本')).toBeTruthy();
     expect(within(zhCaptureGroup).getByText('截图与复制的图片；图片文件归入「文件」')).toBeTruthy();
     expect(within(zhCaptureGroup).getByText('仅记录路径，不复制原文件')).toBeTruthy();
     await emit('locale_changed', 'en');

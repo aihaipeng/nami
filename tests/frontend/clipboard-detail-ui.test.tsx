@@ -2926,7 +2926,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(typeValue(pane())).toBe('Text'));
 
-  // Chinese locale renders 文本 / 图片 / 文件 / 链接 / 邮箱 / 色值.
+  // Chinese locale renders 文本 / 图片 / 文件 / 网址 / 邮箱 / 色值.
   rendered.unmount();
   const zhSnapshot = {
     ...bridge.snapshot,
@@ -2936,7 +2936,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test', characterCount: 20, date: sampleDate };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
   const zhPane = screen.getByRole('region', { name: '剪贴板预览' });
-  await waitFor(() => expect(typeValue(zhPane)).toBe('链接'));
+  await waitFor(() => expect(typeValue(zhPane)).toBe('网址'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
   await emit('clipboard_changed', 9);
@@ -3105,12 +3105,12 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
     return original(name, args);
   });
 
-  // 1. ftp:// is classified as Link (no translate, no characters) and must NEVER trigger clipboard_link_preview_get.
+  // 1. ftp:// belongs to Text (not Link) and must NEVER trigger clipboard_link_preview_get.
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
-    textSubtype: 'link',
+    textSubtype: undefined,
     text: 'ftp://ftp.example.com/pub/release.tar.gz',
     characterCount: 40,
     date: sampleDate,
@@ -3122,9 +3122,9 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   await mount('clipboard');
   const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('40');
-  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
+  expect(within(detail).queryByRole('button', { name: 'Translate' })).not.toBeNull();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 
