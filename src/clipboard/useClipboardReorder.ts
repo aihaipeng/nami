@@ -245,6 +245,50 @@ export function useClipboardReorder({
     }
   }, []);
 
+  const extendFavoritesSession = useCallback((session: ActiveDragSession) => {
+    if (session.scope !== 'favorites') return;
+    const nextRecords = optionsRef.current.ordinaryRecords;
+    const prevCount = session.ids.length;
+    if (nextRecords.length <= prevCount) return;
+    for (let i = 0; i < prevCount; i += 1) {
+      if (nextRecords[i]?.id !== session.ids[i]) return;
+    }
+    const metrics = listHandleRef.current?.getVirtualMetrics();
+    const useVirtualMetrics = Boolean(
+      metrics?.virtualized
+      && metrics.offsets
+      && metrics.offsets.length === nextRecords.length + 1,
+    );
+    let cursorTop = prevCount > 0
+      ? session.tops[prevCount - 1] + session.heights[prevCount - 1] + ROW_GAP_PX
+      : 0;
+    for (let i = prevCount; i < nextRecords.length; i += 1) {
+      const id = nextRecords[i].id;
+      session.ids.push(id);
+      session.idToIndex.set(id, i);
+      if (useVirtualMetrics && metrics?.offsets) {
+        const top = metrics.offsets[i];
+        const stride = metrics.offsets[i + 1] - metrics.offsets[i];
+        const height = Math.max(1, stride - (i < nextRecords.length - 1 ? ROW_GAP_PX : 0));
+        session.tops.push(top);
+        session.heights.push(height);
+        cursorTop = top + height + ROW_GAP_PX;
+      } else {
+        const rowEl = session.rowElements.get(id);
+        const measuredHeight = rowEl ? rowEl.offsetHeight : 0;
+        const height = measuredHeight > 0 ? measuredHeight : 72;
+        const top = measuredHeight > 0 ? rowEl!.offsetTop : cursorTop;
+        session.tops.push(top);
+        session.heights.push(height);
+        cursorTop = top + height + ROW_GAP_PX;
+      }
+    }
+    const lastIdx = session.ids.length - 1;
+    session.maxDy = (session.tops[lastIdx] + session.heights[lastIdx] - session.heights[session.fromIndex])
+      - session.tops[session.fromIndex]
+      + 8;
+  }, [listHandleRef]);
+
   const syncVirtualWindow = useCallback(() => {
     const session = sessionRef.current;
     if (!session) return;
@@ -256,6 +300,7 @@ export function useClipboardReorder({
       nextMap.set(id, row);
     }
     session.rowElements = nextMap;
+    extendFavoritesSession(session);
     const dragRow = nextMap.get(session.recordId) ?? null;
     session.dragRow = dragRow;
     if (dragRow) {
@@ -263,7 +308,17 @@ export function useClipboardReorder({
       dragRow.style.transform = `translate3d(0, ${session.lastDy}px, 0)`;
     }
     syncSiblingShifts(session, true);
-  }, [syncSiblingShifts]);
+  }, [extendFavoritesSession, syncSiblingShifts]);
+
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.scope !== 'favorites') return;
+    const beforeLen = session.ids.length;
+    extendFavoritesSession(session);
+    if (session.ids.length > beforeLen) {
+      syncSiblingShifts(session, true);
+    }
+  }, [ordinaryRecords, extendFavoritesSession, syncSiblingShifts]);
 
   const scheduleFrameRef = useRef<() => void>(() => {});
 

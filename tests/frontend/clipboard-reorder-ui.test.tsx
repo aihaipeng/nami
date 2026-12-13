@@ -295,4 +295,87 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
     });
     expect(visibleIds()).toEqual(['p-img', 'f-txt', 'f-img']);
   });
+
+  it('extends an active favorites drag session when additional pages append during edge-scroll', async () => {
+    const initial = Array.from({ length: 4 }, (_, i) => ({
+      id: `f-${i}`,
+      date: `2026-12-02T12:0${4 - i}:00Z`,
+      kind: 'text' as const,
+      text: `Fav ${i}`,
+      isFavorite: true,
+      bookmarkId: 'bm-1',
+      isPinned: false,
+    }));
+    const extra = Array.from({ length: 2 }, (_, i) => ({
+      id: `f-${i + 4}`,
+      date: `2026-12-02T11:5${9 - i}:00Z`,
+      kind: 'text' as const,
+      text: `Fav ${i + 4}`,
+      isFavorite: true,
+      bookmarkId: 'bm-1',
+      isPinned: false,
+    }));
+    records = [...initial, ...extra];
+    let allowSecondPage = false;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_query') {
+        const req = (args ?? {}) as { cursor?: unknown };
+        const encode = (list: ClipboardRecord[], cursor: { older: string } | null, hasMore: boolean) => ({
+          page: {
+            records: structuredClone(list).map((r) => ({ ...r, sourceAppId: null })),
+            cursor,
+            hasMore,
+            totalRecords: records.length,
+            bands: null,
+            sources: {},
+          },
+          alternate: null,
+        });
+        if (!req.cursor) {
+          return encode(initial, { older: 'cursor-1' }, true);
+        }
+        return allowSecondPage ? encode(extra, null, false) : encode([], null, false);
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    selectFooterFilter('bookmark:bm-1');
+    await waitFor(() => expect(visibleIds()).toEqual(['f-0', 'f-1', 'f-2', 'f-3']));
+
+    const scroller = document.querySelector<HTMLDivElement>('.clipboard-panel .history-list')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 180 },
+      scrollHeight: { configurable: true, value: 420 },
+      getBoundingClientRect: { configurable: true, value: () => ({ left: 0, top: 0, right: 320, bottom: 180, width: 320, height: 180 }) },
+    });
+    const geom = (ids: string[]) => mockVerticalGeometry(ids, 52, 8);
+    geom(['f-0', 'f-1', 'f-2', 'f-3']);
+
+    // Start dragging f-0 near bottom edge, then load page 2 mid-drag and drop at the newly appended tail.
+    await act(async () => {
+      fireEvent.pointerDown(rowButton('f-0'), { button: 0, isPrimary: true, pointerId: 21, clientX: 120, clientY: 80 });
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, clientX: 120, clientY: 165 }));
+    });
+    allowSecondPage = true;
+    await act(async () => {
+      scroller.scrollTop = 220;
+      fireEvent.scroll(scroller);
+    });
+    await waitFor(() => expect(visibleIds()).toEqual(['f-0', 'f-1', 'f-2', 'f-3', 'f-4', 'f-5']));
+    geom(['f-0', 'f-1', 'f-2', 'f-3', 'f-4', 'f-5']);
+
+    await act(async () => {
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, clientX: 120, clientY: 165 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 21, clientX: 120, clientY: 165 }));
+    });
+    await waitFor(() => expect(calls('clipboard_record_reorder')).toHaveLength(1));
+    expect(calls('clipboard_record_reorder').at(-1)?.[1]).toEqual({
+      scope: 'favorites',
+      recordId: 'f-0',
+      beforeId: 'f-5',
+      afterId: null,
+    });
+  });
 });
