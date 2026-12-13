@@ -477,6 +477,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const kindChanged = filters.current.kind !== kind;
     const queryChanged = filters.current.query !== query || filters.current.searchKey !== searchKey;
     if (!queryChanged && !bookmarkChanged && !kindChanged) return;
+    setWriteError(false);
     if (queryChanged) {
       positions.current.clear();
       pages.current.clear();
@@ -510,7 +511,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         ? defaultPage.current.page
         : latest.current;
       const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && (!kind || recordFilterKind(record) === kind));
-      const preview = { ...emptyPage, records: filtered, totalRecords: sourcePage.hasMore ? latest.current.totalRecords : filtered.length, cursor: null, hasMore: false };
+      const preview = { ...emptyPage, records: filtered, totalRecords: filtered.length, cursor: null, hasMore: false };
       pruneInactiveFilterBuckets(pages.current, invalidPages.current, targetKey);
       latest.current = preview;
       setPage(preview);

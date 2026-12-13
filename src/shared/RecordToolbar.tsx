@@ -406,22 +406,6 @@ export function RecordToolbar({
               {isSelected && <Check className="history-filter-check" aria-hidden="true" />}
             </button>
             {(onEditBookmark || onDeleteBookmark) && <span className="history-filter-row-actions">
-              {onDeleteBookmark && <button
-                type="button"
-                tabIndex={-1}
-                className="history-filter-row-action history-filter-row-action-delete"
-                data-bookmark-inline-action="delete"
-                aria-label={`${t('deleteBookmark')}: ${group.name}`}
-                title={t('deleteBookmark')}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setFilterActiveId(optionId);
-                  onDeleteBookmark(group);
-                }}
-              >
-                <HistoryIcon name="trash" />
-              </button>}
               {onEditBookmark && <button
                 type="button"
                 tabIndex={-1}
@@ -437,6 +421,22 @@ export function RecordToolbar({
                 }}
               >
                 <Pencil aria-hidden="true" />
+              </button>}
+              {onDeleteBookmark && <button
+                type="button"
+                tabIndex={-1}
+                className="history-filter-row-action history-filter-row-action-delete"
+                data-bookmark-inline-action="delete"
+                aria-label={`${t('deleteBookmark')}: ${group.name}`}
+                title={t('deleteBookmark')}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setFilterActiveId(optionId);
+                  onDeleteBookmark(group);
+                }}
+              >
+                <HistoryIcon name="trash" />
               </button>}
             </span>}
           </div>;

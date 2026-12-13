@@ -257,7 +257,7 @@ export function BookmarkPickerDialog({
         aria-keyshortcuts="Enter"
         onClick={handleConfirm}
       >
-        {t('bookmarkPickerSelect')}
+        {t(hasRemoveOption && activeIndex === removeOptionIndex ? 'bookmarkPickerRemoveConfirm' : 'bookmarkPickerSelect')}
         <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
       </button>
     </div>

@@ -227,7 +227,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Bookmark': '← →', 'Quick Paste Top 10 Unpinned': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Group Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Bookmark': '← →', 'Quick Paste Top 10 Unpinned': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -243,7 +243,7 @@ describe('clipboard type filters', () => {
         'Paste as Plain Text / Path / Image Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Add / Edit Note', 'Delete',
       ],
       ['Delete Bookmark in Menu', 'Edit Bookmark in Menu'],
-      ['Open Clipboard History', 'Close Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
+      ['Open Clipboard History', 'Hide Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
     ]);
     const quickPaste = within(dialog).getByText('Quick Paste Top 10 Unpinned').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
@@ -254,7 +254,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': '⇧ Tab', '切换详情视图': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '关闭窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开分组菜单': '⇧ Tab', '切换详情视图': 'Tab', '切换类型或书签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '书签与分组', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -263,7 +263,7 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Close Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type or Bookmark');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');
@@ -433,7 +433,7 @@ describe('clipboard type filters', () => {
     const listbox = screen.getByRole('listbox', { name: 'Filter records' });
     const options = within(listbox).getAllByRole('option');
     expect(options.map((opt) => [opt.dataset.filterOption, opt.textContent])).toEqual([
-      ['all', 'All Types'],
+      ['all', 'All'],
       ['text', 'Text'],
       ['image', 'Images'],
       ['files', 'Files'],
@@ -1523,8 +1523,7 @@ describe('database clipboard history', () => {
     const reopenedTitle = screen.getByRole('textbox', { name: 'Title' });
     fireEvent.change(reopenedTitle, { target: { value: 'Discard this draft' } });
     fireEvent.keyDown(reopenedTitle, { key: 'Escape' });
-    const discardPrompt = await screen.findByRole('alertdialog', { name: 'Save changes?' });
-    fireEvent.click(within(discardPrompt).getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('window_hide')).toHaveLength(0);
     expect(calls('clipboard_record_update')).toHaveLength(1);
@@ -2579,9 +2578,9 @@ describe('database clipboard history', () => {
   });
 
   it.each([
-    ['pinned', { isPinned: true, isFavorite: false, bookmarkId: null }, 'This record is pinned and cannot be recovered.'],
-    ['favorite', { isPinned: false, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is bookmarked and cannot be recovered.'],
-    ['both', { isPinned: true, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is pinned and bookmarked and cannot be recovered.'],
+    ['pinned', { isPinned: true, isFavorite: false, bookmarkId: null }, 'This record is pinned and cannot be recovered once deleted.'],
+    ['favorite', { isPinned: false, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is bookmarked and cannot be recovered once deleted.'],
+    ['both', { isPinned: true, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is pinned and bookmarked, and cannot be recovered once deleted.'],
   ] as const)('asks before deleting a %s record and accepts Esc or Enter', async (id, marks, text) => {
     records = [{ ...records[0], id, ...marks }];
     await mount('clipboard');
@@ -4590,7 +4589,7 @@ describe('clipboard open target', () => {
     expect(pinnedButton.getAttribute('aria-description')).toBe('Files, Note: Quarterly report, Pinned, Bookmarked');
 
     // Switching category filter announces active filter and count politely without stealing focus.
-    expect(screen.getByRole('button', { name: 'Filter records: All Types' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Filter records: All' })).toBeTruthy();
     const liveFilter = document.querySelector<HTMLElement>('.clipboard-panel .history-footer .sr-only[aria-live="polite"]')!;
     expect(liveFilter.textContent).toBe('');
     selectFooterFilter('bookmark:bm-1');
@@ -5255,11 +5254,20 @@ describe('clipboard open target', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('img-1')).toBeTruthy());
 
-    // 1) ⌘K then Esc restores focus to the list row instead of leaving it on the HotKey footer button.
+    // 1) ⌘K focuses shortcuts dialog, supports ArrowDown/ArrowUp scrolling, and Esc restores focus to the list row.
     const rowButton = row('img-1').querySelector<HTMLButtonElement>('.history-row-select')!;
     act(() => rowButton.focus());
     fireEvent.keyDown(rowButton, { key: 'k', code: 'KeyK', metaKey: true });
-    expect(await screen.findByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
+    const shortcutsDialog = await screen.findByRole('dialog', { name: 'Shortcuts' });
+    expect(document.activeElement).toBe(shortcutsDialog);
+    const scroller = shortcutsDialog.querySelector<HTMLElement>('.history-shortcuts-scroll')!;
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 120 },
+      scrollHeight: { configurable: true, value: 420 },
+    });
+    const scrollToSpy = vi.spyOn(scroller, 'scrollTo');
+    fireEvent.keyDown(shortcutsDialog, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 40 });
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
     expect(document.activeElement).toBe(rowButton);
@@ -6326,7 +6334,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(2));
 
     // Case 1: pointerdown on sibling span (host), mouseup drifts onto sibling span (rest), click fires on common button ancestor.
-    await user.click(screen.getByRole('button', { name: 'Filter records: All Types' }));
+    await user.click(screen.getByRole('button', { name: 'Filter records: All' }));
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     const rowBtn = row('link-row').querySelector<HTMLButtonElement>('.history-row-select')!;
     const hostSpan = rowBtn.querySelector<HTMLElement>('.clipboard-link-host')!;
@@ -6346,7 +6354,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
 
     // Case 3: synthetic click on a totally unrelated row is NOT swallowed.
-    await user.click(screen.getByRole('button', { name: 'Filter records: All Types' }));
+    await user.click(screen.getByRole('button', { name: 'Filter records: All' }));
     fireEvent.pointerDown(hostSpan, { button: 0 });
     const otherBtn = row('other-row').querySelector<HTMLButtonElement>('.history-row-select')!;
     fireEvent.click(otherBtn, { button: 0 });
@@ -6432,7 +6440,7 @@ describe('clipboard open target', () => {
     expect(stylesCss).toMatch(/\.history-panel\s*\{[^}]*user-select:\s*none;\s*-webkit-user-select:\s*none;/);
     expect(stylesCss).toMatch(/\.history-search input\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
     expect(clipboardCss).toMatch(/\.clipboard-editor input,\s*\.clipboard-editor textarea\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
-    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#0D7A7E;/);
+    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#065F63;/);
     expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
     expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-family:\s*'New York'[^}]*font-weight:\s*700;[^}]*font-style:\s*italic;/);
     expect(clipboardCss).toMatch(/\.clipboard-record-content-inner\s*\{[^}]*padding:\s*5px 0 1px 0;/);
@@ -6441,8 +6449,8 @@ describe('clipboard open target', () => {
     expect(clipboardCss).toMatch(/\.clipboard-panel \.history-row\[data-note-revealed\]\s*>\s*\.history-row-select\s*\{[^}]*align-items:\s*flex-start;/);
     expect(clipboardCss).toMatch(/\.clipboard-row-bookmark\s*\{[^}]*color:\s*var\(--row-bookmark-color,\s*var\(--record-favorite-color\)\);/);
     expect(clipboardCss).toMatch(/\.clipboard-row-bookmark\s*>\s*\.history-symbol\s*\{[^}]*width:\s*13px;\s*height:\s*13px;/);
-    expect(clipboardCss).toMatch(/\.clipboard-file-count-badge\s*\{[^}]*width:\s*24px;\s*height:\s*24px;[^}]*color:\s*hsl\(var\(--selection\)\);[^}]*font-weight:\s*700;/);
-    expect(clipboardCss).toMatch(/\.clipboard-file-count-badge::before\s*\{[^}]*background:\s*hsl\(var\(--selection\) \/ \.24\);[^}]*mask:\s*url\("data:image\/svg\+xml,[^"]*rect x='1' y='4\.8'/);
+    expect(clipboardCss).toMatch(/\.clipboard-file-count-badge\s*\{[^}]*width:\s*24px;\s*height:\s*24px;[^}]*color:\s*hsl\(var\(--primary-foreground\)\);[^}]*font-weight:\s*700;/);
+    expect(clipboardCss).toMatch(/\.clipboard-file-count-badge::before\s*\{[^}]*background:\s*hsl\(var\(--selection\)\);[^}]*mask:\s*url\("data:image\/svg\+xml,[^"]*rect x='1' y='4\.8'/);
     expect(clipboardCss).not.toMatch(/\.clipboard-file-count-badge[^{]*\{[^}]*(?:box-shadow:|background:\s*hsl\(var\(--primary\)\))/);
   });
 
@@ -6551,7 +6559,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('No content types selected. New copies won’t be recorded.'));
   });
 
-  it('guards dirty edits on Esc and backdrop pointerDown, removes aria-haspopup on row buttons, and keeps Resume Recording outside role="status"', async () => {
+  it('closes directly on Esc/backdrop/Cancel even when dirty, renders feedback toast outside inert section with 1.25s/2.5s timings, and keeps Resume Recording outside role="status"', async () => {
     records = [{ ...records[0], id: 'dirty-1', text: 'Original body' }];
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(1));
@@ -6560,7 +6568,7 @@ describe('clipboard open target', () => {
     const rowButton = row('dirty-1').querySelector<HTMLButtonElement>('.history-row-select')!;
     expect(rowButton.getAttribute('aria-haspopup')).toBeNull();
 
-    // UX-11: clean Esc and backdrop close immediately; dirty Esc and backdrop open Save changes? guard.
+    // Editor Esc, backdrop pointerDown, and Cancel all close immediately without Save changes? confirm.
     fireEvent.contextMenu(row('dirty-1'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     const dialog = await screen.findByRole('dialog', { name: 'Note' });
@@ -6569,19 +6577,37 @@ describe('clipboard open target', () => {
 
     const layer = dialog.closest<HTMLElement>('.clipboard-editor-layer')!;
     fireEvent.pointerDown(layer, { button: 0 });
-    const confirmFromBackdrop = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('records_navigation_resolve')).toHaveLength(0);
-    fireEvent.click(within(confirmFromBackdrop).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(calls('records_navigation_resolve')).toHaveLength(0);
-    expect(titleInput.value).toBe('Unsaved note');
-
-    fireEvent.keyDown(titleInput, { key: 'Escape' });
-    const confirmFromEsc = await screen.findByRole('alertdialog', { name: 'Save changes?' });
-    fireEvent.click(within(confirmFromEsc).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'dirty-1', action: 'edit', title: 'Unsaved note', text: 'Original body' });
+
+    fireEvent.contextMenu(row('dirty-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const dialog2 = await screen.findByRole('dialog', { name: 'Note' });
+    const titleInput2 = within(dialog2).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(titleInput2, { target: { value: 'Unsaved note 2' } });
+    fireEvent.keyDown(titleInput2, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update')).toHaveLength(0);
     expect(calls('records_navigation_resolve')).toHaveLength(0);
+
+    // Feedback toast sits outside inert .clipboard-panel so editor Save announcement stays audible and undimmed.
+    fireEvent.contextMenu(row('dirty-1'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const dialog3 = await screen.findByRole('dialog', { name: 'Note' });
+    const titleInput3 = within(dialog3).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    fireEvent.change(titleInput3, { target: { value: 'Saved note' } });
+    fireEvent.submit(dialog3);
+    const toast = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('.clipboard-feedback-toast');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(toast).toBeTruthy();
+    expect(toast.closest('[inert]')).toBeNull();
+    expect(toast.parentElement?.getAttribute('aria-live')).toBe('polite');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     // UX-18: Resume Recording button stays outside the role="status" live region.
     records = [];
@@ -6979,19 +7005,19 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_copy')).toHaveLength(2);
   });
 
-  it('supports pure keyboard flow in ClipboardEditor unsaved-changes confirm (focus Save, Tab trap, Cancel/Discard/Save on Enter)', async () => {
+  it('supports pure keyboard flow in ClipboardEditor unsaved-changes confirm on global navigation (focus Save, Tab trap, Cancel/Discard/Save on Enter)', async () => {
     const user = userEvent.setup();
     records = [{ ...records[0], id: 'kb-note', text: 'Original body' }];
     await mount('clipboard');
     await waitFor(() => expect(row('kb-note')).toBeTruthy());
 
-    // Open Note editor, modify title, press Escape -> Save changes? focuses Save ↵ directly.
+    // Open Note editor, modify title, receive global navigation request -> Save changes? focuses Save ↵ directly.
     fireEvent.contextMenu(row('kb-note'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     const editor = await screen.findByRole('dialog', { name: 'Note' });
     const titleInput = within(editor).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
     fireEvent.change(titleInput, { target: { value: 'Draft title' } });
-    fireEvent.keyDown(titleInput, { key: 'Escape', code: 'Escape' });
+    await emit('records_navigation_requested', null);
 
     const confirm = await screen.findByRole('alertdialog', { name: 'Save changes?' });
     const cancelBtn = within(confirm).getByRole('button', { name: 'Cancel' });
@@ -7019,21 +7045,21 @@ describe('clipboard open target', () => {
     expect(document.activeElement).toBe(titleInput);
     expect(titleInput.value).toBe('Draft title');
 
-    // Reopen guard, move to Discard and press Enter -> closes without saving.
-    fireEvent.keyDown(titleInput, { key: 'Escape', code: 'Escape' });
+    // Reopen navigation guard, move to Discard and press Enter -> closes without saving.
+    await emit('records_navigation_requested', null);
     const confirmDiscard = await screen.findByRole('alertdialog', { name: 'Save changes?' });
     within(confirmDiscard).getByRole('button', { name: 'Discard' }).focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('clipboard_record_update')).toHaveLength(0);
 
-    // Reopen editor, modify title, press Escape, then immediate Enter saves without Tab.
+    // Reopen editor, modify title, trigger navigation guard, then immediate Enter saves without Tab.
     fireEvent.contextMenu(row('kb-note'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     const editor2 = await screen.findByRole('dialog', { name: 'Note' });
     const titleInput2 = within(editor2).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
     fireEvent.change(titleInput2, { target: { value: 'Saved by keyboard' } });
-    fireEvent.keyDown(titleInput2, { key: 'Escape', code: 'Escape' });
+    await emit('records_navigation_requested', null);
     const confirmSave = await screen.findByRole('alertdialog', { name: 'Save changes?' });
     expect(document.activeElement).toBe(within(confirmSave).getByRole('button', { name: 'Save' }));
     await user.keyboard('{Enter}');
@@ -7265,7 +7291,7 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(pinnedContent, { key: 'Enter', code: 'Enter' });
 
     const confirmDelete = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
-    expect(confirmDelete.textContent).toContain('This record is pinned and cannot be recovered.');
+    expect(confirmDelete.textContent).toContain('This record is pinned and cannot be recovered once deleted.');
     expect(within(confirmDelete).queryByRole('button', { name: 'Discard' })).toBeNull();
     const confirmDeleteBtn = within(confirmDelete).getByRole('button', { name: 'Delete' });
     expect(document.activeElement).toBe(confirmDeleteBtn);
@@ -7276,22 +7302,19 @@ describe('clipboard open target', () => {
     expect(document.activeElement).toBe(pinnedContent);
     expect(pinnedContent.value).toBe('');
 
-    // 3) Escape while emptied on pinned record shows unified Delete prompt with Discard; Discard preserves record.
+    // 3) Escape while emptied on pinned record closes directly without deleting or opening alertdialog.
     fireEvent.keyDown(pinnedContent, { key: 'Escape', code: 'Escape' });
-    const escConfirm = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
-    expect(escConfirm.textContent).toContain('Clearing the content will delete this record.');
-    expect(escConfirm.textContent).toContain('This record is pinned and cannot be recovered.');
-    fireEvent.click(within(escConfirm).getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(row('pin-empty')).toBeTruthy();
 
-    // 4) Reopen pinned record, clear content, press Escape then Enter -> deletes directly in one step.
+    // 4) Reopen pinned record, clear content, press Enter -> shows Delete prompt, immediate Enter confirms delete.
     fireEvent.contextMenu(row('pin-empty'));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
     const pinnedEditor2 = await screen.findByRole('dialog', { name: 'Note' });
     const pinnedContent2 = within(pinnedEditor2).getByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
     fireEvent.change(pinnedContent2, { target: { value: '' } });
-    fireEvent.keyDown(pinnedContent2, { key: 'Escape', code: 'Escape' });
+    fireEvent.keyDown(pinnedContent2, { key: 'Enter', code: 'Enter' });
     await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     await user.keyboard('{Enter}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
