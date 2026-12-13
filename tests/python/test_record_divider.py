@@ -88,8 +88,10 @@ def test_detail_metadata_height_stays_four_rows():
 def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_values():
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     assert '.clipboard-smart-rows { display: grid; grid-template-columns: minmax(52px, max-content) minmax(0, 1fr) auto;' in clipboard
-    assert '.clipboard-smart-section { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;' in clipboard
-    assert '.clipboard-smart-rows .clipboard-smart-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;' in clipboard
+    assert '.clipboard-smart-section { display: contents; }' in clipboard
+    assert '.clipboard-smart-rows .clipboard-smart-row { display: contents; }' in clipboard
+    assert '.clipboard-smart-section.clipboard-smart-divider::before { position: static; grid-column: 1 / -1; margin: 4px 0; }' in clipboard
+    assert 'grid-template-columns: subgrid' not in clipboard
     assert 'max-width: 104px;' in clipboard
     assert 'text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' in clipboard
     assert '.clipboard-smart-rows .clipboard-smart-value { margin: 3px 0; line-height: 18px; white-space: normal; overflow-wrap: anywhere;' in clipboard
