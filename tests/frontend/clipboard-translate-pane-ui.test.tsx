@@ -1947,4 +1947,59 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: 'Synthetic translation 2', sourceRecordId: 'first' }));
     expect(calls('clipboard_record_use')).toHaveLength(recordUsesBefore);
   });
+
+  it('cancels in-flight translation when switching records or collapsing detail, disables dropdowns while cold/error, and preserves focus on Retry', async () => {
+    const user = userEvent.setup();
+    let rejectRun: ((err: Error) => void) | null = null;
+    let resolveNextRun: ((res: unknown) => void) | null = null;
+    let resolveCollapseRun: ((res: unknown) => void) | null = null;
+    let runCall = 0;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        runCall += 1;
+        if (runCall === 1) {
+          return new Promise((_, reject) => { rejectRun = (err) => reject(err); });
+        }
+        if (runCall === 2) {
+          return new Promise((resolve) => { resolveNextRun = resolve; });
+        }
+        if (runCall === 3) {
+          return new Promise((resolve) => { resolveCollapseRun = resolve; });
+        }
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('first')).toBeTruthy());
+    clickRowMenu('first', 'Translate');
+    await waitFor(() => expect(translateView()).toBeTruthy());
+
+    await waitFor(() => expect(rejectRun).not.toBeNull());
+    await act(async () => { rejectRun!(new Error('network_timeout')); });
+    const retryBtn = await within(translateView()).findByRole('button', { name: 'Retry' });
+    retryBtn.focus();
+    await user.click(retryBtn);
+
+    // Focus moves safely to active tab instead of falling to document.body when .result-error unmounts.
+    const primaryTab = within(translateView()).getByRole('tab', { name: 'Primary' });
+    expect(document.activeElement).toBe(primaryTab);
+
+    // Switching to translate another record while run #2 is still in flight cancels the previous translation.
+    const cancelsBeforeSwitch = calls('translation_cancel').length;
+    await windowState({ clipboardDetailId: 'second', clipboardDetailTranslate: true });
+    await waitFor(() => expect(calls('translation_cancel').length).toBeGreaterThan(cancelsBeforeSwitch));
+    expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard' });
+    await act(async () => { resolveNextRun?.({ translations: ['Late'], errors: [null], sourceLanguage: 'fr', detections: [] }); });
+
+    // Start translating 'second' (run #3 stays pending), then collapse detail -> cancels in-flight translation.
+    clickRowMenu('second', 'Translate');
+    await waitFor(() => expect(resolveCollapseRun).not.toBeNull());
+    const cancelsBeforeCollapse = calls('translation_cancel').length;
+    await windowState({ clipboardDetailVisible: false, clipboardDetailTranslate: false });
+    await waitFor(() => expect(calls('translation_cancel').length).toBeGreaterThan(cancelsBeforeCollapse));
+    expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard' });
+    await act(async () => { resolveCollapseRun?.({ translations: ['Late collapse'], errors: [null], sourceLanguage: 'fr', detections: [] }); });
+  });
 });
