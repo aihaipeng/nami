@@ -16,6 +16,7 @@ import {
   parseMarkdownBlocks,
   parseTableData,
   parseUrlQueryParams,
+  resolveSmartDecoded,
 } from './smartDetail';
 
 describe('smartDetail', () => {
@@ -280,39 +281,78 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail(`${toBase64Url({ foo: 'bar' })}.${toBase64Url({ x: 1 })}.sig`)).toBeNull();
   });
 
-  it('decodes escaped strings, percent-encoded fragments, and Base64 text without false positives', () => {
-    const unicode = analyzeSmartDetail('\\u4f60\\u597d\\u4e16\\u754c');
-    expect(unicode).toEqual({ kind: 'decoded', encoding: 'escape', text: '你好世界', jsonPretty: null });
+  it('decodes escaped strings, percent-encoded fragments, and Base64 text lazily without false positives', () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const unicode = analyzeSmartDetail('\\u4f60\\u597d\\u4e16\\u754c');
+      expect(unicode).toEqual({ kind: 'decoded', encoding: 'escape' });
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(resolveSmartDecoded('\\u4f60\\u597d\\u4e16\\u754c', 'escape')).toEqual({
+        encoding: 'escape',
+        text: '你好世界',
+        jsonPretty: null,
+      });
 
-    const quotedJson = analyzeSmartDetail('"{\\"ok\\":true,\\n\\"n\\":1}"');
-    expect(quotedJson?.kind).toBe('decoded');
-    if (quotedJson?.kind === 'decoded') {
-      expect(quotedJson.encoding).toBe('escape');
-      expect(quotedJson.text).toBe('{"ok":true,\n"n":1}');
-      expect(quotedJson.jsonPretty).toBe('{\n  "ok": true,\n  "n": 1\n}');
+      const quotedJsonRaw = '"{\\"ok\\":true,\\n\\"n\\":1}"';
+      const quotedJson = analyzeSmartDetail(quotedJsonRaw);
+      expect(quotedJson).toEqual({ kind: 'decoded', encoding: 'escape' });
+      const resolvedQuotedJson = resolveSmartDecoded(quotedJsonRaw, 'escape');
+      expect(resolvedQuotedJson).toEqual({
+        encoding: 'escape',
+        text: '{"ok":true,\n"n":1}',
+        jsonPretty: '{\n  "ok": true,\n  "n": 1\n}',
+      });
+
+      const logEscapeRaw = 'line1\\nline2\\t\\"ok\\"';
+      expect(analyzeSmartDetail(logEscapeRaw)).toEqual({ kind: 'decoded', encoding: 'escape' });
+      expect(resolveSmartDecoded(logEscapeRaw, 'escape')).toEqual({
+        encoding: 'escape',
+        text: 'line1\nline2\t"ok"',
+        jsonPretty: null,
+      });
+
+      for (const nonEscape of ['C:\\Users\\new\\test', '\\\\server\\share\\file', '/^\\d+\\s+\\w+$/', 'foo\\\\bar\\\\baz']) {
+        expect(analyzeSmartDetail(nonEscape)).toBeNull();
+      }
+
+      const pctRaw = '%E4%B8%AD%E6%96%87%20Nami';
+      expect(analyzeSmartDetail(pctRaw)).toEqual({ kind: 'decoded', encoding: 'url' });
+      expect(resolveSmartDecoded(pctRaw, 'url')).toEqual({
+        encoding: 'url',
+        text: '中文 Nami',
+        jsonPretty: null,
+      });
+      expect(analyzeSmartDetail('50% off, 20% discount')).toBeNull();
+
+      const b64Raw = 'SGVsbG8gV29ybGQ=';
+      expect(analyzeSmartDetail(b64Raw)).toEqual({ kind: 'decoded', encoding: 'base64' });
+      expect(resolveSmartDecoded(b64Raw, 'base64')).toEqual({
+        encoding: 'base64',
+        text: 'Hello World',
+        jsonPretty: null,
+      });
+
+      stringifySpy.mockClear();
+      const b64JsonRaw = 'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9';
+      expect(analyzeSmartDetail(b64JsonRaw)).toEqual({ kind: 'decoded', encoding: 'base64' });
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(resolveSmartDecoded(b64JsonRaw, 'base64')).toEqual({
+        encoding: 'base64',
+        text: '{"user":"nami","role":"admin"}',
+        jsonPretty: '{\n  "user": "nami",\n  "role": "admin"\n}',
+      });
+
+      // Preserves leading/trailing zero-width noise trimming identically across Phase 1 and Phase 2.
+      const noisyUnicode = '\u200B\\u4f60\\u597d\uFEFF';
+      expect(analyzeDetailText(noisyUnicode).smart).toEqual({ kind: 'decoded', encoding: 'escape' });
+      expect(resolveSmartDecoded(noisyUnicode, 'escape')).toEqual({
+        encoding: 'escape',
+        text: '你好',
+        jsonPretty: null,
+      });
+    } finally {
+      stringifySpy.mockRestore();
     }
-
-    const logEscape = analyzeSmartDetail('line1\\nline2\\t\\"ok\\"');
-    expect(logEscape).toMatchObject({ kind: 'decoded', encoding: 'escape', text: 'line1\nline2\t"ok"' });
-
-    for (const nonEscape of ['C:\\Users\\new\\test', '\\\\server\\share\\file', '/^\\d+\\s+\\w+$/', 'foo\\\\bar\\\\baz']) {
-      expect(analyzeSmartDetail(nonEscape)).toBeNull();
-    }
-
-    const pct = analyzeSmartDetail('%E4%B8%AD%E6%96%87%20Nami');
-    expect(pct).toEqual({ kind: 'decoded', encoding: 'url', text: '中文 Nami', jsonPretty: null });
-    expect(analyzeSmartDetail('50% off, 20% discount')).toBeNull();
-
-    const b64 = analyzeSmartDetail('SGVsbG8gV29ybGQ=');
-    expect(b64).toEqual({ kind: 'decoded', encoding: 'base64', text: 'Hello World', jsonPretty: null });
-
-    const b64Json = analyzeSmartDetail('eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9');
-    expect(b64Json).toEqual({
-      kind: 'decoded',
-      encoding: 'base64',
-      text: '{"user":"nami","role":"admin"}',
-      jsonPretty: '{\n  "user": "nami",\n  "role": "admin"\n}',
-    });
 
     for (const nonB64 of [
       'ClipboardSmartDetail',
@@ -326,49 +366,49 @@ describe('smartDetail', () => {
   });
 
   it('decodes HTML entities (named, decimal, hex, and embedded JSON) while avoiding noisy normal HTML false positives', () => {
-    const escapedMarkup = analyzeSmartDetail('&lt;div class=&quot;card&quot;&gt;Tom &amp; Jerry&lt;/div&gt;');
-    expect(escapedMarkup).toEqual({
-      kind: 'decoded',
+    const escapedMarkupRaw = '&lt;div class=&quot;card&quot;&gt;Tom &amp; Jerry&lt;/div&gt;';
+    expect(analyzeSmartDetail(escapedMarkupRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(escapedMarkupRaw, 'html')).toEqual({
       encoding: 'html',
       text: '<div class="card">Tom & Jerry</div>',
       jsonPretty: null,
     });
 
-    const numericChineseAndEmoji = analyzeSmartDetail('&#x4E2D;&#25991; &#x1F600; can&#39;t');
-    expect(numericChineseAndEmoji).toEqual({
-      kind: 'decoded',
+    const numericChineseRaw = '&#x4E2D;&#25991; &#x1F600; can&#39;t';
+    expect(analyzeSmartDetail(numericChineseRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(numericChineseRaw, 'html')).toEqual({
       encoding: 'html',
       text: "中文 😀 can't",
       jsonPretty: null,
     });
 
-    const escapedJson = analyzeSmartDetail('{&quot;id&quot;:1,&quot;ok&quot;:true,&quot;msg&quot;:&quot;A &amp; B&quot;}');
-    expect(escapedJson).toEqual({
-      kind: 'decoded',
+    const escapedJsonRaw = '{&quot;id&quot;:1,&quot;ok&quot;:true,&quot;msg&quot;:&quot;A &amp; B&quot;}';
+    expect(analyzeSmartDetail(escapedJsonRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(escapedJsonRaw, 'html')).toEqual({
       encoding: 'html',
       text: '{"id":1,"ok":true,"msg":"A & B"}',
       jsonPretty: '{\n  "id": 1,\n  "ok": true,\n  "msg": "A & B"\n}',
     });
 
-    const plainTypography = analyzeSmartDetail('Tom &amp; Jerry &mdash; &copy; 2026 &euro;10');
-    expect(plainTypography).toEqual({
-      kind: 'decoded',
+    const plainTypographyRaw = 'Tom &amp; Jerry &mdash; &copy; 2026 &euro;10';
+    expect(analyzeSmartDetail(plainTypographyRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(plainTypographyRaw, 'html')).toEqual({
       encoding: 'html',
       text: 'Tom & Jerry — © 2026 €10',
       jsonPretty: null,
     });
 
-    const htmlWithNumericCjk = analyzeSmartDetail('<p>&#x4E2D;&#x6587;</p>');
-    expect(htmlWithNumericCjk).toEqual({
-      kind: 'decoded',
+    const htmlWithNumericCjkRaw = '<p>&#x4E2D;&#x6587;</p>';
+    expect(analyzeSmartDetail(htmlWithNumericCjkRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(htmlWithNumericCjkRaw, 'html')).toEqual({
       encoding: 'html',
       text: '<p>中文</p>',
       jsonPretty: null,
     });
 
-    const htmlWithEscapedCodeBlock = analyzeSmartDetail('<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>');
-    expect(htmlWithEscapedCodeBlock).toEqual({
-      kind: 'decoded',
+    const htmlWithEscapedCodeBlockRaw = '<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>';
+    expect(analyzeSmartDetail(htmlWithEscapedCodeBlockRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
+    expect(resolveSmartDecoded(htmlWithEscapedCodeBlockRaw, 'html')).toEqual({
       encoding: 'html',
       text: '<pre><script>alert(1)</script></pre>',
       jsonPretty: null,
@@ -914,13 +954,17 @@ describe('smartDetail', () => {
 
     for (const item of positiveCases) {
       const result = analyzeSmartDetail(item.input);
-      expect(result, `expected positive escape match for: ${item.label}`).toMatchObject({
+      expect(result, `expected positive escape match for: ${item.label}`).toEqual({
         kind: 'decoded',
+        encoding: 'escape',
+      });
+      const resolved = resolveSmartDecoded(item.input, 'escape');
+      expect(resolved, `expected resolved escape match for: ${item.label}`).toMatchObject({
         encoding: 'escape',
         text: item.expectedText,
       });
-      if (item.expectJson && result?.kind === 'decoded') {
-        expect(result.jsonPretty).not.toBeNull();
+      if (item.expectJson && resolved) {
+        expect(resolved.jsonPretty).not.toBeNull();
       }
     }
 
@@ -1202,5 +1246,94 @@ describe('smartDetail', () => {
     ]) {
       expect(analyzeSmartDetail(nonCurl)?.kind === 'curl', nonCurl).toBe(false);
     }
+  });
+
+  it('keeps list-icon recognition and detail smart-view classification aligned across edge cases', () => {
+    const encodeB64Url = (obj: object) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(obj));
+      let bin = '';
+      for (const byte of bytes) bin += String.fromCharCode(byte);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    };
+
+    const assertAligned = (input: string, expectedListKind: string, expectedSmartKind: string | null) => {
+      const listRec = recognizeClipboardText(input, false);
+      const detail = analyzeDetailText(input);
+      expect(listRec.match.kind, `list kind: ${input}`).toBe(expectedListKind);
+      expect(detail.recognized.match.kind, `detail recognized kind: ${input}`).toBe(expectedListKind);
+      expect(detail.smart?.kind ?? null, `detail smart kind: ${input}`).toBe(expectedSmartKind);
+    };
+
+    // 1) `$ curl ...` (space only) works identically in list, detail smart, and lazy request parser (including zero-width noise).
+    for (const promptCurl of [
+      '$ curl -X POST https://api.example.com/v1 -H "Accept: application/json"',
+      '\u200B$ curl -X POST https://api.example.com/v1 -H "Accept: application/json"',
+    ]) {
+      assertAligned(promptCurl, 'curl', 'curl');
+      expect(parseCurlRequest(promptCurl)).toMatchObject({
+        method: 'POST',
+        url: 'https://api.example.com/v1',
+      });
+    }
+    // `$\\tcurl ...` is a TSV row, NOT a shell prompt cURL.
+    assertAligned('$\tcurl -X POST https://api.example.com/v1\tok', 'table', 'table');
+
+    // 2) Structured types (curl / table / markdown) are never hijacked by decoded (url / html).
+    assertAligned(
+      'curl -X GET "https://api.example.com/search?q=hello%20world&tag=%E4%B8%AD%E6%96%87" -H "Accept: application/json"',
+      'curl',
+      'curl',
+    );
+    assertAligned(
+      '# Pricing &amp; Plans\n- Starter &mdash; $9/mo\n- **Pro** &rarr; $29/mo',
+      'markdown',
+      'markdown',
+    );
+    assertAligned(
+      'Company,Note,Status\n"R&amp;D Lab","A &amp; B",Active\n"Design","C &amp; D",Done',
+      'table',
+      'table',
+    );
+    assertAligned('Home\t%2Fdocs%2Fintro\tWelcome', 'table', 'table');
+    assertAligned('Name\tNote\tExtra\nAlice\tA &amp; B &amp; C\t\n', 'table', 'table');
+
+    // 3) Cron beats math on valid cron syntax such as step/range expressions, while `2 * 3 * 4` stays math.
+    assertAligned('0/5 * 1 * 2', 'time', 'cron');
+    assertAligned('1-2 * 3-4 * 5', 'time', 'cron');
+    assertAligned('2 * 3 * 4', 'math', 'math');
+
+    // 4) TSV rows whose header starts with JS/Rust/SQL/CLI keywords must classify as table in both list and detail.
+    for (const keywordTsv of [
+      'type\tname\tprice\nPro\tPlan A\t29',
+      'mod\towner\tstatus\nauth\tAlice\tok',
+      'go\tlist\tcount\n1\t2\t3',
+      'select\titem\tfrom\tqty\n1\tBook\tCN\t2',
+      'sudo\tgit status\tok',
+      '$\tgit status\t100',
+      'docker compose\tup\tprod',
+    ]) {
+      assertAligned(keywordTsv, 'table', 'table');
+    }
+
+    // 5) Priority non-structured prefixes (code, html, sql, filePath, SSH token, attribute CSS) are not hijacked by table/markdown.
+    assertAligned('type RowA = [string, number, boolean]\ntype RowB = [string, number, boolean]', 'code', null);
+    assertAligned('pub fn add(a: i32, b: i32, c: i32) -> i32\npub fn sub(a: i32, b: i32, c: i32) -> i32', 'code', null);
+    assertAligned('<p>a,b,c</p>\n<p>1,2,3</p>', 'code', null);
+    assertAligned('<div class="note">\n# Heading\nSee [docs](https://example.com) for **details**.\n</div>', 'code', null);
+    assertAligned('SELECT `id`, `name`\nFROM users\nWHERE note = \'**vip**\'\n-- [doc](https://example.com)', 'sql', null);
+    assertAligned('~/notes/**bold** `code`.md', 'filePath', null);
+    assertAligned('/Users/demo/[doc](https://example.com) **v2**.md', 'filePath', null);
+    assertAligned(`ssh-ed25519 ${'A'.repeat(48)}\tprod\towner`, 'token', null);
+    assertAligned(`ssh-ed25519 ${'A'.repeat(48)} **prod** [ops](https://example.com)`, 'token', null);
+    assertAligned('[data-x="**bold**"] { content: "`a`"; }', 'code', null);
+
+    // 6) Multiline ObjectId is rejected by both list and detail.
+    assertAligned('ObjectId(\n  "6578a1b2c3d4e5f6a7b8c9d0"\n)', 'plain', null);
+
+    // 7) JWT alignment: rejects leading-space header and invalid payload; accepts long untruncated JWTs (>256 header / >2048 payload).
+    assertAligned('IHsiYWxnIjoiSFMyNTYifQ.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig123456', 'plain', null);
+    assertAligned('eyJhbGciOiJIUzI1NiJ9.not_valid_json_payload.sig123456', 'plain', null);
+    const longHeaderJwt = `${encodeB64Url({ alg: 'RS256', typ: 'JWT', kid: 'k'.repeat(260) })}.${encodeB64Url({ sub: 'u_long', note: 'n'.repeat(2200) })}.sig_long`;
+    assertAligned(longHeaderJwt, 'token', 'jwt');
   });
 });

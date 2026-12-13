@@ -72,7 +72,7 @@ export function resolveListTextDisplay(
     && summaryTruncated
     && (recognized.match.kind === 'link' || recognized.match.kind === 'email' || recognized.match.kind === 'color');
   const match: RecognizedText = suppressedByTruncation
-    ? { kind: classifyPlainTextKind(trimmed, true) }
+    ? { kind: classifyPlainTextKind(trimmed, true, { rawTableInput: text }) }
     : recognized.match;
 
   let linkParts: TruncatedLinkDisplay | null = null;

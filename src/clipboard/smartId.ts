@@ -11,7 +11,7 @@ export interface SmartId {
 }
 
 const UUID_RE = /^(?:urn:uuid:)?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i;
-const WRAPPED_OBJECT_ID_RE = /^(?:new\s+)?ObjectId\(\s*['"]([0-9a-f]{24})['"]\s*\)$/i;
+const WRAPPED_OBJECT_ID_RE = /^(?:new +)?ObjectId\( *['"]([0-9a-f]{24})['"] *\)$/i;
 const BARE_OBJECT_ID_RE = /^[0-9a-f]{24}$/i;
 
 // 100-nanosecond intervals between 1582-10-15T00:00:00Z and 1970-01-01T00:00:00Z.
@@ -195,6 +195,6 @@ function parseObjectId(trimmed: string): SmartId | null {
 
 export function parseSmartId(trimmed: string): SmartId | null {
   const len = trimmed.length;
-  if (len < 24 || len > 52) return null;
+  if (len < 24 || len > 52 || trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
   return parseUuid(trimmed) ?? parseUlid(trimmed) ?? parseObjectId(trimmed);
 }
