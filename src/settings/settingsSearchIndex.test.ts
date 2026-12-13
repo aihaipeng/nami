@@ -3,11 +3,12 @@ import { translator } from '../shared/i18n';
 import { SETTINGS_SEARCH_ENTRIES, searchSettingsGrouped, searchSettingsIndex, type SettingsPageId } from './settingsSearchIndex';
 
 describe('settingsSearchIndex', () => {
-  it('indexes all eight flat Settings pages with unique setting keys', () => {
+  it('indexes all nine flat Settings pages with unique setting keys', () => {
     const pages = new Set<SettingsPageId>(SETTINGS_SEARCH_ENTRIES.map((entry) => entry.page));
     expect(pages).toEqual(new Set<SettingsPageId>([
       'general',
       'clipboard',
+      'smartViews',
       'capture',
       'storage',
       'translation',
@@ -113,8 +114,10 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('粘贴格式', zh)[0]?.sectionTitle).toBe('粘贴与操作');
     expect(searchSettingsIndex('Thumbnail Height', en)[0]?.sectionTitle).toBe('Display & Preview');
     expect(searchSettingsIndex('缩略图高度', zh)[0]?.sectionTitle).toBe('显示与预览');
-    expect(searchSettingsIndex('Web Page Info', en)[0]?.sectionTitle).toBe('Display & Preview');
-    expect(searchSettingsIndex('网页信息', zh)[0]?.sectionTitle).toBe('显示与预览');
+    expect(searchSettingsIndex('Link Previews', en)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: 'URLs' });
+    expect(searchSettingsIndex('网页链接预览', zh)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: '网址' });
+    expect(searchSettingsIndex('File Content Preview', en)[0]).toMatchObject({ key: 'smartViews.filePreview', page: 'smartViews', sectionTitle: 'Documents & Utilities' });
+    expect(searchSettingsIndex('二/八/十/十六进制', zh)[0]).toMatchObject({ key: 'smartViews.numberBase', page: 'smartViews', sectionTitle: '开发与调试' });
     expect(searchSettingsIndex('Search Rule', en)[0]?.sectionTitle).toBe('Window & Search');
     expect(searchSettingsIndex('搜索规则', zh)[0]?.sectionTitle).toBe('窗口与搜索');
 
@@ -155,6 +158,15 @@ describe('settingsSearchIndex', () => {
     const captureZh = searchSettingsGrouped('忽略', zh);
     expect(captureZh[0]?.page).toBe('capture');
     expect(captureZh[0]?.pageMatched).toBe(true);
+
+    const smartViewsEn = searchSettingsGrouped('Smart Views', en);
+    expect(smartViewsEn[0]).toMatchObject({ page: 'smartViews', pageTitle: 'Smart Views', pageMatched: true });
+    expect(new Set(smartViewsEn[0]?.sections.map((section) => section.sectionTitle))).toEqual(new Set([
+      'Documents & Utilities',
+      'URLs',
+      'Images & Colors',
+      'Developer & Debugging',
+    ]));
 
     const aboutEn = searchSettingsGrouped('About', en);
     expect(aboutEn[0]).toMatchObject({ page: 'about', pageTitle: 'About', pageMatched: true });

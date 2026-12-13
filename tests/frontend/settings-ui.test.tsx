@@ -19,7 +19,7 @@ describe('Settings', () => {
       'System Permissions',
     ]);
     expect(document.querySelectorAll('.settings-nav-divider[role="separator"]')).toHaveLength(2);
-    for (const page of ['General', 'Clipboard', 'Capture Rules', 'Storage', 'Translation', 'Shortcuts', 'Advanced', 'About']) {
+    for (const page of ['General', 'Clipboard', 'Smart Views', 'Capture Rules', 'Storage', 'Translation', 'Shortcuts', 'Advanced', 'About']) {
       fireEvent.click(screen.getByRole('button', { name: page }));
       const region = screen.getByRole('region', { name: page });
       const title = within(region).getByRole('heading', { level: 1 });

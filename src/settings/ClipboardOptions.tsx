@@ -6,7 +6,7 @@ import { AppWindow, X } from 'lucide-react';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { ViewProps } from '../App';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import type { ClipboardBehaviorSetParams, SettingsSectionId, WindowPositionMode } from '../shared/contracts';
+import type { ClipboardBehaviorSetParams, SettingsSectionId, SmartViewsOptions, WindowPositionMode } from '../shared/contracts';
 import { defaultClipboardSearch, type ClipboardSearchOptions } from '../shared/clipboardSearch';
 import {
   DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
@@ -55,6 +55,7 @@ export type ClipboardOptionsData = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  smartViews?: SmartViewsOptions;
   autoImageOcr?: boolean;
   promoteOnPaste?: boolean;
   deleteConfirmPolicy?: DeleteConfirmPolicy;
@@ -80,6 +81,7 @@ function controlsOptionsPatch(controls: ClipboardControls): Partial<ClipboardOpt
     ...(controls.hoverPreviewEnabled !== undefined ? { hoverPreviewEnabled: controls.hoverPreviewEnabled } : {}),
     ...(controls.hoverPreviewDelayMs !== undefined ? { hoverPreviewDelayMs: controls.hoverPreviewDelayMs } : {}),
     ...(controls.linkPreviewEnabled !== undefined ? { linkPreviewEnabled: controls.linkPreviewEnabled } : {}),
+    ...(controls.smartViews !== undefined ? { smartViews: controls.smartViews } : {}),
     ...(controls.autoImageOcr !== undefined ? { autoImageOcr: controls.autoImageOcr } : {}),
     ...(controls.promoteOnPaste !== undefined ? { promoteOnPaste: controls.promoteOnPaste } : {}),
     ...(controls.deleteConfirmPolicy !== undefined ? { deleteConfirmPolicy: controls.deleteConfirmPolicy } : {}),
@@ -1043,8 +1045,7 @@ export function ClipboardReuseSettings({
     && !showInvisibleCharacters
     && hoverPreviewEnabled
     && savedDelay === DEFAULT_HOVER_PREVIEW_DELAY_MS
-    && !delayDirty
-    && (options?.linkPreviewEnabled !== false);
+    && !delayDirty;
 
   const isDefaultWindowSearch = Boolean(options)
     && windowPositionMode === 'mouse'
@@ -1373,56 +1374,7 @@ export function ClipboardReuseSettings({
           canConfigurePreview,
           t('clipboardShowInvisibleCharactersSubtitle'),
         )}
-        <div className="settings-search-row" data-setting-key="clipboard.linkPreviews">
-          <ClipboardLinkPreviewRow t={t} state={state} available={canConfigurePreview} storageUnavailable={storageUnavailable} />
-        </div>
       </div>
     </section>
   </>;
-}
-
-export function ClipboardLinkPreviewRow({ t, state, available, storageUnavailable = false }: {
-  t: Translate;
-  state: OptionsState;
-  available: boolean;
-  storageUnavailable?: boolean;
-}) {
-  const toast = useSettingsToast();
-  const id = useId();
-  const [saving, setSaving] = useState(false);
-  const pending = useRef(false);
-  const options = state.options;
-  const linkPreviewEnabled = options?.linkPreviewEnabled !== false;
-  const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
-
-  async function changeLinkPreview(enabled: boolean) {
-    if (!options || pending.current) return;
-    if (enabled === (options.linkPreviewEnabled !== false)) return;
-    pending.current = true;
-    setSaving(true);
-    try {
-      await invoke('clipboard_link_preview_set', { enabled });
-      state.setOptions((previous) => previous && { ...previous, linkPreviewEnabled: enabled });
-    } catch { toast.error(t('clipboardSettingsSaveFailed')); }
-    finally { pending.current = false; setSaving(false); }
-  }
-
-  return <SettingsField
-    htmlFor={available && options ? `${id}-link-preview` : undefined}
-    label={t('clipboardLinkPreviews')}
-    subtitle={t('clipboardLinkPreviewsSubtitle')}
-    subtitleId={available && options ? `${id}-link-preview-subtitle` : undefined}
-  >
-    {available && options
-      ? <input
-          id={`${id}-link-preview`}
-          type="checkbox"
-          className="settings-checkbox clipboard-behavior-checkbox"
-          aria-describedby={`${id}-link-preview-subtitle`}
-          checked={linkPreviewEnabled}
-          aria-disabled={saving || undefined}
-          onChange={(event) => { if (!pending.current) void changeLinkPreview(event.target.checked); }}
-        />
-      : <span className="settings-badge">{available ? '—' : unavailableLabel}</span>}
-  </SettingsField>;
 }

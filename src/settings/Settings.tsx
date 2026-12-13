@@ -16,6 +16,7 @@ import {
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ import { HotKeySettings, type ShortcutReferenceGroup, type ShortcutReferenceRequ
 import { ProxySettingsSection } from './ProxySettingsSection';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
+import { SmartViewsSettings } from './SmartViewsSettings';
 import { SettingsToastHost, SettingsToastProvider, useSettingsToast } from './SettingsToast';
 import { SystemPermissionsSection } from './SystemPermissionsSection';
 import { TranslationSettings } from './TranslationSettings';
@@ -59,6 +61,7 @@ const pageGroups = [
   [{ value: 'general', icon: Settings2 }],
   [
     { value: 'clipboard', icon: ClipboardList },
+    { value: 'smartViews', icon: Sparkles },
     { value: 'capture', icon: ShieldCheck },
     { value: 'storage', icon: HardDrive },
     { value: 'translation', icon: Languages },
@@ -957,6 +960,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
           </div>}
 
           {page === 'clipboard' && <ClipboardSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} />}
+
+          {page === 'smartViews' && <SmartViewsSettings t={t} snapshot={snapshot} native={native} activity={activity} />}
 
           {page === 'capture' && <div className="settings-sections clipboard-settings">
             <ClipboardCapturePrivacySections t={t} snapshot={snapshot} native={native} activity={activity} />

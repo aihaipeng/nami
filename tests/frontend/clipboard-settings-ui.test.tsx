@@ -18,7 +18,7 @@ describe('clipboard recording settings', () => {
     expect(await screen.findByRole('textbox', { name: 'Thumbnail Height' })).toBeTruthy();
   });
 
-  it('saves Web Page Info toggle under Clipboard Display & Preview without exposing third-party favicon providers', async () => {
+  it('saves Link Previews toggle under Smart Views without exposing third-party favicon providers', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     let storedOptions = {
       excludedApps: [],
@@ -42,25 +42,29 @@ describe('clipboard recording settings', () => {
       return baseInvoke(name, args);
     });
     await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Smart Views' }));
 
-    const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
+    const linkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
     expect(linkToggle.checked).toBe(true);
-    expect(document.getElementById(linkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Fetches icons, titles, covers, and destinations for public URLs; turning off clears the cache');
+    expect(document.getElementById(linkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Fetch webpage titles, cover images, and site favicons');
     expect(screen.queryByRole('button', { name: /Favicon Source/i })).toBeNull();
 
-    // Paste Format and Auto-Open Preview omit redundant subtitles.
-    expect(screen.queryByText('Affects auto-pasted text only')).toBeNull();
-    expect(screen.queryByText('Opens details automatically after hovering over a record')).toBeNull();
+    // Hovering/focusing info icon reveals floating tooltip outside overflow-hidden card.
+    const infoBtn = screen.getByRole('button', { name: 'Makes network requests to load link metadata and site favicons' });
+    fireEvent.mouseEnter(infoBtn);
+    const tip = await screen.findByRole('tooltip');
+    expect(tip.textContent).toBe('Makes network requests to load link metadata and site favicons');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
 
     fireEvent.click(linkToggle);
     await waitFor(() => expect(calls('clipboard_link_preview_set').at(-1)?.[1]).toEqual({ enabled: false }));
     expect(linkToggle.checked).toBe(false);
 
     await emit('locale_changed', 'zh-CN');
-    const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页信息' });
+    const zhLinkToggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: '网页链接预览' });
     expect(zhLinkToggle.checked).toBe(false);
-    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('联网获取公网网址的图标、标题、封面与目标链接；关闭后清除缓存');
+    expect(document.getElementById(zhLinkToggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe('获取网页标题、封面图与站点图标');
   });
 
   it('saves the shared opening focus from Clipboard settings', async () => {
@@ -1276,7 +1280,6 @@ describe('clipboard privacy, retention and behavior', () => {
       'clipboard.autoPreview',
       'clipboard.previewDelay',
       'clipboard.showInvisibleCharacters',
-      'clipboard.linkPreviews',
     ]);
     const windowSearchOrderedKeys = Array.from(
       screen.getByRole('region', { name: 'Window & Search' }).querySelectorAll<HTMLElement>('.settings-search-row'),
@@ -1410,7 +1413,6 @@ describe('clipboard privacy, retention and behavior', () => {
     // Clipboard technical rules render concise inline subtitles while Thumbnail Height omits subtitles.
     expect(screen.queryByText('Maximum thumbnail height in the clipboard list')).toBeNull();
     expect(screen.getByText('Marks leading, trailing, and extra spaces, tabs, and line breaks in text preview')).toBeTruthy();
-    expect(screen.getByText('Fetches icons, titles, covers, and destinations for public URLs; turning off clears the cache')).toBeTruthy();
     expect(screen.queryByText('Exact & Fuzzy ignore case; Regex is case-sensitive; Mixed tries all three')).toBeNull();
 
     // Capture Rules holds Capture and Ignore Rules; Storage holds Retention Rules, Usage & Cleanup, and Backup & Data Folder.
@@ -2802,7 +2804,6 @@ describe('clipboard privacy, retention and behavior', () => {
             ...optionsState,
             hoverPreviewEnabled: true,
             hoverPreviewDelayMs: 1000,
-            linkPreviewEnabled: true,
             showInvisibleCharacters: false,
           };
         } else if (section === 'clipboardWindowSearch') {
@@ -2862,7 +2863,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(restoredDelayInput.disabled).toBe(false);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-Open Preview' }).checked).toBe(true);
     expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Whitespace' }).checked).toBe(false);
-    expect(within(displayPreviewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).checked).toBe(true);
+    expect(optionsState.linkPreviewEnabled).toBe(false);
 
     // Display & Preview reset button is now disabled; editing imageHeight re-enables it while Window Position belongs to Window & Search.
     await waitFor(() => expect(displayResetBtn.disabled).toBe(true));
@@ -3162,5 +3163,56 @@ describe('clipboard privacy, retention and behavior', () => {
     await act(async () => {
       resolveApply({ mode: 'merge', importedClipboard: 3, skippedClipboard: 0, restoredImages: 1 });
     });
+  });
+
+  it('renders Smart Views 4 scenario groups and 19 switches with independent group dimming while keeping child switches editable', async () => {
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Smart Views' }));
+
+    const pageRegion = await screen.findByRole('region', { name: 'Smart Views' });
+    expect(within(pageRegion).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(within(pageRegion).queryByText(/Enabled \d+\/19/)).toBeNull();
+
+    const sectionOrder = [
+      { title: 'Documents & Utilities', items: ['smartViews.markdown', 'smartViews.table', 'smartViews.filePreview', 'smartViews.dateTime', 'smartViews.math'] },
+      { title: 'URLs', items: ['smartViews.linkPreview', 'smartViews.urlParams'] },
+      { title: 'Images & Colors', items: ['smartViews.inlineImage', 'smartViews.imageQr', 'smartViews.imagePalette', 'smartViews.color'] },
+      { title: 'Developer & Debugging', items: ['smartViews.json', 'smartViews.curl', 'smartViews.decoded', 'smartViews.jwt', 'smartViews.cron', 'smartViews.numberBase', 'smartViews.identifier', 'smartViews.ipCidr'] },
+    ];
+
+    const sections = Array.from(pageRegion.querySelectorAll<HTMLElement>('section'));
+    expect(sections.map((sec) => sec.querySelector('h2')?.textContent)).toEqual(sectionOrder.map((s) => s.title));
+    sections.forEach((sec, idx) => {
+      const keys = Array.from(sec.querySelectorAll<HTMLElement>('.settings-search-row')).map((el) => el.dataset.settingKey);
+      expect(keys).toEqual(sectionOrder[idx].items);
+      expect(sec.querySelectorAll('.settings-field-icon svg')).toHaveLength(sectionOrder[idx].items.length);
+    });
+
+    const allCheckboxes = within(pageRegion).getAllByRole<HTMLInputElement>('checkbox');
+    expect(allCheckboxes).toHaveLength(23); // 4 category switches + 19 item switches
+    expect(allCheckboxes.every((box) => box.checked)).toBe(true);
+
+    // Turning off a category switch dims its group card while keeping child switches editable and checked.
+    const urlsSection = within(pageRegion).getByRole('region', { name: 'URLs' });
+    const urlsSwitch = within(urlsSection).getByRole<HTMLInputElement>('checkbox', { name: 'URLs' });
+    const urlParamsSwitch = within(urlsSection).getByRole<HTMLInputElement>('checkbox', { name: 'URL Parameters' });
+    const urlsCard = urlsSection.querySelector<HTMLElement>('.settings-group')!;
+    expect(urlsCard.dataset.dimmed).toBeUndefined();
+
+    fireEvent.click(urlsSwitch);
+    await waitFor(() => expect(calls('clipboard_smart_views_set').at(-1)?.[1]).toEqual({ patch: { urls: false } }));
+    expect(urlsSwitch.checked).toBe(false);
+    expect(urlsCard.dataset.dimmed).toBe('true');
+    expect(urlParamsSwitch.disabled).toBe(false);
+    expect(urlParamsSwitch.checked).toBe(true);
+
+    // Toggling a child switch while group is off succeeds independently and does not turn the group switch back on.
+    fireEvent.click(urlParamsSwitch);
+    await waitFor(() => expect(calls('clipboard_smart_views_set').at(-1)?.[1]).toEqual({ patch: { urlParams: false } }));
+    expect(urlParamsSwitch.checked).toBe(false);
+    expect(urlsSwitch.checked).toBe(false);
+
+    await emit('locale_changed', 'zh-CN');
+    expect(await screen.findByText('转换二/八/十/十六进制并解析 Unix chmod 权限')).toBeTruthy();
   });
 });
