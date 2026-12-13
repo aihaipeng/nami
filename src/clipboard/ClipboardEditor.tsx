@@ -44,7 +44,7 @@ export function ClipboardEditor({
   const [entered, setEntered] = useState(false);
   const [closing, setClosing] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [confirmMode, setConfirmMode] = useState<'local' | 'navigation' | 'delete' | null>(null);
+  const [confirmMode, setConfirmMode] = useState<'navigation' | 'delete' | null>(null);
   const navigation = confirmMode !== null;
   const confirmation = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLFormElement>(null);
@@ -206,7 +206,6 @@ export function ClipboardEditor({
   handleEscapeRef.current = () => {
     if (savingRef.current || closingRef.current) return;
     if (navigation) cancelNavigation();
-    else if (dirtyRef.current) setConfirmMode('local');
     else close();
   };
   const handleKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -258,12 +257,11 @@ export function ClipboardEditor({
   const failedMessage = willDelete ? t('editorDeleteFailed') : t('editorSaveFailed');
   const target = portalTarget ?? document.body;
   const scoped = target !== document.body;
-  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && (navigation || dirtyRef.current)) event.preventDefault(); }} onPointerDown={(event) => {
+  return createPortal(<div className={`clipboard-editor-layer${scoped ? ' scoped' : ''}${entered && !closing ? ' open' : ''}${closing ? ' closing' : ''}`} onMouseDown={(event) => { if (event.target === event.currentTarget && navigation) event.preventDefault(); }} onPointerDown={(event) => {
     if (event.button !== 0 || event.target !== event.currentTarget || navigation || savingRef.current || closingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    if (dirtyRef.current) setConfirmMode('local');
-    else close();
+    close();
   }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label={t('recordNote')} tabIndex={-1}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>

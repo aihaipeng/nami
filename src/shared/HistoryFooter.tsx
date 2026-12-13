@@ -59,8 +59,8 @@ function prefersReducedMotion() {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
-export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, closing, groups, primaryModifier = 'meta' }: {
-  panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[]; primaryModifier?: 'meta' | 'control';
+export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys, closing, groups, primaryModifier = 'meta' }: {
+  id?: string; panelRef: RefObject<HTMLDivElement | null>; label: string; scrollLabel: string; headerKeys?: readonly string[] | null; closing: boolean; groups: readonly ShortcutGroup[]; primaryModifier?: 'meta' | 'control';
 }) {
   const scrollId = useId();
   const scrollRef = useRef<HTMLElement>(null);
@@ -197,7 +197,22 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
     measure(true);
   }
 
+  function handleScrollKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    const live = readMetrics()?.next ?? metricsRef.current;
+    const liveMax = Math.max(0, live.content - live.height);
+    if (liveMax <= 0) return;
+    const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? live.height : event.key === 'PageUp' ? -live.height : 0;
+    if (delta || event.key === 'Home' || event.key === 'End') {
+      showScrollbar();
+      event.preventDefault();
+      event.stopPropagation();
+      move(event.key === 'Home' ? 0 : event.key === 'End' ? liveMax : live.top + delta);
+    }
+  }
+
   return <div
+    id={id}
     ref={panelRef}
     className="history-shortcuts-panel floating-panel"
     role={closing ? undefined : 'dialog'}
@@ -206,6 +221,7 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
     inert={closing || undefined}
     tabIndex={closing ? undefined : -1}
     data-closing={closing ? 'true' : undefined}
+    onKeyDown={closing ? undefined : handleScrollKeyDown}
   >
     <header className="history-shortcuts-header">
       <strong>{label}</strong>
@@ -244,17 +260,7 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
         onPointerLeave={() => { hovered.current = false; showScrollbar(); }}
         onFocus={() => { focused.current = true; showScrollbar(); }}
         onBlur={() => { focused.current = false; showScrollbar(); }}
-        onKeyDown={(event) => {
-          const live = metricsRef.current;
-          const liveMax = Math.max(0, live.content - live.height);
-          const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? live.height : event.key === 'PageUp' ? -live.height : 0;
-          if (delta || event.key === 'Home' || event.key === 'End') {
-            showScrollbar();
-            event.preventDefault();
-            event.stopPropagation();
-            move(event.key === 'Home' ? 0 : event.key === 'End' ? liveMax : live.top + delta);
-          }
-        }}
+        onKeyDown={handleScrollKeyDown}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.preventDefault();
@@ -283,8 +289,8 @@ export function ShortcutsPopover({ panelRef, label, scrollLabel, headerKeys, clo
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
-  active: boolean; search: RefObject<HTMLInputElement | null>; total: number; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, shortcutsHint, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+  active: boolean; search: RefObject<HTMLInputElement | null>; total: number; totalPending?: boolean; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
   kind?: ClipboardKind | null; shortcutsHint?: string; onShortcutsOpen?: () => void; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
@@ -298,6 +304,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const footer = useRef<HTMLElement>(null);
   const popover = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const shortcutsDialogId = useId();
   const previousFocus = useRef<HTMLElement | null>(null);
   const previousFilter = useRef<{ favoritesOnly: boolean; bookmarkId: string | null; kind: ClipboardKind | null } | null>(null);
   const filterAnnounce = useRef(false);
@@ -343,13 +350,18 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       }
     }
   }, [active]);
+  useLayoutEffect(() => {
+    if (open && !closing) {
+      popover.current?.focus({ preventScroll: true });
+    }
+  }, [open, closing]);
   function restorePreviousFocus() {
     const prev = previousFocus.current;
     previousFocus.current = null;
-    if (prev && prev.isConnected && !prev.closest('[inert]')) {
+    if (prev && prev.isConnected && !prev.closest('[inert], [hidden]')) {
       prev.focus({ preventScroll: true });
-    } else if (button.current && document.activeElement === button.current) {
-      button.current.blur();
+    } else {
+      button.current?.focus({ preventScroll: true });
     }
   }
   const lastResetSignal = useRef(resetSignal);
@@ -369,14 +381,14 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     previousFilter.current = { favoritesOnly, bookmarkId, kind };
     if (!active) { filterAnnounce.current = false; setAnnouncement(''); return; }
     if (previous && (previous.favoritesOnly !== favoritesOnly || previous.bookmarkId !== bookmarkId || previous.kind !== kind)) filterAnnounce.current = true;
-    if (!filterAnnounce.current) return;
+    if (!filterAnnounce.current || totalPending) return;
     const filterLabel = bookmarkGroup
       ? bookmarkGroup.name
       : t(favoritesOnly
         ? 'clipboardCleanupFavorites'
         : (kind ? KIND_FILTER_LABELS[kind] : 'clipboardAllRecords'));
     setAnnouncement(`${filterLabel}, ${recordCountText}`);
-  }, [active, favoritesOnly, bookmarkGroup, kind, recordCountText, t]);
+  }, [active, favoritesOnly, bookmarkGroup, kind, recordCountText, totalPending, t]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -459,7 +471,6 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
         const activeEl = document.activeElement instanceof HTMLElement && document.activeElement !== button.current ? document.activeElement : null;
         previousFocus.current = activeEl;
         openPopover();
-        button.current?.focus({ preventScroll: true });
       }
     }
   });
@@ -516,9 +527,10 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
       <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name={favoritesOnly ? 'bookmark.fill' : 'bookmark'} /></button>
     </div>}
-    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-expanded={open} aria-keyshortcuts={shortcutsHint ? `${primaryAriaModifier}+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
+    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? shortcutsDialogId : undefined} aria-keyshortcuts={shortcutsHint ? `${primaryAriaModifier}+${shortcutsHint}` : undefined} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}>{shortcutsHint ? <span className="history-command-hint" aria-hidden="true">{shortcutsHint}</span> : <HistoryIcon name="keyboard" />}</button>
     {!clipboard && <ActionTooltipHost />}
     {mounted && <ShortcutsPopover
+      id={shortcutsDialogId}
       panelRef={popover}
       label={t('hotKey')}
       scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}

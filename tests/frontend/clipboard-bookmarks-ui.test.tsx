@@ -278,10 +278,10 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-full"]')));
 
-    // 4. Delete group with 1 record via inline delete icon button (left=delete, right=edit matching ←/→) -> Esc closes ONLY confirm dialog and keeps filter menu open on FullTag.
+    // 4. Delete group with 1 record via inline delete icon button (left=edit, right=delete) -> Esc closes ONLY confirm dialog and keeps filter menu open on FullTag.
     const fullRowWrap = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-full"]')!;
     const inlineActions = [...fullRowWrap.querySelectorAll<HTMLButtonElement>('[data-bookmark-inline-action]')].map((el) => el.dataset.bookmarkInlineAction);
-    expect(inlineActions).toEqual(['delete', 'edit']);
+    expect(inlineActions).toEqual(['edit', 'delete']);
     fireEvent.click(fullRowWrap.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
     const confirm1 = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
     expect(confirm1.querySelector('.bookmark-dialog-title [data-symbol="bookmark.slash"]')).toBeTruthy();
@@ -374,7 +374,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-brown)'));
 
-    // Reopen dialog on rec-1 (now brown / Read) in zh-CN: title is 书签管理, trailing option is 移除书签, context menu is 书签.
+    // Reopen dialog on rec-1 (now brown / Read) in zh-CN: title is 书签管理, trailing option is 移出书签, context menu is 书签.
     await emit('locale_changed', 'zh-CN');
     fireEvent.contextMenu(row('rec-1'));
     expect(screen.getByRole('menuitem', { name: '书签' })).toBeTruthy();
@@ -382,9 +382,11 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker3 = await screen.findByRole('dialog', { name: '书签管理' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-2');
-    expect(within(picker3).getByRole('option', { name: '移除书签' })).toBeTruthy();
+    expect(within(picker3).getByRole('button', { name: '选择' })).toBeTruthy();
+    expect(within(picker3).getByRole('option', { name: '移出书签' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('remove');
+    expect(within(picker3).getByRole('button', { name: '移出' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBeNull());
@@ -544,5 +546,42 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     dialog2.focus();
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
+  });
+
+  it('keeps BookmarkDeleteDialog open with alert on delete error and switches picker confirm to Remove in EN', async () => {
+    groups = [
+      { id: 'bm-1', name: 'Work', color: 'emerald', position: 0, createdAt: 1 },
+      { id: 'bm-2', name: 'Read', color: 'azure', position: 1, createdAt: 2 },
+    ];
+    bridge.snapshot.bookmarkGroups = groups;
+    records[0].bookmarkId = 'bm-1';
+    records[0].isFavorite = true;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'bookmark_group_delete') throw new Error('storage_unavailable');
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-1')).toBeTruthy());
+
+    // Picker confirm flips Select -> Remove when Remove option is highlighted in English.
+    rowButton('rec-1').focus();
+    fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
+    const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
+    expect(within(picker).getByRole('button', { name: 'Select' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'End', code: 'End' });
+    expect(within(picker).getByRole('button', { name: 'Remove' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // Failed bookmark_group_delete keeps BookmarkDeleteDialog open with role="alert".
+    fireEvent.click(filterTrigger());
+    const bmRow = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-1"]')!;
+    fireEvent.click(bmRow.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
+    const delDialog = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
+    fireEvent.click(within(delDialog).getByRole('button', { name: /Delete/i }));
+    await waitFor(() => expect(within(delDialog).getByRole('alert').textContent).toBe('Action failed'));
+    expect(screen.getByRole('alertdialog', { name: 'Delete bookmark' })).toBeTruthy();
   });
 });

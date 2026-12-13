@@ -3,7 +3,8 @@ import type { Translate } from '../shared/i18n';
 import { useReducedMotion } from '../shared/useReducedMotion';
 import { CLIPBOARD_FEEDBACK_META, type ClipboardFeedbackKind, type ClipboardFeedbackTone } from './clipboardFeedback';
 
-const TOAST_VISIBLE_MS = 1200;
+const SUCCESS_VISIBLE_MS = 1250;
+const ERROR_VISIBLE_MS = 2500;
 const TOAST_EXIT_MS = 160;
 
 export interface ClipboardFeedbackNotice {
@@ -33,6 +34,10 @@ export function ClipboardFeedbackToast({
   const reducedMotion = useReducedMotion();
   const [exitingSeq, setExitingSeq] = useState<number | null>(null);
 
+  const meta = notice ? CLIPBOARD_FEEDBACK_META[notice.kind] : null;
+  const visibleMs = meta?.tone === 'error' ? ERROR_VISIBLE_MS : SUCCESS_VISIBLE_MS;
+  const exiting = Boolean(notice && exitingSeq === notice.seq);
+
   useEffect(() => {
     if (!notice) {
       setExitingSeq(null);
@@ -50,17 +55,16 @@ export function ClipboardFeedbackToast({
       exitTimer = window.setTimeout(() => {
         onExpired(seq);
       }, TOAST_EXIT_MS);
-    }, TOAST_VISIBLE_MS);
+    }, visibleMs);
     return () => {
       window.clearTimeout(hideTimer);
       if (exitTimer !== null) window.clearTimeout(exitTimer);
     };
-  }, [notice?.seq, reducedMotion, onExpired]);
+  }, [notice?.seq, visibleMs, reducedMotion, onExpired]);
 
-  const meta = notice ? CLIPBOARD_FEEDBACK_META[notice.kind] : null;
-  const exiting = Boolean(notice && exitingSeq === notice.seq);
+  const isError = meta?.tone === 'error';
 
-  return <div className="clipboard-feedback-host" aria-live="polite" aria-atomic="true">
+  return <div className="clipboard-feedback-host" aria-live={isError ? 'assertive' : 'polite'} aria-atomic="true">
     {notice && meta && <div
       key={notice.seq}
       className="clipboard-feedback-toast"

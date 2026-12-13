@@ -13,6 +13,8 @@ const deleteDialogOutsideSwallower = createOutsideInteractionSwallower();
 export function BookmarkDeleteDialog({
   group,
   count,
+  busy = false,
+  error = null,
   native = false,
   t,
   onCancel,
@@ -20,6 +22,8 @@ export function BookmarkDeleteDialog({
 }: {
   group: BookmarkGroup;
   count: number;
+  busy?: boolean;
+  error?: string | null;
   native?: boolean;
   t: Translate;
   onCancel: () => void;
@@ -28,6 +32,8 @@ export function BookmarkDeleteDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const descriptionId = useId();
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const cancelRef = useRef(onCancel);
   const confirmRef = useRef(onConfirm);
   cancelRef.current = onCancel;
@@ -38,7 +44,7 @@ export function BookmarkDeleteDialog({
     let disposed = false;
     void invoke('records_editor_set', { dirty: false, open: true }).catch(() => {});
     const escapeSubscription = listen('records_escape_requested', () => {
-      if (!disposed) cancelRef.current();
+      if (!disposed && !busyRef.current) cancelRef.current();
     });
     return () => {
       disposed = true;
@@ -58,11 +64,11 @@ export function BookmarkDeleteDialog({
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
-      if (handleDialogEscape(event, () => cancelRef.current())) return;
+      if (handleDialogEscape(event, () => { if (!busyRef.current) cancelRef.current(); })) return;
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
-        if (event.repeat) return;
+        if (event.repeat || busyRef.current) return;
         const activeEl = document.activeElement;
         if (activeEl instanceof HTMLButtonElement && activeEl.dataset.deleteAction === 'cancel') {
           cancelRef.current();
@@ -83,7 +89,7 @@ export function BookmarkDeleteDialog({
     event.preventDefault();
     event.stopPropagation();
     deleteDialogOutsideSwallower.swallow(undefined, document.querySelector('.app-surface'));
-    cancelRef.current();
+    if (!busyRef.current) cancelRef.current();
   }
 
   const description = (count === 1 ? t('bookmarkDeleteMessageOne') : t('bookmarkDeleteMessage'))
@@ -106,7 +112,7 @@ export function BookmarkDeleteDialog({
           dismissFromBackdrop(event);
         }
       }}
-      onCancel={(event) => { event.preventDefault(); cancelRef.current(); }}
+      onCancel={(event) => { event.preventDefault(); if (!busyRef.current) cancelRef.current(); }}
     >
       <strong id={titleId} className="bookmark-dialog-title">
         <span className="bookmark-dialog-title-icon" data-symbol="bookmark.slash" aria-hidden="true">
@@ -115,8 +121,9 @@ export function BookmarkDeleteDialog({
         <span>{t('bookmarkDeleteTitle')}</span>
       </strong>
       <p id={descriptionId}>{description}</p>
+      {error && <p className="bookmark-dialog-error" role="alert">{error}</p>}
       <div className="clipboard-delete-confirm-actions bookmark-delete-actions">
-        <button type="button" data-delete-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>
+        <button type="button" data-delete-action="cancel" disabled={busy} aria-keyshortcuts="Escape" onClick={onCancel}>
           {t('clipboardCancel')}
           <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
         </button>
@@ -124,6 +131,7 @@ export function BookmarkDeleteDialog({
           type="button"
           data-initial-focus
           data-delete-action="confirm"
+          disabled={busy}
           className="clipboard-delete-confirm-action"
           aria-keyshortcuts="Enter"
           onClick={onConfirm}
