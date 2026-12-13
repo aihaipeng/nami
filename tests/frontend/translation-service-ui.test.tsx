@@ -1025,7 +1025,7 @@ describe('translation engine settings', () => {
     expect(screen.getByRole('button', { name: '用 Microsoft 重试' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '用 Google 重试' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
-    expect(document.querySelector('.translation-retry-hint')?.textContent).toBe('点击重试或键入Space重试');
+    expect(document.querySelector('.translation-retry-hint')?.textContent).toBe('点击重试或按Space重试');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('翻译失败');
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('首选译文');
     expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('次选译文');

@@ -364,7 +364,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(shortcutRows).toContainEqual({ label: 'Switch Item', keys: ['↑', '↓'] });
       expect(shortcutRows).toContainEqual({ label: 'Paste', keys: ['↵'] });
       expect(shortcutRows).toContainEqual({ label: 'Copy', keys: ['⌘', 'C'] });
-      expect(shortcutRows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
+      expect(shortcutRows).toContainEqual({ label: 'Hide Window', keys: ['Esc'] });
       expect(shortcutRows).toContainEqual({ label: 'Switch Translation Service', keys: ['⇧', 'Tab'] });
       expect(shortcutRows).toContainEqual({ label: 'Switch Language', keys: ['Tab'] });
       expect(shortcutsDialog.textContent).toContain('Pin / Unpin Window');
@@ -896,7 +896,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
       // Cmd+K works in empty state.
       fireEvent.keyDown(source(), { key: 'k', code: 'KeyK', metaKey: true });
       const hotkeyDialog = screen.getByRole('dialog', { name: 'Shortcuts' });
-      expect(hotkeyDialog.textContent).toContain('Close Window');
+      expect(hotkeyDialog.textContent).toContain('Hide Window');
       fireEvent.keyDown(hotkeyDialog, { key: 'Escape' });
       expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
       expect(document.activeElement).toBe(source());
@@ -1481,7 +1481,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     }));
     expect(rows).toContainEqual({ label: 'Paste', keys: ['↵'] });
     expect(rows).toContainEqual({ label: 'Copy', keys: ['Ctrl', 'C'] });
-    expect(rows).toContainEqual({ label: 'Close Window', keys: ['Esc'] });
+    expect(rows).toContainEqual({ label: 'Hide Window', keys: ['Esc'] });
     expect(rows).toContainEqual({ label: 'Switch Translation Service', keys: ['Shift', 'Tab'] });
     expect(rows).toContainEqual({ label: 'Switch Language', keys: ['Tab'] });
     expect(dialog.textContent).not.toContain('⌘');
