@@ -57,6 +57,7 @@ import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './i
 import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, formatSmartJson, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, resolveSmartDecoded, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type MessageKey, type Translate } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
+import { isEffectiveLinkPreviewEnabled, isSmartViewEnabled, resolveSmartViews } from '../shared/smartViews';
 import type { ClipboardResult } from '../shared/contracts';
 import { classifyRecordTextSubtype, type ClipboardRecord, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
@@ -279,7 +280,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
   const [linkPreviewCacheEpoch, setLinkPreviewCacheEpoch] = useState(0);
-  const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
+  const smartViews = useMemo(
+    () => resolveSmartViews(snapshot.clipboardControls.smartViews),
+    [snapshot.clipboardControls.smartViews],
+  );
+  const linkPreviewEnabled = isEffectiveLinkPreviewEnabled(snapshot.clipboardControls);
+  const filePreviewEnabled = isSmartViewEnabled(smartViews, 'filePreview');
+  const imagePaletteEnabled = isSmartViewEnabled(smartViews, 'imagePalette');
+  const imageQrEnabled = isSmartViewEnabled(smartViews, 'imageQr');
   const showInvisibleCharacters = Boolean(snapshot.clipboardControls.showInvisibleCharacters);
   const operation = useRef(0);
   const processing = useRef(false);
@@ -569,7 +577,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewError(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
-    const cachedPalette = paletteCacheRef.current.get(id);
+    const cachedPalette = imagePaletteEnabled ? paletteCacheRef.current.get(id) : undefined;
     setImagePalette(cachedPalette ?? []);
     if (cachedPalette) paletteRecord.current = id;
     let disposed = false;
@@ -636,8 +644,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }, [localImageVersion]);
   const singleImage = shown?.kind === 'image' || (shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
   const { recognized: recognizedText, smart } = useMemo(
-    () => (current?.kind === 'text' ? analyzeDetailText(current.text) : { recognized: null, smart: null }),
-    [current?.kind, current?.text],
+    () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews) : { recognized: null, smart: null }),
+    [current?.kind, current?.text, smartViews],
   );
   const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
     ? (recognizedText?.match.kind === 'link' || recognizedText?.match.kind === 'email' || recognizedText?.match.kind === 'color'
@@ -710,7 +718,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     && Boolean(current.files[0].textPreviewable)
     ? `${current.id}:${current.files[0].path}`
     : null;
-  const canPreviewFileText = Boolean(singleTextFileKey);
+  const canPreviewFileText = filePreviewEnabled && Boolean(singleTextFileKey);
   const activeFileTextPreview = singleTextFileKey && fileTextPreview?.key === singleTextFileKey ? fileTextPreview : null;
   const activeFileTextPreviewError = singleTextFileKey && fileTextPreviewError?.key === singleTextFileKey ? fileTextPreviewError.kind : null;
   const showingFileTextPreview = Boolean(canPreviewFileText && fileTextPreviewOpen && activeFileTextPreview !== null);
@@ -738,10 +746,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return () => { disposed = true; };
   }, [active, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
   useEffect(() => {
-    if (!singleImage) { paletteRecord.current = null; setImagePalette([]); }
-  }, [singleImage]);
+    if (!singleImage || !imagePaletteEnabled) {
+      if (paletteTimerRef.current !== null) {
+        window.clearTimeout(paletteTimerRef.current);
+        paletteTimerRef.current = null;
+      }
+      paletteRecord.current = null;
+      setImagePalette([]);
+    }
+  }, [singleImage, imagePaletteEnabled]);
   useEffect(() => {
-    if (!active || !native || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) { setQrCodes([]); return; }
+    if (!active || !native || !imageQrEnabled || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) { setQrCodes([]); return; }
     let disposed = false;
     const timer = window.setTimeout(() => {
       void invoke<string[]>('clipboard_image_qr_codes', { recordId: current.id })
@@ -749,7 +764,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         .catch(() => { if (!disposed) setQrCodes([]); });
     }, QR_PREVIEW_DWELL_MS);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [active, native, current?.id, current?.kind, snapshot.capabilities.imageOcr, snapshot.window.recordsSession]);
+  }, [active, native, imageQrEnabled, current?.id, current?.kind, snapshot.capabilities.imageOcr, snapshot.window.recordsSession]);
   function handleFileMissing(recordId: string) {
     invalidateRecordCaches(recordId);
     dispatchLocalClipboardFileStatus(recordId, 'detail');
@@ -1709,8 +1724,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isCurrentLocalSvg = Boolean(
     current?.kind === 'files' && current.files.length === 1 && isSvgFilePath(current.files[0].path),
   );
-  const handlePreviewImageLoad = (recordId: string, img: HTMLImageElement) => {
-    previewImgRef.current = img;
+  const triggerImagePaletteExtract = (recordId: string, img: HTMLImageElement) => {
+    if (!imagePaletteEnabled) return;
     if (paletteRecord.current === recordId) return;
     paletteRecord.current = recordId;
     const cached = paletteCacheRef.current.get(recordId);
@@ -1732,6 +1747,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       setImagePalette(colors);
     }, 0);
   };
+  const handlePreviewImageLoad = (recordId: string, img: HTMLImageElement) => {
+    previewImgRef.current = img;
+    triggerImagePaletteExtract(recordId, img);
+  };
+  useEffect(() => {
+    if (!active || !singleImage || !imagePaletteEnabled || !current) return;
+    const img = previewImgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      triggerImagePaletteExtract(current.id, img);
+    }
+  }, [active, singleImage, imagePaletteEnabled, current?.id]);
   const triggerCurrentImageEnlarge = (): Promise<boolean> => {
     if (!current) return Promise.resolve(false);
     if (isCurrentLocalSvg) return enlargeLocalSvgImage(previewImgRef.current, current.width, current.height);
@@ -1772,8 +1798,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       onImageLoad={(img) => handlePreviewImageLoad(current.id, img)}
       onImageError={current.kind === 'files' ? () => setLocalImageFailed(true) : undefined}
     />
-    <ClipboardImagePalette colors={imagePalette} reserveSlot={isSingleImageFile} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />
-    {current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
+    {imagePaletteEnabled && <ClipboardImagePalette colors={imagePalette} reserveSlot={isSingleImageFile} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+    {imageQrEnabled && current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} t={t} />}
     {displayedFiles.length > 0 && renderFilesCard()}
   </> : null;
   const shownBookmarkGroup = shown?.bookmarkId

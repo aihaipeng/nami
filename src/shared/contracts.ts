@@ -1,11 +1,12 @@
 import type { CatalogLanguage, TranslationEngine } from './languages';
 import { defaultClipboardShortcuts, type ClipboardControls, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type DeleteConfirmPolicy } from './clipboardShortcuts';
 import type { BookmarkGroup } from './bookmarks';
+import { DEFAULT_SMART_VIEWS, type SmartViewsOptions, type SmartViewsPatch } from './smartViews';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
 import type { ThemeId } from '../themes/schema';
 
-export type { ThemeId, DeleteConfirmPolicy };
+export type { ThemeId, DeleteConfirmPolicy, SmartViewsOptions, SmartViewsPatch };
 export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
@@ -265,6 +266,7 @@ export const initialSnapshot: AppSnapshot = {
     hoverPreviewEnabled: true,
     hoverPreviewDelayMs: 1000,
     linkPreviewEnabled: true,
+    smartViews: { ...DEFAULT_SMART_VIEWS },
     promoteOnPaste: true,
     deleteConfirmPolicy: 'marked',
     keepSearchOnHide: true,

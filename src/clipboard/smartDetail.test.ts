@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { recognizeClipboardText } from './contentRecognition';
+import { DEFAULT_SMART_VIEWS } from '../shared/smartViews';
 import {
   analyzeDetailText,
   analyzeSmartDetail,
@@ -1335,5 +1336,57 @@ describe('smartDetail', () => {
     assertAligned('eyJhbGciOiJIUzI1NiJ9.not_valid_json_payload.sig123456', 'plain', null);
     const longHeaderJwt = `${encodeB64Url({ alg: 'RS256', typ: 'JWT', kid: 'k'.repeat(260) })}.${encodeB64Url({ sub: 'u_long', note: 'n'.repeat(2200) })}.sig_long`;
     assertAligned(longHeaderJwt, 'token', 'jwt');
+  });
+
+  it('gates smart views by item and category while preserving recognized list types and precedence without fallthrough', () => {
+    const jwtSample = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+    const samples: Array<{
+      name: string;
+      raw: string;
+      item: keyof typeof DEFAULT_SMART_VIEWS;
+      group: 'docsUtilities' | 'urls' | 'imagesColors' | 'devDebugging';
+      expectedMatch: string;
+      expectedSmartKind: string;
+    }> = [
+      { name: 'markdown', raw: '# Release Notes\n\n- **Fast** build', item: 'markdown', group: 'docsUtilities', expectedMatch: 'markdown', expectedSmartKind: 'markdown' },
+      { name: 'table', raw: 'Name,Role\nAlice,Engineer\nBob,Designer', item: 'table', group: 'docsUtilities', expectedMatch: 'table', expectedSmartKind: 'table' },
+      { name: 'timestamp', raw: '1700000000', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'timestamp' },
+      { name: 'datetime', raw: '2026-12-14', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'datetime' },
+      { name: 'math', raw: '(128 + 256) * 2', item: 'math', group: 'docsUtilities', expectedMatch: 'math', expectedSmartKind: 'math' },
+      { name: 'urlParams', raw: 'https://example.com/search?q=nami&utm_source=x', item: 'urlParams', group: 'urls', expectedMatch: 'link', expectedSmartKind: 'url' },
+      { name: 'inlineImage', raw: 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ccircle%20r%3D%224%22%2F%3E%3C%2Fsvg%3E', item: 'inlineImage', group: 'imagesColors', expectedMatch: 'imageData', expectedSmartKind: 'imageData' },
+      { name: 'color', raw: '#3b82f6', item: 'color', group: 'imagesColors', expectedMatch: 'color', expectedSmartKind: 'color' },
+      { name: 'json', raw: '{"name":"Nami","ok":true}', item: 'json', group: 'devDebugging', expectedMatch: 'json', expectedSmartKind: 'json' },
+      { name: 'curl', raw: 'curl -X POST https://api.example.com/v1/items -H "Accept: application/json"', item: 'curl', group: 'devDebugging', expectedMatch: 'curl', expectedSmartKind: 'curl' },
+      { name: 'decoded', raw: 'First line\\nSecond line\\tThird', item: 'decoded', group: 'devDebugging', expectedMatch: 'plain', expectedSmartKind: 'decoded' },
+      { name: 'jwt', raw: jwtSample, item: 'jwt', group: 'devDebugging', expectedMatch: 'token', expectedSmartKind: 'jwt' },
+      { name: 'cron', raw: '0 9 * * 1-5', item: 'cron', group: 'devDebugging', expectedMatch: 'time', expectedSmartKind: 'cron' },
+      { name: 'numberBase', raw: '0xdeadbeef', item: 'numberBase', group: 'devDebugging', expectedMatch: 'number', expectedSmartKind: 'number' },
+      { name: 'identifier', raw: '550e8400-e29b-41d4-a716-446655440000', item: 'identifier', group: 'devDebugging', expectedMatch: 'id', expectedSmartKind: 'id' },
+      { name: 'ipCidr', raw: '192.168.1.0/24', item: 'ipCidr', group: 'devDebugging', expectedMatch: 'ip', expectedSmartKind: 'ip' },
+    ];
+
+    for (const sample of samples) {
+      const enabledResult = analyzeDetailText(sample.raw, DEFAULT_SMART_VIEWS);
+      expect(enabledResult.recognized.match.kind, `${sample.name} enabled match`).toBe(sample.expectedMatch);
+      expect(enabledResult.smart?.kind, `${sample.name} enabled smart`).toBe(sample.expectedSmartKind);
+
+      const itemDisabled = analyzeDetailText(sample.raw, { ...DEFAULT_SMART_VIEWS, [sample.item]: false });
+      expect(itemDisabled.recognized, `${sample.name} recognized preserved on item off`).toEqual(enabledResult.recognized);
+      expect(itemDisabled.smart, `${sample.name} smart null on item off`).toBeNull();
+
+      const groupDisabled = analyzeDetailText(sample.raw, { ...DEFAULT_SMART_VIEWS, [sample.group]: false });
+      expect(groupDisabled.recognized, `${sample.name} recognized preserved on group off`).toEqual(enabledResult.recognized);
+      expect(groupDisabled.smart, `${sample.name} smart null on group off`).toBeNull();
+    }
+
+    // Disabling all text smart views preserves classification for non-smart types too.
+    const allOff = Object.fromEntries(Object.keys(DEFAULT_SMART_VIEWS).map((key) => [key, false]));
+    expect(analyzeDetailText('SELECT id, name FROM users;', allOff)).toEqual({
+      recognized: analyzeDetailText('SELECT id, name FROM users;').recognized,
+      smart: null,
+    });
+    expect(analyzeDetailText('2026-12-14', allOff).smart).toBeNull();
+    expect(analyzeDetailText('1700000000', allOff).smart).toBeNull();
   });
 });

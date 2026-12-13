@@ -1,6 +1,7 @@
 import { translationShortcutEnabled, type AppSnapshot } from './contracts';
 import type { ClipboardSearchOptions } from './clipboardSearch';
 import type { MessageKey } from './i18n';
+import type { SmartViewsOptions } from './smartViews';
 import { bindingFromEvent, editsText, globalTranslationActions, recordWindowActions, sameBinding, shortcutActions, type KeyBinding } from './shortcuts';
 
 export const sharedRecordActions = ['preview', 'note', 'favorite', 'pin', 'delete'] as const;
@@ -83,6 +84,7 @@ export type ClipboardControls = {
   hoverPreviewEnabled?: boolean;
   hoverPreviewDelayMs?: number;
   linkPreviewEnabled?: boolean;
+  smartViews?: SmartViewsOptions;
   autoImageOcr?: boolean;
   promoteOnPaste?: boolean;
   deleteConfirmPolicy?: DeleteConfirmPolicy;

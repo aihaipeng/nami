@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import type { MessageKey } from '../shared/i18n';
 import type { ClipboardResult } from '../shared/contracts';
+import { isEffectiveLinkPreviewEnabled } from '../shared/smartViews';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMoveGuard';
 import { RecordToolbar } from '../shared/RecordToolbar';
@@ -259,7 +260,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const middleClickAction = normalizeClipboardMiddleClickAction(snapshot.clipboardControls.middleClickAction);
   const hoverPreviewEnabled = snapshot.clipboardControls.hoverPreviewEnabled !== false;
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
-  const linkPreviewEnabled = snapshot.clipboardControls.linkPreviewEnabled !== false;
+  const linkPreviewEnabled = isEffectiveLinkPreviewEnabled(snapshot.clipboardControls);
   const prevLinkPreviewEnabled = useRef(linkPreviewEnabled);
   useEffect(() => {
     if (prevLinkPreviewEnabled.current !== linkPreviewEnabled) {
