@@ -13,11 +13,51 @@ import {
   type SmartCron,
 } from './smartCron';
 import {
+  parseCurlRequest,
+  parseSmartCurl,
+  type CurlHeader,
+  type ParsedCurlRequest,
+  type SmartCurl,
+} from './smartCurl';
+import {
+  parseSmartId,
+  type SmartId,
+} from './smartId';
+import {
+  markdownToPlainText,
+  parseMarkdownBlocks,
+  parseSmartMarkdown,
+  type MarkdownBlock,
+  type MarkdownInline,
+  type SmartMarkdown,
+} from './smartMarkdown';
+import {
   parseSmartMath,
   parseSmartNumber,
   type SmartMath,
   type SmartNumber,
 } from './smartMath';
+import {
+  parseSmartIp,
+  type SmartIp,
+  type SmartIpScope,
+} from './smartNetwork';
+import {
+  detectTableHeader,
+  parseSmartTable,
+  parseTableData,
+  type ParsedSmartTable,
+  type SmartTable,
+  type SmartTableFormat,
+} from './smartTable';
+import {
+  formatUrlQueryParamsJson,
+  hasSmartUrlQueryParams,
+  parseUrlQueryParams,
+  type ParsedUrlQueryParams,
+  type UrlQueryParam,
+  type UrlQuerySource,
+} from './smartUrlQuery';
 import {
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
@@ -29,12 +69,45 @@ import {
 export {
   computeNextCronRuns,
   describeCron,
+  detectTableHeader,
   formatCronRunTime,
+  formatUrlQueryParamsJson,
+  hasSmartUrlQueryParams,
+  markdownToPlainText,
+  parseCurlRequest,
+  parseMarkdownBlocks,
   parseSmartCron,
+  parseSmartCurl,
+  parseSmartId,
+  parseSmartIp,
+  parseSmartMarkdown,
   parseSmartMath,
   parseSmartNumber,
+  parseSmartTable,
+  parseTableData,
+  parseUrlQueryParams,
 };
-export type { CronField, SmartCron, SmartMath, SmartNumber };
+export type {
+  CronField,
+  CurlHeader,
+  MarkdownBlock,
+  MarkdownInline,
+  ParsedCurlRequest,
+  ParsedSmartTable,
+  ParsedUrlQueryParams,
+  SmartCron,
+  SmartCurl,
+  SmartId,
+  SmartIp,
+  SmartIpScope,
+  SmartMarkdown,
+  SmartMath,
+  SmartNumber,
+  SmartTable,
+  SmartTableFormat,
+  UrlQueryParam,
+  UrlQuerySource,
+};
 
 export interface SmartColor {
   kind: 'color';
@@ -47,7 +120,6 @@ export interface SmartColor {
 
 export interface SmartJson {
   kind: 'json';
-  pretty: string;
 }
 
 export interface SmartTimestamp {
@@ -71,8 +143,9 @@ export interface SmartDateTime {
 
 export interface SmartUrl {
   kind: 'url';
-  cleanUrl: string;
+  cleanUrl: string | null;
   removedTrackingCount: number;
+  hasQueryParams: boolean;
 }
 
 export interface SmartJwt {
@@ -87,7 +160,7 @@ export interface SmartJwt {
 
 export interface SmartDecoded {
   kind: 'decoded';
-  encoding: 'escape' | 'base64' | 'url';
+  encoding: 'escape' | 'base64' | 'url' | 'html';
   text: string;
   jsonPretty: string | null;
 }
@@ -112,6 +185,11 @@ export type SmartDetailMatch =
   | SmartNumber
   | SmartMath
   | SmartCron
+  | SmartId
+  | SmartIp
+  | SmartCurl
+  | SmartTable
+  | SmartMarkdown
   | SmartDecoded;
 
 export interface DetailTextAnalysis {
@@ -411,9 +489,16 @@ export function parseSmartColor(trimmed: string): SmartColor | null {
 
 export function parseSmartJson(trimmed: string): SmartJson | null {
   const parsed = parseStructuredJson(trimmed, MAX_SMART_TEXT_CHARS);
+  return parsed === undefined ? null : { kind: 'json' };
+}
+
+export function formatSmartJson(raw: string, mode: 'pretty' | 'minified'): string | null {
+  if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
+  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const parsed = parseStructuredJson(trimmed, MAX_SMART_TEXT_CHARS);
   if (parsed === undefined) return null;
-  const formatted = JSON.stringify(parsed, null, 2);
-  return { kind: 'json', pretty: formatted === trimmed ? trimmed : formatted };
+  const formatted = mode === 'pretty' ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed);
+  return formatted === trimmed ? trimmed : formatted;
 }
 
 export function formatLocalTimestamp(date: Date): string {
@@ -561,22 +646,34 @@ function isTrackingParam(key: string): boolean {
 function parseSmartUrlFromUrl(trimmed: string, url: URL): SmartUrl | null {
   let removedTrackingCount = 0;
   const kept: Array<[string, string]> = [];
-  for (const [key, value] of url.searchParams.entries()) {
-    if (isTrackingParam(key)) removedTrackingCount += 1;
-    else kept.push([key, value]);
+  if (url.search.length > 1) {
+    for (const [key, value] of url.searchParams.entries()) {
+      if (isTrackingParam(key)) removedTrackingCount += 1;
+      else kept.push([key, value]);
+    }
   }
-  if (removedTrackingCount === 0) return null;
 
-  const clean = new URL(url.toString());
-  clean.search = '';
-  for (const [key, value] of kept) clean.searchParams.append(key, value);
-  const serialized = clean.toString();
-  if (serialized === trimmed) return null;
+  let cleanUrl: string | null = null;
+  if (removedTrackingCount > 0) {
+    const clean = new URL(url.toString());
+    clean.search = '';
+    for (const [key, value] of kept) clean.searchParams.append(key, value);
+    const serialized = clean.toString();
+    if (serialized !== trimmed) {
+      cleanUrl = serialized;
+    } else {
+      removedTrackingCount = 0;
+    }
+  }
+
+  const hasQueryParams = hasSmartUrlQueryParams(url);
+  if (cleanUrl === null && !hasQueryParams) return null;
 
   return {
     kind: 'url',
-    cleanUrl: serialized,
+    cleanUrl,
     removedTrackingCount,
+    hasQueryParams,
   };
 }
 
@@ -686,8 +783,7 @@ function isPrintableDecodedText(text: string, strictReadable = false, minLength 
 }
 
 function tryPrettyJson(text: string): string | null {
-  const json = parseSmartJson(text.trim());
-  return json ? json.pretty : null;
+  return formatSmartJson(text, 'pretty');
 }
 
 function isProseIsolatedEscape(input: string, start: number, endExclusive: number): boolean {
@@ -878,6 +974,147 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
   const minLength = unescaped.unicodeCount > 0 ? 1 : 2;
   if (unescaped.text === trimmed || !isPrintableDecodedText(unescaped.text, false, minLength)) return null;
   return { kind: 'decoded', encoding: 'escape', text: unescaped.text, jsonPretty: tryPrettyJson(unescaped.text) };
+}
+
+const MAX_HTML_ENTITY_TOKEN_LEN = 12;
+const RAW_HTML_TAG_RE = /<(?:!DOCTYPE\b|[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^<>\r\n]*)?\/?|\/[a-zA-Z][a-zA-Z0-9:-]*)>/;
+const HTML_NAMED_ENTITIES = new Map<string, string>([
+  ['amp', '&'], ['AMP', '&'],
+  ['lt', '<'], ['LT', '<'],
+  ['gt', '>'], ['GT', '>'],
+  ['quot', '"'], ['QUOT', '"'],
+  ['apos', '\''],
+  ['nbsp', '\u00a0'],
+  ['ndash', '–'], ['mdash', '—'], ['hellip', '…'],
+  ['lsquo', '‘'], ['rsquo', '’'], ['ldquo', '“'], ['rdquo', '”'],
+  ['bull', '•'], ['middot', '·'],
+  ['laquo', '«'], ['raquo', '»'], ['lsaquo', '‹'], ['rsaquo', '›'],
+  ['copy', '©'], ['COPY', '©'], ['reg', '®'], ['REG', '®'], ['trade', '™'],
+  ['deg', '°'], ['plusmn', '±'], ['times', '×'], ['divide', '÷'],
+  ['ne', '≠'], ['le', '≤'], ['ge', '≥'], ['infin', '∞'],
+  ['larr', '←'], ['rarr', '→'], ['uarr', '↑'], ['darr', '↓'], ['harr', '↔'],
+  ['euro', '€'], ['pound', '£'], ['yen', '¥'], ['cent', '¢'],
+  ['sect', '§'], ['para', '¶'],
+]);
+
+function isAllowedHtmlCodePoint(cp: number): boolean {
+  if (!Number.isInteger(cp)) return false;
+  if (cp === 9 || cp === 10 || cp === 13) return true;
+  if (cp >= 0x20 && cp <= 0x7e) return true;
+  return cp >= 0xa0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff);
+}
+
+function decodeHtmlEntityToken(token: string): {
+  value: string;
+  numeric: boolean;
+  nonAsciiNumeric: boolean;
+  strong: boolean;
+  isLt: boolean;
+  isGt: boolean;
+} | null {
+  if (token.length < 2 || token.length > MAX_HTML_ENTITY_TOKEN_LEN) return null;
+  if (token.charCodeAt(0) === 35) { // '#'
+    let cp = -1;
+    const second = token.charCodeAt(1);
+    if (second === 120 || second === 88) { // 'x' | 'X'
+      if (token.length < 3 || token.length > 8) return null;
+      for (let i = 2; i < token.length; i += 1) {
+        if (!isHexCharCode(token.charCodeAt(i))) return null;
+      }
+      cp = Number.parseInt(token.slice(2), 16);
+    } else {
+      if (token.length > 8) return null;
+      for (let i = 1; i < token.length; i += 1) {
+        const c = token.charCodeAt(i);
+        if (c < 48 || c > 57) return null;
+      }
+      cp = Number.parseInt(token.slice(1), 10);
+    }
+    if (!isAllowedHtmlCodePoint(cp)) return null;
+    return {
+      value: String.fromCodePoint(cp),
+      numeric: true,
+      nonAsciiNumeric: cp >= 0x80,
+      strong: true,
+      isLt: cp === 60,
+      isGt: cp === 62,
+    };
+  }
+  const mapped = HTML_NAMED_ENTITIES.get(token);
+  if (mapped === undefined) return null;
+  const isLt = mapped === '<';
+  const isGt = mapped === '>';
+  return {
+    value: mapped,
+    numeric: false,
+    nonAsciiNumeric: false,
+    strong: isLt || isGt || mapped === '"' || mapped === '\'',
+    isLt,
+    isGt,
+  };
+}
+
+export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
+  const len = trimmed.length;
+  if (len < 4 || len > MAX_SMART_TEXT_CHARS || !trimmed.includes('&') || !trimmed.includes(';')) {
+    return null;
+  }
+
+  const parts: string[] = [];
+  let plainStart = 0;
+  let totalCount = 0;
+  let strongCount = 0;
+  let numericCount = 0;
+  let nonAsciiNumericCount = 0;
+  let hasLt = false;
+  let hasGt = false;
+
+  let idx = trimmed.indexOf('&');
+  while (idx !== -1) {
+    const searchEnd = Math.min(len, idx + MAX_HTML_ENTITY_TOKEN_LEN + 2);
+    let semi = -1;
+    for (let j = idx + 1; j < searchEnd; j += 1) {
+      const ch = trimmed.charCodeAt(j);
+      if (ch === 59) { // ';'
+        semi = j;
+        break;
+      }
+      if (ch === 38 || ch <= 32) break; // '&' or whitespace
+    }
+    if (semi !== -1) {
+      const decodedEntity = decodeHtmlEntityToken(trimmed.slice(idx + 1, semi));
+      if (decodedEntity) {
+        if (idx > plainStart) parts.push(trimmed.slice(plainStart, idx));
+        parts.push(decodedEntity.value);
+        plainStart = semi + 1;
+        totalCount += 1;
+        if (decodedEntity.strong) strongCount += 1;
+        if (decodedEntity.numeric) numericCount += 1;
+        if (decodedEntity.nonAsciiNumeric) nonAsciiNumericCount += 1;
+        if (decodedEntity.isLt) hasLt = true;
+        if (decodedEntity.isGt) hasGt = true;
+        idx = trimmed.indexOf('&', semi + 1);
+        continue;
+      }
+    }
+    idx = trimmed.indexOf('&', idx + 1);
+  }
+
+  if (totalCount === 0) return null;
+
+  // Avoid noisy duplicate cards on ordinary HTML documents containing routine &amp;/&nbsp;/&copy;.
+  if (RAW_HTML_TAG_RE.test(trimmed)) {
+    if (!(hasLt && hasGt) && nonAsciiNumericCount === 0 && numericCount < 2) {
+      return null;
+    }
+  } else if (hasLineBreak(trimmed) && strongCount === 0 && totalCount < 2) {
+    return null;
+  }
+
+  if (plainStart < len) parts.push(trimmed.slice(plainStart));
+  const decoded = parts.length === 1 ? parts[0] : parts.join('');
+  if (decoded === trimmed || !isPrintableDecodedText(decoded, false, 1)) return null;
+  return { kind: 'decoded', encoding: 'html', text: decoded, jsonPretty: tryPrettyJson(decoded) };
 }
 
 export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false): SmartDecoded | null {
@@ -1142,7 +1379,7 @@ export function buildSmartImageDataSrc(raw: string): string | null {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizeSvgMarkup(parsed.svg, parsed.openEnd))}`;
 }
 
-function analyzeNonStructuredSmartDetail(trimmed: string): SmartDetailMatch | null {
+function analyzeNonStructuredSmartDetail(trimmed: string, raw: string): SmartDetailMatch | null {
   return parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
     ?? parseSmartJwt(trimmed)
@@ -1150,9 +1387,15 @@ function analyzeNonStructuredSmartDetail(trimmed: string): SmartDetailMatch | nu
     ?? parseSmartNumber(trimmed)
     ?? parseSmartMath(trimmed)
     ?? parseSmartCron(trimmed)
+    ?? parseSmartId(trimmed)
+    ?? parseSmartIp(trimmed)
     ?? parseSmartEscape(trimmed)
+    ?? parseSmartHtmlEntities(trimmed)
     ?? parseSmartPercentEncoded(trimmed, true)
-    ?? parseSmartBase64(trimmed);
+    ?? parseSmartBase64(trimmed)
+    ?? parseSmartCurl(trimmed)
+    ?? parseSmartTable(raw)
+    ?? parseSmartMarkdown(trimmed);
 }
 
 function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
@@ -1161,6 +1404,9 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
   }
   if (smart?.kind === 'jwt') {
     return { kind: 'token' };
+  }
+  if (smart?.kind === 'curl') {
+    return { kind: 'code' };
   }
   return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) };
 }
@@ -1217,7 +1463,7 @@ export function analyzeDetailText(raw: string): DetailTextAnalysis {
   const json = parseSmartJson(trimmed);
   if (json) return makeResult({ kind: 'json' }, json);
 
-  const smart = analyzeNonStructuredSmartDetail(trimmed);
+  const smart = analyzeNonStructuredSmartDetail(trimmed, raw);
   return makeResult(resolveFallbackMatch(trimmed, smart), smart);
 }
 
@@ -1235,7 +1481,7 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
         : null;
     }
   }
-  return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed);
+  return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed, raw);
 }
 
 export function isOpenableQrLink(raw: string): boolean {

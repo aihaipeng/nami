@@ -23,17 +23,22 @@ import {
   ClipboardColorCard,
   ClipboardCronCard,
   ClipboardDateTimeCard,
-  ClipboardDecodedCard,
   ClipboardFilesCard,
+  ClipboardIdCard,
   ClipboardImageDataPreview,
   ClipboardImagePalette,
   ClipboardImageQrBar,
+  ClipboardIpCard,
   ClipboardJwtCard,
   ClipboardMathCard,
   ClipboardNumberCard,
   ClipboardTimestampCard,
   ClipboardUrlCard,
 } from './ClipboardSmartDetail';
+import { ClipboardCurlPreview } from './ClipboardCurlPreview';
+import { ClipboardMarkdownPreview } from './ClipboardMarkdownPreview';
+import { ClipboardTablePreview } from './ClipboardTablePreview';
+import { ClipboardUrlParamsPreview } from './ClipboardUrlParamsPreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import {
   clearDetailLinkPreviewCache,
@@ -49,7 +54,7 @@ import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
-import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, type SmartImageData } from './smartDetail';
+import { analyzeDetailText, buildSmartImageDataSrc, formatLocalTimestamp, formatSmartJson, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type Translate } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
 import type { ClipboardResult } from '../shared/contracts';
@@ -90,6 +95,18 @@ const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 256 * 1024;
 const IMAGE_VIEW_TABS = ['image', 'text'] as const;
 const IMAGE_DATA_VIEW_TABS = ['text', 'preview'] as const;
 const FILE_VIEW_TABS = ['file', 'content'] as const;
+const JSON_VIEW_TABS = ['raw', 'pretty', 'minified'] as const;
+const DECODED_VIEW_TABS = ['raw', 'decoded'] as const;
+const MARKDOWN_VIEW_TABS = ['raw', 'preview'] as const;
+const TABLE_VIEW_TABS = ['raw', 'table'] as const;
+const CURL_VIEW_TABS = ['raw', 'request'] as const;
+const URL_VIEW_TABS = ['raw', 'params'] as const;
+const DECODED_TAB_LABEL_KEYS = {
+  base64: 'clipboardDecodedBase64',
+  url: 'clipboardDecodedUrl',
+  html: 'clipboardDecodedHtml',
+  escape: 'clipboardDecodedEscape',
+} as const;
 
 type ClipboardChangedPayload =
   | number
@@ -231,6 +248,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [imageOcr, setImageOcr] = useState<{ recordId: string; status: 'loading' | 'ready' | 'empty' | 'error'; text?: string } | null>(null);
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
   const [imageDataPreviewState, setImageDataPreviewState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [jsonViewMode, setJsonViewMode] = useState<'raw' | 'pretty' | 'minified'>('raw');
+  const [decodedViewMode, setDecodedViewMode] = useState<'raw' | 'decoded'>('raw');
+  const [markdownViewMode, setMarkdownViewMode] = useState<'raw' | 'preview'>('raw');
+  const [tableViewMode, setTableViewMode] = useState<'raw' | 'table'>('raw');
+  const [curlViewMode, setCurlViewMode] = useState<'raw' | 'request'>('raw');
+  const [urlViewMode, setUrlViewMode] = useState<'raw' | 'params'>('raw');
   const [fileTextPreviewOpen, setFileTextPreviewOpen] = useState(false);
   const [fileTextPreview, setFileTextPreview] = useState<{ key: string; text: string; isCode: boolean; truncated: boolean } | null>(null);
   const [fileTextPreviewLoading, setFileTextPreviewLoading] = useState(false);
@@ -356,9 +379,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setFileTextPreview(null);
     setFileTextPreviewLoading(false);
   };
+  const resetSmartTextViewModes = () => {
+    setJsonViewMode('raw');
+    setDecodedViewMode('raw');
+    setMarkdownViewMode('raw');
+    setTableViewMode('raw');
+    setCurlViewMode('raw');
+    setUrlViewMode('raw');
+  };
   const resetDetailPreviewState = () => {
     setImageDataPreviewOpen(false);
     setImageDataPreviewState('loading');
+    resetSmartTextViewModes();
     smartImagePreviewImgRef.current = null;
     resetFileTextPreviewState();
   };
@@ -528,7 +560,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     filesPageRequestRef.current += 1; loadingMoreFilesRef.current = false;
     imageOcrRequestRef.current += 1;
     if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewUnavailableKey(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
     const cachedPalette = paletteCacheRef.current.get(id);
@@ -609,9 +641,51 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
-  const displayedText = current?.kind === 'text' && smart?.kind === 'json'
-    ? smart.pretty
-    : current?.text ?? '';
+  const canSwitchJsonView = Boolean(current?.kind === 'text' && smart?.kind === 'json');
+  const activeJsonMode = canSwitchJsonView ? jsonViewMode : 'raw';
+  const derivedJsonText = useMemo(
+    () => (canSwitchJsonView && current && activeJsonMode !== 'raw'
+      ? formatSmartJson(current.text, activeJsonMode)
+      : null),
+    [canSwitchJsonView, current?.text, activeJsonMode],
+  );
+  const canSwitchDecodedView = Boolean(current?.kind === 'text' && smart?.kind === 'decoded');
+  const activeDecodedMode = canSwitchDecodedView ? decodedViewMode : 'raw';
+  const showingDecodedView = canSwitchDecodedView && activeDecodedMode === 'decoded';
+  const derivedDecodedText = showingDecodedView && smart?.kind === 'decoded'
+    ? (smart.jsonPretty ?? smart.text)
+    : null;
+  const canSwitchMarkdownView = Boolean(current?.kind === 'text' && smart?.kind === 'markdown');
+  const activeMarkdownMode = canSwitchMarkdownView ? markdownViewMode : 'raw';
+  const showingMarkdownPreview = canSwitchMarkdownView && activeMarkdownMode === 'preview';
+  const markdownPreview = useMemo(() => {
+    if (!showingMarkdownPreview || !current) return null;
+    const blocks = parseMarkdownBlocks(current.text);
+    return { blocks, plainText: markdownToPlainText(blocks) };
+  }, [showingMarkdownPreview, current?.text]);
+  const canSwitchTableView = Boolean(current?.kind === 'text' && smart?.kind === 'table');
+  const activeTableMode = canSwitchTableView ? tableViewMode : 'raw';
+  const showingTablePreview = canSwitchTableView && activeTableMode === 'table';
+  const tablePreview = useMemo(() => {
+    if (!showingTablePreview || !current || smart?.kind !== 'table') return null;
+    return parseTableData(current.text, smart.format);
+  }, [showingTablePreview, current?.text, smart]);
+  const canSwitchCurlView = Boolean(current?.kind === 'text' && smart?.kind === 'curl');
+  const activeCurlMode = canSwitchCurlView ? curlViewMode : 'raw';
+  const showingCurlPreview = canSwitchCurlView && activeCurlMode === 'request';
+  const curlPreview = useMemo(() => {
+    if (!showingCurlPreview || !current) return null;
+    return parseCurlRequest(current.text);
+  }, [showingCurlPreview, current?.text]);
+  const canSwitchUrlView = Boolean(current?.kind === 'text' && smart?.kind === 'url' && smart.hasQueryParams);
+  const activeUrlMode = canSwitchUrlView ? urlViewMode : 'raw';
+  const showingUrlParamsPreview = canSwitchUrlView && activeUrlMode === 'params';
+  const urlParamsPreview = useMemo(() => {
+    if (!showingUrlParamsPreview || !current) return null;
+    return parseUrlQueryParams(current.text);
+  }, [showingUrlParamsPreview, current?.text]);
+  const displayedText = derivedJsonText ?? derivedDecodedText ?? current?.text ?? '';
+  const displayedRecognizedText = showingDecodedView ? null : recognizedText;
   const canPreviewImageData = Boolean(current?.kind === 'text' && smart?.kind === 'imageData');
   const showingImageDataPreview = canPreviewImageData && imageDataPreviewOpen;
   const imageDataSrc = useMemo(
@@ -633,7 +707,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     if (!canPreviewImageData) setImageDataPreviewOpen(false);
     if (!canPreviewFileText) resetFileTextPreviewState();
-  }, [canPreviewImageData, canPreviewFileText]);
+    if (!canSwitchJsonView) setJsonViewMode('raw');
+    if (!canSwitchDecodedView) setDecodedViewMode('raw');
+    if (!canSwitchMarkdownView) setMarkdownViewMode('raw');
+    if (!canSwitchTableView) setTableViewMode('raw');
+    if (!canSwitchCurlView) setCurlViewMode('raw');
+    if (!canSwitchUrlView) setUrlViewMode('raw');
+  }, [canPreviewImageData, canPreviewFileText, canSwitchJsonView, canSwitchDecodedView, canSwitchMarkdownView, canSwitchTableView, canSwitchCurlView, canSwitchUrlView]);
   useEffect(() => {
     if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
@@ -988,6 +1068,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         selectImageDataViewMode(showingImageDataPreview ? 'text' : 'preview');
       } else if (canPreviewFileText) {
         selectFileViewMode(showingFileTextPreview || fileTextPreviewLoadingRef.current ? 'file' : 'content');
+      } else if (canSwitchJsonView) {
+        const nextIdx = (JSON_VIEW_TABS.indexOf(activeJsonMode) + 1) % JSON_VIEW_TABS.length;
+        setJsonViewMode(JSON_VIEW_TABS[nextIdx]);
+      } else if (canSwitchDecodedView) {
+        setDecodedViewMode(showingDecodedView ? 'raw' : 'decoded');
+      } else if (canSwitchMarkdownView) {
+        setMarkdownViewMode(showingMarkdownPreview ? 'raw' : 'preview');
+      } else if (canSwitchTableView) {
+        setTableViewMode(showingTablePreview ? 'raw' : 'table');
+      } else if (canSwitchCurlView) {
+        setCurlViewMode(showingCurlPreview ? 'raw' : 'request');
+      } else if (canSwitchUrlView) {
+        setUrlViewMode(showingUrlParamsPreview ? 'raw' : 'params');
       }
       return;
     }
@@ -1128,7 +1221,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     if (translateActive) resetDetailPreviewState();
   }, [translateActive]);
-  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview, showingFileTextPreview]);
+  useEffect(() => { list.current?.scrollTo(0, 0); }, [showingImageText, showingImageDataPreview, showingFileTextPreview, activeJsonMode, activeDecodedMode, activeMarkdownMode, activeTableMode, activeCurlMode, activeUrlMode]);
   const enlargeInteractive = native && current !== null && !loading;
   const language = resolveLanguage(snapshot.locale);
   const displayedFiles = useMemo(
@@ -1187,10 +1280,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       effectiveOpenTarget = 'file';
     }
   }
-  let activeDetailView: 'default' | 'ocr' | 'fileContent' | 'imageDataPreview' = 'default';
+  // View model rule:
+  // - Top segmented tabs: 1:1 whole-content view transforms (Tab cycles; ⌘C / Enter act WYSIWYG on active tab).
+  // - Inline smart cards: 1:N structured property / conversion panels (original text stays above; card buttons copy fields).
+  let activeDetailView: 'default' | 'ocr' | 'fileContent' | 'imageDataPreview' | 'jsonPretty' | 'jsonMinified' | 'decoded' | 'markdownPreview' = 'default';
   if (inImageTextMode) activeDetailView = 'ocr';
   else if (inFileContentMode) activeDetailView = 'fileContent';
   else if (showingImageDataPreview) activeDetailView = 'imageDataPreview';
+  else if (canSwitchJsonView && activeJsonMode === 'pretty') activeDetailView = 'jsonPretty';
+  else if (canSwitchJsonView && activeJsonMode === 'minified') activeDetailView = 'jsonMinified';
+  else if (showingDecodedView) activeDetailView = 'decoded';
+  else if (showingMarkdownPreview) activeDetailView = 'markdownPreview';
   const derivedViewActive = active && !translateActive && activeDetailView !== 'default';
   const lastSyncedDerivedRef = useRef(false);
   useEffect(() => {
@@ -1287,6 +1387,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (activeDetailView === 'imageDataPreview') {
       return copyPreviewImage();
     }
+    if (activeDetailView === 'jsonPretty' && derivedJsonText !== null && current) {
+      return copyDerivedText(derivedJsonText, current.id, 'copiedJsonPretty');
+    }
+    if (activeDetailView === 'jsonMinified' && derivedJsonText !== null && current) {
+      return copyDerivedText(derivedJsonText, current.id, 'copiedJsonMinified');
+    }
+    if (activeDetailView === 'decoded' && derivedDecodedText !== null && current) {
+      return copyDerivedText(derivedDecodedText, current.id, 'copiedDecoded');
+    }
+    if (activeDetailView === 'markdownPreview' && markdownPreview !== null && current) {
+      return copyDerivedText(markdownPreview.plainText, current.id, 'copiedPlainText');
+    }
     return copyCurrentRecord();
   };
   const handleToolbarPaste = () => {
@@ -1298,6 +1410,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
     if (activeDetailView === 'imageDataPreview') {
       return pastePreviewImage();
+    }
+    if (activeDetailView === 'jsonPretty' && derivedJsonText !== null && current) {
+      return pasteDerivedText(derivedJsonText, current.id, 'pastedJsonPretty');
+    }
+    if (activeDetailView === 'jsonMinified' && derivedJsonText !== null && current) {
+      return pasteDerivedText(derivedJsonText, current.id, 'pastedJsonMinified');
+    }
+    if (activeDetailView === 'decoded' && derivedDecodedText !== null && current) {
+      return pasteDerivedText(derivedDecodedText, current.id, 'pastedDecoded');
+    }
+    if (activeDetailView === 'markdownPreview' && markdownPreview !== null && current) {
+      return pasteDerivedText(markdownPreview.plainText, current.id, 'pastedPlainText');
     }
     return pasteCurrentRecord();
   };
@@ -1484,10 +1608,69 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       { file: t('clipboardFile'), content: t('clipboardFileContent') },
       selectFileViewMode,
     );
+  } else if (canSwitchJsonView) {
+    toolbarMode = renderDetailModeTabs(
+      'json',
+      t('clipboardJsonViewMode'),
+      JSON_VIEW_TABS,
+      activeJsonMode,
+      { raw: t('clipboardJsonRaw'), pretty: t('clipboardJsonPretty'), minified: t('clipboardJsonMinified') },
+      setJsonViewMode,
+    );
+  } else if (canSwitchDecodedView && smart?.kind === 'decoded') {
+    toolbarMode = renderDetailModeTabs(
+      'decoded',
+      t('clipboardDecodedViewMode'),
+      DECODED_VIEW_TABS,
+      activeDecodedMode,
+      { raw: t('clipboardJsonRaw'), decoded: t(DECODED_TAB_LABEL_KEYS[smart.encoding]) },
+      setDecodedViewMode,
+    );
+  } else if (canSwitchMarkdownView) {
+    toolbarMode = renderDetailModeTabs(
+      'markdown',
+      t('clipboardMarkdownViewMode'),
+      MARKDOWN_VIEW_TABS,
+      activeMarkdownMode,
+      { raw: t('clipboardJsonRaw'), preview: t('clipboardImagePreview') },
+      setMarkdownViewMode,
+    );
+  } else if (canSwitchTableView) {
+    toolbarMode = renderDetailModeTabs(
+      'table',
+      t('clipboardTableViewMode'),
+      TABLE_VIEW_TABS,
+      activeTableMode,
+      { raw: t('clipboardJsonRaw'), table: t('clipboardTableTab') },
+      setTableViewMode,
+    );
+  } else if (canSwitchCurlView) {
+    toolbarMode = renderDetailModeTabs(
+      'curl',
+      t('clipboardCurlViewMode'),
+      CURL_VIEW_TABS,
+      activeCurlMode,
+      { raw: t('clipboardJsonRaw'), request: t('clipboardCurlTab') },
+      setCurlViewMode,
+    );
+  } else if (canSwitchUrlView) {
+    toolbarMode = renderDetailModeTabs(
+      'url',
+      t('clipboardUrlViewMode'),
+      URL_VIEW_TABS,
+      activeUrlMode,
+      { raw: t('clipboardJsonRaw'), params: t('clipboardUrlParamsTab') },
+      setUrlViewMode,
+    );
   }
   const ocrCharacterCount = useMemo(
     () => (showingImageText ? countUnicodeScalars(ocrText) : null),
     [showingImageText, ocrText],
+  );
+  const derivedTextForCount = derivedJsonText ?? derivedDecodedText ?? markdownPreview?.plainText ?? null;
+  const derivedTextCharacterCount = useMemo(
+    () => (derivedTextForCount !== null ? countUnicodeScalars(derivedTextForCount) : null),
+    [derivedTextForCount],
   );
   const isCurrentLocalSvg = Boolean(
     current?.kind === 'files' && current.files.length === 1 && isSvgFilePath(current.files[0].path),
@@ -1565,6 +1748,86 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const shownBookmarkColor = shownBookmarkGroup ? bookmarkColorVar(shownBookmarkGroup.color) : undefined;
   const shownBookmarked = shownBookmarkGroup !== null;
   const externalInertDimmed = Boolean(snapshot.window.recordsEditorOpen) && editing === null && !confirmDelete && !pickingBookmark && !creatingBookmark;
+  let detailActionRecordId = shown?.id ?? '';
+  if (shown && activeDetailView !== 'default') {
+    detailActionRecordId = activeDetailView === 'decoded' && smart?.kind === 'decoded'
+      ? `${shown.id}:decoded:${smart.encoding}`
+      : `${shown.id}:${activeDetailView}`;
+  }
+  const renderTextDetailContent = (record: ClipboardDetailData) => {
+    const recordKey = `${record.id}:${record.text.length}`;
+    if (showingImageDataPreview && smart?.kind === 'imageData' && imageDataSrc) {
+      return <ClipboardImageDataPreview
+        imageData={smart}
+        src={imageDataSrc}
+        canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
+        onEnlarge={(img) => enlargeSmartImage(smart, imageDataSrc, img)}
+        onImageReady={(img) => { smartImagePreviewImgRef.current = img; }}
+        onLoadStateChange={setImageDataPreviewState}
+        t={t}
+      />;
+    }
+    if (showingMarkdownPreview && markdownPreview) {
+      return <ClipboardMarkdownPreview
+        blocks={markdownPreview.blocks}
+        onOpenLink={native && snapshot.capabilities.clipboardOpenTarget ? (href) => { void openQrUrl(href); } : undefined}
+        t={t}
+      />;
+    }
+    if (showingTablePreview && tablePreview) {
+      return <ClipboardTablePreview table={tablePreview} />;
+    }
+    if (showingCurlPreview && curlPreview) {
+      return <ClipboardCurlPreview
+        request={curlPreview}
+        recordKey={recordKey}
+        canCopy={canCopyDerived}
+        canOpen={native && snapshot.capabilities.clipboardOpenTarget}
+        onCopy={copyDerivedText}
+        onOpenUrl={openQrUrl}
+        t={t}
+      />;
+    }
+    if (showingUrlParamsPreview && urlParamsPreview) {
+      return <ClipboardUrlParamsPreview
+        parsed={urlParamsPreview}
+        cleanUrl={smart?.kind === 'url' ? smart.cleanUrl : null}
+        recordKey={recordKey}
+        canCopy={canCopyDerived}
+        onCopy={copyDerivedText}
+        t={t}
+      />;
+    }
+    return <>
+      {activeLinkPreviewImage && <LinkPreviewCover
+        key={activeLinkPreviewImage}
+        src={activeLinkPreviewImage}
+        alt={activeLinkPreviewTitle ?? ''}
+        onError={() => setLinkPreviewImageFailed(true)}
+      />}
+      {isLinkRecord
+        ? <ClipboardUrlCard
+          source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+          url={smart?.kind === 'url' ? smart : null}
+          title={activeLinkPreviewTitle}
+          finalUrl={activeLinkPreviewFinalUrl}
+          recordKey={recordKey}
+          canCopy={canCopyDerived}
+          onCopy={copyDerivedText}
+          t={t}
+        />
+        : <ClipboardTextPreview as="div" text={displayedText} recognized={displayedRecognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+      {smart?.kind === 'color' && <ClipboardColorCard color={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'math' && <ClipboardMathCard math={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'number' && <ClipboardNumberCard number={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'id' && <ClipboardIdCard idInfo={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'ip' && <ClipboardIpCard ipInfo={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+    </>;
+  };
   return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete || pickingBookmark || creatingBookmark} data-external-inert={externalInertDimmed || undefined} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
@@ -1611,7 +1874,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading || imageOcrLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
-        {shown && <RecordActions detailMode recordId={activeDetailView === 'default' ? shown.id : `${shown.id}:${activeDetailView}`} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
+        {shown && <RecordActions detailMode recordId={detailActionRecordId} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
           onCopy={showToolbarCopy ? handleToolbarCopy : undefined}
           onPaste={showToolbarPaste ? handleToolbarPaste : undefined}
@@ -1622,7 +1885,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${activeJsonMode}:${activeDecodedMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}
@@ -1639,43 +1902,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                 : null
         ) : current ? <div className="clipboard-detail-content" key={current.id}>
           {current.kind === 'text'
-            ? showingImageDataPreview && smart?.kind === 'imageData' && imageDataSrc
-              ? <ClipboardImageDataPreview
-                imageData={smart}
-                src={imageDataSrc}
-                canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
-                onEnlarge={(img) => enlargeSmartImage(smart, imageDataSrc, img)}
-                onImageReady={(img) => { smartImagePreviewImgRef.current = img; }}
-                onLoadStateChange={setImageDataPreviewState}
-                t={t}
-              />
-              : <>
-                {activeLinkPreviewImage && <LinkPreviewCover
-                  key={activeLinkPreviewImage}
-                  src={activeLinkPreviewImage}
-                  alt={activeLinkPreviewTitle ?? ''}
-                  onError={() => setLinkPreviewImageFailed(true)}
-                />}
-                {isLinkRecord
-                  ? <ClipboardUrlCard
-                    source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                    url={smart?.kind === 'url' ? smart : null}
-                    title={activeLinkPreviewTitle}
-                    finalUrl={activeLinkPreviewFinalUrl}
-                    canCopy={canCopyDerived}
-                    onCopy={copyDerivedText}
-                    t={t}
-                  />
-                  : <ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
-                {smart?.kind === 'color' && <ClipboardColorCard color={smart} />}
-                {smart?.kind === 'timestamp' && <ClipboardTimestampCard timestamp={smart} locale={language} t={t} />}
-                {smart?.kind === 'datetime' && <ClipboardDateTimeCard dateTime={smart} locale={language} t={t} />}
-                {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
-                {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} t={t} />}
-                {smart?.kind === 'math' && <ClipboardMathCard math={smart} t={t} />}
-                {smart?.kind === 'number' && <ClipboardNumberCard number={smart} t={t} />}
-                {smart?.kind === 'decoded' && <ClipboardDecodedCard decoded={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
-              </>
+            ? renderTextDetailContent(current)
             : showingImageText
               ? <div className="clipboard-detail-text" data-tauri-drag-region="false">{ocrText}</div>
             : singleImage
@@ -1700,7 +1927,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         {isMultiFile || (current.kind === 'files' && detailSizeLabel === null)
           ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{totalFilesCount.toLocaleString('en')}</span></div>
           : current.kind === 'text' || showingImageText
-            ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
+            ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (derivedTextCharacterCount ?? current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
             : <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel ?? '—'}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}
