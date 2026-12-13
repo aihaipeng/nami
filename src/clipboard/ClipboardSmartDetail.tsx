@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, CircleCheck, ScanQrCode } from 'lucide-react';
 import { swatchCheckColor, swatchTone } from './colorSwatch';
 import type { MessageKey, Translate } from '../shared/i18n';
@@ -6,6 +6,7 @@ import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { useActionDone } from '../shared/useActionDone';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
+import { FilePathTextIcon } from './TextKindIcons';
 import {
   computeNextCronRuns,
   describeCron,
@@ -153,66 +154,6 @@ export function ClipboardDateTimeCard({ dateTime, locale, canCopy, onCopy, t }: 
   </div>;
 }
 
-function FilePathIcon({ className }: { className?: string }) {
-  const id = useId();
-  const topOverlapClip = `${id}-top-overlap`;
-  const upperRingMask = `${id}-upper-mask`;
-  const lowerRingMask = `${id}-lower-mask`;
-  return <svg
-    viewBox="0 0 24 24"
-    fill="none"
-    className={className}
-    data-icon="file-path"
-    aria-hidden="true"
-  >
-    <defs>
-      <clipPath id={topOverlapClip}>
-        <rect x="7.5" y="4" width="9" height="8" />
-      </clipPath>
-      <mask id={upperRingMask}>
-        <rect x="9.3" y="8.2" width="12.6" height="7.6" rx="3.8" stroke="#FFFFFF" strokeWidth="2.8" />
-      </mask>
-      <mask id={lowerRingMask}>
-        <rect x="2.1" y="8.2" width="12.6" height="7.6" rx="3.8" stroke="#FFFFFF" strokeWidth="2.8" />
-      </mask>
-    </defs>
-    <g transform="rotate(-45 12 12)">
-      {/* Upper-right link (bright blue) */}
-      <rect x="9.3" y="8.2" width="12.6" height="7.6" rx="3.8" stroke="#1A9DE2" strokeWidth="2.8" />
-      {/* Contact shadow cast onto the upper-right link at the lower crossing */}
-      <rect
-        x="2.65"
-        y="8.2"
-        width="12.6"
-        height="7.6"
-        rx="3.8"
-        stroke="#003E78"
-        strokeOpacity="0.28"
-        strokeWidth="3.2"
-        mask={`url(#${upperRingMask})`}
-      />
-      {/* Lower-left link (deep blue) */}
-      <rect x="2.1" y="8.2" width="12.6" height="7.6" rx="3.8" stroke="#0178D4" strokeWidth="2.8" />
-      {/* Contact shadow cast onto the lower-left link at the upper crossing */}
-      <g clipPath={`url(#${topOverlapClip})`}>
-        <rect
-          x="8.75"
-          y="8.2"
-          width="12.6"
-          height="7.6"
-          rx="3.8"
-          stroke="#003E78"
-          strokeOpacity="0.28"
-          strokeWidth="3.2"
-          mask={`url(#${lowerRingMask})`}
-        />
-        {/* Interlocking top weave: upper-right link passes over lower-left link */}
-        <rect x="9.3" y="8.2" width="12.6" height="7.6" rx="3.8" stroke="#1A9DE2" strokeWidth="2.8" />
-      </g>
-    </g>
-  </svg>;
-}
-
 const FILE_LIST_CHUNK_THRESHOLD = 80;
 const FILE_LIST_CHUNK_SIZE = 40;
 
@@ -255,7 +196,7 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
         </button>}
       </div>
       <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
-        <FilePathIcon className="clipboard-smart-file-path-icon" />
+        <FilePathTextIcon className="clipboard-smart-file-path-icon" data-icon="file-path" />
         <code className={`clipboard-smart-value clipboard-smart-value-wrap${entry.exists ? '' : ' clipboard-smart-value-missing'}`}>{entry.path}</code>
         <SmartCopyButton
           active={copied === key}

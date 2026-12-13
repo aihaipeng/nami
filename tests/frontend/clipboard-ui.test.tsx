@@ -444,6 +444,9 @@ describe('clipboard type filters', () => {
     ]);
     expect(listbox.querySelectorAll('[role=separator]')).toHaveLength(2);
     expect(options.find((opt) => opt.dataset.filterOption === 'text')?.getAttribute('aria-selected')).toBe('true');
+    const linkOption = options.find((opt) => opt.dataset.filterOption === 'link');
+    expect(linkOption?.querySelector('svg[data-icon="web-url"]')).toBeTruthy();
+    expect(linkOption?.querySelector('svg.lucide-link')).toBeNull();
     expect(options.find((opt) => opt.dataset.filterOption === 'email')?.querySelector('svg.lucide-mail')).toBeTruthy();
 
     fireEvent.click(options.find((opt) => opt.dataset.filterOption === 'link')!);
@@ -4800,7 +4803,8 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['docs.rs'] });
     expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('favicon-loading');
     expect(row('local-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
-    expect(row('local-url').querySelector('.clipboard-row-icon.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+    expect(row('local-url').querySelector('.clipboard-row-icon.clipboard-row-icon-link .clipboard-link-svg[data-icon="web-url"]')).toBeTruthy();
+    expect(row('local-url').querySelector('.clipboard-link-svg.lucide-link-2')).toBeNull();
     expect(row('local-url').querySelector('.clipboard-row-icon-tinted')).toBeNull();
     expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient')).toHaveLength(0);
     expect(row('brand-gh').querySelector('.clipboard-row-icon-brand .clipboard-brand-svg[data-brand="github"]')).toBeTruthy();

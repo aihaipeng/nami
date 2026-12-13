@@ -1123,7 +1123,10 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(singleBlocks).toHaveLength(1);
   expect(singleBlocks[0].querySelector('.clipboard-file > img')?.getAttribute('src')).toBe('data:image/png;base64,aWNvbg==');
   const singlePathRow = singleBlocks[0].querySelector<HTMLElement>('.clipboard-smart-file-path')!;
-  expect(singlePathRow.querySelector('svg[data-icon="file-path"]')).not.toBeNull();
+  const singlePathIcon = singlePathRow.querySelector('svg[data-icon="file-path"]');
+  expect(singlePathIcon).not.toBeNull();
+  expect(singlePathIcon?.querySelectorAll('path')).toHaveLength(2);
+  expect(singlePathIcon?.querySelector('rect, mask')).toBeNull();
   expect(singleBlocks[0].contains(revealReport)).toBe(true);
   expect(within(singlePathRow).getByText('/Users/apple/Downloads/report.pdf')).toBeTruthy();
   const copyReport = within(singlePathRow).getByRole('button', { name: 'Copy report.pdf' });

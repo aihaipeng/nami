@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Link2, Table2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
   Base64TextIcon,
@@ -10,6 +10,7 @@ import {
   MathTextIcon,
   NumberTextIcon,
   SvgTextIcon,
+  WebUrlIcon,
 } from './TextKindIcons';
 import { resolveBuiltinSite } from './builtinSite';
 
@@ -263,7 +264,7 @@ const LinkRowIcon = memo(function LinkRowIcon({
         data-icon-kind="brand"
         aria-hidden="true"
       >
-        <Suspense fallback={<Link2 size={15} strokeWidth={1.75} />}>
+        <Suspense fallback={<WebUrlIcon className="clipboard-row-icon-svg clipboard-link-svg" />}>
           <LazyBuiltinBrandIcon brand={builtinSite.id} />
         </Suspense>
       </span>
@@ -299,7 +300,7 @@ const LinkRowIcon = memo(function LinkRowIcon({
 
   return (
     <span ref={ref} className="clipboard-row-icon clipboard-row-icon-link" data-icon-kind="link" aria-hidden="true">
-      <Link2 className="clipboard-row-icon-svg clipboard-link-svg" />
+      <WebUrlIcon className="clipboard-row-icon-svg clipboard-link-svg" />
     </span>
   );
 });

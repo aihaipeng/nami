@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
-import { Check, Link, Mail, Pencil, Pipette, Plus, Type, X } from 'lucide-react';
+import { Check, Mail, Pencil, Pipette, Plus, Type, X } from 'lucide-react';
 import type { ViewProps } from '../App';
+import { WebUrlIcon } from '../clipboard/TextKindIcons';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { bookmarkColorVar, MAX_BOOKMARK_GROUPS, type BookmarkGroup } from './bookmarks';
@@ -32,7 +33,7 @@ function FilterCategoryIcon({ id }: { id: 'all' | ClipboardKind }) {
   if (id === 'all') return <HistoryIcon name="list.bullet" />;
   if (id === 'text') return <Type className="history-filter-svg" aria-hidden="true" />;
   if (id === 'image' || id === 'files') return <HistoryIcon name={id} />;
-  if (id === 'link') return <Link className="history-filter-svg" aria-hidden="true" />;
+  if (id === 'link') return <WebUrlIcon className="history-filter-svg" />;
   if (id === 'email') return <Mail className="history-filter-svg" aria-hidden="true" />;
   return <Pipette className="history-filter-svg" aria-hidden="true" />;
 }
