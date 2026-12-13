@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import goldenMatrix from '../../tests/fixtures/clipboard-text-classification.json';
-import { recognizeClipboardText } from './contentRecognition';
+import { isTranslatableTextKind, recognizeClipboardText, type RecognizedText } from './contentRecognition';
 import { mayHaveTextOpenTarget, normalizeTextOpenTargetKind } from './openTarget';
 import {
   BARE_DOMAIN_TLDS,
@@ -565,5 +565,36 @@ describe('clipboard L1 text content recognition', () => {
     expect(normalizeTextOpenTargetKind('file')).toBe('file');
     expect(normalizeTextOpenTargetKind('files')).toBeNull();
     expect(normalizeTextOpenTargetKind(null)).toBeNull();
+  });
+
+  it('restricts text translation to plain, markdown, table, json, and code', () => {
+    const allowed: RecognizedText['kind'][] = ['plain', 'markdown', 'table', 'json', 'code'];
+    const excluded: RecognizedText['kind'][] = [
+      'link',
+      'email',
+      'color',
+      'token',
+      'imageData',
+      'decoded',
+      'ftp',
+      'filePath',
+      'time',
+      'number',
+      'ip',
+      'id',
+      'math',
+      'terminal',
+      'sql',
+      'curl',
+    ];
+
+    for (const kind of allowed) {
+      expect(isTranslatableTextKind(kind), `allowed: ${kind}`).toBe(true);
+    }
+    for (const kind of excluded) {
+      expect(isTranslatableTextKind(kind), `excluded: ${kind}`).toBe(false);
+    }
+    expect(isTranslatableTextKind(null)).toBe(false);
+    expect(isTranslatableTextKind(undefined)).toBe(false);
   });
 });

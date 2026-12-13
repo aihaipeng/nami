@@ -1219,6 +1219,18 @@ export function isCodeText(value: string): boolean {
   return kind === 'code' || kind === 'json' || kind === 'terminal' || kind === 'sql' || kind === 'curl';
 }
 
+const TRANSLATABLE_TEXT_KINDS: ReadonlySet<RecognizedText['kind']> = new Set([
+  'plain',
+  'markdown',
+  'table',
+  'json',
+  'code',
+]);
+
+export function isTranslatableTextKind(kind: RecognizedText['kind'] | null | undefined): boolean {
+  return kind != null && TRANSLATABLE_TEXT_KINDS.has(kind);
+}
+
 export function recognizeClipboardText(raw: string, summaryTruncated = false): TextRecognitionResult {
   const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return { leading, trimmed, trailing, match: { kind: 'plain' } };

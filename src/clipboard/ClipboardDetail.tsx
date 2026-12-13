@@ -49,7 +49,7 @@ import {
   type LinkPreviewData,
   type LinkPreviewUpdatedPayload,
 } from './linkPreview';
-import { recognizeClipboardText } from './contentRecognition';
+import { isTranslatableTextKind } from './contentRecognition';
 import { countUnicodeScalars } from './previewText';
 import { resolveEmailProviderLabel } from './emailIcons';
 import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
@@ -1229,7 +1229,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (native) requestImageOcr(current.id);
   };
   const canTranslate = current?.kind === 'text'
-    ? Boolean(current.text.trim()) && effectiveTextSubtype === null
+    ? Boolean(current.text.trim())
+      && effectiveTextSubtype === null
+      && isTranslatableTextKind(recognizedText?.match.kind)
     : showingImageText;
   useEffect(() => {
     if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);

@@ -4268,27 +4268,35 @@ describe('clipboard open target', () => {
     }
     expect(calls('clipboard_record_process')).toHaveLength(0);
 
-    // Existing absolute file path text includes Open (⌘O) and Translate (⌘T) by default.
+    // Existing absolute file path text includes Open (⌘O) and omits Translate (⌘T).
     fireEvent.contextMenu(row('path-row'));
     const pathMenu = await screen.findByRole('menu');
     expect(menuLayout(pathMenu)).toEqual([
-      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], ['Translate', '⌘T'], '/',
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], '/',
       ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Open' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
 
-    // Non-existent path and truncated multi-line URL omit open actions while keeping Translate (⌘T).
-    for (const id of ['missing-path', 'truncated-plain']) {
-      fireEvent.contextMenu(row(id));
-      const menu = await screen.findByRole('menu');
-      expect(menuLayout(menu)).toEqual([
-        ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-        ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
-      ]);
-      fireEvent.pointerDown(document.body);
-      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-    }
+    // Non-existent file path omits both Open and Translate actions.
+    fireEvent.contextMenu(row('missing-path'));
+    const missingPathMenu = await screen.findByRole('menu');
+    expect(menuLayout(missingPathMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+    // Truncated multi-line/overlong plain URL summary omits Open while keeping Translate (⌘T).
+    fireEvent.contextMenu(row('truncated-plain'));
+    const truncatedMenu = await screen.findByRole('menu');
+    expect(menuLayout(truncatedMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
     // Plain prose opens synchronously with zero clipboard_open_target probes and includes Translate (⌘T).
     const callsBeforePlain = calls('clipboard_open_target').length;
@@ -4300,6 +4308,77 @@ describe('clipboard open target', () => {
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);
     expect(calls('clipboard_record_use')).toHaveLength(0);
+  });
+
+  it('exposes Translate menu and ⌘T only for plain, markdown, table, json, and code records', async () => {
+    const longJwtSummary = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'a'.repeat(230);
+    const longImageDataSummary = 'data:image/png;base64,' + 'A'.repeat(250);
+    const allowedSamples = [
+      { id: 'allow-plain', text: 'Background sync paused because the local index is rebuilding.' },
+      { id: 'allow-md', text: '## Release Notes\n\n- **Faster startup** across Apple Silicon.' },
+      { id: 'allow-table', text: 'Plan,Price,Limit\nStarter,$9,50 GB\nPro,$29,500 GB' },
+      { id: 'allow-json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
+      { id: 'allow-code', text: '<div class="banner"><h3>Maintenance Notice</h3></div>' },
+    ];
+    const excludedSamples = [
+      { id: 'deny-token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
+      { id: 'deny-token-long-jwt', text: longJwtSummary },
+      { id: 'deny-token-pem', text: '-----BEGIN RSA PRIVATE KEY-----\n' + 'MIIEowIBAAKCAQEA'.repeat(18) },
+      { id: 'deny-image-data', text: longImageDataSummary },
+      { id: 'deny-decoded-b64', text: 'SGVsbG8sIE5hbWkh' },
+      { id: 'deny-ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
+      { id: 'deny-path', text: '/Users/demo/notes.txt' },
+      { id: 'deny-time', text: '1700000000' },
+      { id: 'deny-number', text: '0xdeadbeef' },
+      { id: 'deny-ip', text: '192.168.1.0/24' },
+      { id: 'deny-id', text: '550e8400-e29b-41d4-a716-446655440000' },
+      { id: 'deny-math', text: '(128 + 256) * 2' },
+      { id: 'deny-terminal', text: 'git status --short' },
+      { id: 'deny-sql', text: 'SELECT id, title FROM clipboard_records;' },
+      { id: 'deny-curl', text: 'curl -X POST https://api.example.test/v1/items -H "Accept: application/json"' },
+    ];
+
+    records = [
+      ...allowedSamples,
+      ...excludedSamples,
+    ].map(({ id, text }, idx) => ({
+      id,
+      kind: 'text' as const,
+      text,
+      date: `2026-11-15T12:${String(59 - idx).padStart(2, '0')}:00Z`,
+      isFavorite: false,
+      isPinned: false,
+    }));
+
+    await mount('clipboard');
+    await waitFor(() => expect(row('allow-plain')).toBeTruthy());
+
+    for (const { id } of allowedSamples) {
+      fireEvent.contextMenu(row(id));
+      const menu = await screen.findByRole('menu');
+      expect(within(menu).queryByRole('menuitem', { name: 'Translate' }), id).toBeTruthy();
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+      const btn = row(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+      fireEvent.focus(btn);
+      fireEvent.keyDown(btn, { key: 't', code: 'KeyT', metaKey: true });
+      await waitFor(() => expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: id, action: 'translate' }));
+    }
+
+    const callsBeforeExcluded = calls('clipboard_record_process').length;
+    for (const { id } of excludedSamples) {
+      fireEvent.contextMenu(row(id));
+      const menu = await screen.findByRole('menu');
+      expect(within(menu).queryByRole('menuitem', { name: 'Translate' }), id).toBeNull();
+      fireEvent.pointerDown(document.body);
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+      const btn = row(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+      fireEvent.focus(btn);
+      fireEvent.keyDown(btn, { key: 't', code: 'KeyT', metaKey: true });
+    }
+    expect(calls('clipboard_record_process')).toHaveLength(callsBeforeExcluded);
   });
 
   it('keeps text open actions clickable when shortcut is disabled and drops stale menu probes', async () => {

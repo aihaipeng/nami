@@ -24,8 +24,8 @@ import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
 import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
-import { ClipboardTextPreview } from './ClipboardTextPreview';
-import { recognizeClipboardText } from './contentRecognition';
+import { ClipboardTextPreview, resolveListTextDisplay } from './ClipboardTextPreview';
+import { isTranslatableTextKind } from './contentRecognition';
 import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, resetFaviconSessionCache } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
@@ -387,10 +387,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const canTranslateRecord = (record: ClipboardRecord) => {
     if (record.kind !== 'text' || !record.text.trim()) return false;
     if (record.textSubtype === 'link' || record.textSubtype === 'email' || record.textSubtype === 'color') return false;
-    // Summaries >= 256 chars may be truncated multi-line text; rely on backend textSubtype there.
-    if (hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS)) return true;
-    const matchKind = recognizeClipboardText(record.text).match.kind;
-    return matchKind !== 'link' && matchKind !== 'email' && matchKind !== 'color';
+    const summaryTruncated = hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS);
+    const { match } = resolveListTextDisplay(record.text, record.textSubtype, summaryTruncated);
+    return isTranslatableTextKind(match.kind);
   };
   const selection = snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : selected;
   const visibleIds = useMemo(() => new Set(records.map(({ id }) => id)), [records]);
