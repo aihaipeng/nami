@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { AppSnapshot, TranslationLane, TranslationPreferences } from '../shared/contracts';
+import type { AppSnapshot, TableTranslationInput, TranslationLane, TranslationPreferences } from '../shared/contracts';
 import { inputWithinLimits } from '../shared/input';
+import { analyzeDetailText } from './smartDetail';
+import { parseTableData } from './smartTable';
 import type { TranslationEngine as Engine } from '../shared/languages';
 import {
   createTargetSlot,
@@ -33,6 +35,13 @@ import { unsupportedLanguageReason } from '../shared/translationServices';
 export type TranslationTab = 'source' | 'primary' | 'secondary';
 export type { PartialTranslation };
 export type ClipboardTranslationContext = { recordId: string; text: string; error: string | null };
+
+function resolveClipboardTableTranslation(text: string): TableTranslationInput | undefined {
+  const { smart } = analyzeDetailText(text);
+  if (smart?.kind !== 'table') return undefined;
+  const parsed = parseTableData(text, smart.format);
+  return parsed ? { format: parsed.format, rows: parsed.rows } : undefined;
+}
 
 export interface CachedClipboardTranslation {
   recordId: string;
@@ -598,6 +607,7 @@ export function useClipboardTranslationSession({
           manualLocked,
           allowFallback,
           skipCache: options?.skipCache,
+          table: resolveClipboardTableTranslation(text),
         }),
       );
       const latest = readEntry(targetId);
@@ -882,6 +892,7 @@ export function useClipboardTranslationSession({
             globalEngine: snap.translationEngine,
             manualLocked: batchManualLocked,
             allowFallback: batchAllowFallback,
+            table: resolveClipboardTableTranslation(text),
           }),
         );
         if (sessionGenRef.current !== sessionGen || entryEpochsRef.current.get(targetId) !== epoch) return;

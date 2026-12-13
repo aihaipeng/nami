@@ -11,6 +11,7 @@ import {
   ClipboardUrlCard,
 } from '../../src/clipboard/ClipboardSmartDetail';
 import { translator } from '../../src/shared/i18n';
+import { parseSmartTable } from '../../src/clipboard/smartTable';
 import { RecordActions } from '../../src/shared/RecordActions';
 
 let records: ClipboardDetailData[];
@@ -2001,5 +2002,120 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(calls('translation_cancel').length).toBeGreaterThan(cancelsBeforeCollapse));
     expect(calls('translation_cancel').at(-1)?.[1]).toEqual({ scope: 'clipboard' });
     await act(async () => { resolveCollapseRun?.({ translations: ['Late collapse'], errors: [null], sourceLanguage: 'fr', detections: [] }); });
+  });
+
+  it('attaches structured table metadata only for table clipboard records across batch and single-slot runs and preserves round-trip table recognition', async () => {
+    const csvText = 'Plan,Price,Notes\n"Starter, Basic",$9,"Email, chat"\nPro,$29,24/7 support';
+    const trailingEmptyTsvText = 'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t';
+    const markdownText = '## Release Notes\n\n- **Faster startup** on Apple Silicon.';
+    const translatedCsvZh = '方案,价格,备注\n"入门版, 基础",$9,"邮件, 在线客服"\n专业版,$29,全天候支持';
+    const translatedCsvJa = 'プラン,価格,備考\n"スターター, ベーシック",$9,"メール, チャット"\nプロ,$29,24時間サポート';
+    const translatedTsvZh = '姓名\t电话\t城市\t备注\n爱丽丝\t13800138000\t东京\tVIP\n\t13900139000\t大阪\t';
+    const translatedTsvJa = '名前\t電話\t都市\t備考\nアリス\t13800138000\t東京\tVIP\n\t13900139000\t大阪\t';
+
+    records = [
+      { id: 'csv', kind: 'text', title: '', text: csvText, date: '2026-11-12T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: csvText.length, files: [] },
+      { id: 'tsv', kind: 'text', title: '', text: trailingEmptyTsvText, date: '2026-11-12T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: trailingEmptyTsvText.length, files: [] },
+      { id: 'md', kind: 'text', title: '', text: markdownText, date: '2026-11-12T08:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: markdownText.length, files: [] },
+      { id: 'plain', kind: 'text', title: '', text: 'Plain sentence', date: '2026-11-12T07:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: 14, files: [] },
+    ];
+
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'translation_run') {
+        const req = args as { text: string; source: string; targets: string[]; retryEngine?: string };
+        const byTarget: Record<string, Record<string, string>> = {
+          [csvText]: { 'zh-CN': translatedCsvZh, ja: translatedCsvJa },
+          [trailingEmptyTsvText]: { 'zh-CN': translatedTsvZh, ja: translatedTsvJa },
+        };
+        const map = byTarget[req.text];
+        if (map) {
+          return {
+            id: 'table-run',
+            text: req.text,
+            sourceLanguage: 'en',
+            translation: {
+              requestedSource: req.source,
+              engine: req.retryEngine ?? bridge.snapshot.translationEngine,
+              strategyVersion: 1,
+              detections: [],
+            },
+            targetLanguages: req.targets,
+            translations: req.targets.map((lang) => map[lang] ?? 'translated'),
+          };
+        }
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(listRow('csv')).toBeTruthy());
+
+    // 1. CSV record attaches parsed CSV table rows and displays serialized CSV output.
+    const translatedTextNode = () => translateView().querySelector('.clipboard-detail-text')?.textContent;
+    clickRowMenu('csv', 'Translate');
+    await waitFor(() => expect(translatedTextNode()).toBe(translatedCsvZh));
+    const csvBatchArgs = calls('translation_run').at(-1)?.[1] as Record<string, unknown>;
+    expect(csvBatchArgs).toEqual({
+      text: csvText,
+      source: 'auto',
+      targets: ['en', 'zh-CN'],
+      scope: 'clipboard',
+      table: {
+        format: 'csv',
+        rows: [
+          ['Plan', 'Price', 'Notes'],
+          ['Starter, Basic', '$9', 'Email, chat'],
+          ['Pro', '$29', '24/7 support'],
+        ],
+      },
+    });
+    expect(parseSmartTable(translatedCsvZh)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 3 });
+
+    // Single-slot target language switch keeps attaching table metadata.
+    const user = userEvent.setup();
+    await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
+    await user.click(within(await screen.findByRole('listbox')).getByRole('option', { name: /Japanese/i }));
+    await waitFor(() => expect(translatedTextNode()).toBe(translatedCsvJa));
+    expect(calls('translation_run').at(-1)?.[1]).toMatchObject({
+      text: csvText,
+      scope: 'clipboard',
+      lane: 'secondary',
+      targets: ['ja'],
+      table: {
+        format: 'csv',
+        rows: [
+          ['Plan', 'Price', 'Notes'],
+          ['Starter, Basic', '$9', 'Email, chat'],
+          ['Pro', '$29', '24/7 support'],
+        ],
+      },
+    });
+
+    // 2. Trailing-empty-cell Excel TSV is recognized via analyzeDetailText and preserves empty trailing columns.
+    clickRowMenu('tsv', 'Translate');
+    await waitFor(() => expect(translatedTextNode()).toBe(translatedTsvJa));
+    expect(calls('translation_run').at(-1)?.[1]).toMatchObject({
+      text: trailingEmptyTsvText,
+      scope: 'clipboard',
+      table: {
+        format: 'tsv',
+        rows: [
+          ['Name', 'Phone', 'City', 'Note'],
+          ['Alice', '13800138000', 'Tokyo', 'VIP'],
+          ['', '13900139000', 'Osaka', ''],
+        ],
+      },
+    });
+    expect(parseSmartTable(translatedTsvJa)).toEqual({ kind: 'table', format: 'tsv', rowCount: 3, colCount: 4 });
+
+    // 3. Markdown and plain prose omit the `table` key completely.
+    clickRowMenu('md', 'Translate');
+    await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: markdownText, scope: 'clipboard' }));
+    expect('table' in (calls('translation_run').at(-1)?.[1] as Record<string, unknown>)).toBe(false);
+
+    clickRowMenu('plain', 'Translate');
+    await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: 'Plain sentence', scope: 'clipboard' }));
+    expect('table' in (calls('translation_run').at(-1)?.[1] as Record<string, unknown>)).toBe(false);
   });
 });

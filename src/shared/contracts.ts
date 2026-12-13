@@ -14,6 +14,11 @@ export type Region = 'translation' | 'clipboard' | 'settings';
 export type WindowTarget = Region;
 export type TranslationScope = 'standalone' | 'clipboard';
 export type TranslationLane = 'all' | 'primary' | 'secondary';
+export type TableTranslationFormat = 'csv' | 'tsv';
+export interface TableTranslationInput {
+  format: TableTranslationFormat;
+  rows: string[][];
+}
 export type SettingsSectionId =
   | 'clipboardPasteActions'
   | 'clipboardDisplayPreview'

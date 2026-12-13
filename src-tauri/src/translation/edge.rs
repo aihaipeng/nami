@@ -1204,6 +1204,7 @@ async fn fetch_multi_batch(
     parse_multi(&data, active.len(), source, targets).map_err(BatchError::permanent)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn translate_merged_pair(
     client: &Client,
     input: &str,
@@ -1212,6 +1213,7 @@ async fn translate_merged_pair(
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
 ) -> Result<TranslationResult, (String, bool)> {
     let target_refs: Vec<&str> = targets.iter().map(String::as_str).collect();
     let units = text::units_for_budget_from_base(base_units, PROFILE.protection, MULTI_BUDGET);
@@ -1272,7 +1274,7 @@ async fn translate_merged_pair(
     }
 
     'context: {
-        if source != "auto" {
+        if source != "auto" || table.is_some() {
             break 'context;
         }
         let groups = context_groups(input, &units, &detections, PROFILE.protection, MULTI_BUDGET);
@@ -1327,11 +1329,17 @@ async fn translate_merged_pair(
     let flat_detections: Vec<LanguageDetection> = detections.into_iter().flatten().collect();
     let columns = column_units
         .into_iter()
-        .map(|parts| Ok((parts.concat(), flat_detections.clone())))
+        .map(|parts| {
+            Ok((
+                text::assemble_translated_units(&units, &parts, table),
+                flat_detections.clone(),
+            ))
+        })
         .collect();
     Ok(collect_columns(source, columns))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn translate_per_target(
     client: &Client,
     input: &str,
@@ -1340,6 +1348,7 @@ async fn translate_per_target(
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
 ) -> TranslationResult {
     let units = text::units_for_budget_from_base(base_units, PROFILE.protection, SINGLE_BUDGET);
     let units_ref = units.as_ref();
@@ -1355,6 +1364,7 @@ async fn translate_per_target(
                 0,
                 deadline,
                 retry_limit,
+                table,
                 &ctx,
                 |&(client, source, target), active| {
                     Box::pin(fetch_single_batch(client, active, source, target))
@@ -1366,6 +1376,7 @@ async fn translate_per_target(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn translate(
     client: &Client,
     input: &str,
@@ -1374,6 +1385,7 @@ pub(super) async fn translate(
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
 ) -> TranslationResult {
     if targets.len() == 2 {
         match translate_merged_pair(
@@ -1384,6 +1396,7 @@ pub(super) async fn translate(
             targets,
             deadline,
             retry_limit,
+            table,
         )
         .await
         {
@@ -1405,6 +1418,7 @@ pub(super) async fn translate(
         targets,
         deadline,
         retry_limit,
+        table,
     )
     .await
 }

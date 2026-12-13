@@ -18,6 +18,7 @@ pub use preferences::{
     configured_proxy, proxy_contains_credentials, reusable_results, PreferencePatch, Preferences,
     ProxyScopes, TranslationResultItem,
 };
+pub use text::{validate_table_input, TableFormat, TableLayout, TableTranslationInput};
 
 pub const STRATEGY_VERSION: u32 = 1;
 pub const TRANSLATION_BUDGET: Duration = Duration::from_secs(20);
@@ -674,6 +675,7 @@ where
         envelope_overhead_bytes,
         deadline,
         retry_limit,
+        None,
         ctx,
         fetch,
     )
@@ -690,6 +692,7 @@ async fn run_target_pipeline_with_units<C, F>(
     envelope_overhead_bytes: usize,
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
     ctx: &C,
     fetch: F,
 ) -> Result<TranslatedColumn, String>
@@ -726,7 +729,7 @@ where
         }
     }
     'context: {
-        if source != "auto" {
+        if source != "auto" || table.is_some() {
             break 'context;
         }
         let groups = context_groups(input, units, &target_detections, mode, budget);
@@ -766,7 +769,7 @@ where
         }
     }
     Ok((
-        translated_units.concat(),
+        text::assemble_translated_units(units, &translated_units, table),
         target_detections.into_iter().flatten().collect(),
     ))
 }
@@ -844,12 +847,47 @@ pub async fn translate_with_policy(
     deadline: Instant,
     retry_limit: usize,
 ) -> Result<TranslationResult, String> {
+    translate_with_policy_and_table(
+        engine,
+        input,
+        source,
+        targets,
+        proxy_url,
+        proxy_enabled,
+        deadline,
+        retry_limit,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn translate_with_policy_and_table(
+    engine: &str,
+    input: &str,
+    source: &str,
+    targets: &[String],
+    proxy_url: &str,
+    proxy_enabled: bool,
+    deadline: Instant,
+    retry_limit: usize,
+    table: Option<&TableTranslationInput>,
+) -> Result<TranslationResult, String> {
     validate_text(input)?;
     validate_options(engine, source, targets)?;
     let id = EngineId::parse(engine)
         .ok_or_else(|| "Choose a supported translation engine.".to_string())?;
     let profile = id.profile();
-    let base_units = text::units_with_mode(input, source == "auto", profile.protection);
+    let (table_layout, base_units) = if let Some(table_input) = table {
+        let layout = validate_table_input(table_input)?;
+        let units = text::table_units_with_mode(&table_input.rows, profile.protection);
+        (Some(layout), units)
+    } else {
+        (
+            None,
+            text::units_with_mode(input, source == "auto", profile.protection),
+        )
+    };
     if !base_units.iter().any(|unit| unit.translate) {
         return Ok(passthrough_result(input, source, targets.len()));
     }
@@ -867,6 +905,7 @@ pub async fn translate_with_policy(
                 targets,
                 deadline,
                 retry_limit,
+                table_layout,
             )
             .await
         }
@@ -879,11 +918,21 @@ pub async fn translate_with_policy(
                 targets,
                 deadline,
                 retry_limit,
+                table_layout,
             )
             .await
         }
         EngineId::Apple => {
-            apple::translate(input, &base_units, source, targets, deadline, retry_limit).await
+            apple::translate(
+                input,
+                &base_units,
+                source,
+                targets,
+                deadline,
+                retry_limit,
+                table_layout,
+            )
+            .await
         }
     })
 }
@@ -1877,5 +1926,83 @@ mod tests {
             let range = slice_byte_range(input, unit.original);
             assert_eq!(&input[range], unit.original);
         }
+    }
+
+    #[tokio::test]
+    async fn table_pipeline_skips_auto_context_refinement_and_reassembles_delimited_output() {
+        let rows = vec![
+            vec!["Plan".into(), "Price".into(), "Summary".into()],
+            vec![
+                "Starter".into(),
+                "$9".into(),
+                "First sentence. Second sentence?".into(),
+            ],
+        ];
+        let input = "Plan,Price,Summary\nStarter,$9,\"First sentence. Second sentence?\"";
+        let units = text::table_units_with_mode(&rows, text::ProtectionMode::PlainText);
+        let calls = std::cell::Cell::new(0usize);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let layout = text::TableLayout {
+            format: text::TableFormat::Csv,
+            row_count: 2,
+            col_count: 3,
+        };
+
+        let (output, detections) = run_target_pipeline_with_units(
+            input,
+            &units,
+            "auto",
+            text::ProtectionMode::PlainText,
+            text::ChunkBudget::LEGACY,
+            0,
+            deadline,
+            TRANSLATION_RETRY_LIMIT,
+            Some(layout),
+            &(),
+            |_, active| {
+                calls.set(calls.get() + 1);
+                // Must translate whole cells instead of splitting sentences, and skip $9.
+                assert_eq!(
+                    active,
+                    &[
+                        "Plan",
+                        "Price",
+                        "Summary",
+                        "Starter",
+                        "First sentence. Second sentence?"
+                    ]
+                );
+                let out = vec![
+                    "方案".into(),
+                    "价格".into(),
+                    "摘要".into(),
+                    "入门版".into(),
+                    "第一句, 第二句？".into(),
+                ];
+                Box::pin(async move {
+                    Ok(out
+                        .into_iter()
+                        .map(|text| SegmentResult {
+                            text,
+                            detection: Some(crate::model::LanguageDetection {
+                                raw_language: "en".into(),
+                                language: "en".into(),
+                                score: Some(0.95),
+                            }),
+                        })
+                        .collect())
+                })
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            calls.get(),
+            1,
+            "table mode must not issue auto context refinement requests"
+        );
+        assert_eq!(detections.len(), 5);
+        assert_eq!(output, "方案,价格,摘要\n入门版,$9,\"第一句, 第二句？\"");
     }
 }

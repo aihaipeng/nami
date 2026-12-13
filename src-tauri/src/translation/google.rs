@@ -385,6 +385,7 @@ async fn fetch_batch(
     parse(&data, active.len(), source).map_err(BatchError::permanent)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn translate(
     client: &Client,
     input: &str,
@@ -393,6 +394,7 @@ pub(super) async fn translate(
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
 ) -> TranslationResult {
     let units = text::units_for_budget_from_base(base_units, PROFILE.protection, CHUNK_BUDGET);
     let units_ref = units.as_ref();
@@ -408,6 +410,7 @@ pub(super) async fn translate(
                 ENVELOPE_OVERHEAD_BYTES,
                 deadline,
                 retry_limit,
+                table,
                 &ctx,
                 |&(client, source, target), active| {
                     Box::pin(fetch_batch(client, active, source, target))

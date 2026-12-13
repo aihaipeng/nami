@@ -2240,6 +2240,7 @@ struct TranslationCacheKey {
     requested_source: String,
     target: String,
     strategy_version: u32,
+    table_format: Option<crate::translation::TableFormat>,
     text: String,
 }
 
@@ -2322,6 +2323,7 @@ fn cache_target_translation(
     cache: &mut TranslationSessionCache,
     requested_source: &str,
     target: &str,
+    table_format: Option<crate::translation::TableFormat>,
     text: &str,
     entry: CachedTargetTranslation,
 ) {
@@ -2330,6 +2332,7 @@ fn cache_target_translation(
         requested_source: source.to_owned(),
         target: target.to_owned(),
         strategy_version: crate::translation::STRATEGY_VERSION,
+        table_format,
         text: text.to_owned(),
     };
     let concrete_source = (requested_source == "auto"
@@ -2347,6 +2350,7 @@ fn lookup_cached_target(
     engine: &str,
     source: &str,
     target: &str,
+    table_format: Option<crate::translation::TableFormat>,
     text: &str,
     effective_auto_fallback: bool,
 ) -> Option<CachedTargetTranslation> {
@@ -2356,6 +2360,7 @@ fn lookup_cached_target(
         requested_source: source.to_owned(),
         target: target_owned.clone(),
         strategy_version: crate::translation::STRATEGY_VERSION,
+        table_format,
         text: text.to_owned(),
     };
     if let Some(hit) = cache.get(&make_key(engine)) {
@@ -2387,6 +2392,7 @@ fn record_output_in_cache(
     cache: &mut TranslationSessionCache,
     output: &crate::model::TranslationOutput,
     errors: &[Option<String>],
+    table_format: Option<crate::translation::TableFormat>,
 ) {
     for (index, target) in output.target_languages.iter().enumerate() {
         if errors.get(index).is_some_and(Option::is_some) {
@@ -2409,6 +2415,7 @@ fn record_output_in_cache(
             cache,
             &output.translation.requested_source,
             target,
+            table_format,
             &output.text,
             CachedTargetTranslation {
                 translated_text: translated_text.clone(),
@@ -2446,6 +2453,22 @@ impl PendingTranslation {
     }
 }
 
+fn validate_table_translation_request(
+    scope: nami::model::TranslationScope,
+    reuse_target_index: Option<usize>,
+    retry_id: Option<&str>,
+    has_table: bool,
+) -> Result<(), String> {
+    if has_table
+        && (scope != nami::model::TranslationScope::Clipboard
+            || retry_id.is_some()
+            || reuse_target_index.is_some())
+    {
+        return Err("invalid_argument".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn translation_run(
@@ -2461,6 +2484,7 @@ pub async fn translation_run(
     allow_fallback: Option<bool>,
     lane: Option<nami::model::TranslationLane>,
     skip_cache: Option<bool>,
+    table: Option<crate::translation::TableTranslationInput>,
 ) -> Result<TranslationRunOutput, String> {
     authorize(&window, crate::FLOATING_WEBVIEWS)?;
     let lane = lane.unwrap_or_default();
@@ -2470,6 +2494,12 @@ pub async fn translation_run(
         return Err("invalid_argument".into());
     }
     let scope = scope.unwrap_or(nami::model::TranslationScope::Standalone);
+    validate_table_translation_request(
+        scope,
+        reuse_target_index,
+        retry_id.as_deref(),
+        table.is_some(),
+    )?;
     match scope {
         nami::model::TranslationScope::Standalone => authorize(&window, &["translation"])?,
         nami::model::TranslationScope::Clipboard => authorize(&window, crate::CLIPBOARD_WEBVIEWS)?,
@@ -2486,6 +2516,7 @@ pub async fn translation_run(
         allow_fallback,
         lane,
         skip_cache.unwrap_or(false),
+        table,
     )
     .await
 }
@@ -2554,8 +2585,15 @@ pub(crate) async fn run_translation(
     allow_fallback: Option<bool>,
     lane: nami::model::TranslationLane,
     skip_cache: bool,
+    table: Option<crate::translation::TableTranslationInput>,
 ) -> Result<TranslationRunOutput, String> {
     crate::translation::validate_text(&text)?;
+    let table_format = table
+        .as_ref()
+        .map(crate::translation::validate_table_input)
+        .transpose()?
+        .map(|layout| layout.format);
+    let table = table.map(std::sync::Arc::new);
     #[cfg(feature = "ui-tests")]
     let local_fixture = if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
         if app.config().identifier != "dev.local.nami.ui-tests" {
@@ -2591,6 +2629,7 @@ pub(crate) async fn run_translation(
         allow_fallback,
         lane,
         skip_cache,
+        table_format,
         |run_engine,
          run_targets,
          is_fallback,
@@ -2598,32 +2637,37 @@ pub(crate) async fn run_translation(
          source_owned,
          proxy_url_owned,
          proxy_enabled,
-         batch_deadline| async move {
-            #[cfg(feature = "ui-tests")]
-            if local_fixture {
-                if is_fallback {
-                    return Err("Synthetic service unavailable".into());
+         batch_deadline| {
+            let table_owned = table.clone();
+            async move {
+                #[cfg(feature = "ui-tests")]
+                if local_fixture {
+                    if is_fallback {
+                        return Err("Synthetic service unavailable".into());
+                    }
+                    return partial_translation_fixture(&run_engine, &text_owned, &run_targets)
+                        .await;
                 }
-                return partial_translation_fixture(&run_engine, &text_owned, &run_targets).await;
+                #[cfg(not(feature = "ui-tests"))]
+                let _ = is_fallback;
+                let retry_limit = if effective_auto_fallback {
+                    0
+                } else {
+                    crate::translation::TRANSLATION_RETRY_LIMIT
+                };
+                crate::translation::translate_with_policy_and_table(
+                    &run_engine,
+                    &text_owned,
+                    &source_owned,
+                    &run_targets,
+                    &proxy_url_owned,
+                    proxy_enabled,
+                    batch_deadline,
+                    retry_limit,
+                    table_owned.as_deref(),
+                )
+                .await
             }
-            #[cfg(not(feature = "ui-tests"))]
-            let _ = is_fallback;
-            let retry_limit = if effective_auto_fallback {
-                0
-            } else {
-                crate::translation::TRANSLATION_RETRY_LIMIT
-            };
-            crate::translation::translate_with_policy(
-                &run_engine,
-                &text_owned,
-                &source_owned,
-                &run_targets,
-                &proxy_url_owned,
-                proxy_enabled,
-                batch_deadline,
-                retry_limit,
-            )
-            .await
         },
     )
     .await
@@ -2642,6 +2686,7 @@ async fn run_translation_with_slot<F, Fut>(
     allow_fallback: Option<bool>,
     lane: nami::model::TranslationLane,
     skip_cache: bool,
+    table_format: Option<crate::translation::TableFormat>,
     mut translate_batch: F,
 ) -> Result<TranslationRunOutput, String>
 where
@@ -2734,18 +2779,19 @@ where
     } else if skip_cache {
         vec![None; targets.len()]
     } else {
-        let fallback_reusable = if lane == nami::model::TranslationLane::All {
-            crate::translation::reusable_results(
-                &engine,
-                &text,
-                &source,
-                &targets,
-                previous,
-                reuse_target_index,
-            )
-        } else {
-            vec![None; targets.len()]
-        };
+        let fallback_reusable =
+            if lane == nami::model::TranslationLane::All && table_format.is_none() {
+                crate::translation::reusable_results(
+                    &engine,
+                    &text,
+                    &source,
+                    &targets,
+                    previous,
+                    reuse_target_index,
+                )
+            } else {
+                vec![None; targets.len()]
+            };
         let mut cache = nami::lock_or_recover(&slot.cache);
         targets
             .iter()
@@ -2757,6 +2803,7 @@ where
                     &engine,
                     &source,
                     target,
+                    table_format,
                     &text,
                     effective_auto_fallback,
                 ) {
@@ -2927,7 +2974,7 @@ where
         }
         {
             let mut cache = nami::lock_or_recover(&slot.cache);
-            record_output_in_cache(&mut cache, &output, &errors);
+            record_output_in_cache(&mut cache, &output, &errors, table_format);
         }
         let partial = PartialTranslationView {
             id: output.id.clone(),
@@ -2936,7 +2983,7 @@ where
             errors: errors.clone(),
             target_engines: partial_target_engines,
         };
-        if lane == nami::model::TranslationLane::All {
+        if lane == nami::model::TranslationLane::All && table_format.is_none() {
             let mut pending = nami::lock_or_recover(&slot.pending);
             if !slot.is_active(ticket) {
                 return Err("cancelled".into());
@@ -2959,10 +3006,14 @@ where
             return Err("cancelled".into());
         }
         pending.take();
-        *nami::lock_or_recover(&slot.completed) = Some(output.clone());
+        if table_format.is_none() {
+            *nami::lock_or_recover(&slot.completed) = Some(output.clone());
+        } else {
+            nami::lock_or_recover(&slot.completed).take();
+        }
         {
             let mut cache = nami::lock_or_recover(&slot.cache);
-            record_output_in_cache(&mut cache, &output, &errors);
+            record_output_in_cache(&mut cache, &output, &errors, table_format);
         }
         if let Some(mut guard) = retry_guard.take() {
             guard.disarm();
@@ -2972,7 +3023,7 @@ where
             return Err("cancelled".into());
         }
         let mut cache = nami::lock_or_recover(&slot.cache);
-        record_output_in_cache(&mut cache, &output, &errors);
+        record_output_in_cache(&mut cache, &output, &errors, table_format);
     }
     Ok(TranslationRunOutput::Complete(Box::new(output)))
 }
@@ -5690,6 +5741,7 @@ mod tests {
                 None,
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5731,6 +5783,7 @@ mod tests {
                 None,
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5770,6 +5823,7 @@ mod tests {
                 None,
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 |_engine,
                  run_targets,
                  _fallback,
@@ -5843,6 +5897,7 @@ mod tests {
                 None,
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 |_engine,
                  _targets,
                  _fallback,
@@ -5880,6 +5935,7 @@ mod tests {
                 None,
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 |_engine,
                  _targets,
                  _fallback,
@@ -6131,6 +6187,7 @@ mod tests {
                     None,
                     nami::model::TranslationLane::All,
                     false,
+                    None,
                     move |_engine,
                           _targets,
                           _fallback,
@@ -6302,6 +6359,7 @@ mod tests {
                         None,
                         nami::model::TranslationLane::All,
                         false,
+                        None,
                         move |run_engine, run_targets, _fallback, _text, run_source, _, _, _| {
                             reqs.lock().unwrap().push((
                                 run_engine.clone(),
@@ -6412,6 +6470,7 @@ mod tests {
                     requested_source: "auto".into(),
                     target: "zh-CN".into(),
                     strategy_version: crate::translation::STRATEGY_VERSION,
+                    table_format: None,
                     text: format!("text-{idx}"),
                 },
                 super::CachedTargetTranslation {
@@ -6432,6 +6491,7 @@ mod tests {
                 requested_source: "auto".into(),
                 target: "zh-CN".into(),
                 strategy_version: crate::translation::STRATEGY_VERSION,
+                table_format: None,
                 text: "text-0".into(),
             })
             .is_none());
@@ -6441,6 +6501,7 @@ mod tests {
                 requested_source: "auto".into(),
                 target: "zh-CN".into(),
                 strategy_version: crate::translation::STRATEGY_VERSION,
+                table_format: None,
                 text: format!("text-{}", super::MAX_TRANSLATION_SESSION_CACHE_ENTRIES + 4),
             })
             .is_some());
@@ -6454,6 +6515,7 @@ mod tests {
                 requested_source: "auto".into(),
                 target: "zh-CN".into(),
                 strategy_version: crate::translation::STRATEGY_VERSION,
+                table_format: None,
                 text: "tiny".into(),
             },
             super::CachedTargetTranslation {
@@ -6474,6 +6536,7 @@ mod tests {
                     requested_source: "auto".into(),
                     target: "zh-CN".into(),
                     strategy_version: crate::translation::STRATEGY_VERSION,
+                    table_format: None,
                     text: format!("chunk-{idx}"),
                 },
                 super::CachedTargetTranslation {
@@ -6514,6 +6577,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     called_ref.lock().unwrap().push(run_engine);
                     async move { Err("edge_down".into()) }
@@ -6536,6 +6600,7 @@ mod tests {
                 Some(true),
                 nami::model::TranslationLane::All,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| async move {
                     if run_engine == "edge" {
                         Err("edge_down".into())
@@ -6563,6 +6628,7 @@ mod tests {
                         requested_source: "auto".into(),
                         target: "zh-CN".into(),
                         strategy_version: crate::translation::STRATEGY_VERSION,
+                        table_format: None,
                         text: "Hello".into(),
                     })
                     .is_none());
@@ -6572,6 +6638,7 @@ mod tests {
                         requested_source: "auto".into(),
                         target: "zh-CN".into(),
                         strategy_version: crate::translation::STRATEGY_VERSION,
+                        table_format: None,
                         text: "Hello".into(),
                     })
                     .is_some());
@@ -6597,6 +6664,7 @@ mod tests {
                     Some(false),
                     nami::model::TranslationLane::Primary,
                     false,
+                    None,
                     move |_engine, _targets, _fallback, _text, _source, _, _, _| {
                         let started = std::sync::Arc::clone(&p_started);
                         let release = std::sync::Arc::clone(&p_release);
@@ -6628,6 +6696,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Secondary,
                 false,
+                None,
                 move |_engine, _targets, _fallback, _text, _source, _, _, _| async move {
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["並行".into()],
@@ -6672,6 +6741,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |_engine, _targets, _fallback, _text, _source, _, _, _| {
                     let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     async move {
@@ -6703,6 +6773,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |_engine, _targets, _fallback, _text, _source, _, _, _| {
                     calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move { panic!("should have hit backend session cache") }
@@ -6727,6 +6798,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Primary,
                 true,
+                None,
                 move |_engine, _targets, _fallback, _text, _source, _, _, _| {
                     let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     async move {
@@ -6772,6 +6844,7 @@ mod tests {
                 Some(true),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
@@ -6806,6 +6879,7 @@ mod tests {
                 Some(true),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move { panic!("should have hit fallback cache under google") }
@@ -6833,6 +6907,7 @@ mod tests {
                 Some(false),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
@@ -6861,6 +6936,7 @@ mod tests {
                 Some(true),
                 nami::model::TranslationLane::Primary,
                 false,
+                None,
                 move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
@@ -6880,6 +6956,176 @@ mod tests {
             };
             assert_eq!(edge_out.translations, vec!["微软你好"]);
             assert_eq!(edge_out.translation.engine, "edge");
+        });
+    }
+
+    #[test]
+    fn table_translation_isolates_cache_pending_completed_and_standalone_scope() {
+        assert_eq!(
+            super::validate_table_translation_request(
+                nami::model::TranslationScope::Standalone,
+                None,
+                None,
+                true,
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            super::validate_table_translation_request(
+                nami::model::TranslationScope::Clipboard,
+                Some(0),
+                None,
+                true,
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            super::validate_table_translation_request(
+                nami::model::TranslationScope::Clipboard,
+                None,
+                Some("retry-1"),
+                true,
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
+        assert!(super::validate_table_translation_request(
+            nami::model::TranslationScope::Clipboard,
+            None,
+            None,
+            true,
+        )
+        .is_ok());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let slot = crate::TranslationSlot::default();
+            let preferences = crate::translation::Preferences::defaults("meta");
+            let same_text = "A,B,C\n1,2,3".to_string();
+
+            // 1. Seed a plain completed translation first, then run a CSV table translation on identical text.
+            let plain_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let plain_calls_ref = std::sync::Arc::clone(&plain_calls);
+            let plain_out = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                same_text.clone(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::All,
+                false,
+                None,
+                move |_, _, _, _, _, _, _, _| {
+                    plain_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec!["plain-tr".into()],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(plain_out, super::TranslationRunOutput::Complete(out) if out.translations == vec!["plain-tr"]));
+            assert!(nami::lock_or_recover(&slot.completed).is_some());
+
+            // Table run must not hit the non-table cache entry and must clear slot.completed on success.
+            let csv_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let csv_calls_ref = std::sync::Arc::clone(&csv_calls);
+            let csv_out = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                same_text.clone(),
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::All,
+                false,
+                Some(crate::translation::TableFormat::Csv),
+                move |_, _, _, _, _, _, _, _| {
+                    csv_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        Ok(crate::translation::TranslationResult {
+                            translations: vec!["csv-tr".into()],
+                            errors: vec![None],
+                            source_language: "en".into(),
+                            detections: Vec::new(),
+                        })
+                    }
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(csv_out, super::TranslationRunOutput::Complete(out) if out.translations == vec!["csv-tr"]));
+            assert_eq!(csv_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert!(nami::lock_or_recover(&slot.completed).is_none());
+
+            // Partial table translation must not populate slot.pending.
+            let partial_table = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                same_text.clone(),
+                "en".into(),
+                vec!["fr".into(), "ja".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::All,
+                false,
+                Some(crate::translation::TableFormat::Csv),
+                move |_, run_targets, _, _, _, _, _, _| async move {
+                    assert_eq!(run_targets, vec!["fr".to_string(), "ja".to_string()]);
+                    Ok(crate::translation::TranslationResult {
+                        translations: vec!["csv-tr-fr".into(), String::new()],
+                        errors: vec![None, Some("edge_down".into())],
+                        source_language: "en".into(),
+                        detections: Vec::new(),
+                    })
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(partial_table, super::TranslationRunOutput::Partial { .. }));
+            assert!(nami::lock_or_recover(&slot.pending).is_none());
+
+            // Re-running non-table text still hits plain cache, never the CSV entry.
+            let plain_again = super::run_translation_with_slot(
+                &slot,
+                &preferences,
+                same_text,
+                "en".into(),
+                vec!["zh-CN".into()],
+                None,
+                None,
+                Some("edge".into()),
+                Some(false),
+                nami::model::TranslationLane::All,
+                false,
+                None,
+                move |_, _, _, _, _, _, _, _| async move {
+                    panic!("should reuse non-table cache")
+                },
+            )
+            .await
+            .unwrap();
+            assert!(matches!(plain_again, super::TranslationRunOutput::Complete(out) if out.translations == vec!["plain-tr"]));
+            assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
 }
