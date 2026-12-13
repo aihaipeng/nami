@@ -261,12 +261,6 @@ unsafe fn create_downsampled_cg_image(
     (!img.is_null()).then_some(OwnedCgImage(img))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ImageTextOrQr {
-    pub text: String,
-    pub qr_codes: Vec<String>,
-}
-
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 #[derive(Clone, Copy)]
 enum ImageInput<'a> {
@@ -681,26 +675,11 @@ fn detect_image_qr_codes_in_process_input(input: ImageInput<'_>) -> Result<Vec<S
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-fn recognize_image_text_or_qr_in_process_input(
-    input: ImageInput<'_>,
-) -> Result<ImageTextOrQr, String> {
-    let text = recognize_image_text_in_process_input(input)?;
-    if !text.trim().is_empty() {
-        return Ok(ImageTextOrQr {
-            text,
-            qr_codes: Vec::new(),
-        });
-    }
-    let qr_codes = detect_image_qr_codes_in_process_input(input).unwrap_or_default();
-    Ok(ImageTextOrQr { text, qr_codes })
-}
-
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod worker {
     use super::{
         detect_image_qr_codes_in_process, detect_image_qr_codes_in_process_input,
-        recognize_image_text_in_process, recognize_image_text_in_process_input,
-        recognize_image_text_or_qr_in_process_input, ImageInput, MAX_ENCODED_BYTES,
+        recognize_image_text_in_process, recognize_image_text_in_process_input, ImageInput,
+        MAX_ENCODED_BYTES,
     };
     use std::io::{self, Read, Write};
     #[cfg(not(test))]
@@ -717,7 +696,6 @@ mod worker {
     pub(super) const OP_QR: u8 = 2;
     pub(super) const OP_OCR_PATH: u8 = 3;
     pub(super) const OP_QR_PATH: u8 = 4;
-    pub(super) const OP_OCR_OR_QR_PATH: u8 = 5;
     const STATUS_OK: u8 = 0;
     const STATUS_ERR: u8 = 1;
     const STATUS_OK_WILL_EXIT: u8 = 2;
@@ -1259,16 +1237,6 @@ mod worker {
                     .and_then(|codes| {
                         serde_json::to_vec(&codes).map_err(|_| "ocr_recognition_failed".into())
                     }),
-                OP_OCR_OR_QR_PATH => std::str::from_utf8(&bytes)
-                    .map_err(|_| "ocr_invalid_image".to_owned())
-                    .and_then(|path| {
-                        recognize_image_text_or_qr_in_process_input(ImageInput::Path(Path::new(
-                            path,
-                        )))
-                    })
-                    .and_then(|combined| {
-                        serde_json::to_vec(&combined).map_err(|_| "ocr_recognition_failed".into())
-                    }),
                 _ => Err("ocr_recognition_failed".into()),
             };
             drop(bytes);
@@ -1375,21 +1343,6 @@ pub fn detect_image_qr_codes_from_path(path: &std::path::Path) -> Result<Vec<Str
     }
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-pub fn recognize_image_text_or_qr_from_path(
-    path: &std::path::Path,
-) -> Result<ImageTextOrQr, String> {
-    #[cfg(test)]
-    {
-        recognize_image_text_or_qr_in_process_input(ImageInput::Path(path))
-    }
-    #[cfg(not(test))]
-    {
-        let body = worker::call_worker_path(worker::OP_OCR_OR_QR_PATH, path)?;
-        serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
-    }
-}
-
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 pub fn maybe_run_vision_worker() -> Option<i32> {
     None
@@ -1415,13 +1368,6 @@ pub fn recognize_image_text_from_path(_path: &std::path::Path) -> Result<String,
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 pub fn detect_image_qr_codes_from_path(_path: &std::path::Path) -> Result<Vec<String>, String> {
-    Err("platform_unavailable".into())
-}
-
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
-pub fn recognize_image_text_or_qr_from_path(
-    _path: &std::path::Path,
-) -> Result<ImageTextOrQr, String> {
     Err("platform_unavailable".into())
 }
 
@@ -1903,11 +1849,13 @@ mod tests {
         let qr_path = root.join("qr.png");
         let qr_png = synthetic_qr_png("https://nami.example/qr-path");
         std::fs::write(&qr_path, &qr_png).unwrap();
-        let combined = recognize_image_text_or_qr_from_path(&qr_path).unwrap();
-        assert_eq!(
-            combined.qr_codes,
-            vec!["https://nami.example/qr-path".to_string()]
+        let qr_ocr = recognize_image_text_from_path(&qr_path).unwrap();
+        assert!(
+            qr_ocr.trim().is_empty(),
+            "pure QR code should not produce OCR text: {qr_ocr:?}"
         );
+        let qr_codes = detect_image_qr_codes_from_path(&qr_path).unwrap();
+        assert_eq!(qr_codes, vec!["https://nami.example/qr-path".to_string()]);
 
         let _ = std::fs::remove_dir_all(&root);
     }
