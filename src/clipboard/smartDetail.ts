@@ -7,6 +7,12 @@ import {
   type TextRecognitionResult,
 } from './contentRecognition';
 import {
+  isSmartViewEnabled,
+  resolveSmartViews,
+  type SmartViewsItemKey,
+  type SmartViewsOptions,
+} from '../shared/smartViews';
+import {
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
@@ -1341,7 +1347,7 @@ export function buildSmartImageDataSrc(raw: string): string | null {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizeSvgMarkup(parsed.svg, parsed.openEnd))}`;
 }
 
-function analyzeNonStructuredSmartDetail(trimmed: string, raw: string): SmartDetailMatch | null {
+function analyzeNonStructuredSmartDetail(trimmed: string, raw: string, allowDecodedTail = true): SmartDetailMatch | null {
   const primary = parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
     ?? parseSmartJwt(trimmed)
@@ -1361,9 +1367,54 @@ function analyzeNonStructuredSmartDetail(trimmed: string, raw: string): SmartDet
     if (structured) return structured;
   }
 
+  if (!allowDecodedTail) return null;
+
   return parseSmartEscape(trimmed)
     ?? parseSmartHtmlEntities(trimmed)
     ?? parseSmartPercentEncoded(trimmed, true);
+}
+
+const SMART_DETAIL_MATCH_ITEMS: Record<SmartDetailMatch['kind'], SmartViewsItemKey> = {
+  color: 'color',
+  url: 'urlParams',
+  json: 'json',
+  timestamp: 'dateTime',
+  datetime: 'dateTime',
+  jwt: 'jwt',
+  imageData: 'inlineImage',
+  number: 'numberBase',
+  cron: 'cron',
+  math: 'math',
+  id: 'identifier',
+  ip: 'ipCidr',
+  curl: 'curl',
+  table: 'table',
+  markdown: 'markdown',
+  decoded: 'decoded',
+};
+
+const TEXT_ANALYSIS_SMART_ITEMS: readonly SmartViewsItemKey[] = [
+  'json',
+  'dateTime',
+  'jwt',
+  'inlineImage',
+  'numberBase',
+  'cron',
+  'math',
+  'identifier',
+  'ipCidr',
+  'curl',
+  'decoded',
+  'table',
+  'markdown',
+];
+
+export function isSmartDetailMatchEnabled(match: SmartDetailMatch, smartViews: SmartViewsOptions): boolean {
+  return isSmartViewEnabled(smartViews, SMART_DETAIL_MATCH_ITEMS[match.kind]);
+}
+
+function hasAnyTextSmartViewEnabled(smartViews: SmartViewsOptions): boolean {
+  return TEXT_ANALYSIS_SMART_ITEMS.some((item) => isSmartViewEnabled(smartViews, item));
 }
 
 function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
@@ -1396,7 +1447,7 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
  * auto-formatted JSON display while eliminating duplicate trims, URL parses, and
  * JSON.parse passes.
  */
-export function analyzeDetailText(raw: string): DetailTextAnalysis {
+export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOptions> | null): DetailTextAnalysis {
   const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
   const makeResult = (match: RecognizedText, smart: SmartDetailMatch | null = null): DetailTextAnalysis => ({
     recognized: { leading, trimmed, trailing, match },
@@ -1404,10 +1455,15 @@ export function analyzeDetailText(raw: string): DetailTextAnalysis {
   });
   if (!trimmed) return makeResult({ kind: 'plain' });
 
+  const resolved = smartViews ? resolveSmartViews(smartViews) : null;
+
   if (trimmed.length <= 4096 && !hasAnyWhitespace(trimmed)) {
     const link = parseClipboardLinkTrimmed(trimmed);
     if (link) {
-      const smart = raw.length <= MAX_SMART_TEXT_CHARS && link.httpPreviewable && trimmed.includes('?')
+      const smart = (!resolved || isSmartViewEnabled(resolved, 'urlParams'))
+        && raw.length <= MAX_SMART_TEXT_CHARS
+        && link.httpPreviewable
+        && trimmed.includes('?')
         ? parseSmartUrlFromUrl(trimmed, link.url)
         : null;
       return makeResult({
@@ -1435,18 +1491,30 @@ export function analyzeDetailText(raw: string): DetailTextAnalysis {
 
   const color = parseClipboardColorTrimmed(trimmed);
   if (color) {
-    return makeResult(color, raw.length <= MAX_SMART_TEXT_CHARS ? parseSmartColor(trimmed) : null);
+    const smart = (!resolved || isSmartViewEnabled(resolved, 'color')) && raw.length <= MAX_SMART_TEXT_CHARS
+      ? parseSmartColor(trimmed)
+      : null;
+    return makeResult(color, smart);
   }
 
   if (raw.length > MAX_SMART_TEXT_CHARS) {
     return makeResult({ kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) });
   }
 
-  const json = parseSmartJson(trimmed);
-  if (json) return makeResult({ kind: 'json' }, json);
+  if (resolved && !hasAnyTextSmartViewEnabled(resolved)) {
+    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { rawTableInput: raw }) }, null);
+  }
 
-  const smart = analyzeNonStructuredSmartDetail(trimmed, raw);
-  return makeResult(resolveFallbackMatch(trimmed, smart), smart);
+  const json = parseSmartJson(trimmed);
+  if (json) {
+    return makeResult({ kind: 'json' }, !resolved || isSmartViewEnabled(resolved, 'json') ? json : null);
+  }
+
+  const allowDecodedTail = !resolved || isSmartViewEnabled(resolved, 'decoded');
+  const rawSmart = analyzeNonStructuredSmartDetail(trimmed, raw, allowDecodedTail);
+  const match = resolveFallbackMatch(trimmed, rawSmart);
+  const smart = rawSmart && (!resolved || isSmartDetailMatchEnabled(rawSmart, resolved)) ? rawSmart : null;
+  return makeResult(match, smart);
 }
 
 export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {

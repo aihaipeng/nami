@@ -9,6 +9,7 @@ import { ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
 import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
+import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
 
@@ -6131,4 +6132,120 @@ it('shows detail toolbar Translate only for plain, markdown, and table text reco
   for (const sample of excludedSamples) {
     await checkSample(sample, false);
   }
+});
+
+it('gates detail smart tabs, inspector cards, single-file Content preview, image QR, image palette, and link previews while preserving Translate', async () => {
+  const origInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_image_qr_codes') return ['https://qr.example.com'];
+    if (name === 'clipboard_file_text_preview') return { text: 'console.log("hi");', isCode: true, truncated: false };
+    if (name === 'clipboard_link_preview_get') return { title: 'Example Domain', imageUrl: null, finalUrl: null, imagePending: false };
+    return origInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  // 1) Markdown with markdown: false hides Preview tab, keeps Translate available.
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, markdown: false };
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: '## Release Notes\n\n- **Fast** startup',
+    characterCount: 36,
+    files: [],
+  };
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('Release Notes'));
+  expect(within(detail).queryByRole('tab', { name: 'Preview' })).toBeNull();
+  expect(within(detail).getByRole('button', { name: 'Translate' })).toBeTruthy();
+
+  // Re-enabling markdown restores tab; turning off while Preview tab is active resets back to raw text.
+  await emit('clipboard_controls_changed', {
+    ...bridge.snapshot.clipboardControls,
+    smartViews: { ...DEFAULT_SMART_VIEWS, markdown: true },
+  });
+  const previewTab = await within(detail).findByRole('tab', { name: 'Preview' });
+  fireEvent.click(previewTab);
+  await waitFor(() => expect(detail.querySelector('.clipboard-markdown-preview')).not.toBeNull());
+  await emit('clipboard_controls_changed', {
+    ...bridge.snapshot.clipboardControls,
+    smartViews: { ...DEFAULT_SMART_VIEWS, markdown: false },
+  });
+  await waitFor(() => expect(within(detail).queryByRole('tab', { name: 'Preview' })).toBeNull());
+  expect(detail.querySelector('.clipboard-markdown-preview')).toBeNull();
+
+  // 2) Single text file with filePreview: false hides Content tab and avoids file text preview IPC.
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: '/tmp/app.ts',
+    files: [{ path: '/tmp/app.ts', name: 'app.ts', exists: true, isDir: false, isImage: false, previewable: false, textPreviewable: true, iconDataUrl: null }],
+  };
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, filePreview: false };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await emit('clipboard_changed', 2);
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-files')).not.toBeNull());
+  expect(within(detail).queryByRole('tab', { name: 'Content' })).toBeNull();
+  expect(calls('clipboard_file_text_preview')).toHaveLength(0);
+
+  // 3) Color with color: false omits color inspector card.
+  records[1] = {
+    ...records[1],
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'color',
+    text: '#3b82f6',
+    characterCount: 7,
+    files: [],
+  };
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, color: false };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('#3b82f6'));
+  expect(detail.querySelector('.clipboard-smart-color')).toBeNull();
+
+  // 4) Link with urls group disabled suppresses both URL Params tab and link preview IPC.
+  records[1] = {
+    ...records[1],
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://example.com/?a=1&utm_source=x',
+    characterCount: 37,
+    files: [],
+  };
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, urls: false };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await emit('clipboard_changed', 4);
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url')).not.toBeNull());
+  expect(within(detail).queryByRole('tab', { name: 'Params' })).toBeNull();
+  expect(calls('clipboard_link_preview_get')).toHaveLength(0);
+
+  // 5) Image with imageQr: false & imagePalette: false suppresses QR IPC, QR bar, and palette bar.
+  records[1] = {
+    ...records[1],
+    id: 'first',
+    kind: 'image',
+    text: '',
+    textSubtype: undefined,
+    width: 100,
+    height: 100,
+    files: [],
+  };
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imageQr: false, imagePalette: false };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await emit('clipboard_changed', 5);
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).not.toBeNull());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
+  expect(calls('clipboard_image_qr_codes')).toHaveLength(0);
+  expect(detail.querySelector('.clipboard-smart-qr')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-palette')).toBeNull();
 });

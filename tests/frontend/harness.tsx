@@ -1,6 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
-import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
+import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type SmartViewsPatch, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
+import { resolveSmartViews } from '../../src/shared/smartViews';
 import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
 import { clipboardOnlyActions, customizableClipboardRecordActions, defaultClipboardShortcuts, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
@@ -471,6 +472,14 @@ beforeEach(() => {
       deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       return;
     }
+    if (name === 'clipboard_smart_views_set') {
+      const { patch } = args as { patch: SmartViewsPatch };
+      const current = resolveSmartViews(bridge.snapshot.clipboardControls.smartViews);
+      const next = resolveSmartViews({ ...current, ...patch });
+      bridge.snapshot.clipboardControls = { ...bridge.snapshot.clipboardControls, smartViews: next };
+      deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+      return next;
+    }
     if (name === 'clipboard_link_favicons_prefetch') return { ready: [], missing: [] };
     if (name === 'clipboard_link_preview_get') return { title: null, imageUrl: null, finalUrl: null, imagePending: false };
     if (name === 'clipboard_link_preview_cancel') return;
@@ -521,7 +530,6 @@ beforeEach(() => {
           imageHeight: 50,
           hoverPreviewEnabled: true,
           hoverPreviewDelayMs: 1000,
-          linkPreviewEnabled: true,
           showInvisibleCharacters: false,
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
