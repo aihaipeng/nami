@@ -1,6 +1,6 @@
 import type { SVGProps } from 'react';
 
-type IconProps = Pick<SVGProps<SVGSVGElement>, 'className'>;
+type IconProps = Omit<SVGProps<SVGSVGElement>, 'children'>;
 
 const BASE_SVG_PROPS = {
   xmlns: 'http://www.w3.org/2000/svg',
@@ -81,11 +81,25 @@ export function NumberTextIcon({ className }: IconProps) {
   );
 }
 
-export function FilePathTextIcon({ className }: IconProps) {
+export function FilePathTextIcon({ className, ...props }: IconProps) {
   return (
-    <svg {...BASE_SVG_PROPS} className={className}>
+    <svg {...BASE_SVG_PROPS} {...props} className={className}>
       <path d="M3 12.5c1-2.4 2.8-2.4 4 0s3 2.4 4 0" />
       <path d="M14.5 18 20.5 6" />
+    </svg>
+  );
+}
+
+export function WebUrlIcon({ className, ...props }: IconProps) {
+  return (
+    <svg {...WIDE_SVG_PROPS} data-icon="web-url" {...props} className={className}>
+      <path d="M3.58 6.6A10 10 0 0 1 20.42 6.6" />
+      <path d="M8.3 6.6A4.4 10 0 0 1 15.7 6.6" />
+      <path d="M1.6 9.4 2.95 14.6 4.3 10.4 5.65 14.6 7 9.4" />
+      <path d="M9.3 9.4 10.65 14.6 12 10.4 13.35 14.6 14.7 9.4" />
+      <path d="M17 9.4 18.35 14.6 19.7 10.4 21.05 14.6 22.4 9.4" />
+      <path d="M20.42 17.4A10 10 0 0 1 3.58 17.4" />
+      <path d="M15.7 17.4A4.4 10 0 0 1 8.3 17.4" />
     </svg>
   );
 }

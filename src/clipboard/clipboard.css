@@ -322,6 +322,7 @@
 .clipboard-row-icon-loading { background: hsl(var(--foreground) / .08); }
 .clipboard-row-icon-svg { width: 18px; height: 18px; stroke-width: 1.7; }
 .clipboard-row-icon-svg-wide { width: 21px; height: 21px; stroke-width: 1.5; }
+.clipboard-row-icon-svg.clipboard-link-svg { width: 20px; height: 20px; stroke-width: 1.5; }
 .clipboard-brand-svg { width: 22px; height: 22px; display: block; }
 .clipboard-favicon-img { width: 22px; height: 22px; display: block; object-fit: contain; border-radius: 6px; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-row-color-swatch { position: relative; display: block; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }
@@ -391,8 +392,8 @@
 .clipboard-smart-file-head .clipboard-file > svg { margin-top: 2px; }
 .clipboard-smart-file-head .clipboard-file-name { padding: 3px 0; line-height: 18px; }
 .clipboard-smart-file-path { gap: 6px; }
-.clipboard-smart-file-path-icon { width: 20px; height: 20px; flex: 0 0 20px; margin-top: 2px; }
-.clipboard-smart-file-path[data-missing=true] .clipboard-smart-file-path-icon { opacity: .5; filter: grayscale(.45); }
+.clipboard-smart-file-path-icon { width: 20px; height: 20px; flex: 0 0 20px; padding: 1px; box-sizing: border-box; margin-top: 2px; color: var(--history-secondary); stroke-width: 1.7; }
+.clipboard-smart-file-path[data-missing=true] .clipboard-smart-file-path-icon { opacity: .5; }
 .clipboard-smart-color { flex-direction: row; align-items: stretch; gap: 12px; }
 .clipboard-smart-color-preview { position: relative; flex: 0 0 80px; min-height: 76px; border-radius: 7px; overflow: hidden; }
 .clipboard-smart-color-preview[data-alpha=true] { background: repeating-conic-gradient(hsl(var(--foreground) / .18) 0% 25%, hsl(var(--background) / .75) 0% 50%) 50% / 10px 10px; }
