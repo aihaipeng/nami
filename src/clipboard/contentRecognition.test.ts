@@ -236,6 +236,8 @@ describe('clipboard L1 text content recognition', () => {
       'npx vitest run',
       'cargo test --manifest-path src-tauri/Cargo.toml',
       'curl -s https://api.example.test/v1/health',
+      'chmod 755',
+      'chmod -R 0644 ./deploy.sh',
       'kubectl get pods -A',
       'ls -la ./src',
       'python3 -m pytest tests/python/',
@@ -262,7 +264,6 @@ describe('clipboard L1 text content recognition', () => {
       'const total = items.reduce((sum, item) => sum + item.price, 0);',
       'pub fn compute_window_origin(mode: WindowPositionMode) -> ScreenPoint {',
       '<div class="card"><span>Hello</span></div>',
-      '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>',
       '.history-row { border-radius: 10px; }',
       '[data-state="open"] { opacity: 1; }',
       '#include <stdio.h>',
@@ -330,7 +331,6 @@ describe('clipboard L1 text content recognition', () => {
       '9999999999',
       '2026-02-30',
       '1 2 3 4 5',
-      '2 * 3 * 4',
       '0 0 30 2 *',
       '[1]',
       'First line of a note.\nSecond line of a note.\nThird line of a note.',
@@ -380,6 +380,132 @@ describe('clipboard L1 text content recognition', () => {
     const elapsedMs = performance.now() - start;
     // 2,200 mixed classifications (including 10KB prose & non-matching SELECT) should stay well under 250ms even in CI.
     expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it('classifies refined plain-text subtypes (markdown, table, math, ip, id, number, filePath, curl, imageData, decoded)', () => {
+    for (const md of [
+      '# Release Notes\n\n- Added **smart icons**\n- Improved [docs](https://example.com)',
+      '## Overview\n\n| Key | Value |\n| --- | --- |\n| mode | fast |',
+      '```ts\nexport const ok = true;\n```',
+    ]) {
+      expect(recognizeClipboardText(md).match.kind, md).toBe('markdown');
+    }
+    expect(recognizeClipboardText('```ts\nconst long = "truncated', true).match.kind).toBe('markdown');
+
+    for (const table of [
+      'Name\tRole\tCity\nAlice\tEngineer\tShanghai\nBob\tDesigner\tTokyo',
+      'name,role,city\nAlice,Engineer,Shanghai\nBob,Designer,Tokyo',
+      '101\tAlice\tActive',
+    ]) {
+      expect(recognizeClipboardText(table).match.kind, table).toBe('table');
+    }
+    expect(
+      recognizeClipboardText('name,role,city\nAlice,Engineer,Shanghai\nBob,Desig', true).match.kind,
+      'truncated csv table',
+    ).toBe('table');
+
+    for (const math of [
+      '2 * 3 * 4',
+      '(128 + 256) * 2',
+      '1024 / 16 - 4',
+      '-5 + 10',
+      '.5 + 1.5',
+    ]) {
+      expect(recognizeClipboardText(math).match.kind, math).toBe('math');
+    }
+
+    for (const ip of [
+      '192.168.1.1',
+      '8.8.8.8',
+      '10.0.0.0/24',
+      '172.16.0.0/12',
+    ]) {
+      expect(recognizeClipboardText(ip).match.kind, ip).toBe('ip');
+    }
+
+    for (const id of [
+      '550e8400-e29b-41d4-a716-446655440000',
+      'urn:uuid:0193a8b2-c4d5-7e6f-8a9b-0c1d2e3f4a5b',
+      '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+      '65f1a2b3c4d5e6f7a8b9c0d1',
+      'ObjectId("65f1a2b3c4d5e6f7a8b9c0d1")',
+    ]) {
+      expect(recognizeClipboardText(id).match.kind, id).toBe('id');
+    }
+
+    for (const num of [
+      '0xFF',
+      '0x1A_2B',
+      '0b1010_0101',
+      '0o755',
+      '0755',
+    ]) {
+      expect(recognizeClipboardText(num).match.kind, num).toBe('number');
+    }
+
+    for (const fp of [
+      '/Users/demo/My File.png',
+      '/usr/local/bin/nami',
+      '~/Documents/notes.md',
+      'C:\\Users\\demo\\file.txt',
+      '"C:\\Users\\demo\\My File.txt"',
+      '\\\\?\\C:\\Users\\demo\\file.txt',
+    ]) {
+      expect(recognizeClipboardText(fp).match.kind, fp).toBe('filePath');
+    }
+    for (const notFp of [
+      '//example.com/path',
+      '/dev/null',
+      '\\\\server\\share\\doc.pdf',
+      '/^[a-z]+$/gi',
+      'file:///tmp/test.txt',
+    ]) {
+      expect(recognizeClipboardText(notFp).match.kind, notFp).not.toBe('filePath');
+    }
+
+    for (const curl of [
+      'curl -X POST https://api.example.test/v1/orders -H "Content-Type: application/json" -d \'{"id":1}\'',
+      '$ curl https://api.example.test/v1/search?q=nami',
+      'curl -I https://api.example.test/health',
+    ]) {
+      expect(recognizeClipboardText(curl).match.kind, curl).toBe('curl');
+    }
+    expect(
+      recognizeClipboardText('curl -X POST https://api.example.test/v1/orders -H "Authorization: Bearer ', true).match.kind,
+      'truncated curl',
+    ).toBe('curl');
+
+    for (const img of [
+      '<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>',
+      '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+    ]) {
+      expect(recognizeClipboardText(img).match.kind, img).toBe('imageData');
+    }
+    expect(
+      recognizeClipboardText('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg', true).match.kind,
+      'truncated image data uri',
+    ).toBe('imageData');
+    expect(
+      recognizeClipboardText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0', true).match.kind,
+      'truncated inline svg',
+    ).toBe('imageData');
+
+    for (const b64 of [
+      'SGVsbG8sIE5hbWkh',
+      '5L2g5aW977yMTmFtaQ==',
+    ]) {
+      expect(recognizeClipboardText(b64).match.kind, b64).toBe('decoded');
+    }
+    // Escapes / HTML entities / URL percent-encoded strings must not be mislabeled as Base64.
+    for (const nonB64 of [
+      '\\u4f60\\u597d\\u4e16\\u754c',
+      '&lt;div&gt;hello&lt;/div&gt;',
+      'hello%20world%21',
+    ]) {
+      expect(recognizeClipboardText(nonB64).match.kind, nonB64).not.toBe('decoded');
+    }
   });
 
   it('fast-rejects non-target text summaries while never missing openable links, emails, or file paths', () => {

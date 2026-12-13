@@ -6441,6 +6441,43 @@ describe('clipboard open target', () => {
     expect(clipboardCss).not.toMatch(/\.clipboard-file-count-badge[^{]*\{[^}]*(?:box-shadow:|background:\s*hsl\(var\(--primary\)\))/);
   });
 
+  it('renders dedicated SVG icons for all refined plain-text visual subtypes in the list', async () => {
+    records = [
+      { id: 'r-md', kind: 'text', text: '# Release\n\n- **Bold** item\n- [Docs](https://example.com)', date: '2026-12-02T12:10:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-table', kind: 'text', text: 'Name\tRole\tCity\nAlice\tDev\tShanghai', date: '2026-12-02T12:09:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-math', kind: 'text', text: '(128 + 256) * 2', date: '2026-12-02T12:08:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-ip', kind: 'text', text: '10.0.0.0/24', date: '2026-12-02T12:07:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-id', kind: 'text', text: '550e8400-e29b-41d4-a716-446655440000', date: '2026-12-02T12:06:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-num', kind: 'text', text: '0x1A_2B', date: '2026-12-02T12:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-path', kind: 'text', text: '~/Documents/notes.md', date: '2026-12-02T12:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-curl', kind: 'text', text: 'curl -X POST https://api.example.test/v1/orders -H "Accept: application/json"', date: '2026-12-02T12:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-svg', kind: 'text', text: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', date: '2026-12-02T12:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-b64', kind: 'text', text: 'SGVsbG8sIE5hbWkh', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'r-chmod', kind: 'text', text: 'chmod 755 deploy.sh', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(11));
+
+    const expected: Array<[string, string]> = [
+      ['r-md', 'markdown'],
+      ['r-table', 'table'],
+      ['r-math', 'math'],
+      ['r-ip', 'ip'],
+      ['r-id', 'id'],
+      ['r-num', 'number'],
+      ['r-path', 'filePath'],
+      ['r-curl', 'curl'],
+      ['r-svg', 'imageData'],
+      ['r-b64', 'decoded'],
+      ['r-chmod', 'terminal'],
+    ];
+    for (const [id, iconKind] of expected) {
+      const icon = row(id).querySelector('.clipboard-row-icon');
+      expect(icon?.getAttribute('data-icon-kind'), id).toBe(iconKind);
+      expect(icon?.querySelector('svg.clipboard-row-icon-svg'), id).not.toBeNull();
+    }
+  });
+
   it('renders trailing bookmark.fill icons on bookmarked rows across All, pinned, and Bookmarks views', async () => {
     records = [
       { id: 'pin-fav', kind: 'text', text: 'Pinned bookmark', date: '2026-12-06T09:00:00Z', isPinned: true, isFavorite: true, bookmarkId: 'bm-1' },

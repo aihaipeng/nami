@@ -1134,7 +1134,7 @@ describe('smartDetail', () => {
       ].join('\n');
 
       const detail = analyzeDetailText(devToolsCurl);
-      expect(detail.recognized.match.kind).toBe('code');
+      expect(detail.recognized.match.kind).toBe('curl');
       expect(detail.smart).toEqual({ kind: 'curl' });
       // Detection phase stays completely lazy: never formats JSON eagerly.
       expect(parseSpy).not.toHaveBeenCalled();
