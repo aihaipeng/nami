@@ -589,17 +589,6 @@ fn is_paste_current(app: &AppHandle, operation: u64, session: u64, started_visib
     regions.records_session == session && (!started_visible || regions.clipboard_visible)
 }
 
-fn format_qr_paste_text(codes: Vec<String>) -> Option<String> {
-    let mut joined = Vec::new();
-    for code in codes {
-        let trimmed = code.trim();
-        if !trimmed.is_empty() && !joined.iter().any(|existing| existing == trimmed) {
-            joined.push(trimmed.to_owned());
-        }
-    }
-    (!joined.is_empty()).then(|| joined.join("\n"))
-}
-
 fn valid_existing_paths(paths: &[String]) -> Option<String> {
     if paths.is_empty()
         || paths.len() > nami::clipboard::MAX_FILE_COUNT
@@ -676,12 +665,10 @@ pub(crate) async fn extract_for_paste(
     }
     let already_indexed_empty = persisted_now.is_some();
     let (path, fingerprint) = load_image_path_with_fingerprint(app, record.clone()).await?;
-    let mut qr_codes_from_combined: Option<Vec<String>> = None;
     if !already_indexed_empty {
         let ocr_text = if let Some(text) = cache_get_ocr(&fingerprint) {
             text
-        } else if cache_get_qr(&fingerprint).is_some() {
-            let path_for_ocr = path.clone();
+        } else {
             let recognized = tauri::async_runtime::spawn_blocking(move || {
                 #[cfg(all(
                     feature = "ui-tests",
@@ -689,36 +676,16 @@ pub(crate) async fn extract_for_paste(
                     not(feature = "portable-ui")
                 ))]
                 VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                platform::recognize_image_text_from_path(&path_for_ocr)
+                platform::recognize_image_text_from_path(&path)
             })
             .await
             .map_err(|_| "storage_worker")??;
             cache_insert_ocr(fingerprint.clone(), recognized.clone());
             recognized
-        } else {
-            // Single worker round-trip performs OCR and falls back to QR in-process when empty.
-            let path_for_vision = path.clone();
-            let combined = tauri::async_runtime::spawn_blocking(move || {
-                #[cfg(all(
-                    feature = "ui-tests",
-                    target_os = "macos",
-                    not(feature = "portable-ui")
-                ))]
-                VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                platform::recognize_image_text_or_qr_from_path(&path_for_vision)
-            })
-            .await
-            .map_err(|_| "storage_worker")??;
-            cache_insert_ocr(fingerprint.clone(), combined.text.clone());
-            if combined.text.trim().is_empty() {
-                cache_insert_qr(fingerprint.clone(), combined.qr_codes.clone());
-                qr_codes_from_combined = Some(combined.qr_codes);
-            }
-            combined.text
         };
+        drop(vision_turn);
+        drop(explicit_guard);
         if !ocr_text.trim().is_empty() {
-            drop(vision_turn);
-            drop(explicit_guard);
             if auto_image_ocr_enabled(app) {
                 persist_ocr_index(
                     app,
@@ -733,44 +700,21 @@ pub(crate) async fn extract_for_paste(
             }
             return Ok(Some(ocr_text));
         }
-    }
-    if !is_paste_current(app, operation, session, started_visible) {
-        return Err("cancelled".into());
-    }
-    let qr_codes = if let Some(codes) = qr_codes_from_combined {
-        codes
-    } else if let Some(cached) = cache_get_qr(&fingerprint) {
-        cached
-    } else {
-        let detected = tauri::async_runtime::spawn_blocking(move || {
-            platform::detect_image_qr_codes_from_path(&path)
-        })
-        .await
-        .map_err(|_| "storage_worker")?;
-        match detected {
-            Ok(codes) => {
-                cache_insert_qr(fingerprint.clone(), codes.clone());
-                codes
-            }
-            Err(_) => Vec::new(),
+        if auto_image_ocr_enabled(app) {
+            persist_ocr_index(
+                app,
+                record.id.clone(),
+                record.fingerprint.clone(),
+                String::new(),
+            )
+            .await?;
         }
-    };
-    drop(vision_turn);
-    drop(explicit_guard);
-    if !already_indexed_empty && auto_image_ocr_enabled(app) {
-        persist_ocr_index(
-            app,
-            record.id.clone(),
-            record.fingerprint.clone(),
-            String::new(),
-        )
-        .await?;
+    } else {
+        drop(vision_turn);
+        drop(explicit_guard);
     }
     if !is_paste_current(app, operation, session, started_visible) {
         return Err("cancelled".into());
-    }
-    if let Some(qr_text) = format_qr_paste_text(qr_codes) {
-        return Ok(Some(qr_text));
     }
     if let Some(representation) = representation {
         let fallback = tauri::async_runtime::spawn_blocking(move || {
@@ -1068,16 +1012,6 @@ mod tests {
         assert_eq!(cache.get_qr("empty"), Some(Vec::new()));
         cache.insert_qr("qr".into(), vec!["https://example.com".into()]);
         assert_eq!(cache.get_qr("qr"), Some(vec!["https://example.com".into()]));
-        assert_eq!(
-            format_qr_paste_text(vec![
-                "  https://example.com  ".into(),
-                "".into(),
-                "https://example.com".into(),
-                "second".into()
-            ]),
-            Some("https://example.com\nsecond".into())
-        );
-        assert_eq!(format_qr_paste_text(vec!["   ".into()]), None);
 
         let root = std::env::temp_dir().join(format!("nami-qr-paths-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();

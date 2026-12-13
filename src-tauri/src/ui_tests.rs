@@ -11543,9 +11543,28 @@ return true;
         if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_after_first {
             return Err("second ⌘↵ on indexed OCR image unexpectedly reran Vision".into());
         }
-        // 2) QR-only image (no OCR text) -> ⌘↵ falls back to Vision QR payload without writing clipboard when target is absent.
-        dispatch_cmd_return_no_target("kind-cmd-qr-image")?;
-        let qr_pasted = {
+        // 2) QR-only image (no OCR text) -> ⌘↵ must not fall back to QR payload; returns ocr_no_text without modifying clipboard, while detail QR detection still works.
+        let ver_before_qr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"
+window.__cmdQr=null;
+window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-qr-image',action:'pasteOcr'})
+  .then(r=>window.__cmdQr=r,e=>window.__cmdQr={error:String(e)});
+return true;
+"#,
+        )?;
+        let qr_res = wait_records(app, "return {ready:!!window.__cmdQr,...window.__cmdQr};")?;
+        if qr_res["code"] != "ocr_no_text"
+            || qr_res["copyStatus"] != "not_written"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_qr
+        {
+            return Err(format!(
+                "QR-only image pasteOcr unexpectedly pasted or modified pasteboard: {qr_res}"
+            ));
+        }
+        let qr_extracted = {
             let (operation, session, started_visible) = {
                 let state = app.state::<AppState>();
                 let op = state.operation.load(Ordering::SeqCst);
@@ -11559,10 +11578,22 @@ return true;
                 session,
                 started_visible,
             ))?
-            .ok_or("missing QR fallback text for kind-cmd-qr-image")?
         };
-        if !qr_pasted.contains("https://example.test/cmd-return-qr") {
-            return Err(format!("unexpected QR fallback text: {qr_pasted:?}"));
+        if qr_extracted.is_some() {
+            return Err(format!(
+                "QR-only image extract_for_paste should return None, got {qr_extracted:?}"
+            ));
+        }
+        let qr_detail_codes = tauri::async_runtime::block_on(
+            crate::clipboard_text::detail_qr_codes(app, "kind-cmd-qr-image".into()),
+        )?;
+        if !qr_detail_codes
+            .iter()
+            .any(|code| code.contains("https://example.test/cmd-return-qr"))
+        {
+            return Err(format!(
+                "QR detail detection broke for kind-cmd-qr-image: {qr_detail_codes:?}"
+            ));
         }
         // 3) Single image file (kind=files) -> ⌘↵ resolves path only, never OCR text.
         let vision_before_file = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
@@ -12006,7 +12037,7 @@ return {ready:title==='Privacy & data'&&ver==='0.1.0',ver};
         let _ = on_main(app, |app| hide(app, "settings"));
         samples.push(serde_json::json!({
             "cmdReturnOcrPasted": ocr_pasted,
-            "cmdReturnQrPasted": qr_pasted,
+            "cmdReturnQrNoText": true,
             "cmdReturnFilePathPasted": file_pasted,
             "cmdReturnBlankSilent": true,
             "cmdReturnMissingFileSilent": true,
