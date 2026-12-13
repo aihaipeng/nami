@@ -1,6 +1,89 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+pub const MAX_TABLE_ROWS: usize = 200;
+pub const MAX_TABLE_COLS: usize = 30;
+pub const MAX_TABLE_UTF16: usize = 100_000;
+pub const MAX_TABLE_LOGICAL_LINES: usize = 2_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TableFormat {
+    Csv,
+    Tsv,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableTranslationInput {
+    pub format: TableFormat,
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableLayout {
+    pub format: TableFormat,
+    pub row_count: usize,
+    pub col_count: usize,
+}
+
+fn count_line_breaks(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            count += 1;
+            if bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+                continue;
+            }
+        } else if bytes[i] == b'\n' {
+            count += 1;
+        }
+        i += 1;
+    }
+    count
+}
+
+pub fn validate_table_input(table: &TableTranslationInput) -> Result<TableLayout, String> {
+    let row_count = table.rows.len();
+    if row_count == 0 || row_count > MAX_TABLE_ROWS {
+        return Err("invalid_argument".into());
+    }
+    let col_count = table.rows[0].len();
+    if !(2..=MAX_TABLE_COLS).contains(&col_count) {
+        return Err("invalid_argument".into());
+    }
+    if row_count == 1 && (table.format != TableFormat::Tsv || col_count < 3) {
+        return Err("invalid_argument".into());
+    }
+
+    let mut total_utf16 = 0usize;
+    let mut embedded_line_breaks = 0usize;
+    for row in &table.rows {
+        if row.len() != col_count {
+            return Err("invalid_argument".into());
+        }
+        for cell in row {
+            total_utf16 = total_utf16.saturating_add(cell.encode_utf16().count());
+            if total_utf16 > MAX_TABLE_UTF16 {
+                return Err("Text exceeds 100,000 UTF-16 characters.".into());
+            }
+            embedded_line_breaks = embedded_line_breaks.saturating_add(count_line_breaks(cell));
+            if row_count.saturating_add(embedded_line_breaks) > MAX_TABLE_LOGICAL_LINES {
+                return Err("Text exceeds 2,000 lines.".into());
+            }
+        }
+    }
+
+    Ok(TableLayout {
+        format: table.format,
+        row_count,
+        col_count,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProtectionMode {
     Html,
@@ -69,6 +152,7 @@ pub(super) struct Unit<'a> {
     mode: ProtectionMode,
     placeholder_prefix: String,
     protections: Vec<&'a str>,
+    pub cell_index: Option<usize>,
 }
 
 #[cfg(test)]
@@ -123,6 +207,114 @@ pub(super) fn units_with_mode(text: &str, auto: bool, mode: ProtectionMode) -> V
     result
 }
 
+pub(super) fn table_units_with_mode<'a>(
+    rows: &'a [Vec<String>],
+    mode: ProtectionMode,
+) -> Vec<Unit<'a>> {
+    let Some(first) = rows.first() else {
+        return Vec::new();
+    };
+    let col_count = first.len();
+    let mut result = Vec::with_capacity(rows.len().saturating_mul(col_count));
+    for (row_idx, row) in rows.iter().enumerate() {
+        for (col_idx, cell) in row.iter().enumerate() {
+            if cell.is_empty() {
+                continue;
+            }
+            let cell_index = row_idx * col_count + col_idx;
+            let start_unit = result.len();
+            let mut start = 0usize;
+            while start < cell.len() {
+                let mut end = start;
+                while end < cell.len() && !matches!(cell.as_bytes()[end], b'\r' | b'\n') {
+                    end += 1;
+                }
+                let mut next = end;
+                if next < cell.len() {
+                    next += 1;
+                    if cell.as_bytes()[end] == b'\r' && cell.as_bytes().get(next) == Some(&b'\n') {
+                        next += 1;
+                    }
+                }
+                let line = &cell[start..end];
+                push_unit(&mut result, line, mode);
+                literal(&mut result, &cell[end..next], mode);
+                start = next;
+            }
+            for unit in &mut result[start_unit..] {
+                unit.cell_index = Some(cell_index);
+            }
+        }
+    }
+    result
+}
+
+fn serialize_table_cell(output: &mut String, cell: &str, format: TableFormat) {
+    let needs_quotes = match format {
+        TableFormat::Csv => {
+            cell.contains([',', '"', '\r', '\n'])
+                || cell.starts_with(char::is_whitespace)
+                || cell.ends_with(char::is_whitespace)
+        }
+        TableFormat::Tsv => cell.contains(['\t', '"', '\r', '\n']),
+    };
+    if !needs_quotes {
+        output.push_str(cell);
+        return;
+    }
+    output.push('"');
+    for ch in cell.chars() {
+        if ch == '"' {
+            output.push('"');
+        }
+        output.push(ch);
+    }
+    output.push('"');
+}
+
+fn serialize_table(format: TableFormat, col_count: usize, cells: &[String]) -> String {
+    if col_count == 0 || cells.is_empty() {
+        return String::new();
+    }
+    let sep = match format {
+        TableFormat::Csv => ',',
+        TableFormat::Tsv => '\t',
+    };
+    let estimated: usize = cells.iter().map(|cell| cell.len() + 2).sum();
+    let mut output = String::with_capacity(estimated);
+    for (row_idx, row_cells) in cells.chunks_exact(col_count).enumerate() {
+        if row_idx > 0 {
+            output.push('\n');
+        }
+        for (col_idx, cell) in row_cells.iter().enumerate() {
+            if col_idx > 0 {
+                output.push(sep);
+            }
+            serialize_table_cell(&mut output, cell, format);
+        }
+    }
+    output
+}
+
+pub(super) fn assemble_translated_units(
+    units: &[Unit<'_>],
+    translated_units: &[String],
+    table: Option<TableLayout>,
+) -> String {
+    let Some(layout) = table else {
+        return translated_units.concat();
+    };
+    let mut cells = vec![String::new(); layout.row_count.saturating_mul(layout.col_count)];
+    for (unit, translated) in units.iter().zip(translated_units) {
+        if let Some(cell_index) = unit.cell_index {
+            if let Some(cell) = cells.get_mut(cell_index) {
+                cell.push_str(translated);
+            }
+        }
+    }
+    serialize_table(layout.format, layout.col_count, &cells)
+}
+
 pub(super) fn unit_within_budget(unit: &Unit<'_>, budget: ChunkBudget) -> bool {
     if !unit.translate {
         return true;
@@ -169,7 +361,11 @@ pub(super) fn units_for_budget_from_base<'base, 'text>(
         if unit_within_budget(unit, budget) {
             output.push(unit.clone());
         } else {
+            let start = output.len();
             split_oversized_segment(&mut output, unit.original, mode, budget);
+            for split in &mut output[start..] {
+                split.cell_index = unit.cell_index;
+            }
         }
     }
     std::borrow::Cow::Owned(output)
@@ -398,6 +594,7 @@ fn literal<'a>(result: &mut Vec<Unit<'a>>, original: &'a str, mode: ProtectionMo
             mode,
             placeholder_prefix: String::new(),
             protections: Vec::new(),
+            cell_index: None,
         });
     }
 }
@@ -520,6 +717,7 @@ fn push_unit<'a>(result: &mut Vec<Unit<'a>>, text: &'a str, mode: ProtectionMode
         mode,
         placeholder_prefix,
         protections,
+        cell_index: None,
     });
     literal(result, &text[leading + body.len()..], mode);
 }
@@ -1271,5 +1469,193 @@ mod tests {
         for unit in apple_units.iter().filter(|u| u.translate) {
             assert!(count_cjk_chars(unit.original) <= 600);
         }
+    }
+
+    #[test]
+    fn validate_table_input_checks_dimensions_line_breaks_and_utf16_bounds() {
+        let valid_csv = TableTranslationInput {
+            format: TableFormat::Csv,
+            rows: vec![
+                vec!["Plan".into(), "Price".into()],
+                vec!["Pro".into(), "$29".into()],
+            ],
+        };
+        assert_eq!(
+            validate_table_input(&valid_csv).unwrap(),
+            TableLayout {
+                format: TableFormat::Csv,
+                row_count: 2,
+                col_count: 2,
+            }
+        );
+
+        let valid_single_row_tsv = TableTranslationInput {
+            format: TableFormat::Tsv,
+            rows: vec![vec!["A".into(), "B".into(), "C".into()]],
+        };
+        assert!(validate_table_input(&valid_single_row_tsv).is_ok());
+
+        for invalid in [
+            TableTranslationInput {
+                format: TableFormat::Csv,
+                rows: Vec::new(),
+            },
+            TableTranslationInput {
+                format: TableFormat::Csv,
+                rows: vec![vec!["A".into(), "B".into(), "C".into()]],
+            },
+            TableTranslationInput {
+                format: TableFormat::Tsv,
+                rows: vec![vec!["A".into(), "B".into()]],
+            },
+            TableTranslationInput {
+                format: TableFormat::Csv,
+                rows: vec![vec!["OnlyOneCol".into()], vec!["StillOne".into()]],
+            },
+            TableTranslationInput {
+                format: TableFormat::Csv,
+                rows: vec![vec!["A".into(), "B".into()], vec!["C".into()]],
+            },
+            TableTranslationInput {
+                format: TableFormat::Tsv,
+                rows: vec![vec!["A".into(), "B".into()]; MAX_TABLE_ROWS + 1],
+            },
+            TableTranslationInput {
+                format: TableFormat::Tsv,
+                rows: vec![vec!["X".into(); MAX_TABLE_COLS + 1]],
+            },
+        ] {
+            assert_eq!(
+                validate_table_input(&invalid).unwrap_err(),
+                "invalid_argument"
+            );
+        }
+
+        let too_many_utf16 = TableTranslationInput {
+            format: TableFormat::Tsv,
+            rows: vec![vec![
+                "a".repeat(MAX_TABLE_UTF16 + 1),
+                "b".into(),
+                "c".into(),
+            ]],
+        };
+        assert_eq!(
+            validate_table_input(&too_many_utf16).unwrap_err(),
+            "Text exceeds 100,000 UTF-16 characters."
+        );
+
+        let too_many_lines = TableTranslationInput {
+            format: TableFormat::Tsv,
+            rows: vec![vec![
+                "x\n".repeat(MAX_TABLE_LOGICAL_LINES),
+                "y".into(),
+                "z".into(),
+            ]],
+        };
+        assert_eq!(
+            validate_table_input(&too_many_lines).unwrap_err(),
+            "Text exceeds 2,000 lines."
+        );
+    }
+
+    #[test]
+    fn table_units_and_assembly_preserve_csv_and_tsv_round_trip() {
+        let rows = vec![
+            vec!["Plan".into(), "Price".into(), "Notes".into()],
+            vec![
+                "Starter, Basic".into(),
+                "$9".into(),
+                "Line 1\nSee https://example.com and `npm test`".into(),
+            ],
+            vec!["".into(), "100".into(), "Trailing space  ".into()],
+        ];
+        let base = table_units_with_mode(&rows, ProtectionMode::PlainText);
+        // Pure numeric/currency cells and empty cells are skipped from translation requests.
+        let translatable: Vec<&str> = base
+            .iter()
+            .filter(|unit| unit.translate)
+            .map(|unit| unit.original)
+            .collect();
+        assert_eq!(
+            translatable,
+            vec![
+                "Plan",
+                "Price",
+                "Notes",
+                "Starter, Basic",
+                "Line 1",
+                "See https://example.com and `npm test`",
+                "Trailing space",
+            ]
+        );
+
+        let translated_units: Vec<String> = base
+            .iter()
+            .map(|unit| {
+                if !unit.translate {
+                    return unit.original.to_string();
+                }
+                match unit.original {
+                    "Plan" => "方案".into(),
+                    "Price" => "价格".into(),
+                    "Notes" => "备注".into(),
+                    "Starter, Basic" => "入门版，基础，含 \"引号\"".into(),
+                    "Line 1" => "第一行, 带英文逗号".into(),
+                    s if s.starts_with("See ") => unit
+                        .restore(&unit.prepared.replace("See ", "查看 "))
+                        .unwrap(),
+                    "Trailing space" => "\u{3000}带全角空格".into(),
+                    other => other.into(),
+                }
+            })
+            .collect();
+
+        let csv = assemble_translated_units(
+            &base,
+            &translated_units,
+            Some(TableLayout {
+                format: TableFormat::Csv,
+                row_count: 3,
+                col_count: 3,
+            }),
+        );
+        // English commas, quotes, newlines, and leading/trailing Unicode whitespace are RFC 4180 quoted.
+        assert_eq!(
+            csv,
+            concat!(
+                "方案,价格,备注\n",
+                "\"入门版，基础，含 \"\"引号\"\"\",$9,\"第一行, 带英文逗号\n查看 https://example.com and `npm test`\"\n",
+                ",100,\"\u{3000}带全角空格  \"",
+            )
+        );
+
+        // Trailing empty column in TSV and oversized-cell split reassembly.
+        let long_cell = "alpha ".repeat(400);
+        let tsv_rows = vec![
+            vec!["Name".into(), "Detail".into(), "".into()],
+            vec!["Item\t1".into(), long_cell.clone(), "".into()],
+        ];
+        let tsv_base = table_units_with_mode(&tsv_rows, ProtectionMode::Html);
+        let budget = ChunkBudget {
+            max_units_per_batch: 16,
+            max_utf16_per_segment: 800,
+            max_utf16_per_batch: 4_000,
+            max_utf8_bytes_per_segment: None,
+            max_utf8_bytes_per_batch: None,
+            max_cjk_per_segment: None,
+        };
+        let split_units = units_for_budget_from_base(&tsv_base, ProtectionMode::Html, budget);
+        assert!(split_units.len() > tsv_base.len());
+        let passthrough: Vec<String> = split_units.iter().map(|u| u.original.to_string()).collect();
+        let tsv = assemble_translated_units(
+            &split_units,
+            &passthrough,
+            Some(TableLayout {
+                format: TableFormat::Tsv,
+                row_count: 2,
+                col_count: 3,
+            }),
+        );
+        assert_eq!(tsv, format!("Name\tDetail\t\n\"Item\t1\"\t{long_cell}\t"));
     }
 }

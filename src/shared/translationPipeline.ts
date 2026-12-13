@@ -1,4 +1,4 @@
-import type { TranslationLane, TranslationOutput, TranslationPreferences, TranslationScope } from './contracts';
+import type { TableTranslationInput, TranslationLane, TranslationOutput, TranslationPreferences, TranslationScope } from './contracts';
 import { supportsLanguage, type TranslationEngine as Engine } from './languages';
 import {
   lookupCachedTranslationVariant,
@@ -43,6 +43,7 @@ export interface TranslationRunPayloadArgs {
   manualLocked: boolean;
   allowFallback: boolean;
   skipCache?: boolean;
+  table?: TableTranslationInput;
 }
 
 export function buildTranslationRunPayload({
@@ -56,6 +57,7 @@ export function buildTranslationRunPayload({
   manualLocked,
   allowFallback,
   skipCache,
+  table,
 }: TranslationRunPayloadArgs): Record<string, unknown> {
   return {
     text,
@@ -66,6 +68,7 @@ export function buildTranslationRunPayload({
     ...(manualLocked || engine !== globalEngine ? { retryEngine: engine } : {}),
     ...(allowFallback ? {} : { allowFallback: false }),
     ...(skipCache ? { skipCache: true } : {}),
+    ...(table ? { table } : {}),
   };
 }
 

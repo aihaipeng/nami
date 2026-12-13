@@ -831,6 +831,7 @@ pub fn is_available() -> bool {
     native::is_available()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn translate(
     input: &str,
     base_units: &[text::Unit<'_>],
@@ -838,6 +839,7 @@ pub(super) async fn translate(
     targets: &[String],
     deadline: Instant,
     retry_limit: usize,
+    table: Option<text::TableLayout>,
 ) -> TranslationResult {
     let translatable_units = base_units.iter().filter(|unit| unit.translate).count();
     let total_utf16: usize = base_units
@@ -867,6 +869,7 @@ pub(super) async fn translate(
                 0,
                 deadline,
                 retry_limit,
+                table,
                 &ctx,
                 |&(source, target, strategy), active| {
                     Box::pin(native::translate_batch(active, source, target, strategy))

@@ -70,6 +70,37 @@ describe('translationPipeline', () => {
       allowFallback: false,
       skipCache: true,
     });
+
+    expect(buildTranslationRunPayload({
+      text: 'Plan,Price,Limit\nStarter,$9,50 GB',
+      source: 'auto',
+      targets: ['zh-CN', 'ja'],
+      scope: 'clipboard',
+      lane: 'all',
+      engine: 'edge',
+      globalEngine: 'edge',
+      manualLocked: false,
+      allowFallback: true,
+      table: {
+        format: 'csv',
+        rows: [
+          ['Plan', 'Price', 'Limit'],
+          ['Starter', '$9', '50 GB'],
+        ],
+      },
+    })).toEqual({
+      text: 'Plan,Price,Limit\nStarter,$9,50 GB',
+      source: 'auto',
+      targets: ['zh-CN', 'ja'],
+      scope: 'clipboard',
+      table: {
+        format: 'csv',
+        rows: [
+          ['Plan', 'Price', 'Limit'],
+          ['Starter', '$9', '50 GB'],
+        ],
+      },
+    });
   });
 
   it('plans resolved, batch, and split dispatch modes accurately', () => {
