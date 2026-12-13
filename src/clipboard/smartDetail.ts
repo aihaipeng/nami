@@ -60,6 +60,7 @@ import {
   type UrlQuerySource,
 } from './smartUrlQuery';
 import {
+  isClipboardFtpUrlTrimmed,
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
   parseClipboardLink,
@@ -1100,7 +1101,7 @@ export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
 export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false): SmartDecoded | null {
   const len = trimmed.length;
   if (len < 3 || len > MAX_SMART_TEXT_CHARS || !trimmed.includes('%') || hasLineBreak(trimmed)) return null;
-  if (!knownNotLink && parseClipboardLinkTrimmed(trimmed)) return null;
+  if (!knownNotLink && (parseClipboardLinkTrimmed(trimmed) || isClipboardFtpUrlTrimmed(trimmed))) return null;
 
   let count = 0;
   let firstToken = '';
@@ -1382,6 +1383,9 @@ export function analyzeDetailText(raw: string): DetailTextAnalysis {
         domain: email.domain,
       });
     }
+    if (isClipboardFtpUrlTrimmed(trimmed)) {
+      return makeResult({ kind: 'ftp' });
+    }
   }
 
   const color = parseClipboardColorTrimmed(trimmed);
@@ -1413,6 +1417,7 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
         ? parseSmartUrlFromUrl(trimmed, link.url)
         : null;
     }
+    if (isClipboardFtpUrlTrimmed(trimmed)) return null;
   }
   return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed, raw);
 }
