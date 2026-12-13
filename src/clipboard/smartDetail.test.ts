@@ -8,7 +8,14 @@ import {
   describeCron,
   formatCronRunTime,
   formatRelativeTime,
+  formatSmartJson,
+  formatUrlQueryParamsJson,
   isOpenableQrLink,
+  markdownToPlainText,
+  parseCurlRequest,
+  parseMarkdownBlocks,
+  parseTableData,
+  parseUrlQueryParams,
 } from './smartDetail';
 
 describe('smartDetail', () => {
@@ -32,18 +39,20 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('#2026')).toBeNull();
   });
 
-  it('parses valid JSON objects and arrays while skipping invalid, trivial, or oversized input', () => {
-    const json = analyzeSmartDetail('{"b":2,"a":[1,true]}');
-    expect(json).toEqual({
-      kind: 'json',
-      pretty: '{\n  "b": 2,\n  "a": [\n    1,\n    true\n  ]\n}',
-    });
+  it('parses valid JSON objects and arrays lazily and formats pretty/minified on demand', () => {
+    const raw = '{"b": 2, "a": [1, true]}';
+    expect(analyzeSmartDetail(raw)).toEqual({ kind: 'json' });
+    expect(formatSmartJson(raw, 'pretty')).toBe('{\n  "b": 2,\n  "a": [\n    1,\n    true\n  ]\n}');
+    expect(formatSmartJson(raw, 'minified')).toBe('{"b":2,"a":[1,true]}');
     expect(analyzeSmartDetail('{"broken":')).toBeNull();
     expect(analyzeSmartDetail('{}')).toBeNull();
     expect(analyzeSmartDetail('[]')).toBeNull();
     expect(analyzeSmartDetail('[1]')).toBeNull();
     expect(analyzeSmartDetail('"just a string"')).toBeNull();
-    expect(analyzeSmartDetail(`{"big":"${'a'.repeat(200_005)}"}`)).toBeNull();
+    const oversized = `{"big":"${'a'.repeat(200_005)}"}`;
+    expect(analyzeSmartDetail(oversized)).toBeNull();
+    expect(formatSmartJson(oversized, 'pretty')).toBeNull();
+    expect(formatSmartJson(oversized, 'minified')).toBeNull();
   });
 
   it('recognizes Unix timestamps in seconds and milliseconds without matching ordinary numbers', () => {
@@ -86,12 +95,13 @@ describe('smartDetail', () => {
     }
   });
 
-  it('parses tracking-parameter URLs into cleanUrl while ignoring plain, percent-encoded, and bare URLs', () => {
+  it('parses tracking-parameter URLs into cleanUrl and flags qualifying query-param URLs lazily', () => {
     const tracked = analyzeSmartDetail('https://example.test/video?id=42&utm_source=share&fbclid=abc&si=xyz&tab=info');
     expect(tracked).toEqual({
       kind: 'url',
       cleanUrl: 'https://example.test/video?id=42&tab=info',
       removedTrackingCount: 3,
+      hasQueryParams: true,
     });
 
     const onlyTracking = analyzeSmartDetail('https://example.test/post?utm_campaign=launch&spm=1.2');
@@ -99,20 +109,108 @@ describe('smartDetail', () => {
       kind: 'url',
       cleanUrl: 'https://example.test/post',
       removedTrackingCount: 2,
+      hasQueryParams: true,
     });
 
-    // Percent-encoded and plain-query URLs without tracking params stay null and never fall through to URL-decoded card.
-    expect(analyzeSmartDetail('https://example.test/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95')).toBeNull();
-    expect(analyzeSmartDetail('https://example.test/api?k0=v0&k1=v1')).toBeNull();
+    // Single short tracking param still gets cleanUrl without showing an unnecessary Params tab.
+    expect(analyzeSmartDetail('https://example.test/post?utm_source=x')).toEqual({
+      kind: 'url',
+      cleanUrl: 'https://example.test/post',
+      removedTrackingCount: 1,
+      hasQueryParams: false,
+    });
+
+    // Percent-encoded single-param, multi-param, long single-param, and SPA hash-query URLs flag hasQueryParams while staying url (never decoded).
+    expect(analyzeSmartDetail('https://example.test/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95')).toEqual({
+      kind: 'url',
+      cleanUrl: null,
+      removedTrackingCount: 0,
+      hasQueryParams: true,
+    });
+    expect(analyzeSmartDetail('https://example.test/api?k0=v0&k1=v1')).toEqual({
+      kind: 'url',
+      cleanUrl: null,
+      removedTrackingCount: 0,
+      hasQueryParams: true,
+    });
+    expect(analyzeSmartDetail('https://example.test/auth?token=0123456789abcdef')).toEqual({
+      kind: 'url',
+      cleanUrl: null,
+      removedTrackingCount: 0,
+      hasQueryParams: true,
+    });
+    expect(analyzeSmartDetail('https://app.example.test/#/callback?code=abc123&state=xyz')).toEqual({
+      kind: 'url',
+      cleanUrl: null,
+      removedTrackingCount: 0,
+      hasQueryParams: true,
+    });
+
+    // Trivial single short param, bare URL, empty query, credentialed URL, and non-HTTP URLs stay null.
+    expect(analyzeSmartDetail('https://example.test/list?page=2')).toBeNull();
+    expect(analyzeSmartDetail('https://app.example.test/#/section?page=2')).toBeNull();
+    expect(analyzeSmartDetail('https://example.test/docs?')).toBeNull();
     expect(analyzeSmartDetail('https://example.test/docs')).toBeNull();
-    expect(analyzeSmartDetail('https://user:pass@example.test/?q=1')).toBeNull();
+    expect(analyzeSmartDetail('https://user:pass@example.test/?a=1&b=2')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1&utm_source=a')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/%E4%B8%AD%E6%96%87')).toBeNull();
     expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
       kind: 'url',
       cleanUrl: 'https://github.com/aihaipeng/nami?tab=code',
       removedTrackingCount: 1,
+      hasQueryParams: true,
     });
+  });
+
+  it('decodes URL query and SPA hash parameters on demand with single-pass decoding, duplicate keys, caps, and safe JSON export', () => {
+    // 1) Standard query with UTF-8 percent encoding, '+' spaces, nested encoded URL (single-pass only), duplicates, empty value, and invalid '%'.
+    const complexUrl = 'https://auth.example.test/cb?q=%E6%B5%8B%E8%AF%95+Nami&redirect_uri=https%3A%2F%2Fapp.test%2Fgo%3Fmsg%3Dhi%2520there&tag=a&tag=b&debug&bad=50%25%ZZ%E4%B8%AD';
+    const parsed = parseUrlQueryParams(complexUrl);
+    expect(parsed).toEqual({
+      source: 'query',
+      truncated: false,
+      params: [
+        { key: 'q', value: '测试 Nami' },
+        { key: 'redirect_uri', value: 'https://app.test/go?msg=hi%20there' },
+        { key: 'tag', value: 'a' },
+        { key: 'tag', value: 'b' },
+        { key: 'debug', value: '' },
+        { key: 'bad', value: '50%%ZZ中' },
+      ],
+    });
+
+    // JSON export groups repeated keys into arrays and avoids prototype pollution.
+    const json = formatUrlQueryParamsJson([
+      ...parsed!.params,
+      { key: '__proto__', value: 'safe' },
+    ]);
+    expect(JSON.parse(json)).toEqual({
+      q: '测试 Nami',
+      redirect_uri: 'https://app.test/go?msg=hi%20there',
+      tag: ['a', 'b'],
+      debug: '',
+      bad: '50%%ZZ中',
+      ['__proto__']: 'safe',
+    });
+
+    // 2) SPA hash query fallback.
+    expect(parseUrlQueryParams('https://app.example.test/#/callback?code=abc&state=hello+world')).toEqual({
+      source: 'hash',
+      truncated: false,
+      params: [
+        { key: 'code', value: 'abc' },
+        { key: 'state', value: 'hello world' },
+      ],
+    });
+
+    // 3) Hard cap at 64 parameters with truncated marker.
+    const many = Array.from({ length: 70 }, (_, idx) => `p${idx}=${idx}`).join('&');
+    const capped = parseUrlQueryParams(`https://api.example.test/search?${many}`);
+    expect(capped?.source).toBe('query');
+    expect(capped?.truncated).toBe(true);
+    expect(capped?.params).toHaveLength(64);
+    expect(capped?.params[0]).toEqual({ key: 'p0', value: '0' });
+    expect(capped?.params[63]).toEqual({ key: 'p63', value: '63' });
   });
 
   it('parses date-time strings into timestamps and formats localized relative times', () => {
@@ -225,6 +323,318 @@ describe('smartDetail', () => {
     ]) {
       expect(analyzeSmartDetail(nonB64)).toBeNull();
     }
+  });
+
+  it('decodes HTML entities (named, decimal, hex, and embedded JSON) while avoiding noisy normal HTML false positives', () => {
+    const escapedMarkup = analyzeSmartDetail('&lt;div class=&quot;card&quot;&gt;Tom &amp; Jerry&lt;/div&gt;');
+    expect(escapedMarkup).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: '<div class="card">Tom & Jerry</div>',
+      jsonPretty: null,
+    });
+
+    const numericChineseAndEmoji = analyzeSmartDetail('&#x4E2D;&#25991; &#x1F600; can&#39;t');
+    expect(numericChineseAndEmoji).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: "中文 😀 can't",
+      jsonPretty: null,
+    });
+
+    const escapedJson = analyzeSmartDetail('{&quot;id&quot;:1,&quot;ok&quot;:true,&quot;msg&quot;:&quot;A &amp; B&quot;}');
+    expect(escapedJson).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: '{"id":1,"ok":true,"msg":"A & B"}',
+      jsonPretty: '{\n  "id": 1,\n  "ok": true,\n  "msg": "A & B"\n}',
+    });
+
+    const plainTypography = analyzeSmartDetail('Tom &amp; Jerry &mdash; &copy; 2026 &euro;10');
+    expect(plainTypography).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: 'Tom & Jerry — © 2026 €10',
+      jsonPretty: null,
+    });
+
+    const htmlWithNumericCjk = analyzeSmartDetail('<p>&#x4E2D;&#x6587;</p>');
+    expect(htmlWithNumericCjk).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: '<p>中文</p>',
+      jsonPretty: null,
+    });
+
+    const htmlWithEscapedCodeBlock = analyzeSmartDetail('<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>');
+    expect(htmlWithEscapedCodeBlock).toEqual({
+      kind: 'decoded',
+      encoding: 'html',
+      text: '<pre><script>alert(1)</script></pre>',
+      jsonPretty: null,
+    });
+
+    // Reject noisy normal HTML markup with routine &amp;/&nbsp;/&copy;, prototype keys, and invalid code points.
+    for (const nonHtmlEntity of [
+      '<a href="https://example.test?a=1&amp;b=2">Open</a>',
+      '<div class="footer">&copy; 2026 Nami &nbsp; All rights reserved</div>',
+      '<!DOCTYPE html><html><body><p>A &amp; B</p></body></html>',
+      '<p>He said &quot;hello&quot; &amp; left</p>',
+      'if (a && b) { return c; }',
+      'foo &unknownEntity; bar',
+      '&constructor; &toString; &__proto__;',
+      '&#0; &#xD800; &#99999999;',
+      'line 1\nline 2 &amp; still plain prose\nline 3',
+    ]) {
+      expect(analyzeSmartDetail(nonHtmlEntity)).toBeNull();
+    }
+  });
+
+  it('parses UUID (v1/v4/v6/v7/Nil/Max), ULID, and MongoDB ObjectId with embedded timestamps while avoiding false positives', () => {
+    // RFC 9562 official test vectors for v1, v6, v7 (all encode 2022-02-22T19:22:22.000Z)
+    const uuidV1 = analyzeSmartDetail('c232ab00-9414-11ec-b3c8-9f6bdeced846');
+    expect(uuidV1).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'UUID v1',
+      epochMs: 1645557742000,
+      iso: '2022-02-22T19:22:22.000Z',
+      timestampUnit: 'milliseconds',
+      compact: 'c232ab00941411ecb3c89f6bdeced846',
+    });
+
+    const uuidV6 = analyzeSmartDetail('1ec9414c-232a-6b00-b3c8-9f6bdeced846');
+    expect(uuidV6).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'UUID v6',
+      epochMs: 1645557742000,
+      iso: '2022-02-22T19:22:22.000Z',
+      timestampUnit: 'milliseconds',
+    });
+
+    const uuidV7 = analyzeSmartDetail('urn:uuid:017f22e2-79b0-7cc3-98c4-dc0c0c07398f');
+    expect(uuidV7).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'UUID v7',
+      epochMs: 1645557742000,
+      iso: '2022-02-22T19:22:22.000Z',
+      timestampUnit: 'milliseconds',
+      compact: '017f22e279b07cc398c4dc0c0c07398f',
+    });
+
+    const uuidV4 = analyzeSmartDetail('550e8400-e29b-41d4-a716-446655440000');
+    expect(uuidV4).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'UUID v4',
+      epochMs: null,
+      compact: '550e8400e29b41d4a716446655440000',
+    });
+
+    expect(analyzeSmartDetail('00000000-0000-0000-0000-000000000000')).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'Nil UUID',
+      epochMs: null,
+    });
+    expect(analyzeSmartDetail('ffffffff-ffff-ffff-ffff-ffffffffffff')).toMatchObject({
+      kind: 'id',
+      format: 'uuid',
+      typeLabel: 'Max UUID',
+      epochMs: null,
+    });
+
+    const ulid = analyzeSmartDetail('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    expect(ulid).toMatchObject({
+      kind: 'id',
+      format: 'ulid',
+      typeLabel: 'ULID',
+      epochMs: 1469922850259,
+      iso: '2016-07-30T23:54:10.259Z',
+      timestampUnit: 'milliseconds',
+      uuidEquivalent: '01563e3a-b5d3-d676-4c61-efb99302bd5b',
+    });
+
+    const rawOid = analyzeSmartDetail('65541a00f1a2b3c4d5e6f708');
+    expect(rawOid).toMatchObject({
+      kind: 'id',
+      format: 'objectId',
+      typeLabel: 'ObjectId',
+      epochMs: 0x65541a00 * 1000,
+      timestampUnit: 'seconds',
+      hex: null,
+    });
+
+    const wrappedOid = analyzeSmartDetail('ObjectId("507f1f77bcf86cd799439011")');
+    expect(wrappedOid).toMatchObject({
+      kind: 'id',
+      format: 'objectId',
+      typeLabel: 'ObjectId',
+      epochMs: 0x507f1f77 * 1000,
+      iso: '2012-10-17T21:13:27.000Z',
+      timestampUnit: 'seconds',
+      hex: '507f1f77bcf86cd799439011',
+    });
+
+    // Reject invalid RFC variant/version, 32-char MD5 hashes, out-of-range bare 24-hex, and non-ULID 26-char strings.
+    for (const nonId of [
+      '12345678-1234-9234-0234-123456789012', // invalid version 9 & variant 0
+      'd41d8cd98f00b204e9800998ecf8427e', // 32-char MD5
+      '000000000000000000000000', // all-zero 24-hex
+      '0123456789abcdef01234567', // monotonic & 1970 timestamp
+      'deadbeefcafebabe12345678', // timestamp way past 2040
+      '01ARZ3NDEKTSV4RRFFQ69G5FAI', // contains forbidden 'I'
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZ', // 26 letters, no digits
+    ]) {
+      expect(analyzeSmartDetail(nonId)).toBeNull();
+    }
+  });
+
+  it('parses IPv4 CIDR subnets accurately including /31, /32, and /0 while leaving plain IPv4 without cards', () => {
+    const cidr24 = analyzeSmartDetail('192.168.1.42/24');
+    expect(cidr24).toEqual({
+      kind: 'ip',
+      ip: '192.168.1.42',
+      prefix: 24,
+      scope: 'private',
+      network: '192.168.1.0',
+      netmask: '255.255.255.0',
+      broadcast: '192.168.1.255',
+      hostRange: '192.168.1.1 - 192.168.1.254',
+      usableHosts: '254',
+    });
+
+    const cidr31 = analyzeSmartDetail('10.0.0.0/31');
+    expect(cidr31).toMatchObject({
+      kind: 'ip',
+      prefix: 31,
+      scope: 'private',
+      network: '10.0.0.0',
+      netmask: '255.255.255.254',
+      broadcast: null,
+      hostRange: '10.0.0.0 - 10.0.0.1',
+      usableHosts: '2',
+    });
+
+    const cidr32 = analyzeSmartDetail('8.8.8.8/32');
+    expect(cidr32).toMatchObject({
+      kind: 'ip',
+      prefix: 32,
+      scope: 'public',
+      network: '8.8.8.8',
+      netmask: '255.255.255.255',
+      broadcast: null,
+      hostRange: '8.8.8.8',
+      usableHosts: '1',
+    });
+
+    const cidr0 = analyzeSmartDetail('0.0.0.0/0');
+    expect(cidr0).toMatchObject({
+      kind: 'ip',
+      prefix: 0,
+      scope: 'unspecified',
+      network: '0.0.0.0',
+      netmask: '0.0.0.0',
+      broadcast: '255.255.255.255',
+      hostRange: '0.0.0.1 - 255.255.255.254',
+      usableHosts: '4,294,967,294',
+    });
+
+    expect(analyzeSmartDetail('127.0.0.0/8')).toMatchObject({ kind: 'ip', scope: 'loopback' });
+    expect(analyzeSmartDetail('100.64.0.0/10')).toMatchObject({ kind: 'ip', scope: 'cgnat' });
+    expect(analyzeSmartDetail('169.254.0.0/16')).toMatchObject({ kind: 'ip', scope: 'linkLocal' });
+    expect(analyzeSmartDetail('224.0.0.0/4')).toMatchObject({ kind: 'ip', scope: 'multicast' });
+
+    for (const nonCidr of [
+      '127.0.0.1',
+      '192.168.1.1',
+      '256.1.1.1/24',
+      '192.168.01.1/24',
+      '192.168.1.0/33',
+      '192.168.1.0/08',
+      '192.168.1/24',
+      'v1.2.3.4/24',
+    ]) {
+      expect(analyzeSmartDetail(nonCidr)).toBeNull();
+    }
+  });
+
+  it('recognizes Markdown lazily with strict thresholds, parses GFM blocks safely, and strips syntax cleanly for plain text', () => {
+    const aiReply = [
+      '## Release Summary',
+      '',
+      'Shipped **Markdown preview** with `zero deps` and ~~old clutter~~. See [Docs](https://example.test/docs).',
+      '',
+      '- [x] Safe React AST',
+      '- [ ] No remote image fetch',
+      '',
+      '> Keep clipboard fast.',
+      '',
+      '| Feature | Mode |',
+      '| --- | :---: |',
+      '| JSON | Tabs |',
+      '| CIDR | Card |',
+      '',
+      '```ts',
+      'const ok = true;',
+      '```',
+      '',
+      '![Logo](https://tracker.test/pixel.png)',
+    ].join('\n');
+
+    expect(analyzeSmartDetail(aiReply)).toEqual({ kind: 'markdown' });
+
+    const blocks = parseMarkdownBlocks(aiReply);
+    expect(blocks.map((b) => b.type)).toEqual([
+      'heading',
+      'paragraph',
+      'list',
+      'blockquote',
+      'table',
+      'code',
+      'paragraph',
+    ]);
+    expect(blocks[5]).toEqual({ type: 'code', lang: 'ts', text: 'const ok = true;' });
+
+    const plain = markdownToPlainText(blocks);
+    expect(plain).toContain('Release Summary');
+    expect(plain).toContain('Shipped Markdown preview with zero deps and old clutter. See Docs.');
+    expect(plain).toContain('[x] Safe React AST');
+    expect(plain).toContain('[ ] No remote image fetch');
+    expect(plain).toContain('Keep clipboard fast.');
+    expect(plain).toContain('Feature\tMode\nJSON\tTabs\nCIDR\tCard');
+    expect(plain).toContain('const ok = true;');
+    expect(plain).not.toContain('**');
+    expect(plain).not.toContain('```');
+
+    // Dangerous link schemes (javascript:, data:) are downgraded to plain text, never emitted as clickable links.
+    const unsafeBlocks = parseMarkdownBlocks('**Click** [bad](javascript:alert(1)) and [ok](https://example.test)');
+    expect(unsafeBlocks[0]?.type).toBe('paragraph');
+    if (unsafeBlocks[0]?.type === 'paragraph') {
+      const links = unsafeBlocks[0].inlines.filter((node) => node.type === 'link');
+      expect(links).toHaveLength(1);
+      expect(links[0]?.type === 'link' ? links[0].href : null).toBe('https://example.test');
+    }
+
+    // Strict false-positive guards: shell/python scripts, snake_case prose, single hash comments, and plain lists.
+    for (const nonMarkdown of [
+      '#!/usr/bin/env bash\n# build script\nexport FOO=1\necho "hi"',
+      '# config comment\nimport os\ndef main():\n    return foo_bar_baz\n',
+      'foo_bar_baz and another_snake_case_name',
+      'Use * to multiply 2 * 3 * 4',
+      '1. single line item only',
+      '# just one heading without other markdown signals',
+    ]) {
+      expect(analyzeSmartDetail(nonMarkdown)).toBeNull();
+    }
+
+    // Hard bounds: oversized char length (> 65,536) and excessive line count (> 1,500) are rejected cleanly.
+    const oversizedChars = `## Oversized\n\n**Bold** ${'a'.repeat(66_000)}`;
+    expect(analyzeSmartDetail(oversizedChars)).toBeNull();
+    const oversizedLines = `## Many lines\n${'- **item**\n'.repeat(1_505)}`;
+    expect(analyzeSmartDetail(oversizedLines)).toBeNull();
   });
 
   it('recognizes inline SVG and data:image/* URIs lazily while building canonical data URIs only on demand', () => {
@@ -571,25 +981,26 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('{"msg":"line1\\nline2"}')?.kind).toBe('json');
   });
 
-  it('keeps JSON recognition and auto-formatting strictly unified in a single JSON.parse pass without AST retention', () => {
+  it('keeps JSON recognition unified in a single JSON.parse pass with lazy pretty/minified formatting', () => {
     const parseSpy = vi.spyOn(JSON, 'parse');
     const stringifySpy = vi.spyOn(JSON, 'stringify');
     try {
       const compact = '{"a":1,"b":[2,3]}';
       const { recognized, smart } = analyzeDetailText(compact);
       expect(recognized.match.kind).toBe('json');
-      expect(smart).toEqual({ kind: 'json', pretty: '{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}' });
-      expect(Object.getOwnPropertyDescriptor(smart!, 'pretty')?.get).toBeUndefined();
+      expect(smart).toEqual({ kind: 'json' });
       expect(parseSpy).toHaveBeenCalledTimes(1);
-      expect(stringifySpy).toHaveBeenCalledTimes(1);
+      expect(stringifySpy).toHaveBeenCalledTimes(0);
+
+      expect(formatSmartJson(compact, 'pretty')).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}');
+      expect(formatSmartJson(compact, 'minified')).toBe(compact);
 
       const alreadyPretty = '{\n  "a": 1\n}';
       const prettyResult = analyzeDetailText(alreadyPretty);
       expect(prettyResult.recognized.match.kind).toBe('json');
-      expect(prettyResult.smart?.kind).toBe('json');
-      if (prettyResult.smart?.kind === 'json') {
-        expect(prettyResult.smart.pretty).toBe(alreadyPretty);
-      }
+      expect(prettyResult.smart).toEqual({ kind: 'json' });
+      expect(formatSmartJson(alreadyPretty, 'pretty')).toBe(alreadyPretty);
+      expect(formatSmartJson(alreadyPretty, 'minified')).toBe('{"a":1}');
     } finally {
       parseSpy.mockRestore();
       stringifySpy.mockRestore();
@@ -630,5 +1041,166 @@ describe('smartDetail', () => {
     expect(largeResult.smart).toBeNull();
     expect(largeResult.recognized.match.kind).toBe('code');
     expect(elapsedMs).toBeLessThan(50);
+  });
+
+  it('recognizes TSV and RFC 4180 CSV tables lazily with strict false-positive and size/dimension guards', () => {
+    // 1) Multi-line TSV with header + trailing empty cell & leading empty cell on body row.
+    const tsvWithHeader = 'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t';
+    const tsvSmart = analyzeSmartDetail(tsvWithHeader);
+    expect(tsvSmart).toEqual({ kind: 'table', format: 'tsv', rowCount: 3, colCount: 4 });
+    const tsvParsed = parseTableData(tsvWithHeader, 'tsv');
+    expect(tsvParsed).toEqual({
+      format: 'tsv',
+      hasHeader: true,
+      rows: [
+        ['Name', 'Phone', 'City', 'Note'],
+        ['Alice', '13800138000', 'Tokyo', 'VIP'],
+        ['', '13900139000', 'Osaka', ''],
+      ],
+    });
+    // Preserves empty trailing tab cells when passed through analyzeDetailText (not stripped by trimClassifyNoiseBounds).
+    expect(analyzeDetailText(tsvWithHeader).smart).toEqual(tsvSmart);
+
+    // 2) Single-row TSV (>= 3 columns) for copying a single Excel row for cell-by-cell form filling.
+    const singleRowTsv = 'Alice\t13800138000\talice@example.com\t91110000123456789X';
+    expect(analyzeSmartDetail(singleRowTsv)).toEqual({ kind: 'table', format: 'tsv', rowCount: 1, colCount: 4 });
+    expect(parseTableData(singleRowTsv, 'tsv')).toMatchObject({
+      hasHeader: false,
+      rows: [['Alice', '13800138000', 'alice@example.com', '91110000123456789X']],
+    });
+
+    // 3) Multi-line pure data TSV without header (first row starts with numeric/data values).
+    const dataOnlyTsv = '1001\t2026-12-13\t99.50\n1002\t2026-12-14\t128.00';
+    expect(analyzeSmartDetail(dataOnlyTsv)).toEqual({ kind: 'table', format: 'tsv', rowCount: 2, colCount: 3 });
+    expect(parseTableData(dataOnlyTsv, 'tsv')?.hasHeader).toBe(false);
+
+    // 4) RFC 4180 CSV with quoted commas, escaped quotes (""), and embedded newlines.
+    const quotedCsv = [
+      'id,company,location,note',
+      '101,"Acme, Inc.","San Francisco, CA","Line 1\n""Quoted"" Line 2"',
+      '102,Nami Labs,Tokyo,Active',
+    ].join('\n');
+    expect(analyzeSmartDetail(quotedCsv)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 4 });
+    expect(parseTableData(quotedCsv, 'csv')).toEqual({
+      format: 'csv',
+      hasHeader: true,
+      rows: [
+        ['id', 'company', 'location', 'note'],
+        ['101', 'Acme, Inc.', 'San Francisco, CA', 'Line 1\n"Quoted" Line 2'],
+        ['102', 'Nami Labs', 'Tokyo', 'Active'],
+      ],
+    });
+
+    // 5) 3-row 2-column CSV is accepted, while 2-row 2-column prose is rejected.
+    const kvCsv = 'key,value\nhost,localhost\nport,5432';
+    expect(analyzeSmartDetail(kvCsv)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 2 });
+
+    // 6) Strict false-positive guards: single-line CSV, 2x2 prose, indented code, mixed prose+TSV, unclosed quotes.
+    for (const nonTable of [
+      'apple, banana, cherry',
+      'Hello, world.\nThis is fine, thanks.',
+      'Hi Alice, welcome to the team.\nPlease check the doc, thanks.\nBest regards, Bob.',
+      '\tconst a = 1;\n\tconst b = 2;',
+      'key\tvalue',
+      'const a = foo(1, 2);\nconst b = bar(3, 4);\nconst c = baz(5, 6);',
+      'a,b,c\n"unclosed,2,3',
+      'Title line\nCol1\tCol2\tCol3\n1\t2\t3\nFooter paragraph.',
+    ]) {
+      expect(analyzeSmartDetail(nonTable)?.kind === 'table', nonTable).toBe(false);
+    }
+
+    // 7) Hard upper bounds: > 65,536 chars, > 200 rows, and > 30 cols are rejected cleanly.
+    const oversizedChars = `a\tb\tc\n${'x'.repeat(22_000)}\t${'y'.repeat(22_000)}\t${'z'.repeat(22_000)}`;
+    expect(analyzeSmartDetail(oversizedChars)).toBeNull();
+    const oversizedRows = `id\tval\n${Array.from({ length: 205 }, (_, i) => `${i}\tok`).join('\n')}`;
+    expect(analyzeSmartDetail(oversizedRows)).toBeNull();
+    const wideHeader = Array.from({ length: 31 }, (_, i) => `c${i}`).join('\t');
+    const wideRow = Array.from({ length: 31 }, (_, i) => `${i}`).join('\t');
+    expect(analyzeSmartDetail(`${wideHeader}\n${wideRow}`)).toBeNull();
+  });
+
+  it('detects structured cURL commands lazily and parses DevTools/multiline/JSON requests on demand', () => {
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      // 1) Chrome DevTools multiline Copy as cURL with ANSI-C $'...' body and trailing pipe.
+      const devToolsCurl = [
+        "curl 'https://api.example.test/v1/orders?env=prod' \\",
+        "  -H 'accept: application/json' \\",
+        "  -H 'authorization: Bearer tok_123' \\",
+        "  -H 'content-type: application/json' \\",
+        "  --data-raw $'{\"item\":\"it\\'s ok\",\"qty\":2}' \\",
+        '  --compressed | jq .',
+      ].join('\n');
+
+      const detail = analyzeDetailText(devToolsCurl);
+      expect(detail.recognized.match.kind).toBe('code');
+      expect(detail.smart).toEqual({ kind: 'curl' });
+      // Detection phase stays completely lazy: never formats JSON eagerly.
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      const parsed = parseCurlRequest(devToolsCurl);
+      expect(parsed).toEqual({
+        method: 'POST',
+        url: 'https://api.example.test/v1/orders?env=prod',
+        headers: [
+          { name: 'accept', value: 'application/json' },
+          { name: 'authorization', value: 'Bearer tok_123' },
+          { name: 'content-type', value: 'application/json' },
+        ],
+        body: '{\n  "item": "it\'s ok",\n  "qty": 2\n}',
+        bodyIsJson: true,
+      });
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+
+    // 2) Implicit methods: --json (POST + JSON headers), -I (HEAD), -G -d (GET), -XDELETE.
+    const jsonFlag = parseCurlRequest(`curl --json '{"ok":true}' https://api.example.test/ping`);
+    expect(jsonFlag).toMatchObject({
+      method: 'POST',
+      url: 'https://api.example.test/ping',
+      body: '{\n  "ok": true\n}',
+      bodyIsJson: true,
+    });
+    expect(jsonFlag?.headers).toEqual([
+      { name: 'Content-Type', value: 'application/json' },
+      { name: 'Accept', value: 'application/json' },
+    ]);
+
+    expect(parseCurlRequest('curl -I https://example.test/health')).toMatchObject({
+      method: 'HEAD',
+      url: 'https://example.test/health',
+      headers: [],
+      body: null,
+    });
+
+    expect(parseCurlRequest('curl -G -d "a=1" -d "b=2" https://api.example.test/search')).toMatchObject({
+      method: 'GET',
+      url: 'https://api.example.test/search',
+      body: 'a=1&b=2',
+      bodyIsJson: false,
+    });
+
+    expect(parseCurlRequest('curl -XDELETE -u admin:secret https://api.example.test/users/9')).toMatchObject({
+      method: 'DELETE',
+      url: 'https://api.example.test/users/9',
+      headers: [{ name: 'Authorization', value: 'Basic admin:secret' }],
+      body: null,
+    });
+
+    // 3) Bare trivial commands and non-cURL / oversized / unclosed quotes are cleanly rejected.
+    for (const nonCurl of [
+      'curl https://example.test',
+      'curl --help',
+      'curl -X POST not-a-url',
+      "curl -H 'unclosed https://example.test",
+      'echo "curl -X POST https://example.test"',
+      `curl -H 'x: 1' https://example.test -d '${'a'.repeat(66_000)}'`,
+    ]) {
+      expect(analyzeSmartDetail(nonCurl)?.kind === 'curl', nonCurl).toBe(false);
+    }
   });
 });
