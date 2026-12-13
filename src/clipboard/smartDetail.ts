@@ -1,5 +1,6 @@
 import {
   classifyPlainTextKind,
+  decodeSmartBase64Text,
   parseStructuredJson,
   type RecognizedText,
   type TextRecognitionResult,
@@ -757,29 +758,8 @@ export function parseSmartJwt(trimmed: string): SmartJwt | null {
   }
 }
 
-function isPrintableDecodedText(text: string, strictReadable = false, minLength = strictReadable ? 3 : 2): boolean {
-  if (text.length < minLength || DECODED_CONTROL_RE.test(text)) return false;
-  if (!strictReadable) return true;
-  let readable = 0;
-  let total = 0;
-  for (const ch of text) {
-    total += 1;
-    const code = ch.codePointAt(0)!;
-    if (
-      code === 0x09 || code === 0x0a || code === 0x0d
-      || (code >= 0x20 && code <= 0x7e)
-      || (code >= 0x00a0 && code <= 0x024f)
-      || (code >= 0x2000 && code <= 0x206f)
-      || (code >= 0x3000 && code <= 0x30ff)
-      || (code >= 0x4e00 && code <= 0x9fff)
-      || (code >= 0xac00 && code <= 0xd7af)
-      || (code >= 0xff00 && code <= 0xffef)
-      || (code >= 0x1f300 && code <= 0x1faff)
-    ) {
-      readable += 1;
-    }
-  }
-  return total > 0 && readable / total >= 0.9;
+function isPrintableDecodedText(text: string, minLength = 2): boolean {
+  return text.length >= minLength && !DECODED_CONTROL_RE.test(text);
 }
 
 function tryPrettyJson(text: string): string | null {
@@ -972,7 +952,7 @@ export function parseSmartEscape(trimmed: string): SmartDecoded | null {
   }
 
   const minLength = unescaped.unicodeCount > 0 ? 1 : 2;
-  if (unescaped.text === trimmed || !isPrintableDecodedText(unescaped.text, false, minLength)) return null;
+  if (unescaped.text === trimmed || !isPrintableDecodedText(unescaped.text, minLength)) return null;
   return { kind: 'decoded', encoding: 'escape', text: unescaped.text, jsonPretty: tryPrettyJson(unescaped.text) };
 }
 
@@ -1113,7 +1093,7 @@ export function parseSmartHtmlEntities(trimmed: string): SmartDecoded | null {
 
   if (plainStart < len) parts.push(trimmed.slice(plainStart));
   const decoded = parts.length === 1 ? parts[0] : parts.join('');
-  if (decoded === trimmed || !isPrintableDecodedText(decoded, false, 1)) return null;
+  if (decoded === trimmed || !isPrintableDecodedText(decoded, 1)) return null;
   return { kind: 'decoded', encoding: 'html', text: decoded, jsonPretty: tryPrettyJson(decoded) };
 }
 
@@ -1147,66 +1127,8 @@ export function parseSmartPercentEncoded(trimmed: string, knownNotLink = false):
 }
 
 export function parseSmartBase64(trimmed: string): SmartDecoded | null {
-  if (
-    trimmed.length < 8
-    || trimmed.length > MAX_SMART_TEXT_CHARS
-    || trimmed.indexOf(' ') !== -1
-    || trimmed.indexOf('\t') !== -1
-  ) {
-    return null;
-  }
-  const compact = hasLineBreak(trimmed) ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
-  const len = compact.length;
-  if (len < 8 || len % 4 === 1) return null;
-
-  let bodyEnd = len;
-  if (compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
-  if (bodyEnd > 0 && compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
-  if (bodyEnd === 0) return null;
-
-  let hasStandardOnly = false;
-  let hasUrlSafeOnly = false;
-  let allHex = true;
-  let allLower = true;
-  let allUpper = true;
-  for (let i = 0; i < bodyEnd; i += 1) {
-    const c = compact.charCodeAt(i);
-    if (c >= 65 && c <= 90) {
-      allLower = false;
-      if (c > 70) allHex = false;
-    } else if (c >= 97 && c <= 122) {
-      allUpper = false;
-      if (c > 102) allHex = false;
-    } else if (c >= 48 && c <= 57) {
-      allLower = false;
-      allUpper = false;
-    } else if (c === 43 || c === 47) {
-      hasStandardOnly = true;
-      allHex = false;
-      allLower = false;
-      allUpper = false;
-    } else if (c === 45 || c === 95) {
-      hasUrlSafeOnly = true;
-      allHex = false;
-      allLower = false;
-      allUpper = false;
-    } else {
-      return null;
-    }
-  }
-  if (hasStandardOnly && hasUrlSafeOnly) return null;
-
-  const isUrlSafe = hasUrlSafeOnly;
-  const padded = bodyEnd < len;
-  if (!padded) {
-    if (len < 16 || allHex || allLower || allUpper) return null;
-    if (hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
-  }
-
-  const bytes = decodeBase64Bytes(compact, isUrlSafe);
-  if (!bytes || bytes.length < 3) return null;
-  const decoded = decodeUtf8Strict(bytes);
-  if (!decoded || decoded === trimmed || !isPrintableDecodedText(decoded, true)) return null;
+  const decoded = decodeSmartBase64Text(trimmed);
+  if (!decoded) return null;
   return { kind: 'decoded', encoding: 'base64', text: decoded, jsonPretty: tryPrettyJson(decoded) };
 }
 
@@ -1405,8 +1327,19 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
   if (smart?.kind === 'jwt') {
     return { kind: 'token' };
   }
-  if (smart?.kind === 'curl') {
-    return { kind: 'code' };
+  if (
+    smart?.kind === 'imageData'
+    || smart?.kind === 'math'
+    || smart?.kind === 'id'
+    || smart?.kind === 'ip'
+    || smart?.kind === 'curl'
+    || smart?.kind === 'table'
+    || smart?.kind === 'markdown'
+  ) {
+    return { kind: smart.kind };
+  }
+  if (smart?.kind === 'decoded' && smart.encoding === 'base64') {
+    return { kind: 'decoded' };
   }
   return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) };
 }

@@ -55,6 +55,33 @@ function classifyIpv4Scope(a: number, b: number, c: number, d: number): SmartIpS
   return 'public';
 }
 
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const a = parseBoundedUint(parts[0], 3, 255);
+  const b = parseBoundedUint(parts[1], 3, 255);
+  const c = parseBoundedUint(parts[2], 3, 255);
+  const d = parseBoundedUint(parts[3], 3, 255);
+  return a !== null && b !== null && c !== null && d !== null ? [a, b, c, d] : null;
+}
+
+export function isIpv4OrCidr(trimmed: string): boolean {
+  const len = trimmed.length;
+  if (len < 7 || len > 18 || trimmed.indexOf('.') === -1) return false;
+  const firstCode = trimmed.charCodeAt(0);
+  if (firstCode < 48 || firstCode > 57) return false;
+
+  const slashIdx = trimmed.indexOf('/');
+  let ipPart = trimmed;
+  if (slashIdx !== -1) {
+    if (trimmed.indexOf('/', slashIdx + 1) !== -1) return false;
+    if (parseBoundedUint(trimmed.slice(slashIdx + 1), 2, 32) === null) return false;
+    ipPart = trimmed.slice(0, slashIdx);
+  }
+
+  return parseIpv4Octets(ipPart) !== null;
+}
+
 export function parseSmartIp(trimmed: string): SmartIp | null {
   if (trimmed.length < 9 || trimmed.length > 18 || trimmed.indexOf('.') === -1) return null;
   const slashIdx = trimmed.indexOf('/');
@@ -65,13 +92,9 @@ export function parseSmartIp(trimmed: string): SmartIp | null {
   const prefix = parseBoundedUint(trimmed.slice(slashIdx + 1), 2, 32);
   if (prefix === null) return null;
 
-  const parts = trimmed.slice(0, slashIdx).split('.');
-  if (parts.length !== 4) return null;
-  const a = parseBoundedUint(parts[0], 3, 255);
-  const b = parseBoundedUint(parts[1], 3, 255);
-  const c = parseBoundedUint(parts[2], 3, 255);
-  const d = parseBoundedUint(parts[3], 3, 255);
-  if (a === null || b === null || c === null || d === null) return null;
+  const octets = parseIpv4Octets(trimmed.slice(0, slashIdx));
+  if (!octets) return null;
+  const [a, b, c, d] = octets;
 
   const ipInt = (((a << 24) | (b << 16) | (c << 8) | d) >>> 0);
   const ip = `${a}.${b}.${c}.${d}`;

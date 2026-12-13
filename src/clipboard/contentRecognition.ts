@@ -1,3 +1,9 @@
+import { parseSmartCurl } from './smartCurl';
+import { parseSmartId } from './smartId';
+import { parseSmartMarkdown } from './smartMarkdown';
+import { parseSmartMath } from './smartMath';
+import { isIpv4OrCidr } from './smartNetwork';
+import { MAX_SMART_TABLE_CHARS, parseSmartTable } from './smartTable';
 import {
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
@@ -12,7 +18,17 @@ export type PlainTextVisualKind =
   | 'sql'
   | 'code'
   | 'token'
-  | 'time';
+  | 'time'
+  | 'markdown'
+  | 'table'
+  | 'math'
+  | 'ip'
+  | 'id'
+  | 'number'
+  | 'filePath'
+  | 'curl'
+  | 'imageData'
+  | 'decoded';
 
 export type RecognizedText =
   | { kind: 'plain' }
@@ -24,7 +40,17 @@ export type RecognizedText =
   | { kind: 'sql' }
   | { kind: 'code' }
   | { kind: 'token' }
-  | { kind: 'time' };
+  | { kind: 'time' }
+  | { kind: 'markdown' }
+  | { kind: 'table' }
+  | { kind: 'math' }
+  | { kind: 'ip' }
+  | { kind: 'id' }
+  | { kind: 'number' }
+  | { kind: 'filePath' }
+  | { kind: 'curl' }
+  | { kind: 'imageData' }
+  | { kind: 'decoded' };
 
 export interface TextRecognitionResult {
   leading: string;
@@ -565,6 +591,7 @@ function isTerminalCommand(sample: string, cmd: string, cmdEnd: number): boolean
   if (CLI_OPS_TOOLS.has(cmd) && CLI_OPS_SUBS.has(next.word)) return true;
 
   const rest = sample.slice(argStart);
+  if (cmd === 'chmod' && /^[0-7]{3,4}(?:\s|$)/.test(rest)) return true;
   if (CLI_FLAG_TOOLS.has(cmd) && CLI_FLAG_ARG_RE.test(rest)) return true;
   if (CLI_FS_TOOLS.has(cmd) && CLI_FS_ARG_RE.test(rest)) return true;
   return false;
@@ -716,6 +743,311 @@ function isMultilineCode(sample: string): boolean {
   return signals >= 2;
 }
 
+// --- Extra visual classifiers (filePath / imageData / number / curl / base64 / table / markdown) ---
+
+const MAX_LOCAL_PATH_CHARS = 4096;
+const MAX_SMART_VISUAL_TEXT_CHARS = 200_000;
+const PATH_CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
+const REGEX_LITERAL_META_RE = /[\^$[\]()|\\+*?]/;
+const WINDOWS_RESERVED_NAMES = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+const HEX_NUM_RE = /^0[xX][0-9a-fA-F](?:_?[0-9a-fA-F]){0,15}$/;
+const BIN_NUM_RE = /^0[bB][01](?:_?[01]){0,63}$/;
+const OCT_NUM_RE = /^0[oO][0-7](?:_?[0-7]){0,21}$/;
+const CLASSIC_OCT_PERM_RE = /^0[0-7]{3}$/;
+const IMAGE_DATA_URI_PREFIX_RE = /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i;
+const IMAGE_DATA_BASE64_BODY_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const TRUNCATED_CURL_URL_RE = /https?:\/\/[^\s'"`]+/i;
+const TRUNCATED_CURL_SIGNAL_RE = /(?:^|\s)(?:-[XHdFGIAebu]|--(?:request|header|data(?:-(?:raw|binary|ascii|urlencode))?|json|form(?:-string)?|head|get|user(?:-agent)?|referer|cookie|oauth2-bearer))(?:\s|=|$)/;
+const TRUNCATED_FENCE_OPEN_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n\S/;
+const DECODED_BASE64_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function isSafeWindowsDrivePath(drivePath: string): boolean {
+  if (drivePath.length < 3 || !/^[A-Za-z]:[\\/]/.test(drivePath)) return false;
+  const rest = drivePath.slice(2);
+  if (rest.includes(':')) return false;
+  for (const segment of rest.split(/[\\/]/)) {
+    if (!segment) continue;
+    const stem = segment.split('.')[0].replace(/[ .]+$/, '').toUpperCase();
+    if (stem && WINDOWS_RESERVED_NAMES.has(stem)) return false;
+  }
+  return true;
+}
+
+function isLocalFilePathText(value: string): boolean {
+  if (value.length < 2 || value.length > MAX_LOCAL_PATH_CHARS + 2 || hasLineBreak(value) || PATH_CONTROL_RE.test(value)) {
+    return false;
+  }
+  let unquoted = value;
+  const first = value[0];
+  const last = value[value.length - 1];
+  if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
+    const inner = value.slice(1, -1);
+    if (inner.includes(first)) return false;
+    unquoted = inner.trim();
+  }
+  if (unquoted.length < 2 || unquoted.length > MAX_LOCAL_PATH_CHARS) return false;
+
+  const c0 = unquoted.charCodeAt(0);
+  if (c0 === 126) { // '~'
+    const c1 = unquoted.charCodeAt(1);
+    return c1 === 47 || c1 === 92; // '~/' or '~\'
+  }
+  if (c0 === 47) { // '/'
+    if (unquoted.charCodeAt(1) === 47) return false; // '//'
+    if (unquoted === '/dev' || unquoted.startsWith('/dev/')) return false;
+    // Avoid matching regex literals such as `/^[a-z]+$/gi`.
+    const lastSlash = unquoted.lastIndexOf('/');
+    if (lastSlash > 1 && /^[dgimsuvy]*$/.test(unquoted.slice(lastSlash + 1))) {
+      const body = unquoted.slice(1, lastSlash);
+      if (REGEX_LITERAL_META_RE.test(body)) return false;
+    }
+    return true;
+  }
+  if (c0 === 92) { // '\\'
+    if (unquoted.startsWith('\\\\?\\')) {
+      return isSafeWindowsDrivePath(unquoted.slice(4));
+    }
+    return false; // Reject UNC shares like `\\server\share`.
+  }
+  if (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && unquoted.charCodeAt(1) === 58) {
+    return isSafeWindowsDrivePath(unquoted);
+  }
+  return false;
+}
+
+function isNumericLiteralText(value: string): boolean {
+  if (value.length < 3 || value.length > 96 || value.charCodeAt(0) !== 48 || hasLineBreak(value)) {
+    return false;
+  }
+  const c1 = value.charCodeAt(1);
+  if (c1 === 120 || c1 === 88) return HEX_NUM_RE.test(value);
+  if (c1 === 98 || c1 === 66) return BIN_NUM_RE.test(value);
+  if (c1 === 111 || c1 === 79) return OCT_NUM_RE.test(value);
+  return CLASSIC_OCT_PERM_RE.test(value);
+}
+
+function stripLeadingSvgProlog(raw: string): string {
+  let rest = raw.trimStart();
+  while (true) {
+    if (rest.startsWith('<?xml')) {
+      const end = rest.indexOf('?>');
+      if (end === -1) return '';
+      rest = rest.slice(end + 2).trimStart();
+    } else if (/^<!DOCTYPE\s+svg\b/i.test(rest)) {
+      const end = rest.indexOf('>');
+      if (end === -1) return '';
+      rest = rest.slice(end + 1).trimStart();
+    } else if (rest.startsWith('<!--')) {
+      const end = rest.indexOf('-->');
+      if (end === -1) return '';
+      rest = rest.slice(end + 3).trimStart();
+    } else {
+      break;
+    }
+  }
+  return rest;
+}
+
+function stripTrailingHtmlComments(raw: string): string {
+  let rest = raw.trimEnd();
+  while (rest.endsWith('-->')) {
+    const start = rest.lastIndexOf('<!--');
+    if (start === -1) break;
+    rest = rest.slice(0, start).trimEnd();
+  }
+  return rest;
+}
+
+function isInlineSvgText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  const head = stripLeadingSvgProlog(sample);
+  if (!/^<svg(?=[\s>])/i.test(head)) return false;
+  if (summaryTruncated) return true;
+  if (value.length > MAX_SMART_VISUAL_TEXT_CHARS || head.indexOf('>') === -1) return false;
+  const tail = stripTrailingHtmlComments(value);
+  return tail.length >= 11 && tail.slice(-6).toLowerCase() === '</svg>';
+}
+
+function isImageDataUriText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (sample.length < 15) return false;
+  const match = IMAGE_DATA_URI_PREFIX_RE.exec(sample);
+  if (!match) return false;
+  const prefix = match[0];
+  const lowerPrefix = prefix.toLowerCase();
+  const isBase64 = lowerPrefix.endsWith(';base64,');
+  const isSvg = lowerPrefix.startsWith('data:image/svg+xml');
+  if (summaryTruncated) {
+    return sample.length > prefix.length;
+  }
+  if (value.length > MAX_SMART_VISUAL_TEXT_CHARS) return false;
+  const payload = value.slice(prefix.length);
+  if (!payload) return false;
+  if (isBase64) {
+    const clean = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload;
+    return clean.length >= 8 && clean.length % 4 !== 1 && IMAGE_DATA_BASE64_BODY_RE.test(clean);
+  }
+  if (!isSvg) return false;
+  let decoded = payload;
+  try {
+    decoded = decodeURIComponent(payload);
+  } catch {
+    // Allow unencoded inline SVG in data:image/svg+xml,...
+  }
+  return isInlineSvgText(decoded, decoded.slice(0, MAX_SAMPLE_CHARS), false);
+}
+
+function stripShellPrompt(text: string): string {
+  return text.startsWith('$') ? text.slice(skipHorizontalSpaces(text, 1)) : text;
+}
+
+function isCurlCommandText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (!summaryTruncated) {
+    return parseSmartCurl(stripShellPrompt(value)) !== null;
+  }
+  const normalizedSample = stripShellPrompt(sample);
+  if (parseSmartCurl(normalizedSample) !== null) return true;
+  const urlMatch = TRUNCATED_CURL_URL_RE.exec(normalizedSample);
+  if (!urlMatch) return false;
+  return urlMatch[0].includes('?') || TRUNCATED_CURL_SIGNAL_RE.test(normalizedSample);
+}
+
+function isStrictReadableDecodedText(text: string): boolean {
+  if (text.length < 3 || DECODED_BASE64_CONTROL_RE.test(text)) return false;
+  let readable = 0;
+  let total = 0;
+  for (const ch of text) {
+    total += 1;
+    const code = ch.codePointAt(0)!;
+    if (
+      code === 0x09 || code === 0x0a || code === 0x0d
+      || (code >= 0x20 && code <= 0x7e)
+      || (code >= 0x00a0 && code <= 0x024f)
+      || (code >= 0x2000 && code <= 0x206f)
+      || (code >= 0x3000 && code <= 0x30ff)
+      || (code >= 0x4e00 && code <= 0x9fff)
+      || (code >= 0xac00 && code <= 0xd7af)
+      || (code >= 0xff00 && code <= 0xffef)
+      || (code >= 0x1f300 && code <= 0x1faff)
+    ) {
+      readable += 1;
+    }
+  }
+  return total > 0 && readable / total >= 0.9;
+}
+
+export function decodeSmartBase64Text(trimmed: string): string | null {
+  if (
+    trimmed.length < 8
+    || trimmed.length > MAX_SMART_VISUAL_TEXT_CHARS
+    || trimmed.indexOf(' ') !== -1
+    || trimmed.indexOf('\t') !== -1
+  ) {
+    return null;
+  }
+  const compact = hasLineBreak(trimmed) ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
+  const len = compact.length;
+  if (len < 8 || len % 4 === 1) return null;
+
+  let bodyEnd = len;
+  if (compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+  if (bodyEnd > 0 && compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
+  if (bodyEnd === 0) return null;
+
+  let hasStandardOnly = false;
+  let hasUrlSafeOnly = false;
+  let allHex = true;
+  let allLower = true;
+  let allUpper = true;
+  for (let i = 0; i < bodyEnd; i += 1) {
+    const c = compact.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      allLower = false;
+      if (c > 70) allHex = false;
+    } else if (c >= 97 && c <= 122) {
+      allUpper = false;
+      if (c > 102) allHex = false;
+    } else if (c >= 48 && c <= 57) {
+      allLower = false;
+      allUpper = false;
+    } else if (c === 43 || c === 47) {
+      hasStandardOnly = true;
+      allHex = false;
+      allLower = false;
+      allUpper = false;
+    } else if (c === 45 || c === 95) {
+      hasUrlSafeOnly = true;
+      allHex = false;
+      allLower = false;
+      allUpper = false;
+    } else {
+      return null;
+    }
+  }
+  if (hasStandardOnly && hasUrlSafeOnly) return null;
+
+  const isUrlSafe = hasUrlSafeOnly;
+  const padded = bodyEnd < len;
+  if (!padded) {
+    if (len < 16 || allHex || allLower || allUpper) return null;
+    if (hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
+  }
+
+  const normalized = isUrlSafe ? compact.replace(/-/g, '+').replace(/_/g, '/') : compact;
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  if (padLen === 3) return null;
+  const b64 = padLen ? `${normalized}${'='.repeat(padLen)}` : normalized;
+  let binary: string;
+  try {
+    binary = atob(b64);
+  } catch {
+    return null;
+  }
+  if (binary.length < 3) return null;
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  let decoded: string;
+  try {
+    decoded = UTF8_STRICT_DECODER.decode(bytes);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded === trimmed || !isStrictReadableDecodedText(decoded)) return null;
+  return decoded;
+}
+
+function isTableText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (sample.indexOf('\t') === -1 && sample.indexOf(',') === -1) return false;
+  if (!summaryTruncated) {
+    return value.length <= MAX_SMART_TABLE_CHARS && parseSmartTable(value) !== null;
+  }
+  const lastNl = sample.lastIndexOf('\n');
+  if (lastNl === -1) return false;
+  const completePrefix = sample.slice(0, lastNl);
+  return completePrefix.indexOf('\n') !== -1 && parseSmartTable(completePrefix) !== null;
+}
+
+function isMarkdownText(value: string, sample: string, summaryTruncated: boolean): boolean {
+  if (!summaryTruncated) {
+    return parseSmartMarkdown(value) !== null;
+  }
+  return parseSmartMarkdown(sample) !== null || TRUNCATED_FENCE_OPEN_RE.test(sample);
+}
+
+function classifyStructuredFallback(
+  value: string,
+  sample: string,
+  multiline: boolean,
+  summaryTruncated: boolean,
+): PlainTextVisualKind {
+  if (isTableText(value, sample, summaryTruncated)) return 'table';
+  if (isMarkdownText(value, sample, summaryTruncated)) return 'markdown';
+  return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+}
+
 // --- Unified O(1)-dispatched classifier ---
 
 export function classifyPlainTextKind(
@@ -724,107 +1056,159 @@ export function classifyPlainTextKind(
   options?: { skipJson?: boolean },
 ): PlainTextVisualKind {
   const len = value.length;
-  if (len < 3) return 'plain';
+  if (len < 2) return 'plain';
 
   const sample = len > MAX_SAMPLE_CHARS ? value.slice(0, MAX_SAMPLE_CHARS) : value;
   const c0 = sample.charCodeAt(0);
   const multiline = sample.indexOf('\n') !== -1;
 
+  // 0. Local file paths ('/', '~/', '~\', 'C:\', 'C:/', '\\?\C:\', or symmetrically quoted)
+  if (
+    !multiline
+    && (c0 === 47 || c0 === 126 || c0 === 92 || c0 === 34 || c0 === 39
+      || (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && sample.charCodeAt(1) === 58))
+    && isLocalFilePathText(value)
+  ) {
+    return 'filePath';
+  }
+
+  if (len < 3) return 'plain';
+
   // 1. JSON ('{' or '[') or attribute-selector CSS ('[attr] { ... }')
   if (c0 === 123 || c0 === 91) {
     if (!options?.skipJson && isJsonText(value, sample, summaryTruncated)) return 'json';
     if (c0 === 91 && !multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 2. HTML / XML / SVG ('<')
+  // 2. Inline SVG / HTML / XML ('<')
   if (c0 === 60) {
+    if (isInlineSvgText(value, sample, summaryTruncated)) return 'imageData';
     if (isHtmlMarkup(sample)) return 'code';
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 3. Shebang / #include / #id CSS ('#')
+  // 3. Shebang / #include / #id CSS / Markdown heading ('#')
   if (c0 === 35) {
     if (sample.charCodeAt(1) === 33) return 'terminal'; // '#!'
     if (sample.startsWith('#include') && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 4. PEM block ('-')
-  if (c0 === 45 && isPemBlock(sample)) {
-    return 'token';
+  // 4. PEM block / negative math / Markdown list ('-')
+  if (c0 === 45) {
+    if (isPemBlock(sample)) return 'token';
+    if (!multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 5. Numeric or '*' start -> Unix timestamp / DateTime / Cron (single-line only)
-  if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
+  // 5. Numeric, '*', '(', '+' start -> time / number / ip / id / math / base64
+  if ((c0 >= 48 && c0 <= 57) || c0 === 42 || c0 === 40 || c0 === 43) {
     if (!multiline && !summaryTruncated) {
-      if (isUnixTimestampText(value)) return 'time';
-      if (c0 !== 42 && isDateTimeText(value)) return 'time';
-      if (isCronText(value)) return 'time';
+      if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
+        if (c0 !== 42 && isUnixTimestampText(value)) return 'time';
+        if (c0 !== 42 && isDateTimeText(value)) return 'time';
+        if (isCronText(value)) return 'time';
+      }
+      if (c0 === 48 && isNumericLiteralText(value)) return 'number';
+      if (c0 >= 48 && c0 <= 57 && isIpv4OrCidr(value)) return 'ip';
+      if (c0 >= 48 && c0 <= 57 && len >= 24 && len <= 52 && parseSmartId(value) !== null) return 'id';
+      if (c0 !== 42 && parseSmartMath(value) !== null) return 'math';
+      if (c0 >= 48 && c0 <= 57 && decodeSmartBase64Text(value) !== null) return 'decoded';
+    } else if (c0 >= 48 && c0 <= 57 && !summaryTruncated && decodeSmartBase64Text(value) !== null) {
+      return 'decoded';
     }
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 6. CSS selector / at-rule ('.', '@', ':')
+  // 6. CSS selector / at-rule / leading decimal math ('.', '@', ':')
   if (c0 === 46 || c0 === 64 || c0 === 58) {
     if (c0 === 64 && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    if (c0 === 46 && !multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 7. Non-ASCII start (e.g. CJK prose) -> fast skip all ASCII keyword/CLI/SQL/Token checks
+  // 7. Non-ASCII start (e.g. CJK prose / CJK table / CJK markdown)
   if (c0 >= 0x80) {
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
-  // 8. '$' shell prompt prefix
+  // 8. '$' shell prompt prefix (including '$ curl ...')
   if (c0 === 36) {
+    const afterDollar = skipHorizontalSpaces(sample, 1);
+    if (afterDollar > 1 && afterDollar < sample.length) {
+      const cmd = readWord(sample, afterDollar).word.toLowerCase();
+      if ((cmd === 'curl' || cmd === 'curl.exe') && isCurlCommandText(value, sample, summaryTruncated)) {
+        return 'curl';
+      }
+    }
     if (tryMatchTerminal(sample)) return 'terminal';
-    return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+    return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
   }
 
   // 9. ASCII letter start -> O(1) first-word dispatch
   if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
-    const { word, end } = readWord(sample, 0);
+    // 9a. Image data URI ('data:image/...')
+    if ((c0 === 100 || c0 === 68) && isImageDataUriText(value, sample, summaryTruncated)) {
+      return 'imageData';
+    }
 
-    // 9a. Token / JWT / SSH / Bearer / API key
+    const { word, end } = readWord(sample, 0);
+    const lowerWord = word.toLowerCase();
+
+    // 9b. Token / JWT / SSH / Bearer / API key
     if (isTokenByFirstWord(sample, word, end, summaryTruncated)) return 'token';
 
-    // 9b. Terminal / CLI (including 'sudo ...')
+    // 9c. Structured cURL HTTP request (bare `curl https://...` falls through to terminal)
+    if (lowerWord === 'curl' && isCurlCommandText(value, sample, summaryTruncated)) {
+      return 'curl';
+    }
+
+    // 9d. Terminal / CLI (including 'sudo ...' and 'chmod ...')
     if (word === 'sudo' || CLI_ALL_COMMANDS.has(word)) {
       if (tryMatchTerminal(sample)) return 'terminal';
     }
 
-    // 9c. SQL
-    const lowerWord = word.toLowerCase();
+    // 9e. SQL
     if (SQL_FIRST_WORDS.has(lowerWord) && isSqlText(sample, lowerWord, end)) {
       return 'sql';
     }
 
-    // 9d. RFC 2822 weekday date ("Mon, 03 Dec 2026 ...")
+    // 9f. RFC 2822 weekday date ("Mon, 03 Dec 2026 ...")
     if (!multiline && !summaryTruncated && RFC2822_WEEKDAYS.has(lowerWord) && isDateTimeText(value)) {
       return 'time';
     }
 
-    // 9e. Code start declarations
+    // 9g. Identifiers starting with ASCII letters (UUID / urn:uuid: / ObjectId("...") / hex ObjectId)
+    if (!multiline && !summaryTruncated && len >= 24 && len <= 52 && parseSmartId(value) !== null) {
+      return 'id';
+    }
+
+    // 9h. Code start declarations
     if (CODE_START_WORDS.has(word) && CODE_START_RE.test(sample)) {
       return 'code';
     }
 
-    // 9f. Single-line CSS element selector (e.g. "div { color: red; }")
+    // 9i. Single-line CSS element selector (e.g. "div { color: red; }")
     if (!multiline && sample.indexOf('{') !== -1 && SINGLE_LINE_CSS_RE.test(sample)) {
       return 'code';
     }
+
+    // 9j. Decodable Base64 text
+    if (!summaryTruncated && decodeSmartBase64Text(value) !== null) {
+      return 'decoded';
+    }
   }
 
-  // 10. Multiline code heuristic fallback
-  return multiline && isMultilineCode(sample) ? 'code' : 'plain';
+  // 10. Structured fallback (table / markdown / multiline code)
+  return classifyStructuredFallback(value, sample, multiline, summaryTruncated);
 }
 
 export function isCodeText(value: string): boolean {
   const kind = classifyPlainTextKind(value);
-  return kind === 'code' || kind === 'json' || kind === 'terminal' || kind === 'sql';
+  return kind === 'code' || kind === 'json' || kind === 'terminal' || kind === 'sql' || kind === 'curl';
 }
 
 export function recognizeClipboardText(raw: string, summaryTruncated = false): TextRecognitionResult {
