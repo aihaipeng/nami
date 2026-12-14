@@ -79,6 +79,10 @@ pub(crate) fn clear_runtime_media_caches() {
     nami::lock_or_recover(source_icon_png_cache()).clear();
 }
 
+pub(crate) fn clear_preview_source_cache() {
+    nami::lock_or_recover(preview_source_cache()).clear();
+}
+
 pub(crate) fn clear_source_icon_cache() {
     nami::lock_or_recover(source_icon_png_cache()).clear();
 }

@@ -614,6 +614,7 @@ pub struct FileIconTarget {
     pub path: String,
     pub exists: bool,
     pub is_dir: bool,
+    pub extension_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -687,6 +688,14 @@ pub fn file_preview_summary_with_dirs(
 pub fn file_preview_summary_with_targets(
     text: &str,
     known_dirs: &[String],
+) -> Result<(FilesPreviewSummary, Vec<FileIconTarget>), String> {
+    file_preview_summary_with_options(text, known_dirs, true)
+}
+
+pub fn file_preview_summary_with_options(
+    text: &str,
+    known_dirs: &[String],
+    image_file_preview: bool,
 ) -> Result<(FilesPreviewSummary, Vec<FileIconTarget>), String> {
     let paths: Vec<String> = serde_json::from_str(text).map_err(|_| "storage_corrupt")?;
     if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
@@ -774,13 +783,17 @@ pub fn file_preview_summary_with_targets(
     let mut stack_targets = Vec::with_capacity(1);
     if total_count == 1 {
         let single = &entries[0];
-        let single_previewable_image =
-            single.exists && !single.is_dir && single.is_image && single.previewable != Some(false);
+        let single_previewable_image = image_file_preview
+            && single.exists
+            && !single.is_dir
+            && single.is_image
+            && single.previewable != Some(false);
         if !single_previewable_image {
             stack_targets.push(FileIconTarget {
                 path: single.path.clone(),
                 exists: single.exists,
                 is_dir: single.is_dir,
+                extension_only: !image_file_preview && single.is_image && !single.is_dir,
             });
         }
     }
@@ -2480,6 +2493,15 @@ mod file_display_tests {
             single_image_targets.is_empty(),
             "single previewable image file must skip NSWorkspace icon extraction"
         );
+        let (_, disabled_image_targets) = file_preview_summary_with_options(
+            &serde_json::to_string(&vec![&image_file]).unwrap(),
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(disabled_image_targets.len(), 1);
+        assert!(disabled_image_targets[0].extension_only);
+        assert!(!disabled_image_targets[0].is_dir);
 
         let missing_file = root.join("gone.txt");
         let (_, missing_targets) = file_preview_summary_with_targets(

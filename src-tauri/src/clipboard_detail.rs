@@ -182,6 +182,11 @@ impl VerifiedImageCache {
         inner.local_probes.insert(stamp, probed, 0, None);
     }
 
+    pub(crate) fn clear_local_probes(&self) {
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.local_probes.clear();
+    }
+
     pub(crate) fn clear(&self) {
         let mut inner = nami::lock_or_recover(&self.inner);
         inner.entries.clear();
@@ -423,8 +428,31 @@ fn apply_initial_file_entries(
     Ok(page.total_count)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_with_options(
+    detail: ClipboardDetail,
+    root: &Path,
+    measure_files: bool,
+    image_file_paths: Option<Vec<String>>,
+    directory_paths: &[String],
+    verified_cache: Option<&VerifiedImageCache>,
+    resolve_open_target: bool,
+) -> Result<ClipboardDetail, String> {
+    enrich_with_preview_options(
+        detail,
+        root,
+        measure_files,
+        image_file_paths,
+        directory_paths,
+        verified_cache,
+        resolve_open_target,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enrich_with_preview_options(
     mut detail: ClipboardDetail,
     root: &Path,
     measure_files: bool,
@@ -432,6 +460,7 @@ pub(crate) fn enrich_with_options(
     directory_paths: &[String],
     verified_cache: Option<&VerifiedImageCache>,
     resolve_open_target: bool,
+    image_file_preview: bool,
 ) -> Result<ClipboardDetail, String> {
     let image = match detail.kind.as_str() {
         "image" => {
@@ -472,7 +501,8 @@ pub(crate) fn enrich_with_options(
                             detail.size = Some(metadata.len());
                         }
                     }
-                    let should_probe_image = entry.exists
+                    let should_probe_image = image_file_preview
+                        && entry.exists
                         && !entry.is_dir
                         && (entry.is_image || path.extension().is_none());
                     let probed = metadata.as_ref().and_then(|metadata| {
@@ -496,10 +526,14 @@ pub(crate) fn enrich_with_options(
                         entry.mtime_ms = probed.mtime_ms;
                         detail.width = probed.width;
                         detail.height = probed.height;
-                    } else if entry.is_image {
+                    } else if image_file_preview && entry.is_image {
                         entry.previewable = Some(false);
                     } else if let Some(metadata) = metadata.as_ref() {
-                        if entry.exists && !entry.is_dir && probe_local_text_file(path, metadata) {
+                        if entry.exists
+                            && !entry.is_dir
+                            && !entry.is_image
+                            && probe_local_text_file(path, metadata)
+                        {
                             entry.text_previewable = Some(true);
                         }
                     }
@@ -1119,6 +1153,82 @@ mod tests {
             cached.unwrap().map(|item| (item.width, item.height)),
             Some(WIDE_DIMENSIONS)
         );
+        // Stored image entry survives clear_local_probes(), while local_probes is cleared.
+        let stored_relative = format!("origin/ab/{}.png", "ab".repeat(32));
+        let stored_path = root.join(&stored_relative);
+        std::fs::create_dir_all(stored_path.parent().unwrap()).unwrap();
+        std::fs::write(&stored_path, WIDE_PNG).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stored_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        cache.insert(
+            &root,
+            &stored_relative,
+            VerifiedImageMeta {
+                size: 42,
+                width: Some(10),
+                height: Some(10),
+            },
+        );
+        cache.clear_local_probes();
+        assert!(cache.lookup_local_image(&path).is_none());
+        assert!(cache.lookup(&root, &stored_relative).is_some());
+
+        // Disabling image_file_preview skips local image probing, dimensions, previewable, and SVG text probing.
+        let svg_path = root.join("icon.svg");
+        std::fs::write(
+            &svg_path,
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'/>",
+        )
+        .unwrap();
+        let png_no_preview = enrich_with_preview_options(
+            detail("files", &single_text),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                png_no_preview.width,
+                png_no_preview.height,
+                png_no_preview.files[0].previewable,
+                png_no_preview.files[0].text_previewable
+            ),
+            (None, None, None, None)
+        );
+        assert!(png_no_preview.size.is_some());
+        assert!(cache.lookup_local_image(&path).is_none());
+
+        let svg_text = serde_json::to_string(&[svg_path.to_string_lossy().to_string()]).unwrap();
+        let svg_no_preview = enrich_with_preview_options(
+            detail("files", &svg_text),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                svg_no_preview.width,
+                svg_no_preview.height,
+                svg_no_preview.files[0].previewable,
+                svg_no_preview.files[0].text_previewable
+            ),
+            (None, None, None, None)
+        );
+
         // Modifying the file invalidates the cached stamp immediately.
         std::fs::write(&path, b"not-an-image").unwrap();
         assert!(cache.lookup_local_image(&path).is_none());
