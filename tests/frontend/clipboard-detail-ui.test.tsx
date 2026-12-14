@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
+import { ClipboardUrlCard } from '../../src/clipboard/ClipboardSmartDetail';
 import { ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { useRecordPointer } from '../../src/shared/recordFocus';
 import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
@@ -1010,20 +1011,18 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
     if (name === 'clipboard_text_copy') return null;
     return baseInvoke(name, args);
   });
-  // URL card: only Clean URL appears locally with a copy button (no Decoded row or query-parameter table).
+  // URL card: only Link appears with Copy Link (no Clean row, Decoded row, or query-parameter table).
   first().text = 'https://example.test/wiki/%E4%B8%AD%E6%96%87?id=42&utm_source=share&q=%E6%B5%8B%E8%AF%95&next=https%3A%2F%2Ftarget.test%2Fgo';
   direct();
-  const cleanUrl = 'https://example.test/wiki/%E4%B8%AD%E6%96%87?id=42&q=%E6%B5%8B%E8%AF%95&next=https%3A%2F%2Ftarget.test%2Fgo';
-  expect(await within(pane()).findByText(cleanUrl)).toBeTruthy();
+  await waitFor(() => expect(pane().querySelector('.clipboard-smart-url .clipboard-detail-text')?.textContent).toBe(first().text));
+  expect(pane().querySelector('.clipboard-smart-url [data-meta="clean-url"]')).toBeNull();
   expect(within(pane()).queryByText('Decoded')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-params')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
   expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).getAllByRole('button', { name: /^Copy\b/ }).map((button) => button.getAttribute('aria-label')))
-    .toEqual(['Copy Link', 'Copy Clean']);
+    .toEqual(['Copy Link']);
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Link' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: first().text }));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Clean' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: cleanUrl }));
 
   // DateTime card: ISO UTC -> Local, Unix (s), Unix (ms) copyable; Relative has no copy button
   first().text = '2026-11-25T00:22:55Z';
@@ -1460,22 +1459,30 @@ it('renders smart structured views and plain text consistently without any Rich/
 
 it('aligns detail key-value rows on a shared grid with left-aligned wrapping values for long labels and results', async () => {
   const longVal = 'https://example.test/very/long/value/'.repeat(6);
-  const expectedClean = `https://example.test/page?target=${encodeURIComponent(longVal)}&id=1`;
-  first().text = `https://example.test/page?target=${encodeURIComponent(longVal)}&utm_source=share&id=1`;
+  const expectedTarget = `https://target.example.test/page?target=${encodeURIComponent(longVal)}&id=1`;
+  const expectedTitle = 'Long Redirected Target Page';
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') {
+      return Promise.resolve({ title: expectedTitle, imageUrl: null, finalUrl: expectedTarget });
+    }
+    return baseInvoke(name, args);
+  });
+  first().text = 'https://short.example.test/go/123';
   direct();
 
-  await within(pane()).findByText('Clean');
+  await within(pane()).findByText('Target');
   const urlGrid = pane().querySelector('.clipboard-smart-url > .clipboard-smart-rows')!;
   expect(urlGrid).toBeTruthy();
-  expect(urlGrid.querySelectorAll('.clipboard-smart-divider')).toHaveLength(0);
+  expect(urlGrid.querySelectorAll('.clipboard-smart-divider')).toHaveLength(1);
   expect(urlGrid.querySelector('.clipboard-smart-params')).toBeNull();
 
   const keyNodes = [...urlGrid.querySelectorAll<HTMLElement>('.clipboard-smart-key')];
-  expect(keyNodes.map((node) => node.textContent)).toEqual(['Link', 'Clean']);
+  expect(keyNodes.map((node) => node.textContent)).toEqual(['Link', 'Target', 'Title']);
   expect(keyNodes.every((node) => node.getAttribute('title') === null)).toBe(true);
 
   const valueNodes = [...urlGrid.querySelectorAll<HTMLElement>('.clipboard-smart-value')];
-  expect(valueNodes.map((node) => node.textContent)).toEqual([first().text, expectedClean]);
+  expect(valueNodes.map((node) => node.textContent)).toEqual([first().text, expectedTarget, expectedTitle]);
   expect(valueNodes.every((node) => node.getAttribute('title') === null)).toBe(true);
 
   // Footer metadata retains label/value structure without native title tooltips anywhere in the detail pane.
@@ -2658,7 +2665,7 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
     const detailPane = pane();
     const toolbar = detailPane.querySelector<HTMLElement>('.clipboard-detail-toolbar')!;
     const pinButton = await within(detailPane).findByRole('button', { name: 'Pin' });
-    const urlCopyButton = await within(detailPane).findByRole('button', { name: 'Copy Clean' });
+    const urlCopyButton = await within(detailPane).findByRole('button', { name: 'Copy Link' });
 
     // Clipboard detail icon buttons never render tooltip bubbles.
     fireEvent.mouseOver(pinButton);
@@ -3038,10 +3045,11 @@ it('loads detail link preview image and places webpage title inside the URL card
   expect(detail.querySelector('.record-feedback')).toBeNull();
   expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('CatGod on X');
 
-  // Turning off link previews hides preview & title and skips fetching.
+  // Turning off link previews removes the embedded URL card, renders raw URL text directly, and skips fetching.
   previewResponse = { title: 'Should Not Fetch', imageUrl: 'nami-media://localhost/link-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=2' };
   await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
-  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"]')).toBeNull());
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url')).toBeNull());
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://x.com/CatGodSandHive/status/2122118956232388907?utm_source=test');
   expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
   expect(calls('clipboard_link_preview_get')).toHaveLength(1);
 });
@@ -3312,7 +3320,7 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Bilibili Video Title'));
 
-  // Cover preview stays outside above the unified URL card; Link + Clean sit in the top local zone, separated by 1 divider from remote Title + Target.
+  // Cover preview stays outside above the unified URL card; Link + Target sit in the top URL zone, separated by 1 divider from Title below.
   const content = detail.querySelector('.clipboard-detail-content')!;
   const stage = content.querySelector('.clipboard-link-preview-stage')!;
   const card = content.querySelector('.clipboard-smart-url')!;
@@ -3323,24 +3331,36 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   expect(card.querySelector('[data-meta="source"] .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(trackingUrl);
   expect(within(card.querySelector<HTMLElement>('[data-meta="source"]')!).getByRole('button', { name: 'Copy Link' })).toBeTruthy();
 
-  // (Link + Clean) | (Title + Target) -> exactly 1 divider, no query-parameter section.
-  expect([...card.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link', 'Clean', 'Title', 'Target']);
+  // (Link + Target) | (Title) -> exactly 1 divider, zero clean-url row, no query-parameter section.
+  expect([...card.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link', 'Target', 'Title']);
+  expect(card.querySelector('[data-meta="clean-url"]')).toBeNull();
   expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(1);
   expect(card.querySelector('.clipboard-smart-section.clipboard-smart-divider')).toBeTruthy();
   expect(card.querySelector('.clipboard-smart-params')).toBeNull();
   expect(card.querySelector('[data-meta="final-url"]')).toBeTruthy();
 
-  // Disabling link previews hides cover image, divider, title, and redirect target while keeping only Link + Clean.
-  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
-  await waitFor(() => expect(card.querySelector('[data-meta="title"]')).toBeNull());
-  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
-  expect(card.querySelector('[data-meta="final-url"]')).toBeNull();
-  expect(card.querySelector('[data-meta="source"] .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(trackingUrl);
-  expect([...card.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link', 'Clean']);
-  expect(within(card as HTMLElement).queryByText('vd_source')).toBeNull();
-  expect(card.querySelectorAll('.clipboard-smart-divider')).toHaveLength(0);
+  // Localized zh-CN card keys use 链接 / 目标链接 / 标题 when link preview is enabled.
+  const zhCard = render(
+    <ClipboardUrlCard
+      source={trackingUrl}
+      sourceText={trackingUrl}
+      finalUrl="https://m.bilibili.com/video/BV1xx411c7mD"
+      title="Bilibili Video Title"
+      canCopy
+      onCopy={vi.fn().mockResolvedValue(true)}
+      t={translator('zh-CN')}
+    />,
+  );
+  expect([...zhCard.container.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['链接', '目标链接', '标题']);
+  zhCard.unmount();
 
-  // Plain query URL without tracking params (previews off) renders Link row only with zero dividers.
+  // Disabling link previews removes the embedded URL card completely and renders raw text directly.
+  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url')).toBeNull());
+  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(trackingUrl);
+
+  // Plain query URL without tracking params (previews off) renders raw link directly without URL card.
   records[1] = {
     ...first(),
     id: 'first',
@@ -3351,13 +3371,10 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
     date: sampleDate,
   };
   await emit('clipboard_changed', 2);
-  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(plainQueryUrl));
-  const plainQueryCard = detail.querySelector('.clipboard-smart-url')!;
-  expect([...plainQueryCard.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link']);
-  expect(plainQueryCard.querySelectorAll('.clipboard-smart-divider')).toHaveLength(0);
-  expect(within(plainQueryCard as HTMLElement).queryByText('page')).toBeNull();
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(plainQueryUrl));
+  expect(detail.querySelector('.clipboard-smart-url')).toBeNull();
 
-  // Bare link with previews off stays inside the unified card with only the Link row and zero dividers.
+  // Bare link with previews off renders raw text directly without URL card.
   records[1] = {
     ...first(),
     id: 'first',
@@ -3368,10 +3385,8 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
     date: sampleDate,
   };
   await emit('clipboard_changed', 3);
-  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(bareUrl));
-  const bareCard = detail.querySelector('.clipboard-smart-url')!;
-  expect([...bareCard.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link']);
-  expect(bareCard.querySelectorAll('.clipboard-smart-divider')).toHaveLength(0);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(bareUrl));
+  expect(detail.querySelector('.clipboard-smart-url')).toBeNull();
 });
 
 it('displays localized mainstream email provider names in Type metadata and falls back to Email for unknown domains', async () => {
@@ -5911,7 +5926,6 @@ it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, expor
   });
 
   const richUrl = 'https://auth.example.test/cb?q=%E6%B5%8B%E8%AF%95+Nami&redirect_uri=https%3A%2F%2Fapp.test%2Fgo%3Fa%3D1&tag=v1&tag=v2&utm_source=share&debug';
-  const expectedCleanUrl = 'https://auth.example.test/cb?q=%E6%B5%8B%E8%AF%95+Nami&redirect_uri=https%3A%2F%2Fapp.test%2Fgo%3Fa%3D1&tag=v1&tag=v2&debug=';
 
   records[1] = {
     ...first(),
@@ -5926,15 +5940,11 @@ it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, expor
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
 
-  // Defaults to Raw tab with intact Clean URL card and zero params preview DOM.
+  // Defaults to Raw tab with URL card (Link row only, zero clean-url row) and zero params preview DOM.
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(richUrl));
   expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
   expect(within(pane()).getByRole('tab', { name: 'Params' }).getAttribute('aria-selected')).toBe('false');
-  const rawCleanRow = pane().querySelector('.clipboard-smart-url [data-meta="clean-url"]')!;
-  expect(rawCleanRow.querySelector('.clipboard-smart-key')?.textContent).toBe('Clean');
-  expect(rawCleanRow.querySelector('.clipboard-smart-value')?.textContent).toBe(expectedCleanUrl);
-  fireEvent.click(within(rawCleanRow as HTMLElement).getByRole('button', { name: 'Copy Clean' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: expectedCleanUrl }));
+  expect(pane().querySelector('.clipboard-smart-url [data-meta="clean-url"]')).toBeNull();
   expect(pane().querySelector('.clipboard-url-params-preview')).toBeNull();
 
   // Tab switches to Params tab: omits duplicate Clean row and shows decoded rows, repeated keys, empty value placeholder without copy button, zero native title.
@@ -6226,7 +6236,7 @@ it('gates detail smart tabs, inspector cards, single-file Content preview, image
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('#3b82f6'));
   expect(detail.querySelector('.clipboard-smart-color')).toBeNull();
 
-  // 4) Link with urls group disabled suppresses both URL Params tab and link preview IPC.
+  // 4) Link with urls group disabled suppresses URL Params tab, link preview IPC, and embedded URL card (renders raw link directly).
   records[1] = {
     ...records[1],
     id: 'first',
@@ -6239,7 +6249,8 @@ it('gates detail smart tabs, inspector cards, single-file Content preview, image
   bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, urls: false };
   await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
   await emit('clipboard_changed', 4);
-  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url')).not.toBeNull());
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://example.com/?a=1&utm_source=x'));
+  expect(detail.querySelector('.clipboard-smart-url')).toBeNull();
   expect(within(detail).queryByRole('tab', { name: 'Params' })).toBeNull();
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 

@@ -97,55 +97,30 @@ describe('smartDetail', () => {
     }
   });
 
-  it('parses tracking-parameter URLs into cleanUrl and flags qualifying query-param URLs lazily', () => {
-    const tracked = analyzeSmartDetail('https://example.test/video?id=42&utm_source=share&fbclid=abc&si=xyz&tab=info');
-    expect(tracked).toEqual({
+  it('flags qualifying query-param and hash-query URLs lazily while ignoring trivial or tracking-only single params', () => {
+    expect(analyzeSmartDetail('https://example.test/video?id=42&utm_source=share&fbclid=abc&si=xyz&tab=info')).toEqual({
       kind: 'url',
-      cleanUrl: 'https://example.test/video?id=42&tab=info',
-      removedTrackingCount: 3,
-      hasQueryParams: true,
     });
 
-    const onlyTracking = analyzeSmartDetail('https://example.test/post?utm_campaign=launch&spm=1.2');
-    expect(onlyTracking).toEqual({
+    expect(analyzeSmartDetail('https://example.test/post?utm_campaign=launch&spm=1.2')).toEqual({
       kind: 'url',
-      cleanUrl: 'https://example.test/post',
-      removedTrackingCount: 2,
-      hasQueryParams: true,
     });
 
-    // Single short tracking param still gets cleanUrl without showing an unnecessary Params tab.
-    expect(analyzeSmartDetail('https://example.test/post?utm_source=x')).toEqual({
-      kind: 'url',
-      cleanUrl: 'https://example.test/post',
-      removedTrackingCount: 1,
-      hasQueryParams: false,
-    });
+    // Single short param (including a single short tracking param) does not open an unnecessary Params tab.
+    expect(analyzeSmartDetail('https://example.test/post?utm_source=x')).toBeNull();
 
-    // Percent-encoded single-param, multi-param, long single-param, and SPA hash-query URLs flag hasQueryParams while staying url (never decoded).
+    // Percent-encoded single-param, multi-param, long single-param, and SPA hash-query URLs flag url (never decoded).
     expect(analyzeSmartDetail('https://example.test/wiki/%E4%B8%AD%E6%96%87?q=%E6%B5%8B%E8%AF%95')).toEqual({
       kind: 'url',
-      cleanUrl: null,
-      removedTrackingCount: 0,
-      hasQueryParams: true,
     });
     expect(analyzeSmartDetail('https://example.test/api?k0=v0&k1=v1')).toEqual({
       kind: 'url',
-      cleanUrl: null,
-      removedTrackingCount: 0,
-      hasQueryParams: true,
     });
     expect(analyzeSmartDetail('https://example.test/auth?token=0123456789abcdef')).toEqual({
       kind: 'url',
-      cleanUrl: null,
-      removedTrackingCount: 0,
-      hasQueryParams: true,
     });
     expect(analyzeSmartDetail('https://app.example.test/#/callback?code=abc123&state=xyz')).toEqual({
       kind: 'url',
-      cleanUrl: null,
-      removedTrackingCount: 0,
-      hasQueryParams: true,
     });
 
     // Trivial single short param, bare URL, empty query, credentialed URL, and non-HTTP URLs stay null.
@@ -158,9 +133,6 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('ftp://ftp.example.com/%E4%B8%AD%E6%96%87')).toBeNull();
     expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
       kind: 'url',
-      cleanUrl: 'https://github.com/aihaipeng/nami?tab=code',
-      removedTrackingCount: 1,
-      hasQueryParams: true,
     });
   });
 

@@ -25,7 +25,6 @@ import {
   type SmartMath,
   type SmartNumber,
   type SmartTimestamp,
-  type SmartUrl,
 } from './smartDetail';
 
 function useCopiedKey(t: Translate, resetKey?: string) {
@@ -258,10 +257,9 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
   </div>;
 }
 
-export function ClipboardUrlCard({ source = null, sourceText = null, url, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
+export function ClipboardUrlCard({ source = null, sourceText = null, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
   source?: ReactNode;
   sourceText?: string | null;
-  url: SmartUrl | null;
   title?: string | null;
   finalUrl?: string | null;
   recordKey?: string;
@@ -270,18 +268,17 @@ export function ClipboardUrlCard({ source = null, sourceText = null, url, title 
   t: Translate;
 }) {
   const cleanTitle = title?.trim() || null;
-  const cleanUrl = url?.cleanUrl ?? null;
   const cleanFinalUrl = finalUrl?.trim() || null;
   const copyableSource = sourceText || null;
   const { copied, announcement, copyValue } = useCopiedKey(
     t,
-    recordKey ?? `${copyableSource ?? ''}\0${cleanUrl ?? ''}\0${cleanTitle ?? ''}\0${cleanFinalUrl ?? ''}`,
+    recordKey ?? `${copyableSource ?? ''}\0${cleanFinalUrl ?? ''}\0${cleanTitle ?? ''}`,
   );
-  const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== cleanUrl ? cleanFinalUrl : null;
+  const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== copyableSource?.trim() ? cleanFinalUrl : null;
   const hasSource = source !== null && source !== undefined && source !== false;
-  const hasLocalRows = hasSource || cleanUrl !== null;
-  const hasPreviewRows = cleanTitle !== null || displayFinalUrl !== null;
-  if (!hasLocalRows && !hasPreviewRows) return null;
+  const hasUrlRows = hasSource || displayFinalUrl !== null;
+  const hasTitleRow = cleanTitle !== null;
+  if (!hasUrlRows && !hasTitleRow) return null;
   return <div className="clipboard-smart-card clipboard-smart-url" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       {hasSource && <div className="clipboard-smart-row" data-meta="source">
@@ -294,25 +291,19 @@ export function ClipboardUrlCard({ source = null, sourceText = null, url, title 
           onClick={() => { void copyValue('source', copyableSource, onCopy); }}
         />}
       </div>}
-      {cleanUrl !== null && <div className="clipboard-smart-row" data-meta="clean-url">
-        <span className="clipboard-smart-key">{t('clipboardUrlClean')}</span>
-        <code className="clipboard-smart-value">{cleanUrl}</code>
-        <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardUrlClean'))}
-          onClick={() => { void copyValue('clean', cleanUrl, onCopy); }} />
+      {displayFinalUrl !== null && <div className="clipboard-smart-row" data-meta="final-url">
+        <span className="clipboard-smart-key">{t('clipboardUrlTarget')}</span>
+        <code className="clipboard-smart-value">{displayFinalUrl}</code>
+        <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardUrlTarget'))}
+          onClick={() => { void copyValue('final-url', displayFinalUrl, onCopy); }} />
       </div>}
-      {hasPreviewRows && <div className={`clipboard-smart-section${hasLocalRows ? ' clipboard-smart-divider' : ''}`}>
-        {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
+      {hasTitleRow && <div className={`clipboard-smart-section${hasUrlRows ? ' clipboard-smart-divider' : ''}`}>
+        <div className="clipboard-smart-row" data-meta="title">
           <span className="clipboard-smart-key">{t('clipboardDetailTitle')}</span>
           <span className="clipboard-smart-value clipboard-smart-value-plain">{cleanTitle}</span>
           <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardDetailTitle'))}
             onClick={() => { void copyValue('title', cleanTitle, onCopy); }} />
-        </div>}
-        {displayFinalUrl !== null && <div className="clipboard-smart-row" data-meta="final-url">
-          <span className="clipboard-smart-key">{t('clipboardUrlTarget')}</span>
-          <code className="clipboard-smart-value">{displayFinalUrl}</code>
-          <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardUrlTarget'))}
-            onClick={() => { void copyValue('final-url', displayFinalUrl, onCopy); }} />
-        </div>}
+        </div>
       </div>}
     </div>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
