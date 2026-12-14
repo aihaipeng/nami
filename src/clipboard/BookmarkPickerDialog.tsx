@@ -102,18 +102,14 @@ export function BookmarkPickerDialog({
       const total = optionCountRef.current;
       const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
       if (handleDialogEscape(event, () => cancelRef.current())) return;
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         if (modified || total === 0) return;
         event.preventDefault();
         event.stopPropagation();
         const cur = activeIndexRef.current;
-        const nextIndex = event.key === 'Home'
-          ? 0
-          : event.key === 'End'
-            ? total - 1
-            : cur < 0
-              ? (event.key === 'ArrowDown' ? 0 : total - 1)
-              : (cur + (event.key === 'ArrowDown' ? 1 : total - 1)) % total;
+        const nextIndex = cur < 0
+          ? (event.key === 'ArrowDown' ? 0 : total - 1)
+          : (cur + (event.key === 'ArrowDown' ? 1 : total - 1)) % total;
         activeIndexRef.current = nextIndex;
         setActiveIndex(nextIndex);
         listRef.current?.querySelectorAll<HTMLButtonElement>('button[role=option]')[nextIndex]?.focus({ preventScroll: true });

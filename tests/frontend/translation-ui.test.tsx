@@ -1045,9 +1045,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(resultRow('secondary').tabIndex).toBe(0);
     expect(resultRow('primary').tabIndex).toBe(-1);
     fireEvent.keyDown(resultRow('secondary'), { key: 'End' });
-    expect(document.activeElement).toBe(resultRow('source'));
-    fireEvent.keyDown(resultRow('source'), { key: 'Home' });
-    expect(document.activeElement).toBe(resultRow('primary'));
+    expect(document.activeElement).toBe(resultRow('secondary'));
+    fireEvent.keyDown(resultRow('secondary'), { key: 'Home' });
+    expect(document.activeElement).toBe(resultRow('secondary'));
 
     // M5: right-side scrollbar aria-label uses translation/source copy instead of "Scroll records".
     const scrollArea = detailPanel().querySelector<HTMLElement>('.history-list')!;

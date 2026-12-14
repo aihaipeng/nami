@@ -19,7 +19,7 @@ export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .cl
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
 
-export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'derivedCopy' | 'derivedPaste' | 'cycleView';
+export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'derivedCopy' | 'derivedPaste' | 'cycleView' | 'pageUp' | 'pageDown';
 
 export function dispatchClipboardDetailAction(action: ClipboardDetailAction): boolean {
   const detailEvent = new CustomEvent(CLIPBOARD_DETAIL_ACTION_EVENT, {
@@ -80,7 +80,7 @@ export function classifyClipboardRightKey(
   const target = event.target;
   const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
   if (target instanceof Element) {
-    if (target.closest('[role=scrollbar]') && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return null;
+    if (target.closest('[role=scrollbar]') && (event.key === 'PageUp' || event.key === 'PageDown')) return null;
   }
 
   const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;

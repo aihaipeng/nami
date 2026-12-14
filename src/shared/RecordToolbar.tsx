@@ -8,6 +8,7 @@ import { bookmarkColorVar, MAX_BOOKMARK_GROUPS, type BookmarkGroup } from './boo
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { HistoryWordmark } from './HistoryWordmark';
 import type { MessageKey } from './i18n';
+import { suppressHover } from './windowMoveGuard';
 
 export type HistoryFilterId = 'all' | ClipboardKind | `bookmark:${string}`;
 type FilterOptionId = HistoryFilterId | 'add-bookmark';
@@ -190,6 +191,7 @@ export function RecordToolbar({
     }
 
     if (wasSuspended) {
+      suppressHover();
       focusOption(filterActiveId);
     }
   }, [filterOpen, filterSuspended, filterActiveId, bookmarkGroups, canAddBookmark, filterFocusTarget]);
@@ -293,14 +295,10 @@ export function RecordToolbar({
           const currentBookmark = currentId?.startsWith('bookmark:')
             ? bookmarkGroups.find((group) => group.id === currentId.slice('bookmark:'.length)) ?? null
             : null;
-          if (!modified && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {
+          if (!modified && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
             event.preventDefault();
             event.stopPropagation();
-            const nextIndex = event.key === 'Home'
-              ? 0
-              : event.key === 'End'
-                ? orderedOptionIds.length - 1
-                : ((currentIndex >= 0 ? currentIndex : 0) + (event.key === 'ArrowDown' ? 1 : orderedOptionIds.length - 1)) % orderedOptionIds.length;
+            const nextIndex = ((currentIndex >= 0 ? currentIndex : 0) + (event.key === 'ArrowDown' ? 1 : orderedOptionIds.length - 1)) % orderedOptionIds.length;
             const nextId = orderedOptionIds[nextIndex];
             if (nextId) highlightOption(nextId, true);
             return;

@@ -7,10 +7,10 @@ import { clipboardCopyBinding, hasActiveTextSelection, isRecordBrowserDefaultNav
 
 export interface RecordMenuItem { action: string; label: string; icon: ReactNode; description?: string; disabled?: boolean; destructive?: boolean; active?: boolean; separatorBefore?: boolean; keyHint?: string; shortcut?: { binding: KeyBinding; keys: readonly string[]; aria?: string } | null }
 
-const navigation = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+const navigation = ['ArrowDown', 'ArrowUp'];
 
 function recordMenuAllowsBinding({ code, modifiers }: KeyBinding, allowTab = false) {
-  return code !== 'Escape' && (allowTab || code !== 'Tab') && (modifiers.length > 0 || (code !== 'Enter' && code !== 'Space' && !navigation.includes(code)));
+  return code !== 'Escape' && (allowTab || code !== 'Tab') && (modifiers.length > 0 || (code !== 'Enter' && code !== 'Space' && !navigation.includes(code) && code !== 'Home' && code !== 'End'));
 }
 
 export function recordMenuItems(
@@ -84,7 +84,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
         event.preventDefault();
         const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
         const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        const next = (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }}>
         {items.map((item) => <Fragment key={item.action}>

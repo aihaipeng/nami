@@ -203,11 +203,11 @@ export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys,
     const liveMax = Math.max(0, live.content - live.height);
     if (liveMax <= 0) return;
     const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? live.height : event.key === 'PageUp' ? -live.height : 0;
-    if (delta || event.key === 'Home' || event.key === 'End') {
+    if (delta) {
       showScrollbar();
       event.preventDefault();
       event.stopPropagation();
-      move(event.key === 'Home' ? 0 : event.key === 'End' ? liveMax : live.top + delta);
+      move(live.top + delta);
     }
   }
 

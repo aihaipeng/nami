@@ -1046,7 +1046,7 @@ describe('Settings', () => {
 
       const searchOptions = within(screen.getByRole('listbox', { name: 'Search results' })).getAllByRole('option');
       fireEvent.keyDown(searchInput, { key: 'End', code: 'End' });
-      expect(searchOptions.at(-1)?.getAttribute('aria-selected')).toBe('true');
+      expect(searchOptions[0].getAttribute('aria-selected')).toBe('true');
       fireEvent.keyDown(searchInput, { key: 'Home', code: 'Home' });
       expect(searchOptions[0].getAttribute('aria-selected')).toBe('true');
       fireEvent.keyDown(searchInput, { key: 'ArrowDown', code: 'ArrowDown' });
@@ -1321,13 +1321,17 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Sakura' }));
     await waitFor(() => expect(document.querySelector('.settings-theme-name')?.textContent).toBe('Sakura'));
 
-    // SearchableDropdown non-searchable listbox supports Home / End keys.
+    // SearchableDropdown non-searchable listbox supports ArrowDown / ArrowUp and ignores Home / End keys.
     const langBtn = screen.getByRole('button', { name: 'Interface Language: English' });
     fireEvent.click(langBtn);
     const listbox = await screen.findByRole('listbox', { name: 'Interface Language' });
     fireEvent.keyDown(listbox, { key: 'End' });
+    expect(document.activeElement?.textContent).toBe('English');
+    fireEvent.keyDown(listbox, { key: 'ArrowDown' });
     expect(document.activeElement?.textContent).toBe('简体中文');
     fireEvent.keyDown(listbox, { key: 'Home' });
+    expect(document.activeElement?.textContent).toBe('简体中文');
+    fireEvent.keyDown(listbox, { key: 'ArrowUp' });
     expect(document.activeElement?.textContent).toBe('English');
 
     // Settings command failure surfaces a settings toast instead of mounting .global-error.

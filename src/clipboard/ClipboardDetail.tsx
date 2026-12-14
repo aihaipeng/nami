@@ -6,9 +6,9 @@ import type { ViewProps } from '../App';
 import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { HistoryList } from '../shared/HistoryList';
+import { HistoryList, scrollViewportPage } from '../shared/HistoryList';
 import { handleTablistKeyDown } from '../shared/tablist';
-import { CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
@@ -1094,9 +1094,22 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setPickingBookmark(true);
     return false;
   }
+  const localModalOpen = editing !== null || confirmDelete || pickingBookmark || creatingBookmark;
+  const detailActionBlocked = localModalOpen || Boolean(snapshot.window.recordsEditorOpen);
+  const scrollDetail = useEffectEvent((direction: 'pageUp' | 'pageDown') => {
+    const scroller = panel.current?.querySelector<HTMLElement>('.history-list');
+    scrollViewportPage(scroller, direction);
+  });
   const handleDetailAction = useEffectEvent((event: Event) => {
     if (!active) return;
     const actionType = (event as CustomEvent<ClipboardDetailAction>).detail;
+    if (actionType === 'pageUp' || actionType === 'pageDown') {
+      event.preventDefault();
+      if (detailActionBlocked) return;
+      if (!translateActive && (!current || loading)) return;
+      scrollDetail(actionType);
+      return;
+    }
     if (translateActive && (actionType === 'copy' || actionType === 'paste' || actionType === 'derivedCopy' || actionType === 'derivedPaste' || actionType === 'cycleView')) return;
     if ((actionType === 'derivedCopy' || actionType === 'derivedPaste') && activeDetailView === 'default') return;
     if (actionType === 'paste' && activeDetailView === 'default') return;
@@ -1109,7 +1122,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       && actionType !== 'derivedPaste'
       && actionType !== 'cycleView') return;
     event.preventDefault();
-    if (!current || loading || editing !== null || confirmDelete || pickingBookmark || creatingBookmark || snapshot.window.recordsEditorOpen) return;
+    if (!current || loading || detailActionBlocked) return;
     if (actionType === 'cycleView') {
       if (showImageModeSwitch) {
         selectImageViewMode(inImageTextMode ? 'image' : 'text');
@@ -1175,7 +1188,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       dispatchClipboardDetailAction('cycleView');
     });
     const actionSub = listen<unknown>('clipboard_detail_action', ({ payload }) => {
-      if (disposed || (payload !== 'copy' && payload !== 'paste')) return;
+      if (disposed) return;
+      if (payload === 'pageUp' || payload === 'pageDown') {
+        dispatchClipboardDetailAction(payload);
+        return;
+      }
+      if (payload !== 'copy' && payload !== 'paste') return;
       handleExternalDetailAction(payload);
     });
     return () => {
@@ -1184,11 +1202,29 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       void actionSub.then((unlisten) => unlisten()).catch(() => {});
     };
   }, [active, native]);
+  const handleNativeDetailWindowKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!active || !snapshot.capabilities.nativeHistory || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+    if (detailActionBlocked) return;
+    if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
+    const target = event.target;
+    const fromPage = target === document.body || target === document.documentElement || target === document || target === window;
+    if (!fromPage) return;
+    if (!translateActive && (!current || loading)) return;
+    event.preventDefault();
+    scrollDetail(event.key === 'PageDown' ? 'pageDown' : 'pageUp');
+  });
+  useEffect(() => {
+    if (!active || !snapshot.capabilities.nativeHistory) return;
+    window.addEventListener('keydown', handleNativeDetailWindowKey);
+    return () => window.removeEventListener('keydown', handleNativeDetailWindowKey);
+  }, [active, snapshot.capabilities.nativeHistory]);
   useClipboardEscape({
     active,
     windowState: snapshot.window,
     command,
-    localModalOpen: editing !== null || confirmDelete || pickingBookmark || creatingBookmark,
+    localModalOpen,
   });
   const canCopyDerived = native && current !== null && snapshot.capabilities.clipboardWrite;
   const translateActive = Boolean(
@@ -1908,7 +1944,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       panel.current.focus({ preventScroll: true });
     }
   }} onKeyDown={(event) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      return;
+    }
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const target = event.target;
     if ((event.key === ' ' || event.code === 'Space')
       && target instanceof Element
@@ -1916,20 +1957,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       event.stopPropagation();
       return;
     }
-    if (event.key !== 'PageDown' && event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'End') return;
-    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="tab"], [role="tablist"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
-    const scroller = panel.current?.querySelector<HTMLElement>('.history-list');
-    if (!scroller) return;
-    const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-    if (maxTop <= 0) return;
+    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
     event.preventDefault();
-    const pageStep = Math.max(40, scroller.clientHeight);
-    const nextTop = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? maxTop
-        : Math.max(0, Math.min(maxTop, scroller.scrollTop + (event.key === 'PageDown' ? pageStep : -pageStep)));
-    scroller.scrollTo({ top: nextTop });
+    scrollDetail(event.key === 'PageDown' ? 'pageDown' : 'pageUp');
   }}>
     {translateActive ? <Suspense fallback={null}><LazyClipboardDetailTranslate
       t={t}
