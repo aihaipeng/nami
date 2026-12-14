@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -48,6 +49,7 @@ export function ClipboardEditor({
   const navigation = confirmMode !== null;
   const confirmation = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLFormElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const closingRef = useRef(false);
   const savingRef = useRef(false);
@@ -264,10 +266,31 @@ export function ClipboardEditor({
     close();
   }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-label={t('recordNote')} tabIndex={-1}
+      inert={navigation}
       onSubmit={(event) => { event.preventDefault(); if (!navigation) void save(); }}>
-      <ActivityBeam label={t('working')} active={!detail && !error || saving} />
+      <ActivityBeam label={t('working')} active={(!detail && !error) || (saving && !navigation)} />
       <div aria-hidden={!detail || undefined} inert={!detail || navigation}>
-        <label><span className="clipboard-editor-label">{t('editorTitle')}</span><input aria-label={t('editorTitle')} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} /></label>
+        <label>
+          <span className="clipboard-editor-label">{t('editorTitle')}</span>
+          <span className="clipboard-editor-title-field">
+            <input ref={titleInputRef} aria-label={t('editorTitle')} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} disabled={!detail || saving || closing} />
+            {title.length > 0 && detail !== null && !saving && !closing && (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="clipboard-editor-title-clear"
+                aria-label={t('clearTitle')}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setTitle('');
+                  titleInputRef.current?.focus({ preventScroll: true });
+                }}
+              >
+                <X aria-hidden="true" />
+              </button>
+            )}
+          </span>
+        </label>
         <label><span className="clipboard-editor-label">{t('editorContent')}</span><textarea className={nonEditable ? 'non-editable' : undefined} aria-label={t('editorContent')} aria-description={!nonEditable && !saveTitle ? t('editorNewlineHint') : undefined} value={content} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!nonEditable && !saveTitle) setText(event.target.value); }} disabled={nonEditable || !detail || saving || closing} /></label>
       </div>
       {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? failedMessage : t('editorLoadFailed')}{!detail && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}
@@ -275,14 +298,27 @@ export function ClipboardEditor({
         <button type="button" onClick={() => close()} disabled={saving || closing} aria-keyshortcuts="Escape">{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
         <button type="submit" className={willDelete ? 'clipboard-editor-danger-action' : undefined} disabled={!detail || saving || closing} aria-keyshortcuts="Enter">{willDelete ? t('clipboardDeleteConfirm') : t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
       </div>
-      {navigation && <div ref={confirmation} tabIndex={-1} className="clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={confirmHeading}>
-        <strong>{confirmHeading}</strong><p>{confirmMessage}</p>{error && <p role="alert" className="clipboard-editor-error">{failedMessage}</p>}
-        <div className="clipboard-editor-actions">
+    </form>
+    {navigation && <div
+      className="clipboard-delete-confirm-layer clipboard-navigation-confirm-layer"
+      onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault(); }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || event.target !== event.currentTarget) return;
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+    >
+      <div ref={confirmation} tabIndex={-1} className="clipboard-delete-confirm clipboard-navigation-confirm" role="alertdialog" aria-modal="true" aria-label={confirmHeading}>
+        <ActivityBeam label={t('working')} active={saving} />
+        <strong>{confirmHeading}</strong>
+        <p>{confirmMessage}</p>
+        {error && <p role="alert" className="clipboard-editor-error">{failedMessage}</p>}
+        <div className="clipboard-delete-confirm-actions">
           <button type="button" data-confirm-action="cancel" aria-keyshortcuts="Escape" disabled={saving || closing} onClick={cancelNavigation}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
           {confirmMode !== 'delete' && <button type="button" data-confirm-action="discard" disabled={saving || closing} onClick={() => close(confirmMode === 'navigation')}>{t('editorDiscard')}</button>}
-          <button type="button" data-initial-focus data-confirm-action="save" className={isDeleteConfirm ? 'clipboard-editor-danger-action' : undefined} aria-keyshortcuts="Enter" disabled={saving || closing} onClick={() => void save(confirmMode === 'navigation', true)}>{isDeleteConfirm ? t('clipboardDeleteConfirm') : t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
+          <button type="button" data-initial-focus data-confirm-action="save" className={isDeleteConfirm ? 'clipboard-delete-confirm-action clipboard-editor-danger-action' : undefined} aria-keyshortcuts="Enter" disabled={saving || closing} onClick={() => void save(confirmMode === 'navigation', true)}>{isDeleteConfirm ? t('clipboardDeleteConfirm') : t('editorSave')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span></button>
         </div>
-      </div>}
-    </form>
+      </div>
+    </div>}
   </div>, target);
 }
