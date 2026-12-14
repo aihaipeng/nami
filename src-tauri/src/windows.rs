@@ -1987,6 +1987,7 @@ fn ensure_clipboard_detail_webview(app: &AppHandle, window: &Window) -> Result<(
     )
     .transparent(true)
     .focused(false)
+    .on_navigation(crate::is_allowed_app_navigation)
     .with_webview_configuration(shared_config);
     let detail = window
         .add_child(
@@ -2568,6 +2569,7 @@ fn create_on_main(
     let related_wk = any_existing_related_wk(app);
     let config = unsafe { build_tuned_webview_config(marker, related_wk) };
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .on_navigation(crate::is_allowed_app_navigation)
         .title(if label == "settings" {
             settings_title(app)
         } else {
@@ -5664,5 +5666,18 @@ mod stage_layout_tests {
         // Once translation window is hidden and idle, deep-sleep trim reclaims the screenshot buffer.
         trim_deep_sleep_runtime_memory(&state);
         assert!(nami::lock_or_recover(&state.translation_screenshot).is_none());
+    }
+
+    #[test]
+    fn navigation_guard_permits_only_app_origins() {
+        assert!(crate::is_allowed_app_navigation(
+            &tauri::Url::parse("tauri://localhost/index.html").unwrap()
+        ));
+        assert!(crate::is_allowed_app_navigation(
+            &tauri::Url::parse("about:blank").unwrap()
+        ));
+        assert!(!crate::is_allowed_app_navigation(
+            &tauri::Url::parse("https://example.com").unwrap()
+        ));
     }
 }

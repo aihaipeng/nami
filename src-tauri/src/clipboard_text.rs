@@ -119,6 +119,14 @@ pub(crate) fn clear_image_text_cache() {
     nami::lock_or_recover(&IMAGE_TEXT_CACHE).clear();
 }
 
+pub(crate) fn clear_qr_cache() {
+    nami::lock_or_recover(&IMAGE_TEXT_CACHE).qr.clear();
+}
+
+fn image_qr_enabled(state: &AppState) -> bool {
+    nami::lock_or_recover(&state.clipboard_options).effective_image_qr_enabled()
+}
+
 fn auto_image_ocr_enabled(app: &AppHandle) -> bool {
     nami::lock_or_recover(&app.state::<AppState>().clipboard_options).auto_image_ocr
 }
@@ -232,6 +240,9 @@ impl PreviewQr {
 
 pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<String>, String> {
     let state = app.state::<AppState>();
+    if !image_qr_enabled(&state) {
+        return Ok(Vec::new());
+    }
     let Some(request) = PreviewQr::begin(&state, id) else {
         return Ok(Vec::new());
     };
@@ -239,8 +250,11 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
     let Some(_turn) = request.acquire(&state).await else {
         return Ok(Vec::new());
     };
+    if !image_qr_enabled(&state) {
+        return Ok(Vec::new());
+    }
     let id = request.id.clone();
-    let record = clipboard_runtime::database(app, move |db| db.clipboard_record(&id)).await?;
+    let record = clipboard_runtime::database_read(app, move |db| db.clipboard_record(&id)).await?;
     let root = clipboard_runtime::image_root(app)?;
     let verified_cache = std::sync::Arc::clone(&state.verified_image_cache);
     let app = app.clone();
@@ -249,7 +263,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
         let _vision_turn = _turn;
         let _explicit_guard = explicit_guard;
         let state = app.state::<AppState>();
-        if !request.is_current(&state) || record.kind != "image" {
+        if !image_qr_enabled(&state) || !request.is_current(&state) || record.kind != "image" {
             return Ok(Vec::new());
         }
         let Ok((path, fingerprint)) =
@@ -257,7 +271,7 @@ pub(crate) async fn detail_qr_codes(app: &AppHandle, id: String) -> Result<Vec<S
         else {
             return Ok(Vec::new());
         };
-        if !request.is_current(&state) {
+        if !image_qr_enabled(&state) || !request.is_current(&state) {
             return Ok(Vec::new());
         }
         if let Some(cached) = cache_get_qr(&fingerprint) {
@@ -1238,5 +1252,37 @@ mod tests {
         );
         assert!(state.vision_work.try_lock().is_ok());
         assert_eq!(ACTIVE_EXPLICIT_VISION.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn clear_image_text_cache_clears_both_ocr_and_qr_entries() {
+        clear_image_text_cache();
+        cache_insert_ocr("fp-test-ocr".into(), "detected text".into());
+        cache_insert_qr("fp-test-qr".into(), vec!["https://example.com".into()]);
+        assert_eq!(
+            cache_get_ocr("fp-test-ocr").as_deref(),
+            Some("detected text")
+        );
+        assert_eq!(
+            cache_get_qr("fp-test-qr"),
+            Some(vec!["https://example.com".to_string()])
+        );
+
+        clear_image_text_cache();
+        assert_eq!(cache_get_ocr("fp-test-ocr"), None);
+        assert_eq!(cache_get_qr("fp-test-qr"), None);
+    }
+
+    #[test]
+    fn clear_qr_cache_only_evicts_qr_entries_and_preserves_ocr() {
+        clear_image_text_cache();
+        cache_insert_ocr("fp-keep-ocr".into(), "ocr text".into());
+        cache_insert_qr("fp-drop-qr".into(), vec!["https://example.org".into()]);
+
+        clear_qr_cache();
+        assert_eq!(cache_get_ocr("fp-keep-ocr").as_deref(), Some("ocr text"));
+        assert_eq!(cache_get_qr("fp-drop-qr"), None);
+
+        clear_image_text_cache();
     }
 }

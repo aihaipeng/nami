@@ -1218,11 +1218,27 @@ fn fit_preview_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Optio
     target_w.max(target_h).clamp(1, max_w)
 }
 
+unsafe fn ensure_image_source_frame_within_limit(
+    source: *const std::ffi::c_void,
+    index: usize,
+) -> Result<(u32, u32, bool), &'static str> {
+    let (w, h, has_alpha) =
+        image_source_frame_dimensions_and_alpha(source, index).ok_or("clipboard_image_invalid")?;
+    if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
+        return Err("clipboard_image_limit");
+    }
+    Ok((w, h, has_alpha))
+}
+
 unsafe fn create_thumbnail_cg_image_at_index(
     source: *const std::ffi::c_void,
     index: usize,
     max_pixels: u32,
 ) -> Result<ImageHandle, &'static str> {
+    if source.is_null() {
+        return Err("clipboard_image_invalid");
+    }
+    ensure_image_source_frame_within_limit(source, index)?;
     let options: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
     let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
     let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
@@ -1606,8 +1622,7 @@ unsafe fn render_square_icon_thumb_from_source(
         return Err("clipboard_image_invalid");
     }
     let source = ImageHandle(source_ptr);
-    let (orig_w, orig_h, declared_alpha) =
-        image_source_frame_dimensions_and_alpha(source.0, 0).unwrap_or((size, size, true));
+    let (orig_w, orig_h, declared_alpha) = ensure_image_source_frame_within_limit(source.0, 0)?;
 
     let probe_max = if trim_transparent && declared_alpha {
         let desired_short = size.saturating_mul(2).clamp(64, 96);
@@ -3335,5 +3350,69 @@ mod tests {
         assert!(png_bytes(&png));
         assert!(png.len() < tiff_bytes.len() / 10);
         assert_eq!(crate::platform::image_dimensions(&png).unwrap(), (128, 128));
+    }
+
+    #[test]
+    fn thumbnail_decoders_reject_images_exceeding_64mp_limit() {
+        use flate2::{write::ZlibEncoder, Compression, Crc};
+        use std::io::Write;
+
+        fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + data.len());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc = Crc::new();
+            crc.update(kind);
+            crc.update(data);
+            out.extend_from_slice(&crc.sum().to_be_bytes());
+            out
+        }
+
+        // Build a valid tiny 10000x10000 (100 MP > 64 MP) 1-bit grayscale PNG.
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&10_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&10_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[1, 0, 0, 0, 0]);
+        let row = vec![0u8; 1 + 10_000 / 8];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        for _ in 0..10_000 {
+            encoder.write_all(&row).unwrap();
+        }
+        let idat = encoder.finish().unwrap();
+
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&png_chunk(b"IDAT", &idat));
+        png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        assert!(png.len() < LIMIT);
+
+        let dir = std::env::temp_dir().join(format!(
+            "nami-64mp-decoder-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.png");
+        std::fs::write(&path, &png).unwrap();
+
+        assert_eq!(
+            clipboard_image_preview(&png, 256).unwrap_err(),
+            "clipboard_image_limit"
+        );
+        assert_eq!(
+            clipboard_image_preview_from_path(&path, 256).unwrap_err(),
+            "clipboard_image_limit"
+        );
+        assert_eq!(
+            clipboard_image_preview_encoded_from_path(&path, 256).unwrap_err(),
+            "clipboard_image_limit"
+        );
+        assert_eq!(
+            clipboard_square_icon_thumb_from_path(&path, 44, true).unwrap_err(),
+            "clipboard_image_limit"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

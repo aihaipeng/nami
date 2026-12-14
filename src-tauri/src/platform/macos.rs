@@ -3367,23 +3367,17 @@ fn file_icon_cache() -> &'static Mutex<FileIconCache> {
 }
 
 pub(crate) fn clear_icon_caches() {
-    if let Ok(mut app_icons) = app_icon_cache().lock() {
-        app_icons.clear();
-    }
-    if let Ok(mut file_icons) = file_icon_cache().lock() {
-        file_icons.entries.clear();
-        file_icons.by_ext.clear();
-    }
+    nami::lock_or_recover(app_icon_cache()).clear();
+    let mut file_icons = nami::lock_or_recover(file_icon_cache());
+    file_icons.entries.clear();
+    file_icons.by_ext.clear();
 }
 
 pub(crate) fn trim_icon_caches_idle() {
-    if let Ok(mut app_icons) = app_icon_cache().lock() {
-        app_icons.prune_expired();
-    }
-    if let Ok(mut file_icons) = file_icon_cache().lock() {
-        file_icons.entries.clear();
-        file_icons.by_ext.clear();
-    }
+    nami::lock_or_recover(app_icon_cache()).prune_expired();
+    let mut file_icons = nami::lock_or_recover(file_icon_cache());
+    file_icons.entries.clear();
+    file_icons.by_ext.clear();
 }
 
 pub(crate) fn clear_url_cache() {
@@ -3494,10 +3488,11 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
         .trim()
         .trim_start_matches('.')
         .to_ascii_lowercase();
-    if let Ok(mut cache) = file_icon_cache().lock() {
-        if let Some(hit) = cache.by_ext.get_cloned(&ext) {
-            return hit;
-        }
+    if let Some(hit) = nami::lock_or_recover(file_icon_cache())
+        .by_ext
+        .get_cloned(&ext)
+    {
+        return hit;
     }
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
@@ -3515,10 +3510,10 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
             .as_deref()
             .map(png_bytes_data_url)
     });
-    if let Ok(mut cache) = file_icon_cache().lock() {
-        let bytes = rendered.as_ref().map_or(0, String::len);
-        cache.by_ext.insert(ext, rendered.clone(), bytes, None);
-    }
+    let bytes = rendered.as_ref().map_or(0, String::len);
+    nami::lock_or_recover(file_icon_cache())
+        .by_ext
+        .insert(ext, rendered.clone(), bytes, None);
     rendered
 }
 
@@ -3552,11 +3547,29 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
             }
         }
     }
-    let key = file_icon_cache_key(path, exists, is_dir);
-    if let Ok(mut cache) = file_icon_cache().lock() {
-        if let Some(hit) = cache.entries.get_cloned(&key) {
-            return hit;
+    let is_dataless = match std::fs::symlink_metadata(path) {
+        Ok(meta) if nami::clipboard::is_dataless_file(&meta) => true,
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::metadata(path)
+            .ok()
+            .is_some_and(|target| nami::clipboard::is_dataless_file(&target)),
+        _ => false,
+    };
+    if is_dataless {
+        if is_dir {
+            return folder_icon_data_url();
         }
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        return file_icon_data_url_for_extension(ext, false);
+    }
+    let key = file_icon_cache_key(path, exists, is_dir);
+    if let Some(hit) = nami::lock_or_recover(file_icon_cache())
+        .entries
+        .get_cloned(&key)
+    {
+        return hit;
     }
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
@@ -3569,10 +3582,10 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
                 .map(png_bytes_data_url)
         })
     });
-    if let Ok(mut cache) = file_icon_cache().lock() {
-        let bytes = rendered.as_ref().map_or(0, String::len);
-        cache.entries.insert(key, rendered.clone(), bytes, None);
-    }
+    let bytes = rendered.as_ref().map_or(0, String::len);
+    nami::lock_or_recover(file_icon_cache())
+        .entries
+        .insert(key, rendered.clone(), bytes, None);
     rendered
 }
 

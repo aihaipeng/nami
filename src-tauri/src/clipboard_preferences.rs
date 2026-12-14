@@ -564,6 +564,14 @@ impl ClipboardOptions {
         self.smart_views.images_colors && self.smart_views.image_file_preview
     }
 
+    pub(crate) fn effective_file_preview_enabled(&self) -> bool {
+        self.smart_views.docs_utilities && self.smart_views.file_preview
+    }
+
+    pub(crate) fn effective_image_qr_enabled(&self) -> bool {
+        self.smart_views.images_colors && self.smart_views.image_qr
+    }
+
     pub(crate) fn apply_display_preview_reset(&mut self) {
         self.image_height = DEFAULT_IMAGE_HEIGHT;
         self.show_invisible_characters = false;
@@ -1453,7 +1461,7 @@ pub async fn clipboard_link_preview_set(
     if effective_enabled {
         state.link_preview.reset_favicon_state();
     } else {
-        state.link_preview.on_clipboard_hidden();
+        state.link_preview.on_link_preview_disabled();
         crate::link_preview::clear_http_clients();
     }
     publish_controls(&app, &state);
@@ -1478,20 +1486,35 @@ pub async fn clipboard_smart_views_set(
         db.preference_set("clipboard_smart_views", &value)
     })
     .await?;
-    let (was_effective, is_effective, was_image_file_effective, is_image_file_effective) = {
+    let (
+        was_effective,
+        is_effective,
+        was_image_file_effective,
+        is_image_file_effective,
+        was_image_qr_effective,
+        is_image_qr_effective,
+        was_file_preview_effective,
+        is_file_preview_effective,
+    ) = {
         let mut options = nami::lock_or_recover(&state.clipboard_options);
         let was_effective = options.effective_link_preview_enabled();
         let was_image_file_effective = options.effective_image_file_preview_enabled();
+        let was_image_qr_effective = options.effective_image_qr_enabled();
+        let was_file_preview_effective = options.effective_file_preview_enabled();
         options.smart_views = next;
         (
             was_effective,
             options.effective_link_preview_enabled(),
             was_image_file_effective,
             options.effective_image_file_preview_enabled(),
+            was_image_qr_effective,
+            options.effective_image_qr_enabled(),
+            was_file_preview_effective,
+            options.effective_file_preview_enabled(),
         )
     };
     if was_effective && !is_effective {
-        state.link_preview.on_clipboard_hidden();
+        state.link_preview.on_link_preview_disabled();
         crate::link_preview::clear_http_clients();
     } else if !was_effective && is_effective {
         state.link_preview.reset_favicon_state();
@@ -1499,6 +1522,15 @@ pub async fn clipboard_smart_views_set(
     if was_image_file_effective && !is_image_file_effective {
         state.verified_image_cache.clear_local_probes();
         crate::media::clear_preview_source_cache();
+        crate::media::remove_file_thumbs_async(&app).await;
+        platform::clear_icon_caches();
+    }
+    if was_image_qr_effective && !is_image_qr_effective {
+        nami::lock_or_recover(&state.windows).invalidate_preview_qr();
+        crate::clipboard_text::clear_qr_cache();
+    }
+    if was_file_preview_effective && !is_file_preview_effective {
+        state.verified_image_cache.clear_text_probes();
     }
     publish_controls(&app, &state);
     Ok(next)
@@ -1986,6 +2018,8 @@ pub async fn records_storage_cleanup_apply(
             images: outcome.unreferenced_images,
             removed_files: outcome.removed_files,
             unreferenced_blobs: outcome.unreferenced_blobs,
+            removed_links: outcome.removed_links,
+            removed_links_overflowed: outcome.removed_links_overflowed,
         },
         false,
         true,
@@ -2218,8 +2252,8 @@ pub(crate) async fn cleanup_locked(
     };
     let root = image_root(app)?;
     let root_for_db = root.clone();
-    let (removed, images, removed_files, unreferenced_blobs) = database(app, move |db| {
-        db.clipboard_cleanup_with_media_and_blobs(
+    let outcome = database(app, move |db| {
+        db.clipboard_cleanup_with_media_blobs_and_links(
             policy,
             categories,
             token.as_deref(),
@@ -2231,10 +2265,12 @@ pub(crate) async fn cleanup_locked(
         app,
         root,
         DeletedRecordsBatch {
-            removed,
-            images,
-            removed_files,
-            unreferenced_blobs,
+            removed: outcome.removed,
+            images: outcome.unreferenced_images,
+            removed_files: outcome.removed_files,
+            unreferenced_blobs: outcome.unreferenced_blobs,
+            removed_links: outcome.removed_links,
+            removed_links_overflowed: outcome.removed_links_overflowed,
         },
         clear_cache,
         notify,
@@ -2248,6 +2284,25 @@ struct DeletedRecordsBatch {
     images: Vec<String>,
     removed_files: bool,
     unreferenced_blobs: Vec<String>,
+    removed_links: Vec<String>,
+    removed_links_overflowed: bool,
+}
+
+fn invalidate_caches_for_deleted_records(
+    verified_image_cache: &crate::clipboard_detail::VerifiedImageCache,
+    has_images: bool,
+    removed_files: bool,
+) {
+    if !has_images && !removed_files {
+        return;
+    }
+    if has_images {
+        verified_image_cache.clear();
+    } else {
+        verified_image_cache.clear_local_probes();
+    }
+    crate::media::clear_runtime_media_caches();
+    crate::clipboard_text::clear_image_text_cache();
 }
 
 async fn finish_deleted_records_locked(
@@ -2263,6 +2318,8 @@ async fn finish_deleted_records_locked(
         images,
         removed_files,
         unreferenced_blobs,
+        removed_links,
+        removed_links_overflowed,
     } = batch;
     // Immediately unlink newly unreferenced external text/HTML/RTF blobs (backup-gate protected).
     unlink_blobs_locked(app, unreferenced_blobs).await;
@@ -2270,9 +2327,18 @@ async fn finish_deleted_records_locked(
     let cleared_cache_bytes = if clear_cache {
         clear_caches_and_orphans_locked(app).await
     } else {
-        if !images.is_empty() {
-            app.state::<AppState>().verified_image_cache.clear();
-            crate::media::clear_runtime_media_caches();
+        invalidate_caches_for_deleted_records(
+            &app.state::<AppState>().verified_image_cache,
+            !images.is_empty(),
+            removed_files,
+        );
+        if removed > 0 && (removed_links_overflowed || !removed_links.is_empty()) {
+            crate::link_preview::purge_deleted_link_caches(
+                app,
+                removed_links,
+                removed_links_overflowed,
+            )
+            .await;
         }
         if removed_files {
             crate::media::remove_file_thumbs_async(app).await;
@@ -2703,6 +2769,28 @@ mod tests {
         opts.smart_views.images_colors = true;
         opts.smart_views.image_file_preview = false;
         assert!(!opts.effective_image_file_preview_enabled());
+        opts.smart_views.image_file_preview = true;
+        assert!(opts.effective_image_file_preview_enabled());
+
+        // Effective file preview requires both docs_utilities group and file_preview.
+        assert!(opts.effective_file_preview_enabled());
+        opts.smart_views.docs_utilities = false;
+        assert!(!opts.effective_file_preview_enabled());
+        opts.smart_views.docs_utilities = true;
+        opts.smart_views.file_preview = false;
+        assert!(!opts.effective_file_preview_enabled());
+        opts.smart_views.file_preview = true;
+        assert!(opts.effective_file_preview_enabled());
+
+        // Effective image QR requires both images_colors group and image_qr.
+        assert!(opts.effective_image_qr_enabled());
+        opts.smart_views.images_colors = false;
+        assert!(!opts.effective_image_qr_enabled());
+        opts.smart_views.images_colors = true;
+        opts.smart_views.image_qr = false;
+        assert!(!opts.effective_image_qr_enabled());
+        opts.smart_views.image_qr = true;
+        assert!(opts.effective_image_qr_enabled());
     }
 
     #[test]
@@ -3627,5 +3715,58 @@ mod tests {
                 .unwrap();
         assert_eq!(patterns, vec!["token=\\w+"]);
         assert_eq!(deduped.len(), 1);
+    }
+
+    #[test]
+    fn invalidate_caches_for_deleted_records_clears_expected_scopes() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-delete-cache-invalidation-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("sample.png");
+        std::fs::write(
+            &file,
+            include_bytes!("../../tests/fixtures/clipboard-wide.png"),
+        )
+        .unwrap();
+        let (rel, _) = nami::clipboard::store_image_with_status(
+            &root,
+            include_bytes!("../../tests/fixtures/clipboard-wide.png"),
+            "png",
+        )
+        .unwrap();
+        let full = root.join(&rel);
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        for p in [&full, &file] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        }
+
+        let cache = crate::clipboard_detail::VerifiedImageCache::default();
+        let _ = cache.verify_and_cache_path(&root, &rel).unwrap();
+        cache.insert_local_image(&file, None);
+
+        // No deleted images or files: preserves cached verified entries and local probes.
+        super::invalidate_caches_for_deleted_records(&cache, false, false);
+        assert!(cache.lookup(&root, &rel).is_some());
+        assert!(cache.lookup_local_image(&file).is_some());
+
+        // Deleted files only: clears local probes while preserving stored image entries.
+        super::invalidate_caches_for_deleted_records(&cache, false, true);
+        assert!(cache.lookup(&root, &rel).is_some());
+        assert!(cache.lookup_local_image(&file).is_none());
+
+        // Deleted images: clears both stored image entries and local probes.
+        cache.insert_local_image(&file, None);
+        super::invalidate_caches_for_deleted_records(&cache, true, false);
+        assert!(cache.lookup(&root, &rel).is_none());
+        assert!(cache.lookup_local_image(&file).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

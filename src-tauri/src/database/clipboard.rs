@@ -1685,12 +1685,23 @@ pub struct BookmarkStorageBucket {
     pub bytes: u64,
 }
 
+pub struct ClipboardCleanupOutcome {
+    pub removed: usize,
+    pub unreferenced_images: Vec<String>,
+    pub removed_files: bool,
+    pub unreferenced_blobs: Vec<String>,
+    pub removed_links: Vec<String>,
+    pub removed_links_overflowed: bool,
+}
+
 pub struct StorageCleanupApplyOutcome {
     pub removed: usize,
     pub unreferenced_images: Vec<String>,
     pub removed_files: bool,
     pub unreferenced_blobs: Vec<String>,
     pub deleted_groups: usize,
+    pub removed_links: Vec<String>,
+    pub removed_links_overflowed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -4395,9 +4406,9 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>), String> {
-        let (removed, images, _, _) =
+        let out =
             self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
-        Ok((removed, images))
+        Ok((out.removed, out.unreferenced_images))
     }
 
     pub fn clipboard_cleanup_with_media_info(
@@ -4407,9 +4418,9 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>, bool), String> {
-        let (removed, images, removed_files, _) =
+        let out =
             self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
-        Ok((removed, images, removed_files))
+        Ok((out.removed, out.unreferenced_images, out.removed_files))
     }
 
     pub fn clipboard_cleanup_with_media_and_blobs(
@@ -4419,6 +4430,23 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
     ) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
+        let out =
+            self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)?;
+        Ok((
+            out.removed,
+            out.unreferenced_images,
+            out.removed_files,
+            out.unreferenced_blobs,
+        ))
+    }
+
+    pub fn clipboard_cleanup_with_media_blobs_and_links(
+        &mut self,
+        policy: Option<HistoryPolicy>,
+        categories: u8,
+        expected: Option<&str>,
+        image_root: Option<&std::path::Path>,
+    ) -> Result<ClipboardCleanupOutcome, String> {
         self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)
     }
 
@@ -4507,14 +4535,14 @@ impl HistoryDatabase {
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
     ) -> Result<(usize, Vec<String>), String> {
-        let (removed, images, _, _) = self.clipboard_cleanup_internal(
+        let out = self.clipboard_cleanup_internal(
             policy,
             0,
             expected,
             image_root,
             storage_budget_override,
         )?;
-        Ok((removed, images))
+        Ok((out.removed, out.unreferenced_images))
     }
 
     fn clipboard_cleanup_internal(
@@ -4524,7 +4552,7 @@ impl HistoryDatabase {
         expected: Option<&str>,
         image_root: Option<&std::path::Path>,
         storage_budget_override: Option<u64>,
-    ) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
+    ) -> Result<ClipboardCleanupOutcome, String> {
         if let (Some(policy), 0, None) = (policy, categories, expected) {
             if policy.valid()
                 && policy.max_age_days.is_none()
@@ -4532,10 +4560,17 @@ impl HistoryDatabase {
                 && storage_budget_override.is_none()
                 && (policy.limit == 0 || self.clipboard_total_records <= policy.limit as usize)
             {
-                return Ok((0, vec![], false, vec![]));
+                return Ok(ClipboardCleanupOutcome {
+                    removed: 0,
+                    unreferenced_images: vec![],
+                    removed_files: false,
+                    unreferenced_blobs: vec![],
+                    removed_links: vec![],
+                    removed_links_overflowed: false,
+                });
             }
         }
-        let has_blobs = self.schema_flags()?.has_external_blobs;
+        let schema = self.schema_flags()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -4553,12 +4588,16 @@ impl HistoryDatabase {
             Some(sequences) => sequences,
             None => clipboard_cleanup_sequences(&transaction, ctx)?,
         };
-        let (removed, unreferenced, removed_files, unreferenced_blobs) =
-            delete_sequences_in_tx(&transaction, &sequences, has_blobs)?;
+        let outcome = delete_sequences_in_tx(
+            &transaction,
+            &sequences,
+            schema.has_external_blobs,
+            schema.has_text_subtype,
+        )?;
         persist_limit(&transaction, policy, expected)?;
         transaction.commit().map_err(storage_error)?;
-        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
-        Ok((removed, unreferenced, removed_files, unreferenced_blobs))
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(outcome.removed);
+        Ok(outcome)
     }
 
     pub fn storage_cleanup_preview(
@@ -4637,8 +4676,12 @@ impl HistoryDatabase {
             })
             .map(|row| row.sequence)
             .collect();
-        let (removed, unreferenced, removed_files, unreferenced_blobs) =
-            delete_sequences_in_tx(&transaction, &sequences, schema.has_external_blobs)?;
+        let outcome = delete_sequences_in_tx(
+            &transaction,
+            &sequences,
+            schema.has_external_blobs,
+            schema.has_text_subtype,
+        )?;
         let mut deleted_groups = 0usize;
         if delete_groups && schema.has_bookmark_groups {
             match target {
@@ -4663,13 +4706,15 @@ impl HistoryDatabase {
             }
         }
         transaction.commit().map_err(storage_error)?;
-        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(outcome.removed);
         Ok(StorageCleanupApplyOutcome {
-            removed,
-            unreferenced_images: unreferenced,
-            removed_files,
-            unreferenced_blobs,
+            removed: outcome.removed,
+            unreferenced_images: outcome.unreferenced_images,
+            removed_files: outcome.removed_files,
+            unreferenced_blobs: outcome.unreferenced_blobs,
             deleted_groups,
+            removed_links: outcome.removed_links,
+            removed_links_overflowed: outcome.removed_links_overflowed,
         })
     }
 
@@ -5328,11 +5373,42 @@ fn delete_sequences_in_tx(
     transaction: &rusqlite::Transaction<'_>,
     sequences: &[i64],
     has_blobs: bool,
-) -> Result<(usize, Vec<String>, bool, Vec<String>), String> {
+    has_text_subtype: bool,
+) -> Result<ClipboardCleanupOutcome, String> {
+    const MAX_COLLECTED_DELETED_LINKS: usize = 64;
     let mut images = std::collections::HashSet::new();
     let mut blobs = std::collections::HashSet::new();
+    let mut removed_links = Vec::new();
+    let mut removed_links_overflowed = false;
     let mut removed_files = false;
     let mut deleted_pinned = false;
+    if !sequences.is_empty() {
+        let link_sql = if has_text_subtype {
+            "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.sequence = ?1 AND r.kind = 'text' AND r.text_subtype = 'link' AND octet_length(c.text) <= 4096"
+        } else {
+            "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.sequence = ?1 AND r.kind = 'text' AND octet_length(c.text) <= 4096"
+        };
+        let mut link_query = transaction
+            .prepare_cached(link_sql)
+            .map_err(storage_error)?;
+        for &seq in sequences {
+            if let Some(text) = link_query
+                .query_row([seq], |row| row.get::<_, String>(0))
+                .optional()
+                .map_err(storage_error)?
+            {
+                if !has_text_subtype && !text.contains("://") {
+                    continue;
+                }
+                if removed_links.len() >= MAX_COLLECTED_DELETED_LINKS {
+                    removed_links.clear();
+                    removed_links_overflowed = true;
+                    break;
+                }
+                removed_links.push(text);
+            }
+        }
+    }
     {
         let mut image_query = transaction
             .prepare_cached(
@@ -5430,7 +5506,14 @@ fn delete_sequences_in_tx(
             }
         }
     }
-    Ok((removed, unreferenced, removed_files, unreferenced_blobs))
+    Ok(ClipboardCleanupOutcome {
+        removed,
+        unreferenced_images: unreferenced,
+        removed_files,
+        unreferenced_blobs,
+        removed_links,
+        removed_links_overflowed,
+    })
 }
 
 pub(super) fn ensure_translation_preferences(
@@ -11113,6 +11196,56 @@ mod tests {
         let ids: Vec<&str> = page.records.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["pin-1", "ord-1"]);
         assert_eq!(page.total_records, 2);
+    }
+
+    #[test]
+    fn cleanup_collects_deleted_links_up_to_64_and_marks_overflow() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for i in 0..3 {
+            let rec = record(
+                &format!("link-small-{i}"),
+                &format!("https://example.com/{i}"),
+            );
+            db.clipboard_insert(&rec).unwrap();
+        }
+        let preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        let out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.removed, 3);
+        assert!(!out.removed_links_overflowed);
+        assert_eq!(out.removed_links.len(), 3);
+
+        for i in 0..65 {
+            let rec = record(
+                &format!("link-many-{i}"),
+                &format!("https://example.org/{i}"),
+            );
+            db.clipboard_insert(&rec).unwrap();
+        }
+        let overflow_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        let overflow_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &overflow_preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!(overflow_out.removed, 65);
+        assert!(overflow_out.removed_links_overflowed);
+        assert!(overflow_out.removed_links.is_empty());
     }
 
     use std::path::Path;

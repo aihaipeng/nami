@@ -884,12 +884,26 @@ pub fn file_entries_page_from_paths(
     })
 }
 
-/// Early-stopping existence probe for paths beyond the initial detail page.
+/// Early-stopping existence probe for paths beyond the initial detail page,
+/// bounded by probe count and elapsed wall time so unmounted paths cannot stall detail load.
 pub fn any_existing_file_after(paths: &[String], start_index: usize) -> bool {
-    paths.iter().skip(start_index).any(|path| {
+    const MAX_TAIL_EXISTENCE_PROBES: usize = 256;
+    const MAX_TAIL_EXISTENCE_BUDGET: std::time::Duration = std::time::Duration::from_millis(100);
+    let started = std::time::Instant::now();
+    for path in paths
+        .iter()
+        .skip(start_index)
+        .take(MAX_TAIL_EXISTENCE_PROBES)
+    {
+        if started.elapsed() >= MAX_TAIL_EXISTENCE_BUDGET {
+            break;
+        }
         let file = Path::new(path);
-        open_target::is_safe_local_file_path(file) && std::fs::metadata(file).is_ok()
-    })
+        if open_target::is_safe_local_file_path(file) && std::fs::metadata(file).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 fn file_entries_with_limit(
@@ -1063,18 +1077,46 @@ fn file_entries_from_paths_with_limit(
         .collect()
 }
 
-pub fn open_file_preview(path: &Path) -> Result<File, String> {
+fn validate_local_preview_metadata(
+    is_file: bool,
+    is_dataless: bool,
+    len: u64,
+    limit: u64,
+) -> Result<(), &'static str> {
+    if !is_file {
+        return Err("invalid_argument");
+    }
+    if is_dataless {
+        return Err("clipboard_file_unavailable");
+    }
+    if len > limit {
+        return Err("clipboard_image_limit");
+    }
+    Ok(())
+}
+
+fn open_bounded_local_file(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<(File, std::fs::Metadata), String> {
     if !open_target::is_safe_local_file_path(path) {
         return Err("invalid_argument".into());
     }
+    let limit = max_bytes.min(MAX_IMAGE_BYTES) as u64;
     let metadata = std::fs::metadata(path).map_err(|err| map_local_file_io_error(&err))?;
-    if !metadata.is_file() {
-        return Err("invalid_argument".into());
-    }
-    if metadata.len() > MAX_IMAGE_BYTES as u64 {
-        return Err("clipboard_image_limit".into());
-    }
-    File::open(path).map_err(|err| map_local_file_io_error(&err).to_owned())
+    validate_local_preview_metadata(
+        metadata.is_file(),
+        is_dataless_file(&metadata),
+        metadata.len(),
+        limit,
+    )?;
+    let file = File::open(path).map_err(|err| map_local_file_io_error(&err).to_owned())?;
+    Ok((file, metadata))
+}
+
+pub fn open_file_preview(path: &Path) -> Result<File, String> {
+    let (file, _) = open_bounded_local_file(path, MAX_IMAGE_BYTES)?;
+    Ok(file)
 }
 
 pub fn read_file_preview(path: &Path) -> Result<Vec<u8>, String> {
@@ -1083,18 +1125,8 @@ pub fn read_file_preview(path: &Path) -> Result<Vec<u8>, String> {
 
 pub fn read_file_preview_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    if !open_target::is_safe_local_file_path(path) {
-        return Err("invalid_argument".into());
-    }
     let limit = max_bytes.min(MAX_IMAGE_BYTES);
-    let metadata = std::fs::metadata(path).map_err(|err| map_local_file_io_error(&err))?;
-    if !metadata.is_file() {
-        return Err("invalid_argument".into());
-    }
-    if metadata.len() > limit as u64 {
-        return Err("clipboard_image_limit".into());
-    }
-    let file = File::open(path).map_err(|err| map_local_file_io_error(&err))?;
+    let (file, metadata) = open_bounded_local_file(path, limit)?;
     let mut bytes = Vec::with_capacity((metadata.len() as usize).min(limit));
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
@@ -2414,6 +2446,44 @@ mod file_display_tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn open_and_read_file_preview_enforce_bounds_and_reject_dataless_metadata() {
+        assert_eq!(
+            validate_local_preview_metadata(false, false, 16, MAX_IMAGE_BYTES as u64),
+            Err("invalid_argument")
+        );
+        assert_eq!(
+            validate_local_preview_metadata(true, true, 16, MAX_IMAGE_BYTES as u64),
+            Err("clipboard_file_unavailable")
+        );
+        assert_eq!(
+            validate_local_preview_metadata(true, false, 128, 64),
+            Err("clipboard_image_limit")
+        );
+        assert_eq!(validate_local_preview_metadata(true, false, 64, 64), Ok(()));
+
+        let root = std::env::temp_dir().join(format!("nami-open-preview-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file_path = root.join("sample.png");
+        std::fs::write(&file_path, b"0123456789").unwrap();
+        assert!(!is_dataless_file(&std::fs::metadata(&file_path).unwrap()));
+        assert!(open_file_preview(&file_path).is_ok());
+        assert_eq!(
+            read_file_preview_bounded(&file_path, 10).unwrap(),
+            b"0123456789"
+        );
+        assert_eq!(
+            read_file_preview_bounded(&file_path, 9).unwrap_err(),
+            "clipboard_image_limit"
+        );
+        assert_eq!(open_file_preview(&root).unwrap_err(), "invalid_argument");
+        assert_eq!(
+            open_file_preview(&root.join("missing.png")).unwrap_err(),
+            "clipboard_file_missing"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn file_list_rejects_invalid_storage_without_interpreting_it_as_a_path() {
         for text in [
@@ -2844,6 +2914,30 @@ mod file_display_tests {
         let (path2, created2) = store_image_with_hash_status(&root, &png, "png", &hash).unwrap();
         assert!(!created2);
         assert_eq!(path1, path2);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn any_existing_file_after_stops_after_256_missing_paths() {
+        let root = std::env::temp_dir().join(format!("nami_tail_probe_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut paths: Vec<String> = (0..300)
+            .map(|i| {
+                root.join(format!("missing-{i:04}.txt"))
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let tail_existing = root.join("tail-existing.txt");
+        std::fs::write(&tail_existing, b"ok").unwrap();
+        paths.push(tail_existing.to_string_lossy().into_owned());
+
+        // Existing file past the 256-probe window is ignored without erroring.
+        assert!(!any_existing_file_after(&paths, 0));
+        // Existing file inside the 256-probe window is still detected.
+        assert!(any_existing_file_after(&paths, 200));
 
         let _ = std::fs::remove_dir_all(&root);
     }

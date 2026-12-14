@@ -129,6 +129,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         _ => return Err("invalid_argument".into()),
     };
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+        .on_navigation(crate::is_allowed_app_navigation)
         .title(if label == "settings" {
             settings_title(app)
         } else {
@@ -947,5 +948,15 @@ mod tests {
         state.hide_clipboard();
         assert_eq!(visible_clipboard_width(&state), 0.0);
         assert!(state.standalone_translation_visible);
+    }
+
+    #[test]
+    fn portable_navigation_guard_permits_only_app_origins() {
+        assert!(crate::is_allowed_app_navigation(
+            &tauri::Url::parse("https://tauri.localhost/index.html").unwrap()
+        ));
+        assert!(!crate::is_allowed_app_navigation(
+            &tauri::Url::parse("file:///etc/passwd").unwrap()
+        ));
     }
 }

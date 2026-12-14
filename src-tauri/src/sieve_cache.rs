@@ -57,6 +57,22 @@ where
         self.total_bytes = 0;
     }
 
+    pub fn remove<Q>(&mut self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let Some(idx) = self
+            .entries
+            .iter()
+            .position(|entry| entry.key.borrow() == key)
+        else {
+            return false;
+        };
+        self.remove_at(idx);
+        true
+    }
+
     pub fn get<Q>(&mut self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
@@ -268,5 +284,42 @@ mod tests {
         assert_eq!(cache.prune_expired_at(t2), 1);
         assert!(cache.is_empty());
         assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn sieve_remove_deletes_only_target_and_updates_len_bytes_and_hand() {
+        let mut cache = SieveCache::new(3, Some(30));
+        let now = Instant::now();
+        assert!(cache.insert_at("a".to_string(), 1, 10, None, now));
+        assert!(cache.insert_at("b".to_string(), 2, 10, None, now));
+        assert!(cache.insert_at("c".to_string(), 3, 10, None, now));
+        // Advance hand via eviction so `hand` is `Some(...)`.
+        assert_eq!(cache.get_at("b", now), Some(&2));
+        assert!(cache.insert_at("d".to_string(), 4, 10, None, now));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.total_bytes(), 30);
+        assert!(cache.hand.is_some());
+
+        // Removing a missing key is a no-op.
+        assert!(!cache.remove("missing"));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.total_bytes(), 30);
+
+        // Removing an existing key removes only that key and adjusts len/bytes/hand safely.
+        assert!(cache.remove("b"));
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.total_bytes(), 20);
+        assert_eq!(cache.get_at("b", now), None);
+        assert_eq!(cache.get_at("c", now), Some(&3));
+        assert_eq!(cache.get_at("d", now), Some(&4));
+        if let Some(hand) = cache.hand {
+            assert!(hand < cache.len());
+        }
+
+        // Subsequent insertions and evictions remain valid after targeted removal.
+        assert!(cache.insert_at("e".to_string(), 5, 10, None, now));
+        assert!(cache.insert_at("f".to_string(), 6, 10, None, now));
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.total_bytes(), 30);
     }
 }
