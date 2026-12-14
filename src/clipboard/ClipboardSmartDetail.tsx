@@ -39,6 +39,10 @@ function useCopiedKey(t: Translate, resetKey?: string) {
   };
 }
 
+export function formatCopyLabel(t: Translate, label: string) {
+  return t('copyNamedAria').replace('{label}', label);
+}
+
 export function SmartCopyButton({ active, disabled, label, onClick }: {
   active: boolean;
   disabled: boolean;
@@ -76,7 +80,7 @@ function SmartCopyRows({ rows, copied, canCopy, onCopy, copyValue, t }: {
     <SmartCopyButton
       active={copied === row.key}
       disabled={!canCopy}
-      label={`${t('copy')} ${row.label}`}
+      label={formatCopyLabel(t, row.label)}
       onClick={() => { copyValue(row.key, row.value, onCopy); }}
     />
   </div>)}</>;
@@ -201,7 +205,7 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
         <SmartCopyButton
           active={copied === key}
           disabled={!canCopy}
-          label={`${t('copy')} ${entry.name}`}
+          label={t('copyFilePathAria').replace('{name}', entry.name)}
           onClick={() => { void copyValue(key, entry.path, onCopy); }}
         />
       </div>
@@ -254,8 +258,9 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
   </div>;
 }
 
-export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
+export function ClipboardUrlCard({ source = null, sourceText = null, url, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
   source?: ReactNode;
+  sourceText?: string | null;
   url: SmartUrl | null;
   title?: string | null;
   finalUrl?: string | null;
@@ -267,9 +272,10 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
   const cleanTitle = title?.trim() || null;
   const cleanUrl = url?.cleanUrl ?? null;
   const cleanFinalUrl = finalUrl?.trim() || null;
+  const copyableSource = sourceText || null;
   const { copied, announcement, copyValue } = useCopiedKey(
     t,
-    recordKey ?? `${cleanUrl ?? ''}\0${cleanTitle ?? ''}\0${cleanFinalUrl ?? ''}`,
+    recordKey ?? `${copyableSource ?? ''}\0${cleanUrl ?? ''}\0${cleanTitle ?? ''}\0${cleanFinalUrl ?? ''}`,
   );
   const displayFinalUrl = cleanFinalUrl && cleanFinalUrl !== cleanUrl ? cleanFinalUrl : null;
   const hasSource = source !== null && source !== undefined && source !== false;
@@ -281,24 +287,30 @@ export function ClipboardUrlCard({ source = null, url, title = null, finalUrl = 
       {hasSource && <div className="clipboard-smart-row" data-meta="source">
         <span className="clipboard-smart-key">{t('clipboardUrlLink')}</span>
         <div className="clipboard-smart-value clipboard-smart-url-source">{source}</div>
+        {copyableSource !== null && <SmartCopyButton
+          active={copied === 'source'}
+          disabled={!canCopy}
+          label={formatCopyLabel(t, t('clipboardUrlLink'))}
+          onClick={() => { void copyValue('source', copyableSource, onCopy); }}
+        />}
       </div>}
       {cleanUrl !== null && <div className="clipboard-smart-row" data-meta="clean-url">
         <span className="clipboard-smart-key">{t('clipboardUrlClean')}</span>
         <code className="clipboard-smart-value">{cleanUrl}</code>
-        <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlClean')}`}
+        <SmartCopyButton active={copied === 'clean'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardUrlClean'))}
           onClick={() => { void copyValue('clean', cleanUrl, onCopy); }} />
       </div>}
       {hasPreviewRows && <div className={`clipboard-smart-section${hasLocalRows ? ' clipboard-smart-divider' : ''}`}>
         {cleanTitle !== null && <div className="clipboard-smart-row" data-meta="title">
           <span className="clipboard-smart-key">{t('clipboardDetailTitle')}</span>
           <span className="clipboard-smart-value clipboard-smart-value-plain">{cleanTitle}</span>
-          <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardDetailTitle')}`}
+          <SmartCopyButton active={copied === 'title'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardDetailTitle'))}
             onClick={() => { void copyValue('title', cleanTitle, onCopy); }} />
         </div>}
         {displayFinalUrl !== null && <div className="clipboard-smart-row" data-meta="final-url">
           <span className="clipboard-smart-key">{t('clipboardUrlTarget')}</span>
           <code className="clipboard-smart-value">{displayFinalUrl}</code>
-          <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={`${t('copy')} ${t('clipboardUrlTarget')}`}
+          <SmartCopyButton active={copied === 'final-url'} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardUrlTarget'))}
             onClick={() => { void copyValue('final-url', displayFinalUrl, onCopy); }} />
         </div>}
       </div>}
@@ -349,10 +361,18 @@ export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
     {metaRows.length > 0 && <div className="clipboard-smart-rows">
       {metaRows.map((row) => <div className="clipboard-smart-row" key={row.key} data-jwt-meta={row.key}>
         <span className="clipboard-smart-key">{row.label}</span>
-        <code className="clipboard-smart-value">{row.value}</code>
-        {status && row.key === statusRowKey && <span className={`clipboard-smart-badge clipboard-smart-badge-${status}`}>
-          {statusLabel}
-        </span>}
+        <div className="clipboard-smart-jwt-value">
+          <code className="clipboard-smart-value">{row.value}</code>
+          {status && row.key === statusRowKey && <span className={`clipboard-smart-badge clipboard-smart-badge-${status}`}>
+            {statusLabel}
+          </span>}
+        </div>
+        <SmartCopyButton
+          active={copied === row.key}
+          disabled={!canCopy}
+          label={formatCopyLabel(t, row.label)}
+          onClick={() => { void copyValue(row.key, row.value, onCopy); }}
+        />
       </div>)}
     </div>}
     {sections.map((section) => (
@@ -362,7 +382,7 @@ export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
           <SmartCopyButton
             active={copied === section.key}
             disabled={!canCopy}
-            label={`${t('copy')} ${section.label}`}
+            label={formatCopyLabel(t, section.label)}
             onClick={() => { void copyValue(section.key, section.code, onCopy); }}
           />
         </div>
@@ -456,7 +476,7 @@ export function ClipboardCronCard({ cron, locale, canCopy, onCopy, t }: {
         <SmartCopyButton
           active={copied === 'schedule'}
           disabled={!canCopy}
-          label={`${t('copy')} ${scheduleLabel}`}
+          label={formatCopyLabel(t, scheduleLabel)}
           onClick={() => { void copyValue('schedule', summary, onCopy); }}
         />
       </div>
@@ -471,7 +491,7 @@ export function ClipboardCronCard({ cron, locale, canCopy, onCopy, t }: {
             <SmartCopyButton
               active={copied === key}
               disabled={!canCopy}
-              label={`${t('copy')} ${label}`}
+              label={formatCopyLabel(t, label)}
               onClick={() => { void copyValue(key, formatted, onCopy); }}
             />
           </div>;
@@ -673,7 +693,7 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = f
           type="button"
           className={`clipboard-palette-swatch${active ? ' record-copied' : ''}`}
           disabled={!canCopy}
-          aria-label={`${t('copy')} ${hex}`}
+          aria-label={formatCopyLabel(t, hex)}
           onClick={() => { void copyValue(hex, hex, onCopy); }}
         >
           <span
@@ -713,7 +733,7 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
         <ScanQrCode className="clipboard-smart-icon" aria-hidden="true" />
         <code className="clipboard-smart-value clipboard-smart-value-wrap">{code}</code>
         <span className="clipboard-smart-actions">
-          <SmartCopyButton active={copied === key} disabled={!canCopy} label={`${t('copy')} ${t('clipboardQrDetected')}`}
+          <SmartCopyButton active={copied === key} disabled={!canCopy} label={formatCopyLabel(t, t('clipboardQrDetected'))}
             onClick={() => { void copyValue(key, code.trim(), onCopy); }} />
           {canOpenLink && <button type="button" className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
             aria-label={t('clipboardQrOpenLink')}

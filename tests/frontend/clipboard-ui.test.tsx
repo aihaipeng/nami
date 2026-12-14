@@ -417,7 +417,7 @@ describe('clipboard type filters', () => {
     const toolbarProps = { t: translator('en'), snapshot: bridge.snapshot, command: vi.fn(), query: '', onQuery: vi.fn(), search: { current: null } };
     const view = render(<RecordToolbar {...toolbarProps} kind="text" onFilterChange={onFilterChange} />);
     const buttons = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.history-toolbar > button'));
-    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: Text', 'Pin records', 'Expand preview']);
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: Text', 'Pin window', 'Expand preview']);
     const trigger = buttons[0];
     expect(trigger.classList.contains('history-filter-trigger')).toBe(true);
     expect(trigger.dataset.filter).toBe('text');
@@ -2225,7 +2225,7 @@ describe('database clipboard history', () => {
   it('replaces the pin, search, and shortcut icons with their Command letters while Command is held', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    const pin = () => screen.getByRole('button', { name: 'Pin records' });
+    const pin = () => screen.getByRole('button', { name: 'Pin window' });
     const keys = () => screen.getByRole('button', { name: 'Shortcuts' });
     const searchIcon = () => document.querySelector('.history-search > .history-symbol, .history-search > .history-command-hint');
     const search = screen.getByRole('searchbox');
@@ -2261,7 +2261,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(listRows()).toHaveLength(2));
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(document.querySelector('.history-search > .history-symbol')?.getAttribute('data-symbol')).toBe('magnifyingglass');
-    expect(screen.getByRole('button', { name: 'Pin records' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
+    expect(screen.getByRole('button', { name: 'Pin window' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
     expect(screen.getByRole('button', { name: 'Shortcuts' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
     preferences.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['meta'] };
     bridge.snapshot.clipboardControls.shortcuts.favorite.binding = { code: 'KeyD', modifiers: ['meta'] };
@@ -2765,7 +2765,7 @@ describe('database clipboard history', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'synthetic' } });
     await waitFor(() => expect(calls('clipboard_query').at(-1)?.[1]).toEqual({ query: 'synthetic', favoritesOnly: false, cursor: null }));
     await waitFor(() => expect(listRows()).toHaveLength(1));
-    await user.click(screen.getByRole('button', { name: 'Clear clipboard search' }));
+    await user.click(screen.getByRole('button', { name: 'Clear search' }));
     await waitFor(() => expect(listRows()).toHaveLength(2));
     expect(document.activeElement).toBe(screen.getByRole('searchbox'));
     await user.click(filterTrigger());
@@ -3087,7 +3087,7 @@ describe('database clipboard history', () => {
     expect(first.hidden).toBe(true);
     expect(row('home-19')).toBe(last);
     const queries = calls('clipboard_query').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Clear clipboard search' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(listRows()).toHaveLength(20);
     expect(row('home-0')).toBe(first);
     expect(row('home-19')).toBe(last);
@@ -5271,7 +5271,7 @@ describe('clipboard open target', () => {
 
     const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
     fireEvent.change(searchInput, { target: { value: 'Saved' } });
-    const clearSearchButton = await screen.findByRole('button', { name: 'Clear clipboard search' });
+    const clearSearchButton = await screen.findByRole('button', { name: 'Clear search' });
     expect(clearSearchButton.querySelector('svg')).toBeTruthy();
     expect(clearSearchButton.querySelector('.history-symbol')).toBeNull();
 
@@ -5293,13 +5293,13 @@ describe('clipboard open target', () => {
     }
 
     // Toolbar buttons remain localized via aria-label between en and zh-CN without rendering bubbles.
-    const pinButton = screen.getByRole('button', { name: 'Pin records' });
+    const pinButton = screen.getByRole('button', { name: 'Pin window' });
     fireEvent.mouseOver(pinButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     await emit('locale_changed', 'zh-CN');
-    await waitFor(() => expect(screen.getByRole('button', { name: '固定记录窗口' }).hasAttribute('data-tooltip')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: '固定窗口' }).hasAttribute('data-tooltip')).toBe(false));
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Pin records' }).hasAttribute('data-tooltip')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pin window' }).hasAttribute('data-tooltip')).toBe(false));
 
     const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
     fireEvent.mouseOut(pinButton, { relatedTarget: helpButton });
@@ -5408,7 +5408,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     // 5) Opening HotKey via ⌘K dismisses an open filter popover cleanly and never shows icon tooltips.
-    const pinBtn = screen.getByRole('button', { name: 'Pin records' });
+    const pinBtn = screen.getByRole('button', { name: 'Pin window' });
     fireEvent.click(filterTrigger());
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
@@ -5551,7 +5551,7 @@ describe('clipboard open target', () => {
     expect(calls('records_details_toggle')[0][1]).toEqual({ recordId: 'first' });
     expect(calls('clipboard_details_select')).toHaveLength(selectsBefore);
     expect(screen.getByRole('button', { name: '筛选记录: 全部' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '固定记录窗口' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '固定窗口' })).toBeTruthy();
 
     // 3) While first is translating, first cannot be deleted, but unrelated second can still be deleted.
     clickRowMenu('first', '翻译');
@@ -5587,7 +5587,7 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(firstRowBtn, { key: 'ArrowDown', code: 'ArrowDown' });
     expect(document.activeElement).toBe(row('second').querySelector('.history-row-select'));
 
-    const pinButton = screen.getByRole('button', { name: 'Pin records' });
+    const pinButton = screen.getByRole('button', { name: 'Pin window' });
     fireEvent.mouseOver(pinButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
@@ -5678,7 +5678,7 @@ describe('clipboard open target', () => {
       const panel = document.querySelector<HTMLElement>('.clipboard-panel')!;
       const dragStrip = panel.querySelector<HTMLElement>('.drag-strip')!;
       const wordmark = panel.querySelector<HTMLElement>('.history-wordmark')!;
-      const pinButton = screen.getByRole('button', { name: 'Pin records' });
+      const pinButton = screen.getByRole('button', { name: 'Pin window' });
       const helpButton = screen.getByRole('button', { name: 'Shortcuts' });
       const firstRow = row('first');
 
@@ -6796,7 +6796,7 @@ describe('clipboard open target', () => {
     };
     const toolbarRender = render(<RecordToolbar {...toolbarProps} />);
     expect(within(toolbarRender.container).getByRole('searchbox').getAttribute('aria-keyshortcuts')).toBe('Control+F');
-    expect(within(toolbarRender.container).getByRole('button', { name: 'Pin records' }).getAttribute('aria-keyshortcuts')).toBe('Control+P');
+    expect(within(toolbarRender.container).getByRole('button', { name: 'Pin window' }).getAttribute('aria-keyshortcuts')).toBe('Control+P');
     toolbarRender.unmount();
 
     // RB-20 & UX-19: clipboard_search_timeout maps to distinct timeout message with Retry; load and capture errors show distinct messages.

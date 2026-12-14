@@ -34,12 +34,12 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       expect(calls('translation_chrome_update')).toHaveLength(0);
       expect(document.querySelector('.history-trigger')).toBeNull();
       expect(document.querySelector('.source-bar-controls > .language-picker')).toBeNull();
-      const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
+      const pinBtn = screen.getByRole('button', { name: 'Pin window' });
       expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
       fireEvent.click(pinBtn);
       expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'translation', pinned: true });
       await windowState({ translationPinned: true });
-      expect(screen.getByRole('button', { name: 'Unpin translation window' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Unpin window' }).getAttribute('aria-pressed')).toBe('true');
 
       // Blank open shows the clean header (input + Pin), centered empty canvas, and shortcuts-only footer.
       const empty = document.querySelector<HTMLElement>('.translation-empty');
@@ -241,7 +241,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
 
       // Plain Enter on a focused toolbar button (e.g., Pin) is not hijacked by standalone paste.
       const pasteBeforeButtonEnter = calls('clipboard_text_paste').length;
-      const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
+      const pinBtn = screen.getByRole('button', { name: 'Pin window' });
       pinBtn.focus();
       expect(fireEvent.keyDown(pinBtn, { key: 'Enter' })).toBe(true);
       expect(calls('clipboard_text_paste')).toHaveLength(pasteBeforeButtonEnter);
@@ -868,7 +868,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(document.querySelector('.translation-body')).toBeTruthy();
 
     // Clicking outside over the Pin button dismisses the popover WITHOUT triggering window_pin.
-    const pinBtn = screen.getByRole('button', { name: 'Pin translation window' });
+    const pinBtn = screen.getByRole('button', { name: 'Pin window' });
     const pinsBefore = calls('window_pin').length;
     await user.click(pinBtn);
     expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
@@ -1027,7 +1027,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(clearBtn.hasAttribute('data-tooltip')).toBe(false);
     expect(document.querySelector('.source-bar-controls > .language-picker')).toBeNull();
     const pinBtn = document.querySelector<HTMLButtonElement>('.translation-pin')!;
-    expect(pinBtn.getAttribute('aria-label')).toBe('Pin translation window');
+    expect(pinBtn.getAttribute('aria-label')).toBe('Pin window');
     expect(pinBtn.hasAttribute('data-tooltip')).toBe(false);
     for (const control of [clearBtn, pinBtn]) {
       fireEvent.mouseOver(control);
@@ -1114,7 +1114,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
     // L1: Chinese localization consistency (Pin window, detail footer actions, empty state).
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getByRole('button', { name: '固定翻译窗口' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '固定窗口' })).toBeTruthy();
     expect(detailFooter().querySelector('[data-action="copy"]')).toBeNull();
     expect(detailFooter().querySelector('[data-action="paste"]')).toBeNull();
     await user.click(screen.getByRole('button', { name: '清空输入' }));
@@ -1641,7 +1641,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
 
     // Header/footer controls are excluded from Tab order.
     expect(screen.getByRole('button', { name: 'Clear input' }).tabIndex).toBe(-1);
-    expect(screen.getByRole('button', { name: 'Pin translation window' }).tabIndex).toBe(-1);
+    expect(screen.getByRole('button', { name: 'Pin window' }).tabIndex).toBe(-1);
     expect(engineButton().tabIndex).toBe(-1);
     expect(detailLangButton().tabIndex).toBe(-1);
     expect(shortcutsButton().tabIndex).toBe(-1);

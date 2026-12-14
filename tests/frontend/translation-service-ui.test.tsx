@@ -799,7 +799,7 @@ describe('translation engine settings', () => {
     const orderRow = document.querySelector<HTMLElement>('[data-setting-key="translation.resultOrder"]')!;
     const pills = () => Array.from(orderRow.querySelectorAll<HTMLButtonElement>('.translation-order-pill'));
     const orderIds = () => pills().map((pill) => pill.dataset.item);
-    const resetBtn = () => within(orderRow).getByRole<HTMLButtonElement>('button', { name: 'Restore default result order' });
+    const resetBtn = () => within(orderRow).getByRole<HTMLButtonElement>('button', { name: 'Reset order' });
 
     expect(orderIds()).toEqual(['primary', 'secondary', 'source', 'image']);
     expect(pills().map((pill) => pill.textContent)).toEqual(['Primary', 'Secondary', 'Source', 'Image']);

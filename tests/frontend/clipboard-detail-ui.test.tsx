@@ -226,7 +226,7 @@ describe('clipboard details', () => {
     const translate = await within(pane()).findByRole('button', {name:'Translate'});
     fireEvent.click(translate);
     expect(translate).toHaveProperty('disabled',true);
-    expect(within(pane()).getByRole('button',{name:'Delete clipboard record'})).toHaveProperty('disabled',true);
+    expect(within(pane()).getByRole('button',{name:'Delete'})).toHaveProperty('disabled',true);
     const favorite = within(pane()).getByRole('button',{name:'Bookmark'});
     expect(favorite).toHaveProperty('disabled',false);
     expect(within(pane()).getByRole('button',{name:'Note'})).toHaveProperty('disabled',false);
@@ -319,7 +319,7 @@ describe('clipboard details', () => {
     fetchDetail = (id) => id === 'second' ? new Promise((done) => { resolve = done; }) : Promise.resolve(structuredClone(records.find((record) => record.id === id)!));
     await open();
     const translateBeforeSwitch = await within(pane()).findByRole('button', { name: 'Translate' });
-    const stable = ['Note', 'Bookmark', 'Pin record', 'Delete clipboard record'].map((name) => within(pane()).getByRole('button', { name }));
+    const stable = ['Note', 'Bookmark', 'Pin', 'Delete'].map((name) => within(pane()).getByRole('button', { name }));
     const viewport = pane().querySelector('.history-viewport');
     fireEvent.mouseMove(row('second'));
     await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')).toBeNull());
@@ -333,7 +333,7 @@ describe('clipboard details', () => {
     await waitFor(() => expect(beam.getAttribute('data-visible')).toBe('true'));
     expect(pane().querySelector('.history-viewport')).toBe(viewport);
     expect(stable.map((button) => button.isConnected)).toEqual([true, true, true, true]);
-    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Bookmark', 'Pin record', 'Delete clipboard record'][index] })).toBe(button));
+    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Bookmark', 'Pin', 'Delete'][index] })).toBe(button));
     expect([...pane().querySelectorAll('[data-action]')].slice(-4).map((el) => (el as HTMLElement).dataset.action)).toEqual(['note', 'favorite', 'pin', 'delete']);
     fireEvent.click(stable[0]);
     expect(calls('clipboard_note_open')).toHaveLength(0);
@@ -360,14 +360,14 @@ describe('clipboard details', () => {
 
   it('refreshes favorite and pin state from events and opens Note inside the detail pane', async () => {
     await open();
-    const remove = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
+    const remove = within(pane()).getByRole('button', { name: 'Delete' });
     fireEvent.click(within(pane()).getByRole('button', { name: 'Bookmark' }));
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Bookmark', pressed: true })).toBeTruthy());
-    expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' })).toBe(remove);
+    expect(within(pane()).getByRole('button', { name: 'Delete' })).toBe(remove);
     expect(remove).toHaveProperty('disabled', false);
     fireEvent.mouseMove(row('pinned'));
     await waitFor(() => expect(within(pane()).getByText('Pinned text')).toBeTruthy());
-    expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' })).toHaveProperty('disabled', false);
+    expect(within(pane()).getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', false);
     fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
     const dialog = await screen.findByRole('dialog', { name: 'Note' });
     const layer = dialog.closest('.clipboard-editor-layer');
@@ -436,7 +436,7 @@ describe('clipboard details', () => {
         expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
         expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
         expect(within(pane()).getByRole('button', { name: 'Bookmark' })).toBeTruthy();
-        expect(within(pane()).getByRole('button', { name: 'Pin record' })).toBeTruthy();
+        expect(within(pane()).getByRole('button', { name: 'Pin' })).toBeTruthy();
       }
     }
   });
@@ -528,7 +528,7 @@ describe('clipboard details', () => {
     first().isFavorite = true;
     first().bookmarkId = 'bm-1';
     direct();
-    fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete clipboard record' }));
+    fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered once deleted.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
@@ -547,13 +547,13 @@ describe('clipboard details', () => {
     expect(calls('clipboard_record_update')).toHaveLength(0);
 
     // Escape also dismisses cleanly without deleting.
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
     fireEvent.keyDown(await screen.findByRole('alertdialog'), { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('clipboard_record_update')).toHaveLength(0);
 
     // Reopening focuses Delete directly so pressing Enter immediately confirms deletion.
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
     const reopened = await screen.findByRole('alertdialog');
     expect(document.activeElement).toBe(within(reopened).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
@@ -562,8 +562,8 @@ describe('clipboard details', () => {
 
   it.each([
     ['Translate', 'clipboard_record_process', { recordId: 'first', action: 'translate' }],
-    ['Pin record', 'clipboard_record_update', { recordId: 'first', action: 'pin' }],
-    ['Delete clipboard record', 'clipboard_record_update', { recordId: 'first', action: 'delete' }],
+    ['Pin', 'clipboard_record_update', { recordId: 'first', action: 'pin' }],
+    ['Delete', 'clipboard_record_update', { recordId: 'first', action: 'delete' }],
   ] as const)('executes the detail %s action for the displayed complete record', async (label, name, args) => {
     direct();
     const button = await within(pane()).findByRole('button', { name: label });
@@ -838,13 +838,16 @@ it('renders L2 color, JSON, and timestamp views in details without modifying the
   expect(within(pane()).getByRole('button', { name: 'Copy ISO' })).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Copy Relative' })).toBeNull();
 
-  // Bare URL stays inside the unified URL card with only the Link row (no copy button, dividers, toolbar mode toggle, or QR code toggle).
+  // Bare URL stays inside the unified URL card with the Link row and its Copy Link button (no dividers, toolbar mode toggle, or QR code toggle).
   first().text = 'https://example.test/docs';
   await emit('clipboard_changed', 4);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   expect(pane().querySelector('.clipboard-smart-url .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(first().text);
   expect([...pane().querySelectorAll('.clipboard-smart-url .clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link']);
-  expect(pane().querySelector('.clipboard-smart-url [data-meta="source"] button')).toBeNull();
+  const bareUrlCopyBtn = within(pane().querySelector<HTMLElement>('.clipboard-smart-url [data-meta="source"]')!).getByRole('button', { name: 'Copy Link' });
+  fireEvent.click(bareUrlCopyBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: first().text }));
+  expect(bareUrlCopyBtn.classList.contains('record-copied')).toBe(true);
   expect(pane().querySelector('.clipboard-smart-url .clipboard-smart-divider')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-bar')).toBeNull();
   expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
@@ -1016,7 +1019,9 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(pane().querySelector('.clipboard-smart-params')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
   expect(within(pane().querySelector<HTMLElement>('.clipboard-detail-content')!).getAllByRole('button', { name: /^Copy\b/ }).map((button) => button.getAttribute('aria-label')))
-    .toEqual(['Copy Clean']);
+    .toEqual(['Copy Link', 'Copy Clean']);
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Link' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: first().text }));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Clean' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: cleanUrl }));
 
@@ -1044,7 +1049,8 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(pane().querySelector('.clipboard-smart-jwt .clipboard-smart-header')).toBeNull();
   const expRow = pane().querySelector<HTMLElement>('[data-jwt-meta="exp"]')!;
   expect(within(expRow).getByText('Expired')).toBeTruthy();
-  expect(expRow.querySelector('.clipboard-smart-value')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  const expText = expRow.querySelector('.clipboard-smart-value')?.textContent ?? '';
+  expect(expText).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   expect(pane().querySelector('.clipboard-detail-toolbar .clipboard-detail-mode')).toBeNull();
   expect(pane().querySelector('.clipboard-smart-jwt .clipboard-detail-mode')).toBeNull();
   const smartCode = () => pane().querySelector('.clipboard-smart-code')?.textContent;
@@ -1056,6 +1062,14 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect([...pane().querySelectorAll<HTMLElement>('[data-jwt-section]')].map((el) => el.dataset.jwtSection)).toEqual(['header', 'payload']);
   expect(within(pane()).getByText('Header')).toBeTruthy();
   expect(within(pane()).getByText('Payload')).toBeTruthy();
+  const copyAlgBtn = within(pane()).getByRole('button', { name: 'Copy ALG' });
+  const copyExpBtn = within(pane()).getByRole('button', { name: 'Copy EXP' });
+  fireEvent.click(copyAlgBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'HS256' }));
+  expect(copyAlgBtn.classList.contains('record-copied')).toBe(true);
+  fireEvent.click(copyExpBtn);
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: expText }));
+  expect(copyExpBtn.classList.contains('record-copied')).toBe(true);
   const copyHeaderBtn = within(pane()).getByRole('button', { name: 'Copy Header' });
   const copyPayloadBtn = within(pane()).getByRole('button', { name: 'Copy Payload' });
   fireEvent.click(copyHeaderBtn);
@@ -1130,7 +1144,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(singlePathIcon?.querySelector('rect, mask')).toBeNull();
   expect(singleBlocks[0].contains(revealReport)).toBe(true);
   expect(within(singlePathRow).getByText('/Users/apple/Downloads/report.pdf')).toBeTruthy();
-  const copyReport = within(singlePathRow).getByRole('button', { name: 'Copy report.pdf' });
+  const copyReport = within(singlePathRow).getByRole('button', { name: 'Copy path: report.pdf' });
   fireEvent.click(copyReport);
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '/Users/apple/Downloads/report.pdf' }));
   expect(copyReport.classList.contains('record-copied')).toBe(true);
@@ -1154,7 +1168,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   expect(within(imagePathRow).getByText('/Users/apple/Pictures/photo.png')).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Open' }).closest('.history-row-actions')).toBeTruthy();
   expect(within(pane()).queryByRole('button', { name: 'Show in Finder' })).toBeNull();
-  const copyImgPathBtn = within(imagePathRow).getByRole('button', { name: 'Copy photo.png' });
+  const copyImgPathBtn = within(imagePathRow).getByRole('button', { name: 'Copy path: photo.png' });
   fireEvent.click(copyImgPathBtn);
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '/Users/apple/Pictures/photo.png' }));
   const beforeImageReveal = calls('clipboard_open_target').length;
@@ -1166,7 +1180,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   record.files = [{ path: '/Users/apple/Pictures/photo.png', name: 'photo.png', exists: false, isDir: false, isImage: true, iconDataUrl: null }];
   await emit('clipboard_changed', 3);
   const missingImgBtn = await within(pane()).findByRole('button', { name: 'Open: photo.png' });
-  const missingCopyBtn = within(pane()).getByRole('button', { name: 'Copy photo.png' });
+  const missingCopyBtn = within(pane()).getByRole('button', { name: 'Copy path: photo.png' });
   expect((missingImgBtn as HTMLButtonElement).disabled).toBe(true);
   expect((missingCopyBtn as HTMLButtonElement).disabled).toBe(false);
   const missingImgPath = within(pane()).getByText('/Users/apple/Pictures/photo.png');
@@ -1202,7 +1216,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   const blocks = pane().querySelectorAll('.clipboard-smart-file-item');
   expect(blocks).toHaveLength(3);
   const revealA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Open: a.txt' });
-  const copyA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Copy a.txt' });
+  const copyA = within(blocks[0] as HTMLElement).getByRole('button', { name: 'Copy path: a.txt' });
   expect((revealA as HTMLButtonElement).disabled).toBe(false);
   expect((copyA as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(copyA);
@@ -1212,7 +1226,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'first', execute: true, fileIndex: 0 }));
   expect(calls('clipboard_open_target')).toHaveLength(beforeMultiReveal + 1);
   const revealB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Open: b.txt' });
-  const copyB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Copy b.txt' });
+  const copyB = within(blocks[1] as HTMLElement).getByRole('button', { name: 'Copy path: b.txt' });
   expect((revealB as HTMLButtonElement).disabled).toBe(true);
   expect((copyB as HTMLButtonElement).disabled).toBe(false);
   expect(blocks[1].querySelector('.clipboard-file svg.lucide-file')).not.toBeNull();
@@ -1231,7 +1245,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   const trashedDirPath = within(blocks[2] as HTMLElement).getByText('/Users/apple/Desktop/trashed-dir');
   expect(trashedDirPath.classList.contains('clipboard-smart-value-missing')).toBe(true);
   const revealTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Open: trashed-dir' });
-  const copyTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Copy trashed-dir' });
+  const copyTrashedDir = within(blocks[2] as HTMLElement).getByRole('button', { name: 'Copy path: trashed-dir' });
   expect((revealTrashedDir as HTMLButtonElement).disabled).toBe(true);
   expect((copyTrashedDir as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(revealB);
@@ -1633,7 +1647,7 @@ it('keeps the list selection and keyboard target on the current record when deta
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await screen.findByRole('region', { name: 'Clipboard preview' });
-  const copyPath = await within(pane()).findByRole('button', { name: 'Copy ui-ux-review' });
+  const copyPath = await within(pane()).findByRole('button', { name: 'Copy path: ui-ux-review' });
 
   fireEvent.click(copyPath);
   await waitFor(() => expect(row('copied-11')).toBeTruthy());
@@ -1711,7 +1725,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   };
   await windowState({ clipboardDetailId: 'second' });
   await windowState({ clipboardDetailId: 'first' });
-  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Copy wallpaper.jpg' })).toBeTruthy());
+  await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Copy path: wallpaper.jpg' })).toBeTruthy());
 
   const img = pane().querySelector('img') as HTMLImageElement;
   Object.defineProperty(img, 'naturalWidth', { value: 4, configurable: true });
@@ -1734,15 +1748,15 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
 
     // Image view omits Translate; Note and Delete keep localized aria-labels without hover bubbles.
     expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
-    const deleteButton = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
+    const deleteButton = within(pane()).getByRole('button', { name: 'Delete' });
     fireEvent.mouseOver(deleteButton);
     expect(screen.queryByRole('tooltip')).toBeNull();
     await emit('locale_changed', 'zh-CN');
     const zhPane = () => screen.getByRole('region', { name: '剪贴板预览' });
-    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除这条剪贴板记录' }).hasAttribute('data-tooltip')).toBe(false));
+    await waitFor(() => expect(within(zhPane()).getByRole('button', { name: '删除' }).hasAttribute('data-tooltip')).toBe(false));
     expect(within(zhPane()).getByRole('button', { name: '备注' }).hasAttribute('data-tooltip')).toBe(false);
     await emit('locale_changed', 'en');
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Delete clipboard record' }).hasAttribute('data-tooltip')).toBe(false));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Delete' }).hasAttribute('data-tooltip')).toBe(false));
 
     await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Open Link' })).toBeTruthy(), { timeout: 1000 });
     const allImageButtons = Array.from(pane().querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
@@ -1750,7 +1764,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
       expect(button.hasAttribute('data-tooltip')).toBe(false);
       expect(button.getAttribute('title')).toBeNull();
     }
-    expect(within(pane()).getByRole('button', { name: 'Copy wallpaper.jpg' }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane()).getByRole('button', { name: 'Copy path: wallpaper.jpg' }).hasAttribute('data-tooltip')).toBe(false);
   } finally {
     ctxSpy.mockRestore();
   }
@@ -2483,7 +2497,7 @@ it('omits Size metadata on text records including inline SVG and data URIs, refr
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"]')).toBeNull();
 
   // 3) Background clipboard_changed refreshes detail without flipping data-switching on or disabling buttons.
-  const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete clipboard record' });
+  const deleteBtn = within(pane()).getByRole<HTMLButtonElement>('button', { name: 'Delete' });
   expect(deleteBtn.disabled).toBe(false);
   let resolveSilent: ((value: unknown) => void) | null = null;
   const origInvoke = bridge.invoke.getMockImplementation()!;
@@ -2519,7 +2533,7 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
 
   // 3) Interactive toolbar and smart-detail buttons keep focus on mousedown instead of stealing it to the detail section,
   //    while clicking non-interactive panel background focuses the detail section.
-  const pinBtn = within(pane()).getByRole('button', { name: 'Unpin record' });
+  const pinBtn = within(pane()).getByRole('button', { name: 'Unpin' });
   act(() => pinBtn.focus());
   expect(document.activeElement).toBe(pinBtn);
   fireEvent.mouseDown(pinBtn);
@@ -2534,7 +2548,7 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
   expect(document.activeElement).toBe(pane());
 
   // 4) Scoped delete confirm traps Tab/Shift+Tab between Cancel and Delete.
-  const deleteBtn = within(pane()).getByRole('button', { name: 'Delete clipboard record' });
+  const deleteBtn = within(pane()).getByRole('button', { name: 'Delete' });
   fireEvent.click(deleteBtn);
   const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
   const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
@@ -2611,21 +2625,21 @@ it('refreshes a scrolled left clipboard list immediately when pinning or unpinni
   fireEvent.scroll(list);
   expect(pinnedContainer.contains(row('first'))).toBe(false);
   expect(row('first').classList.contains('pinned')).toBe(false);
-  expect(within(pane()).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
+  expect(within(pane()).getByRole('button', { name: 'Pin' }).getAttribute('aria-pressed')).toBe('false');
 
   // Pinning from the detail pane must immediately move the row into the left pinned section without scrolling back to top.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Pin record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Pin' }));
   await waitFor(() => expect(pinnedContainer.contains(row('first'))).toBe(true));
   expect(row('first').classList.contains('pinned')).toBe(true);
-  expect(within(pane()).getByRole('button', { name: 'Unpin record' }).getAttribute('aria-pressed')).toBe('true');
+  expect(within(pane()).getByRole('button', { name: 'Unpin' }).getAttribute('aria-pressed')).toBe('true');
 
   // Unpinning from the detail pane while the unpinned list stays scrolled must immediately leave the pinned section.
   list.scrollTop = 120;
   fireEvent.scroll(list);
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Unpin record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Unpin' }));
   await waitFor(() => expect(pinnedContainer.contains(row('first'))).toBe(false));
   expect(row('first').classList.contains('pinned')).toBe(false);
-  expect(within(pane()).getByRole('button', { name: 'Pin record' }).getAttribute('aria-pressed')).toBe('false');
+  expect(within(pane()).getByRole('button', { name: 'Pin' }).getAttribute('aria-pressed')).toBe('false');
 
   // Passive background captures (plain numeric revision) still defer while the left list is scrolled.
   const queriesBeforeCapture = calls('clipboard_query').length;
@@ -2642,7 +2656,7 @@ it('suppresses detail toolbar and smart-card hover tooltips during window drag, 
     await open();
     const detailPane = pane();
     const toolbar = detailPane.querySelector<HTMLElement>('.clipboard-detail-toolbar')!;
-    const pinButton = await within(detailPane).findByRole('button', { name: 'Pin record' });
+    const pinButton = await within(detailPane).findByRole('button', { name: 'Pin' });
     const urlCopyButton = await within(detailPane).findByRole('button', { name: 'Copy Clean' });
 
     // Clipboard detail icon buttons never render tooltip bubbles.
@@ -3306,7 +3320,7 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   expect(stage.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(content.querySelectorAll('.clipboard-detail-text')).toHaveLength(1);
   expect(card.querySelector('[data-meta="source"] .clipboard-smart-url-source .clipboard-detail-text')?.textContent).toBe(trackingUrl);
-  expect(card.querySelector('[data-meta="source"] button')).toBeNull();
+  expect(within(card.querySelector<HTMLElement>('[data-meta="source"]')!).getByRole('button', { name: 'Copy Link' })).toBeTruthy();
 
   // (Link + Clean) | (Title + Target) -> exactly 1 divider, no query-parameter section.
   expect([...card.querySelectorAll('.clipboard-smart-key')].map((el) => el.textContent)).toEqual(['Link', 'Clean', 'Title', 'Target']);
@@ -3548,7 +3562,7 @@ it('dismisses the scoped detail delete confirm when clicking the scrim backdrop 
   await waitFor(() => expect(row('first')).toBeTruthy());
   fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
 
   const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
   const layer = dialog.parentElement as HTMLElement;
@@ -3813,7 +3827,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
 
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
     const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark', pressed: true });
-    fireEvent.click(within(detail).getByRole('button', { name: 'Delete clipboard record' }));
+    fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
     const layer = dialog.parentElement as HTMLElement;
     const beforeUpdates = calls('clipboard_record_update').length;
@@ -4556,7 +4570,7 @@ it('renders record title in detail metadata with decorative app icon, dims inert
   expect(within(metaHeading as HTMLElement).queryByRole('img')).toBeNull();
 
   // UX-23: Scoped detail delete confirm keeps .clipboard-delete-confirm-layer in .clipboard-detail-slot while dimming inert .clipboard-panel.
-  fireEvent.click(within(detail).getByRole('button', { name: 'Delete clipboard record' }));
+  fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
   const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
   expect(deleteDialog.parentElement?.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
   expect(document.querySelector('.clipboard-detail-slot')?.contains(deleteDialog)).toBe(true);
@@ -4761,7 +4775,7 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
   const view = direct();
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
   const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
   expect(alwaysDialog.textContent).toContain('This record cannot be recovered once deleted.');
   expect(calls('clipboard_record_update')).toHaveLength(0);
@@ -4769,7 +4783,7 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
   // Confirming deletes the record.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
   const confirmAlways = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
   fireEvent.click(within(confirmAlways).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));
@@ -4782,7 +4796,7 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   bridge.snapshot.window.clipboardDetailId = 'pinned-bm';
   view.rerender(<ClipboardDetail snapshot={structuredClone(bridge.snapshot)} native t={translator('en')} command={async (name, args) => { await bridge.invoke(name, args); }} activity={vi.fn()} />);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Protected'));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete clipboard record' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned-bm', action: 'delete' }));
 });
@@ -5875,15 +5889,16 @@ it('cycles cURL Raw | Request via Tab lazily, collapses headers by default, neve
   await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(recordUsesBefore + 1));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
 
-  // GET cURL exposes Open link button and dispatches clipboard_open_url.
+  // GET cURL also keeps Open Link hidden and copies URL cleanly without network link preview.
   const getCurl = "curl -H 'Accept: application/json' 'https://api.example.test/v1/status?verbose=1'";
   first().text = getCurl;
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-curl-method')?.textContent).toBe('GET'));
   expect(pane().querySelector('.clipboard-curl-body')).toBeNull();
-  const openBtn = within(pane()).getByRole('button', { name: 'Open Link' });
-  fireEvent.click(openBtn);
-  await waitFor(() => expect(calls('clipboard_open_url').at(-1)?.[1]).toEqual({ url: 'https://api.example.test/v1/status?verbose=1' }));
+  expect(within(pane()).queryByRole('button', { name: 'Open Link' })).toBeNull();
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy URL' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'https://api.example.test/v1/status?verbose=1' }));
+  expect(calls('clipboard_open_url')).toHaveLength(0);
   expect(calls('clipboard_link_preview')).toHaveLength(0);
 });
 
@@ -5951,8 +5966,8 @@ it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, expor
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy redirect_uri' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'https://app.test/go?a=1' }));
 
-  // Copy as JSON uses a clean icon-only button (no visible "JSON" text label) and groups repeated keys into an array.
-  const copyJsonBtn = within(pane()).getByRole('button', { name: 'Copy params as JSON' });
+  // Copy all params uses a clean icon-only button (no visible "JSON" text label) and groups repeated keys into an array.
+  const copyJsonBtn = within(pane()).getByRole('button', { name: 'Copy all params' });
   expect(copyJsonBtn.textContent?.trim()).toBe('');
   fireEvent.click(copyJsonBtn);
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({
@@ -6248,4 +6263,46 @@ it('gates detail smart tabs, inspector cards, single-file Content preview, image
   expect(calls('clipboard_image_qr_codes')).toHaveLength(0);
   expect(detail.querySelector('.clipboard-smart-qr')).toBeNull();
   expect(detail.querySelector('.clipboard-smart-palette')).toBeNull();
+});
+
+it('formats zh-CN smart copy aria-labels cleanly without extra spaces and uses concise file path copy label', async () => {
+  bridge.snapshot.locale = 'zh-CN';
+  const richUrl = 'https://auth.example.test/cb?foo=bar&lang=zh-CN';
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    text: '*/15 9-18 * * 1-5',
+    characterCount: 17,
+    files: [],
+  };
+  await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '展开预览' }));
+
+  const zhPane = () => screen.getByRole('region', { name: '剪贴板预览' });
+  expect(await within(zhPane()).findByRole('button', { name: '复制含义' })).toBeTruthy();
+  expect(within(zhPane()).getByRole('button', { name: '复制第 1 次' })).toBeTruthy();
+
+  records[1] = {
+    ...records[1],
+    kind: 'files',
+    text: JSON.stringify(['/tmp/report.pdf']),
+    files: [{ path: '/tmp/report.pdf', name: 'report.pdf', exists: true, isDir: false, isImage: false, iconDataUrl: null }],
+  };
+  await emit('clipboard_changed', 2);
+  expect(await within(zhPane()).findByRole('button', { name: '复制路径：report.pdf' })).toBeTruthy();
+
+  records[1] = {
+    ...records[1],
+    kind: 'text',
+    text: richUrl,
+    characterCount: richUrl.length,
+    files: [],
+  };
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(within(zhPane()).getByRole('tab', { name: '参数' })).toBeTruthy());
+  fireEvent.click(within(zhPane()).getByRole('tab', { name: '参数' }));
+  expect(await within(zhPane()).findByRole('button', { name: '复制全部参数' })).toBeTruthy();
+  expect(within(zhPane()).getByRole('button', { name: '复制foo' })).toBeTruthy();
 });
