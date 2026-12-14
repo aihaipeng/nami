@@ -1461,16 +1461,16 @@ describe('clipboard detail translate view', () => {
     expect(document.activeElement).toBe(primary);
     expect(primary.getAttribute('aria-selected')).toBe('true');
 
-    // ArrowLeft wraps Primary -> Original; Home -> Primary; End -> Original.
+    // ArrowLeft wraps Primary -> Original; Home/End are blocked and do not switch tabs.
     fireEvent.keyDown(primary, { key: 'ArrowLeft', code: 'ArrowLeft' });
     expect(document.activeElement).toBe(source);
     expect(source.getAttribute('aria-selected')).toBe('true');
 
     fireEvent.keyDown(source, { key: 'Home', code: 'Home' });
-    expect(document.activeElement).toBe(primary);
-    expect(primary.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute('aria-selected')).toBe('true');
 
-    fireEvent.keyDown(primary, { key: 'End', code: 'End' });
+    fireEvent.keyDown(source, { key: 'End', code: 'End' });
     expect(document.activeElement).toBe(source);
     expect(source.getAttribute('aria-selected')).toBe('true');
   });

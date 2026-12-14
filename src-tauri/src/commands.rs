@@ -714,7 +714,7 @@ pub fn clipboard_detail_action_trigger(
     action: String,
 ) -> Result<bool, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    if action != "copy" && action != "paste" {
+    if !matches!(action.as_str(), "copy" | "paste" | "pageUp" | "pageDown") {
         return Err("invalid_argument".into());
     }
     let state = app.state::<AppState>();

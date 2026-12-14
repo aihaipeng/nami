@@ -571,6 +571,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
     expect(within(picker).getByRole('button', { name: 'Select' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'End', code: 'End' });
+    expect(within(picker).getByRole('button', { name: 'Select' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' });
     expect(within(picker).getByRole('button', { name: 'Remove' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -578,10 +580,17 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     // Failed bookmark_group_delete keeps BookmarkDeleteDialog open with role="alert".
     fireEvent.click(filterTrigger());
     const bmRow = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-1"]')!;
+    fireEvent.pointerMove(bmRow, { buttons: 0, clientX: 20, clientY: 20 });
+    expect(document.documentElement.dataset.hoverInactive).toBeUndefined();
     fireEvent.click(bmRow.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
     const delDialog = await screen.findByRole('alertdialog', { name: 'Delete bookmark' });
     fireEvent.click(within(delDialog).getByRole('button', { name: /Delete/i }));
     await waitFor(() => expect(within(delDialog).getByRole('alert').textContent).toBe('Action failed'));
     expect(screen.getByRole('alertdialog', { name: 'Delete bookmark' })).toBeTruthy();
+
+    // Canceling BookmarkDeleteDialog (filterSuspended -> false) suppresses stale hover on inline actions.
+    fireEvent.click(within(delDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.documentElement.dataset.hoverInactive).toBe('true');
   });
 });

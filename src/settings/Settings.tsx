@@ -120,10 +120,6 @@ function nextThemeSwatchIndex(key: string, index: number, count: number): number
     case 'ArrowLeft':
     case 'ArrowUp':
       return (index - 1 + count) % count;
-    case 'Home':
-      return 0;
-    case 'End':
-      return count - 1;
     default:
       return null;
   }
@@ -832,12 +828,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               } else if (event.key === 'ArrowUp') {
                 event.preventDefault();
                 setActiveResultIndex((prev) => (prev - 1 + flatSearchItems.length) % flatSearchItems.length);
-              } else if (event.key === 'Home') {
-                event.preventDefault();
-                setActiveResultIndex(0);
-              } else if (event.key === 'End') {
-                event.preventDefault();
-                setActiveResultIndex(flatSearchItems.length - 1);
               } else if (event.key === 'Enter') {
                 event.preventDefault();
                 selectFlatSearchItem(flatSearchItems[clampedActiveResult] ?? flatSearchItems[0]);

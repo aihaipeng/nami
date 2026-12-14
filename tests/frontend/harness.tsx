@@ -183,7 +183,7 @@ beforeEach(() => {
     }
     if (name === 'clipboard_detail_action_trigger') {
       const action = (args as { action?: string } | undefined)?.action;
-      if (action !== 'copy' && action !== 'paste') return false;
+      if (action !== 'copy' && action !== 'paste' && action !== 'pageUp' && action !== 'pageDown') return false;
       const state = bridge.snapshot.window;
       if (!state.clipboardVisible || !state.clipboardDetailVisible || state.recordsEditorOpen) return false;
       deliver('clipboard_detail_action', action);

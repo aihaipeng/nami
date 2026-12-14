@@ -4449,7 +4449,7 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   await user.keyboard(' ');
   await waitFor(() => expect(calls('clipboard_image_enlarge')).toHaveLength(2));
 
-  // Roving tabindex + ArrowRight / ArrowLeft / Home / End on Image/Text tablist without switching list category.
+  // Roving tabindex + ArrowRight / ArrowLeft on Image/Text tablist without switching list category; Home/End are blocked.
   act(() => imageTab.focus());
   expect(document.activeElement).toBe(imageTab);
   expect(imageTab.tabIndex).toBe(0);
@@ -4461,29 +4461,59 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   expect(imageTab.tabIndex).toBe(-1);
   expect(document.querySelector<HTMLElement>('.history-filter-trigger')?.dataset.filter).toBe('all');
 
-  fireEvent.keyDown(textTab, { key: 'Home', code: 'Home' });
-  expect(document.activeElement).toBe(imageTab);
-  expect(imageTab.getAttribute('aria-selected')).toBe('true');
-
-  fireEvent.keyDown(imageTab, { key: 'End', code: 'End' });
+  const tabHome = new KeyboardEvent('keydown', { key: 'Home', code: 'Home', bubbles: true, cancelable: true });
+  textTab.dispatchEvent(tabHome);
+  expect(tabHome.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(textTab);
   expect(textTab.getAttribute('aria-selected')).toBe('true');
 
-  // Focusing the detail container lets PageDown / PageUp / End / Home scroll detail text.
+  const tabEnd = new KeyboardEvent('keydown', { key: 'End', code: 'End', bubbles: true, cancelable: true });
+  textTab.dispatchEvent(tabEnd);
+  expect(tabEnd.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(textTab);
+
+  // Focusing the detail container, tab, or scrollbar lets only PageDown / PageUp (85% height) scroll detail text; Arrow/Home/End are blocked.
   const scroller = detail.querySelector<HTMLElement>('.history-list')!;
   Object.defineProperties(scroller, {
     clientHeight: { value: 120, configurable: true },
     scrollHeight: { value: 720, configurable: true },
   });
+  fireEvent.scroll(scroller);
+
+  act(() => textTab.focus());
+  fireEvent.keyDown(textTab, { key: 'PageDown', code: 'PageDown' });
+  expect(scroller.scrollTop).toBe(102);
+
   act(() => detail.focus());
   fireEvent.keyDown(detail, { key: 'PageDown', code: 'PageDown' });
-  expect(scroller.scrollTop).toBe(120);
-  fireEvent.keyDown(detail, { key: 'End', code: 'End' });
-  expect(scroller.scrollTop).toBe(600);
+  expect(scroller.scrollTop).toBe(204);
+  const detailEnd = new KeyboardEvent('keydown', { key: 'End', code: 'End', bubbles: true, cancelable: true });
+  detail.dispatchEvent(detailEnd);
+  expect(detailEnd.defaultPrevented).toBe(true);
+  expect(scroller.scrollTop).toBe(204);
   fireEvent.keyDown(detail, { key: 'PageUp', code: 'PageUp' });
-  expect(scroller.scrollTop).toBe(480);
-  fireEvent.keyDown(detail, { key: 'Home', code: 'Home' });
+  expect(scroller.scrollTop).toBe(102);
+  const detailHome = new KeyboardEvent('keydown', { key: 'Home', code: 'Home', bubbles: true, cancelable: true });
+  detail.dispatchEvent(detailHome);
+  expect(detailHome.defaultPrevented).toBe(true);
+  expect(scroller.scrollTop).toBe(102);
+
+  const detailScrollbar = within(detail).getByRole('scrollbar');
+  act(() => detailScrollbar.focus());
+  fireEvent.keyDown(detailScrollbar, { key: 'ArrowDown', code: 'ArrowDown' });
+  expect(scroller.scrollTop).toBe(102);
+  fireEvent.keyDown(detailScrollbar, { key: 'Home', code: 'Home' });
+  expect(scroller.scrollTop).toBe(102);
+  fireEvent.keyDown(detailScrollbar, { key: 'PageUp', code: 'PageUp' });
   expect(scroller.scrollTop).toBe(0);
+  fireEvent.keyDown(detailScrollbar, { key: 'PageDown', code: 'PageDown' });
+  expect(scroller.scrollTop).toBe(102);
+
+  // Native forwarded clipboard_detail_action pageDown/pageUp also scroll the detail pane.
+  await emit('clipboard_detail_action', 'pageDown');
+  expect(scroller.scrollTop).toBe(204);
+  await emit('clipboard_detail_action', 'pageUp');
+  expect(scroller.scrollTop).toBe(102);
 });
 
 it('preserves unrelated cached detail entries across external captures while invalidating on unscoped immediate mutations', async () => {

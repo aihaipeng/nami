@@ -9,6 +9,24 @@ import {
   VIRTUALIZE_THRESHOLD,
 } from './virtualList';
 
+export const DETAIL_PAGE_SCROLL_RATIO = 0.85;
+
+export function scrollViewportPage(
+  scroller: HTMLElement | null | undefined,
+  direction: 'pageUp' | 'pageDown',
+  fallback?: { height: number; content: number },
+): boolean {
+  if (!scroller) return false;
+  const liveHeight = scroller.clientHeight || fallback?.height || 0;
+  const liveContent = scroller.scrollHeight || fallback?.content || 0;
+  const liveMax = Math.max(0, liveContent - liveHeight);
+  if (liveMax <= 0) return false;
+  const pageStep = Math.max(40, Math.round(liveHeight * DETAIL_PAGE_SCROLL_RATIO));
+  const nextTop = Math.max(0, Math.min(liveMax, scroller.scrollTop + (direction === 'pageDown' ? pageStep : -pageStep)));
+  scroller.scrollTo({ top: nextTop });
+  return true;
+}
+
 export interface VirtualMetrics {
   virtualized: boolean;
   offsets: Float64Array | null;
@@ -461,7 +479,7 @@ export function HistoryList<T = never>({
     return Boolean(
       itemsRef.current?.hasAttribute('data-reordering')
       || pinnedList.current?.hasAttribute('data-reordering')
-      || itemsRef.current?.querySelector('[data-animating="true"], [data-note-animating="true"]'),
+      || itemsRef.current?.querySelector('[data-animating="true"]'),
     );
   }
 
@@ -646,27 +664,22 @@ export function HistoryList<T = never>({
       list.current.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.current.clientHeight : 1);
     }
   }} onTouchMove={showScrollbar} onKeyDownCapture={(event) => {
-    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) showScrollbar();
+    const keys = scrollOnly ? ['PageDown', 'PageUp'] : ['ArrowDown', 'ArrowUp'];
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && keys.includes(event.key)) showScrollbar();
   }} onKeyDown={(event) => {
-    if (!scrollOnly || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key !== 'PageDown' && event.key !== 'PageUp' && event.key !== 'Home' && event.key !== 'End') return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      return;
+    }
+    if (!scrollOnly || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
     const target = event.target;
-    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="tab"], [role="tablist"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
-    const scroller = list.current;
-    if (!scroller) return;
-    const liveHeight = scroller.clientHeight || scrollRef.current.height;
-    const liveContent = scroller.scrollHeight || scrollRef.current.content;
-    const liveMax = Math.max(0, liveContent - liveHeight);
-    if (liveMax <= 0) return;
-    showScrollbar();
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
     event.preventDefault();
-    const pageStep = Math.max(40, liveHeight);
-    const nextTop = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? liveMax
-        : Math.max(0, Math.min(liveMax, scroller.scrollTop + (event.key === 'PageDown' ? pageStep : -pageStep)));
-    scroller.scrollTo({ top: nextTop });
+    if (scrollViewportPage(list.current, event.key === 'PageDown' ? 'pageDown' : 'pageUp', scrollRef.current)) {
+      showScrollbar();
+    }
   }}>
     <div ref={frame} id={layout.overflow ? listId : undefined} className={`history-list-frame${layout.overflow ? ' history-list' : ''}`} data-overflow={layout.overflow} onScroll={handleScroll}>
       <div ref={pinnedList} className={`history-pinned${pinnedCount ? '' : ' empty'}`} data-overflow={layout.overflow} role={pinnedCount ? 'region' : undefined} aria-label={pinnedCount ? pinnedLabel : undefined}>{pinned}</div>
@@ -686,10 +699,34 @@ export function HistoryList<T = never>({
     {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label={scrollLabel} aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(metrics.top)} tabIndex={virtualItems ? -1 : 0}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         const live = scrollRef.current;
-        const liveMax = Math.max(0, live.content - live.height);
-        const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : event.key === 'PageDown' ? live.height : event.key === 'PageUp' ? -live.height : 0;
-        if (delta || event.key === 'Home' || event.key === 'End') { showScrollbar(); event.preventDefault(); event.stopPropagation(); move(event.key === 'Home' ? 0 : event.key === 'End' ? liveMax : live.top + delta); }
+        if (scrollOnly) {
+          if (event.key !== 'PageDown' && event.key !== 'PageUp') {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+            return;
+          }
+          const pageStep = Math.max(40, Math.round(live.height * DETAIL_PAGE_SCROLL_RATIO));
+          showScrollbar();
+          event.preventDefault();
+          event.stopPropagation();
+          move(live.top + (event.key === 'PageDown' ? pageStep : -pageStep));
+          return;
+        }
+        if (event.key === 'PageDown' || event.key === 'PageUp') {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        const delta = event.key === 'ArrowDown' ? 40 : event.key === 'ArrowUp' ? -40 : 0;
+        if (delta) { showScrollbar(); event.preventDefault(); event.stopPropagation(); move(live.top + delta); }
       }} onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();

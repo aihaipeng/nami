@@ -232,6 +232,11 @@ export function installWindowMoveGuard(): () => void {
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.isComposing && event.keyCode !== 229 && (event.key === 'Home' || event.key === 'End')) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (!MODIFIER_KEYS.has(event.key)) {
         setFocusModality(null);
       }

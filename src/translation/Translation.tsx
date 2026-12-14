@@ -2060,12 +2060,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         cycleResultItem(event.key === 'ArrowDown' ? 1 : -1);
         return;
       }
-      if ((event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLButtonElement && event.target.classList.contains('translation-result-row')) {
-        event.preventDefault();
-        const items = visibleResultItemsRef.current;
-        selectResultItem(event.key === 'Home' ? items[0] : items[items.length - 1]);
-        return;
-      }
     }
     const isEnterKey = event.key === 'Enter' || event.code === 'Enter' || event.code === 'NumpadEnter';
     const isPlainEnter = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && isEnterKey;
