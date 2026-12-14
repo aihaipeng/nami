@@ -1287,16 +1287,17 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(sizeRow()).toBeNull();
   expect(metaLabels()).toEqual(['Application', 'Type', 'Characters', 'Copied']);
 
-  const svgTextTab = within(pane()).getByRole('tab', { name: 'Text' });
+  const svgRawTab = within(pane()).getByRole('tab', { name: 'Raw' });
   const svgPreviewTab = within(pane()).getByRole('tab', { name: 'Preview' });
-  expect(svgTextTab.getAttribute('aria-selected')).toBe('true');
+  expect(svgRawTab.getAttribute('aria-selected')).toBe('true');
+  expect(svgRawTab.dataset.tab).toBe('raw');
   expect(svgPreviewTab.getAttribute('aria-selected')).toBe('false');
   fireEvent.click(svgPreviewTab);
   const svgImg = await within(pane()).findByRole('img', { name: 'SVG Preview' }) as HTMLImageElement;
   expect(svgImg.src.startsWith('data:image/svg+xml;charset=utf-8,')).toBe(true);
   expect(pane().querySelector('.clipboard-detail-text')).toBeNull();
   expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true');
-  expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('false');
+  expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('false');
   fireEvent.error(svgImg);
   expect(await within(pane()).findByText('Unable to preview this image data')).toBeTruthy();
 
@@ -1314,7 +1315,7 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   );
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(secondSvg));
   expect(within(pane()).queryByRole('img', { name: 'SVG Preview' })).toBeNull();
-  expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
   expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('false');
   rendered.rerender(
     <ClipboardDetail
@@ -1328,7 +1329,7 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(svgSource));
   expect(pane().querySelector('.clipboard-smart-image-card')).toBeNull();
 
-  // data:image/png;base64,... URI also defaults to bare raw text and toggles preview via Text | Preview tabs.
+  // data:image/png;base64,... URI also defaults to bare raw text and toggles preview via Raw | Preview tabs.
   first().text = 'data:image/png;base64,iVBORw0KGgo=';
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('data:image/png;base64,iVBORw0KGgo='));
@@ -1342,7 +1343,7 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   const pngImg = await within(pane()).findByRole('img', { name: 'PNG Preview' }) as HTMLImageElement;
   expect(pngImg.src).toBe('data:image/png;base64,iVBORw0KGgo=');
   expect(sizeRow()).toBeNull();
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Raw' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('data:image/png;base64,iVBORw0KGgo='));
 
   // Cron expression: natural description and three future runs.
@@ -2042,7 +2043,7 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
     return original(name, args);
   });
 
-  // 1) data:image/png;base64,... defaults to raw text and opens preview/enlarge via Text | Preview tabs
+  // 1) data:image/png;base64,... defaults to raw text and opens preview/enlarge via Raw | Preview tabs
   const pngPayload = 'iVBORw0KGgo=';
   first().text = `data:image/png;base64,${pngPayload}`;
   direct();
@@ -2063,7 +2064,7 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
     naturalHeight: null,
     vector: false,
   }));
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Text' }));
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Raw' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(`data:image/png;base64,${pngPayload}`));
 
   // 2) Inline SVG preview opens on demand, rasterizes crisply for Enlarge, and hides Enlarge when broken.
@@ -5085,7 +5086,7 @@ it('cycles all top-left detail view tabs with Tab (and cross-webview event) whil
   await emit('clipboard_detail_view_cycle', null);
   await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Image' }).getAttribute('aria-selected')).toBe('true'));
 
-  // 2) Inline SVG text: Tab toggles Text <-> Preview.
+  // 2) Inline SVG text: Tab toggles Raw <-> Preview.
   records[1] = {
     ...first(),
     kind: 'text',
@@ -5095,12 +5096,12 @@ it('cycles all top-left detail view tabs with Tab (and cross-webview event) whil
     imageIndexStatus: undefined,
   };
   await emit('clipboard_changed', 201);
-  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true'));
   await emit('clipboard_detail_view_cycle', null);
   await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true'));
   expect(await within(pane()).findByRole('img', { name: 'SVG Preview' })).toBeTruthy();
   await emit('clipboard_detail_view_cycle', null);
-  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true'));
 
   // 3) Single text file: Tab toggles File <-> Content.
   records[1] = {
@@ -5158,7 +5159,7 @@ it('cycles all top-left detail view tabs with Tab (and cross-webview event) whil
     files: [],
   };
   await mount('clipboard-detail');
-  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Text' }).getAttribute('aria-selected')).toBe('true'));
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true'));
   const forwardsBeforeTab = calls('clipboard_key_forward').length;
   fireEvent.keyDown(pane(), { key: 'Tab', code: 'Tab' });
   await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Preview' }).getAttribute('aria-selected')).toBe('true'));
@@ -6348,4 +6349,144 @@ it('falls back single image files to plain file card without image preview or pa
 
   fireEvent.mouseMove(row('raw-img'), { clientX: 40, clientY: 90 });
   await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).not.toBeNull());
+});
+
+it('uses unified Raw tab in English and semantic zh-CN raw labels while keeping Image and File tabs unchanged', async () => {
+  const cases: {
+    label: string;
+    record: Partial<ReturnType<typeof first>>;
+    expectedEn: string[];
+    expectedZh: string[];
+    expectedFirstDataTab: string;
+  }[] = [
+    {
+      label: 'inline-svg',
+      record: {
+        kind: 'text',
+        text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+        files: [],
+      },
+      expectedEn: ['Raw', 'Preview'],
+      expectedZh: ['源码', '预览'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'json',
+      record: { kind: 'text', text: '{"service":"nami","ok":true}', files: [] },
+      expectedEn: ['Raw', 'Pretty', 'Minified'],
+      expectedZh: ['源码', '格式化', '压缩'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'markdown',
+      record: { kind: 'text', text: '# Heading\n\n- **Bold** item', files: [] },
+      expectedEn: ['Raw', 'Preview'],
+      expectedZh: ['源码', '预览'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'url',
+      record: { kind: 'text', text: 'https://example.com/search?q=nami&lang=zh-CN', files: [] },
+      expectedEn: ['Raw', 'Params'],
+      expectedZh: ['链接', '参数'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'table',
+      record: { kind: 'text', text: 'Name,Role\nAlice,Admin\nBob,User', files: [] },
+      expectedEn: ['Raw', 'Table'],
+      expectedZh: ['原文', '表格'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'decoded',
+      record: { kind: 'text', text: 'SGVsbG8gTmFtaSBTbWFydCBWaWV3cyE=', files: [] },
+      expectedEn: ['Raw', 'Base64'],
+      expectedZh: ['原文', 'Base64 解码'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'curl',
+      record: { kind: 'text', text: 'curl -X POST https://api.example.com/v1/items -H "Content-Type: application/json"', files: [] },
+      expectedEn: ['Raw', 'Request'],
+      expectedZh: ['原文', '请求'],
+      expectedFirstDataTab: 'raw',
+    },
+    {
+      label: 'image-ocr',
+      record: {
+        kind: 'image',
+        text: '',
+        width: 120,
+        height: 90,
+        imageIndexStatus: 'indexed',
+        ocrText: 'Banner OCR text',
+        files: [],
+      },
+      expectedEn: ['Image', 'Text'],
+      expectedZh: ['图片', '文本'],
+      expectedFirstDataTab: 'image',
+    },
+    {
+      label: 'single-file',
+      record: {
+        kind: 'files',
+        text: JSON.stringify(['/tmp/notes.txt']),
+        files: [{ path: '/tmp/notes.txt', name: 'notes.txt', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+      },
+      expectedEn: ['File', 'Content'],
+      expectedZh: ['文件', '内容'],
+      expectedFirstDataTab: 'file',
+    },
+  ];
+
+  const readTabLabels = (detailEl: HTMLElement) => {
+    const tabs = [...detailEl.querySelectorAll<HTMLButtonElement>('.clipboard-detail-toolbar > .clipboard-detail-mode [role="tab"]')];
+    return {
+      labels: tabs.map((tab) => tab.textContent ?? ''),
+      firstDataTab: tabs[0]?.dataset.tab ?? '',
+    };
+  };
+
+  records[1] = { ...first(), id: 'first', ...cases[0].record };
+  await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+
+  let version = 1;
+  for (const item of cases) {
+    records[1] = {
+      ...first(),
+      id: 'first',
+      ...item.record,
+      characterCount: (item.record.text ?? '').length,
+    };
+    version += 1;
+    await emit('clipboard_changed', version);
+    await waitFor(() => {
+      const state = readTabLabels(pane());
+      expect(state.labels).toEqual(item.expectedEn);
+      expect(state.firstDataTab).toBe(item.expectedFirstDataTab);
+    });
+  }
+
+  bridge.snapshot.locale = 'zh-CN';
+  await emit('locale_changed', 'zh-CN');
+  const zhPane = () => screen.getByRole('region', { name: '剪贴板预览' });
+
+  for (const item of cases) {
+    records[1] = {
+      ...first(),
+      id: 'first',
+      ...item.record,
+      characterCount: (item.record.text ?? '').length,
+    };
+    version += 1;
+    await emit('clipboard_changed', version);
+    await waitFor(() => {
+      const state = readTabLabels(zhPane());
+      expect(state.labels).toEqual(item.expectedZh);
+      expect(state.firstDataTab).toBe(item.expectedFirstDataTab);
+    });
+  }
 });
