@@ -26,6 +26,8 @@ mod windows;
 #[path = "portable_windows.rs"]
 mod windows;
 
+pub(crate) use nami::is_allowed_app_navigation;
+
 use model::{TranslationOutput, TranslationScope, WindowState};
 use serde::Serialize;
 use std::io::Write;

@@ -87,8 +87,8 @@ pub(crate) fn clear_source_icon_cache() {
     nami::lock_or_recover(source_icon_png_cache()).clear();
 }
 
-pub(crate) fn invalidate_preview_source(_record_id: &str) {
-    nami::lock_or_recover(preview_source_cache()).clear();
+pub(crate) fn invalidate_preview_source(record_id: &str) {
+    nami::lock_or_recover(preview_source_cache()).remove(record_id);
 }
 
 #[derive(Debug)]
@@ -738,6 +738,16 @@ fn try_load_local_svg(path: &Path) -> Result<Option<PreviewPayload>, String> {
     }))
 }
 
+fn effective_image_file_preview_enabled(app: &AppHandle) -> bool {
+    nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_image_file_preview_enabled()
+}
+
+fn effective_link_preview_enabled(app: &AppHandle) -> bool {
+    nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_link_preview_enabled()
+}
+
 pub(crate) async fn load_enlarged_image(
     app: &AppHandle,
     record_id: String,
@@ -746,10 +756,17 @@ pub(crate) async fn load_enlarged_image(
     let root = clipboard_runtime::image_root(app)?;
     let verified_cache = std::sync::Arc::clone(&app.state::<AppState>().verified_image_cache);
     let source = resolve_preview_source(app, record_id).await?;
+    let is_local_file = matches!(source, PreviewSource::LocalFile { .. });
+    if is_local_file && !effective_image_file_preview_enabled(app) {
+        return Err("clipboard_file_unavailable".into());
+    }
     let _permit = image_preview_semaphore()
         .acquire()
         .await
         .map_err(|_| "storage_worker")?;
+    if is_local_file && !effective_image_file_preview_enabled(app) {
+        return Err("clipboard_file_unavailable".into());
+    }
     tauri::async_runtime::spawn_blocking(move || match source {
         PreviewSource::StoredImage { relative } => {
             let path = verified_cache.verify_and_cache_path(&root, &relative)?;
@@ -763,6 +780,9 @@ pub(crate) async fn load_enlarged_image(
                 .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
             if !metadata.is_file() {
                 return Err("invalid_argument".into());
+            }
+            if nami::clipboard::is_dataless_file(&metadata) {
+                return Err("clipboard_file_unavailable".into());
             }
             if metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("clipboard_image_limit".into());
@@ -827,6 +847,10 @@ pub(crate) async fn load_image_preview_payload(
     let cache_dir = thumb_cache_dir(app);
     let verified_cache = app.state::<AppState>().verified_image_cache.clone();
     let source = resolve_preview_source(app, record_id.clone()).await?;
+    let is_local_file = matches!(source, PreviewSource::LocalFile { .. });
+    if is_local_file && !effective_image_file_preview_enabled(app) {
+        return Err("clipboard_file_unavailable".into());
+    }
     // Fast path: serve warm disk thumbnail hits under the 8-permit non-image semaphore so
     // two slow uncached ImageIO decodes never stall cached cards in the viewport.
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
@@ -838,6 +862,9 @@ pub(crate) async fn load_image_preview_payload(
             .map_err(|_| "storage_worker")?;
         if detail_only && is_detail_image_request_stale(app, &record_id) {
             return Err("preview_stale".into());
+        }
+        if is_local_file && !effective_image_file_preview_enabled(app) {
+            return Err("clipboard_file_unavailable".into());
         }
         let cached_hit = tauri::async_runtime::spawn_blocking(move || {
             try_read_cached_preview_fast(&dir, &fast_source, max_pixels, max_height, fit)
@@ -855,6 +882,9 @@ pub(crate) async fn load_image_preview_payload(
         .map_err(|_| "storage_worker")?;
     if detail_only && is_detail_image_request_stale(app, &record_id) {
         return Err("preview_stale".into());
+    }
+    if is_local_file && !effective_image_file_preview_enabled(app) {
+        return Err("clipboard_file_unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         load_preview_payload_with_cache(
@@ -922,7 +952,10 @@ fn try_read_cached_preview_fast(
                 return None;
             }
             let metadata = std::fs::metadata(path).ok()?;
-            if !metadata.is_file() || metadata.len() > MAX_IMAGE_BYTES as u64 {
+            if !metadata.is_file()
+                || nami::clipboard::is_dataless_file(&metadata)
+                || metadata.len() > MAX_IMAGE_BYTES as u64
+            {
                 return None;
             }
             file_image_cache_key(path, &metadata, max_pixels, max_height, fit)
@@ -1001,19 +1034,26 @@ fn load_preview_payload_with_cache(
                     Some(cache) => cache.verify_and_cache_path(root, &relative)?,
                     None => nami::clipboard::verified_image_path(root, &relative)?,
                 };
-                render_and_cache(&path, cache_key.as_deref(), None)
+                let (w, h) = platform::image_dimensions_from_path(&path)?;
+                if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
+                    return Err("clipboard_image_limit".into());
+                }
+                render_and_cache(&path, cache_key.as_deref(), Some((w, h)))
             }
             PreviewSource::LocalFile { path } => {
                 if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
                     return Err("invalid_argument".into());
                 }
-                if let Some(svg) = try_load_local_svg(&path)? {
-                    return Ok(svg);
-                }
                 let metadata = std::fs::metadata(&path)
                     .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
                 if !metadata.is_file() {
                     return Err("invalid_argument".into());
+                }
+                if nami::clipboard::is_dataless_file(&metadata) {
+                    return Err("clipboard_file_unavailable".into());
+                }
+                if let Some(svg) = try_load_local_svg(&path)? {
+                    return Ok(svg);
                 }
                 if metadata.len() > MAX_IMAGE_BYTES as u64 {
                     return Err("clipboard_image_limit".into());
@@ -1122,6 +1162,9 @@ fn load_preview_with_renderer(
                 .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
             if !metadata.is_file() {
                 return Err("invalid_argument".into());
+            }
+            if nami::clipboard::is_dataless_file(&metadata) {
+                return Err("clipboard_file_unavailable".into());
             }
             if metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("clipboard_image_limit".into());
@@ -1522,7 +1565,10 @@ pub(crate) fn handle_uri_scheme_request(
                     "preview_stale" => 204,
                     "invalid_argument" => 400,
                     "clipboard_file_denied" => 403,
-                    "not_found" | "clipboard_image_missing" | "clipboard_file_missing" => 404,
+                    "not_found"
+                    | "clipboard_image_missing"
+                    | "clipboard_file_missing"
+                    | "clipboard_file_unavailable" => 404,
                     "clipboard_image_limit" => 413,
                     "clipboard_image_invalid" => 415,
                     _ => 500,
@@ -1537,40 +1583,54 @@ pub(crate) fn handle_uri_scheme_request(
                     _ => 500,
                 }),
             },
-            MediaRoute::Favicon { host } => match non_image_media_semaphore().acquire().await {
-                Ok(_permit) => {
-                    let app_for_read = app.clone();
-                    let hit = tauri::async_runtime::spawn_blocking(move || {
-                        crate::link_preview::read_cached_favicon(&app_for_read, &host)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    match hit {
-                        Some((bytes, mime)) => image_response(bytes, mime, "private, max-age=3600"),
-                        None => empty_response(404),
-                    }
-                }
-                Err(_) => empty_response(500),
-            },
-            MediaRoute::LinkPreview { hash } => match non_image_media_semaphore().acquire().await {
-                Ok(_permit) => {
-                    let app_for_read = app.clone();
-                    let hit = tauri::async_runtime::spawn_blocking(move || {
-                        crate::link_preview::read_cached_preview_image(&app_for_read, &hash)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    match hit {
-                        Some((bytes, mime)) => {
-                            image_response(bytes, mime, "private, max-age=3600, immutable")
+            MediaRoute::Favicon { host } => {
+                if !effective_link_preview_enabled(&app) {
+                    empty_response(404)
+                } else {
+                    match non_image_media_semaphore().acquire().await {
+                        Ok(_permit) => {
+                            let app_for_read = app.clone();
+                            let hit = tauri::async_runtime::spawn_blocking(move || {
+                                crate::link_preview::read_cached_favicon(&app_for_read, &host)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            match hit {
+                                Some((bytes, mime)) => {
+                                    image_response(bytes, mime, "private, max-age=3600")
+                                }
+                                None => empty_response(404),
+                            }
                         }
-                        None => empty_response(404),
+                        Err(_) => empty_response(500),
                     }
                 }
-                Err(_) => empty_response(500),
-            },
+            }
+            MediaRoute::LinkPreview { hash } => {
+                if !effective_link_preview_enabled(&app) {
+                    empty_response(404)
+                } else {
+                    match non_image_media_semaphore().acquire().await {
+                        Ok(_permit) => {
+                            let app_for_read = app.clone();
+                            let hit = tauri::async_runtime::spawn_blocking(move || {
+                                crate::link_preview::read_cached_preview_image(&app_for_read, &hash)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            match hit {
+                                Some((bytes, mime)) => {
+                                    image_response(bytes, mime, "private, max-age=3600, immutable")
+                                }
+                                None => empty_response(404),
+                            }
+                        }
+                        Err(_) => empty_response(500),
+                    }
+                }
+            }
             MediaRoute::TranslationScreenshot { id } => {
                 let bytes = {
                     let state = app.state::<AppState>();
@@ -2518,5 +2578,71 @@ mod tests {
             let uri: tauri::http::Uri = invalid.parse().unwrap();
             assert_eq!(parse_media_route(&uri), Err(400), "should reject {invalid}");
         }
+    }
+
+    #[test]
+    fn stored_image_preview_rejects_images_exceeding_64mp_limit() {
+        let root = std::env::temp_dir().join(format!(
+            "nami-stored-64mp-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let cache = root.join("thumbs");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let (relative, _) = nami::clipboard::store_image_with_status(
+            &root,
+            include_bytes!("../../tests/fixtures/clipboard-oversized.png"),
+            "png",
+        )
+        .unwrap();
+
+        let err = load_preview_payload_with_cache(
+            &root,
+            Some(&cache),
+            None,
+            PreviewSource::StoredImage { relative },
+            512,
+            Some(128),
+            ImagePreviewFit::Contain,
+        )
+        .unwrap_err();
+        assert_eq!(err, "clipboard_image_limit");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalidate_preview_source_preserves_other_entries() {
+        let key_a = format!("test-invalidate-a-{}", uuid::Uuid::new_v4());
+        let key_b = format!("test-invalidate-b-{}", uuid::Uuid::new_v4());
+        {
+            let mut cache = nami::lock_or_recover(preview_source_cache());
+            cache.insert(
+                key_a.clone(),
+                PreviewSource::StoredImage {
+                    relative: "a.png".into(),
+                },
+                0,
+                None,
+            );
+            cache.insert(
+                key_b.clone(),
+                PreviewSource::StoredImage {
+                    relative: "b.png".into(),
+                },
+                0,
+                None,
+            );
+        }
+
+        invalidate_preview_source(&key_a);
+
+        let mut cache = nami::lock_or_recover(preview_source_cache());
+        assert!(cache.get(&key_a).is_none());
+        assert!(matches!(
+            cache.get(&key_b),
+            Some(PreviewSource::StoredImage { relative }) if relative == "b.png"
+        ));
+        cache.remove(&key_b);
     }
 }

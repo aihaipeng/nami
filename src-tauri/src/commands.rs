@@ -3108,6 +3108,23 @@ pub async fn clipboard_query(
     .await
 }
 
+static DETAIL_FS_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
+    std::sync::OnceLock::new();
+
+fn detail_fs_semaphore() -> &'static tokio::sync::Semaphore {
+    DETAIL_FS_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4))
+}
+
+fn is_detail_record_request_stale(windows: &nami::model::WindowState, record_id: &str) -> bool {
+    windows.clipboard_visible
+        && windows.clipboard_detail_visible
+        && !windows.records_editor_open
+        && windows
+            .clipboard_detail_id
+            .as_deref()
+            .is_some_and(|active| active != record_id)
+}
+
 #[tauri::command]
 pub async fn clipboard_record_detail(
     window: Webview,
@@ -3115,6 +3132,18 @@ pub async fn clipboard_record_detail(
     record_id: String,
 ) -> Result<nami::clipboard::ClipboardDetail, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let should_check_stale = cfg!(any(not(target_os = "macos"), feature = "portable-ui"))
+        || window.label() == "clipboard-detail";
+    let check_stale = |app: &AppHandle, record_id: &str| -> bool {
+        should_check_stale
+            && is_detail_record_request_stale(
+                &nami::lock_or_recover(&app.state::<AppState>().windows),
+                record_id,
+            )
+    };
+    if check_stale(&app, &record_id) {
+        return Err("preview_stale".into());
+    }
     let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id.clone();
     let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
@@ -3158,6 +3187,9 @@ pub async fn clipboard_record_detail(
             ))
         })
         .await?;
+    if check_stale(&app, &record_id) {
+        return Err("preview_stale".into());
+    }
     if needs_image_index_status {
         let state = app.state::<AppState>();
         let jobs = nami::lock_or_recover(&state.image_index_jobs);
@@ -3166,51 +3198,68 @@ pub async fn clipboard_record_detail(
     let root = crate::clipboard_runtime::image_root(&app)?;
     let state = app.state::<AppState>();
     let verified_cache = state.verified_image_cache.clone();
-    let image_file_preview =
-        nami::lock_or_recover(&state.clipboard_options).effective_image_file_preview_enabled();
+    let (image_file_preview, file_preview) = {
+        let options = nami::lock_or_recover(&state.clipboard_options);
+        (
+            options.effective_image_file_preview_enabled(),
+            options.effective_file_preview_enabled(),
+        )
+    };
     let resolve_open_target = platform::capabilities().clipboard_open_target;
-    let (detail, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let mut detail = crate::clipboard_detail::enrich_with_preview_options(
-            detail,
-            &root,
-            measure_files,
-            image_file_paths,
-            &directory_paths,
-            Some(&verified_cache),
-            resolve_open_target,
-            image_file_preview,
-        )?;
-        let updated_dirs = if detail.kind == "files" {
-            nami::clipboard::merge_observed_directory_paths(&directory_paths, &detail.files)
-        } else {
-            None
-        };
-        if !detail.files.is_empty() {
-            attach_file_entry_icons(&mut detail.files, 0, image_file_preview);
+    let (detail, updated_dirs) = {
+        let _fs_permit = detail_fs_semaphore()
+            .acquire()
+            .await
+            .map_err(|_| "storage_worker".to_owned())?;
+        if check_stale(&app, &record_id) {
+            return Err("preview_stale".into());
         }
-        if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
-            let missing_icon = source
-                .get("iconDataUrl")
-                .and_then(|v| v.as_str())
-                .is_none_or(|url| url.trim().is_empty());
-            if missing_icon {
-                if let Some(bundle_id) = source
-                    .get("bundleId")
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut detail = crate::clipboard_detail::enrich_with_preview_options(
+                detail,
+                &root,
+                measure_files,
+                image_file_paths,
+                &directory_paths,
+                Some(&verified_cache),
+                resolve_open_target,
+                crate::clipboard_detail::DetailPreviewOptions {
+                    image_file_preview,
+                    file_preview,
+                },
+            )?;
+            let updated_dirs = if detail.kind == "files" {
+                nami::clipboard::merge_observed_directory_paths(&directory_paths, &detail.files)
+            } else {
+                None
+            };
+            if !detail.files.is_empty() {
+                attach_file_entry_icons(&mut detail.files, 0, image_file_preview);
+            }
+            if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
+                let missing_icon = source
+                    .get("iconDataUrl")
                     .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty() && *id != "dev.local.nami")
-                    .map(str::to_owned)
-                {
-                    if let Some(icon) = platform::application_icon_data_url(&bundle_id) {
-                        source.insert("iconDataUrl".into(), serde_json::Value::String(icon));
+                    .is_none_or(|url| url.trim().is_empty());
+                if missing_icon {
+                    if let Some(bundle_id) = source
+                        .get("bundleId")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != "dev.local.nami")
+                        .map(str::to_owned)
+                    {
+                        if let Some(icon) = platform::application_icon_data_url(&bundle_id) {
+                            source.insert("iconDataUrl".into(), serde_json::Value::String(icon));
+                        }
                     }
                 }
             }
-        }
-        Ok::<_, String>((detail, updated_dirs))
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
+            Ok::<_, String>((detail, updated_dirs))
+        })
+        .await
+        .map_err(|_| "storage_worker")??
+    };
     if let Some(updated_dirs) = updated_dirs {
         let _ = crate::clipboard_runtime::database(&app, move |database| {
             database.clipboard_set_directory_paths(&record_id_for_backfill, &updated_dirs)
@@ -3298,25 +3347,31 @@ pub async fn clipboard_record_files_page(
     }
     let image_file_preview = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
         .effective_image_file_preview_enabled();
-    let (page, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let mut page = nami::clipboard::file_entries_page_from_paths(
-            &paths,
-            offset,
-            bounded_limit,
-            &directory_paths,
-        )?;
-        let updated_dirs = if kind == "files" && !page.entries.is_empty() {
-            nami::clipboard::merge_observed_directory_paths(&directory_paths, &page.entries)
-        } else {
-            None
-        };
-        if !page.entries.is_empty() {
-            attach_file_entry_icons(&mut page.entries, offset, image_file_preview);
-        }
-        Ok::<_, String>((page, updated_dirs))
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
+    let (page, updated_dirs) = {
+        let _fs_permit = detail_fs_semaphore()
+            .acquire()
+            .await
+            .map_err(|_| "storage_worker".to_owned())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut page = nami::clipboard::file_entries_page_from_paths(
+                &paths,
+                offset,
+                bounded_limit,
+                &directory_paths,
+            )?;
+            let updated_dirs = if kind == "files" && !page.entries.is_empty() {
+                nami::clipboard::merge_observed_directory_paths(&directory_paths, &page.entries)
+            } else {
+                None
+            };
+            if !page.entries.is_empty() {
+                attach_file_entry_icons(&mut page.entries, offset, image_file_preview);
+            }
+            Ok::<_, String>((page, updated_dirs))
+        })
+        .await
+        .map_err(|_| "storage_worker")??
+    };
     if let Some(updated_dirs) = updated_dirs {
         let _ = crate::clipboard_runtime::database(&app, move |database| {
             database.clipboard_set_directory_paths(&record_id_for_backfill, &updated_dirs)
@@ -3330,7 +3385,7 @@ async fn resolve_single_text_file_path(
     app: &AppHandle,
     record_id: String,
 ) -> Result<String, String> {
-    let detail = crate::clipboard_runtime::database(app, move |database| {
+    let detail = crate::clipboard_runtime::database_read(app, move |database| {
         database.clipboard_detail(&record_id)
     })
     .await?;
@@ -3355,7 +3410,16 @@ pub async fn clipboard_file_text_preview(
     record_id: String,
 ) -> Result<nami::clipboard::FileTextPreview, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if !nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_file_preview_enabled()
+    {
+        return Err("clipboard_file_unpreviewable".into());
+    }
     let path = resolve_single_text_file_path(&app, record_id).await?;
+    let _fs_permit = detail_fs_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "storage_worker".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::clipboard_detail::read_single_file_text_preview(std::path::Path::new(&path))
     })
@@ -3548,7 +3612,10 @@ pub async fn clipboard_image_qr_codes(
     record_id: String,
 ) -> Result<Vec<String>, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    if !platform::capabilities().image_ocr {
+    if !platform::capabilities().image_ocr
+        || !nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+            .effective_image_qr_enabled()
+    {
         return Ok(Vec::new());
     }
     crate::clipboard_text::detail_qr_codes(&app, record_id).await
@@ -4723,7 +4790,7 @@ async fn clipboard_record_update_inner(
     })
     .await?;
     if let Some(old_text) = outcome.removed_link_text {
-        crate::link_preview::remove_detail_cache_for_text(app, &old_text);
+        crate::link_preview::purge_deleted_link_caches(app, vec![old_text], false).await;
     }
     if let Some(invalidated_id) = outcome.invalidated_id {
         crate::media::invalidate_preview_source(&invalidated_id);
@@ -4753,6 +4820,7 @@ async fn clipboard_record_update_inner(
     }
     if deleting {
         state.verified_image_cache.clear();
+        crate::clipboard_text::clear_image_text_cache();
         if outcome.deleted_had_files {
             crate::media::remove_file_thumbs(app);
         }
@@ -4935,8 +5003,8 @@ pub async fn bookmark_group_delete(
         ))
     })
     .await?;
-    for old_text in removed_link_texts {
-        crate::link_preview::remove_detail_cache_for_text(&app, &old_text);
+    if !removed_link_texts.is_empty() {
+        crate::link_preview::purge_deleted_link_caches(&app, removed_link_texts, false).await;
     }
     if active_detail_deleted {
         let detail_id = {
@@ -4972,6 +5040,7 @@ pub async fn bookmark_group_delete(
         crate::clipboard_preferences::unlink_blobs_locked(&app, unreferenced_blobs).await;
         state.verified_image_cache.clear();
         crate::media::clear_runtime_media_caches();
+        crate::clipboard_text::clear_image_text_cache();
         if had_files {
             crate::media::remove_file_thumbs(&app);
         }
@@ -4992,7 +5061,11 @@ pub async fn clipboard_link_favicons_prefetch(
     hosts: Vec<String>,
 ) -> Result<crate::link_preview::FaviconPrefetchResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    Ok(crate::link_preview::prefetch_favicons(&app, hosts))
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::link_preview::prefetch_favicons(&app, hosts)
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())
 }
 
 #[tauri::command]
@@ -5005,7 +5078,12 @@ pub async fn clipboard_link_preview_get(
     if record_id.is_empty() || record_id.len() > 160 {
         return Err("invalid_argument".into());
     }
-    let record = crate::clipboard_runtime::database(&app, move |database| {
+    if !nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_link_preview_enabled()
+    {
+        return Ok(crate::link_preview::LinkPreviewResult::default());
+    }
+    let record = crate::clipboard_runtime::database_read(&app, move |database| {
         database.clipboard_record(&record_id)
     })
     .await?;
@@ -5169,46 +5247,53 @@ pub async fn clipboard_files(
 ) -> Result<nami::clipboard::FilesPreviewSummary, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let record_id_for_backfill = record_id.clone();
-    let (record, directory_paths) = crate::clipboard_runtime::database(&app, move |database| {
-        let record = database.clipboard_record(&record_id)?;
-        let directory_paths = if record.kind == "files" {
-            database.clipboard_directory_paths(&record_id)?
-        } else {
-            Vec::new()
-        };
-        Ok((record, directory_paths))
-    })
-    .await?;
+    let (record, directory_paths) =
+        crate::clipboard_runtime::database_read(&app, move |database| {
+            let record = database.clipboard_record(&record_id)?;
+            let directory_paths = if record.kind == "files" {
+                database.clipboard_directory_paths(&record_id)?
+            } else {
+                Vec::new()
+            };
+            Ok((record, directory_paths))
+        })
+        .await?;
     if record.kind != "files" {
         return Err("invalid_argument".into());
     }
     let image_file_preview = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
         .effective_image_file_preview_enabled();
-    let (summary, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let (mut summary, targets) = nami::clipboard::file_preview_summary_with_options(
-            &record.text,
-            &directory_paths,
-            image_file_preview,
-        )?;
-        let updated_dirs =
-            nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
-        summary.stack_icons = targets
-            .into_iter()
-            .map(|target| nami::clipboard::FilesPreviewIcon {
-                is_dir: target.is_dir,
-                exists: target.exists,
-                icon_data_url: resolve_file_icon_data_url(
-                    &target.path,
-                    target.exists,
-                    target.is_dir,
-                    target.extension_only,
-                ),
-            })
-            .collect();
-        Ok::<_, String>((summary, updated_dirs))
-    })
-    .await
-    .map_err(|_| "storage_worker")??;
+    let (summary, updated_dirs) = {
+        let _fs_permit = detail_fs_semaphore()
+            .acquire()
+            .await
+            .map_err(|_| "storage_worker".to_owned())?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let (mut summary, targets) = nami::clipboard::file_preview_summary_with_options(
+                &record.text,
+                &directory_paths,
+                image_file_preview,
+            )?;
+            let updated_dirs =
+                nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
+            summary.stack_icons = targets
+                .into_iter()
+                .map(|target| nami::clipboard::FilesPreviewIcon {
+                    is_dir: target.is_dir,
+                    exists: target.exists,
+                    icon_data_url: resolve_file_icon_data_url(
+                        &target.path,
+                        target.exists,
+                        target.is_dir,
+                        target.extension_only,
+                    ),
+                })
+                .collect();
+            Ok::<_, String>((summary, updated_dirs))
+        })
+        .await
+        .map_err(|_| "storage_worker")??
+    };
     if let Some(updated_dirs) = updated_dirs {
         let _ = crate::clipboard_runtime::database(&app, move |database| {
             database.clipboard_set_directory_paths(&record_id_for_backfill, &updated_dirs)
@@ -7154,5 +7239,42 @@ mod tests {
             assert!(matches!(plain_again, super::TranslationRunOutput::Complete(out) if out.translations == vec!["plain-tr"]));
             assert_eq!(plain_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
+    }
+
+    #[test]
+    fn detail_fs_semaphore_is_bounded_to_4() {
+        let sem = super::detail_fs_semaphore();
+        let mut permits = Vec::new();
+        for _ in 0..4 {
+            permits.push(sem.try_acquire().expect("should acquire up to 4 permits"));
+        }
+        assert!(
+            sem.try_acquire().is_err(),
+            "5th concurrent detail FS task must wait for a permit"
+        );
+        drop(permits);
+        assert!(sem.try_acquire().is_ok());
+    }
+
+    #[test]
+    fn detail_record_request_stale_requires_visible_mismatched_active_detail() {
+        let mut state = nami::model::WindowState::default();
+        assert!(!super::is_detail_record_request_stale(&state, "rec-1"));
+
+        state.clipboard_visible = true;
+        state.clipboard_detail_visible = true;
+        // `clipboard_detail_id == None` must remain unaffected for tests.
+        assert!(!super::is_detail_record_request_stale(&state, "rec-1"));
+
+        state.clipboard_detail_id = Some("rec-2".into());
+        assert!(super::is_detail_record_request_stale(&state, "rec-1"));
+        assert!(!super::is_detail_record_request_stale(&state, "rec-2"));
+
+        state.records_editor_open = true;
+        assert!(!super::is_detail_record_request_stale(&state, "rec-1"));
+
+        state.records_editor_open = false;
+        state.clipboard_detail_visible = false;
+        assert!(!super::is_detail_record_request_stale(&state, "rec-1"));
     }
 }

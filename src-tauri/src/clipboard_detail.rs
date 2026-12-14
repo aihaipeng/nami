@@ -46,6 +46,7 @@ pub(crate) struct ProbedLocalImage {
 struct VerifiedImageCacheInner {
     entries: SieveCache<VerifiedFileStamp, VerifiedImageMeta>,
     local_probes: SieveCache<VerifiedFileStamp, Option<ProbedLocalImage>>,
+    text_probes: SieveCache<VerifiedFileStamp, bool>,
 }
 
 impl Default for VerifiedImageCacheInner {
@@ -53,6 +54,22 @@ impl Default for VerifiedImageCacheInner {
         Self {
             entries: SieveCache::new(MAX_VERIFIED_IMAGE_CACHE, None),
             local_probes: SieveCache::new(MAX_VERIFIED_IMAGE_CACHE, None),
+            text_probes: SieveCache::new(MAX_VERIFIED_IMAGE_CACHE, None),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DetailPreviewOptions {
+    pub(crate) image_file_preview: bool,
+    pub(crate) file_preview: bool,
+}
+
+impl Default for DetailPreviewOptions {
+    fn default() -> Self {
+        Self {
+            image_file_preview: true,
+            file_preview: true,
         }
     }
 }
@@ -187,10 +204,36 @@ impl VerifiedImageCache {
         inner.local_probes.clear();
     }
 
+    pub(crate) fn lookup_local_text(&self, path: &Path) -> Option<bool> {
+        let (stamp, cacheable) = Self::file_stamp(path)?;
+        if !cacheable {
+            return None;
+        }
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.text_probes.get(&stamp).copied()
+    }
+
+    pub(crate) fn insert_local_text(&self, path: &Path, text_previewable: bool) {
+        let Some((stamp, cacheable)) = Self::file_stamp(path) else {
+            return;
+        };
+        if !cacheable {
+            return;
+        }
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.text_probes.insert(stamp, text_previewable, 0, None);
+    }
+
+    pub(crate) fn clear_text_probes(&self) {
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.text_probes.clear();
+    }
+
     pub(crate) fn clear(&self) {
         let mut inner = nami::lock_or_recover(&self.inner);
         inner.entries.clear();
         inner.local_probes.clear();
+        inner.text_probes.clear();
     }
 }
 
@@ -216,7 +259,7 @@ pub(crate) fn enrich(
 fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<ProbedLocalImage> {
     use std::io::{Read, Seek, SeekFrom};
 
-    if !metadata.is_file() || metadata.len() == 0 {
+    if !metadata.is_file() || metadata.len() == 0 || clipboard::is_dataless_file(metadata) {
         return None;
     }
     let size = metadata.len();
@@ -291,6 +334,11 @@ fn probe_local_text_file(path: &Path, metadata: &std::fs::Metadata) -> bool {
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
+    }
+    if path.extension().is_none()
+        && clipboard::detect_raster_image_extension(&probe[..filled]).is_some()
+    {
+        return false;
     }
     let truncated = size > filled as u64;
     clipboard::looks_like_text_bytes(&probe[..filled], truncated)
@@ -447,7 +495,7 @@ pub(crate) fn enrich_with_options(
         directory_paths,
         verified_cache,
         resolve_open_target,
-        true,
+        DetailPreviewOptions::default(),
     )
 }
 
@@ -460,7 +508,7 @@ pub(crate) fn enrich_with_preview_options(
     directory_paths: &[String],
     verified_cache: Option<&VerifiedImageCache>,
     resolve_open_target: bool,
-    image_file_preview: bool,
+    preview_options: DetailPreviewOptions,
 ) -> Result<ClipboardDetail, String> {
     let image = match detail.kind.as_str() {
         "image" => {
@@ -501,7 +549,7 @@ pub(crate) fn enrich_with_preview_options(
                             detail.size = Some(metadata.len());
                         }
                     }
-                    let should_probe_image = image_file_preview
+                    let should_probe_image = preview_options.image_file_preview
                         && entry.exists
                         && !entry.is_dir
                         && (entry.is_image || path.extension().is_none());
@@ -526,15 +574,26 @@ pub(crate) fn enrich_with_preview_options(
                         entry.mtime_ms = probed.mtime_ms;
                         detail.width = probed.width;
                         detail.height = probed.height;
-                    } else if image_file_preview && entry.is_image {
+                    } else if preview_options.image_file_preview && entry.is_image {
                         entry.previewable = Some(false);
-                    } else if let Some(metadata) = metadata.as_ref() {
-                        if entry.exists
-                            && !entry.is_dir
-                            && !entry.is_image
-                            && probe_local_text_file(path, metadata)
-                        {
-                            entry.text_previewable = Some(true);
+                    } else if preview_options.file_preview
+                        && entry.exists
+                        && !entry.is_dir
+                        && !entry.is_image
+                    {
+                        if let Some(metadata) = metadata.as_ref() {
+                            let text_previewable = verified_cache
+                                .and_then(|cache| cache.lookup_local_text(path))
+                                .unwrap_or_else(|| {
+                                    let probed = probe_local_text_file(path, metadata);
+                                    if let Some(cache) = verified_cache {
+                                        cache.insert_local_text(path, probed);
+                                    }
+                                    probed
+                                });
+                            if text_previewable {
+                                entry.text_previewable = Some(true);
+                            }
                         }
                     }
                 }
@@ -1192,7 +1251,10 @@ mod tests {
             &[],
             Some(&cache),
             false,
-            false,
+            DetailPreviewOptions {
+                image_file_preview: false,
+                file_preview: true,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -1216,7 +1278,10 @@ mod tests {
             &[],
             Some(&cache),
             false,
-            false,
+            DetailPreviewOptions {
+                image_file_preview: false,
+                file_preview: true,
+            },
         )
         .unwrap();
         assert_eq!(
@@ -1337,6 +1402,151 @@ mod tests {
             cache.verify_and_cache_path(&root, &relative).unwrap_err(),
             "storage_corrupt"
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn probe_local_image_accepts_valid_image_rejects_oversized_and_clear_local_probes_evicts() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_probe_local_image_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let valid_path = root.join("wide.png");
+        std::fs::write(&valid_path, WIDE_PNG).unwrap();
+        let past = std::time::SystemTime::now() - Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&valid_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let valid_meta = std::fs::metadata(&valid_path).unwrap();
+        let probed = probe_local_image(&valid_path, &valid_meta).expect("valid PNG should probe");
+        assert_eq!((probed.width, probed.height), WIDE_DIMENSIONS);
+
+        // Empty file, >64MP pixel bomb, and directory must return None.
+        let empty_path = root.join("empty.png");
+        std::fs::write(&empty_path, b"").unwrap();
+        let empty_meta = std::fs::metadata(&empty_path).unwrap();
+        assert_eq!(probe_local_image(&empty_path, &empty_meta), None);
+
+        let bomb_path = root.join("oversized.png");
+        std::fs::write(
+            &bomb_path,
+            include_bytes!("../../tests/fixtures/clipboard-oversized.png"),
+        )
+        .unwrap();
+        let bomb_meta = std::fs::metadata(&bomb_path).unwrap();
+        assert_eq!(probe_local_image(&bomb_path, &bomb_meta), None);
+
+        assert_eq!(
+            probe_local_image(&root, &std::fs::metadata(&root).unwrap()),
+            None
+        );
+
+        // Local probe cache can be selectively cleared without losing stored verified entries.
+        let cache = VerifiedImageCache::default();
+        cache.insert_local_image(&valid_path, Some(probed));
+        assert!(cache.lookup_local_image(&valid_path).is_some());
+        cache.clear_local_probes();
+        assert!(cache.lookup_local_image(&valid_path).is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enrich_with_preview_options_gates_file_preview_and_caches_text_probes() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_file_preview_gate_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let txt_path = root.join("notes.txt");
+        std::fs::write(&txt_path, b"hello previewable text").unwrap();
+        let past = SystemTime::now() - Duration::from_secs(5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&txt_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let extless_png = root.join("rawimage");
+        std::fs::write(&extless_png, WIDE_PNG).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&extless_png)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let cache = VerifiedImageCache::default();
+        let txt_json = serde_json::to_string(&[txt_path.to_string_lossy().to_string()]).unwrap();
+
+        // When file_preview is disabled, text_previewable must stay None and text_probes is untouched.
+        let disabled = enrich_with_preview_options(
+            detail("files", &txt_json),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            DetailPreviewOptions {
+                image_file_preview: true,
+                file_preview: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(disabled.files[0].text_previewable, None);
+        assert_eq!(cache.lookup_local_text(&txt_path), None);
+
+        // When file_preview is enabled, text_previewable becomes Some(true) and is cached.
+        let enabled = enrich_with_preview_options(
+            detail("files", &txt_json),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            DetailPreviewOptions {
+                image_file_preview: false,
+                file_preview: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(enabled.files[0].text_previewable, Some(true));
+        assert_eq!(cache.lookup_local_text(&txt_path), Some(true));
+
+        // Extensionless raster image with image_file_preview=false & file_preview=true is not text_previewable,
+        // and the negative result is cached.
+        let extless_json =
+            serde_json::to_string(&[extless_png.to_string_lossy().to_string()]).unwrap();
+        let extless_detail = enrich_with_preview_options(
+            detail("files", &extless_json),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            DetailPreviewOptions {
+                image_file_preview: false,
+                file_preview: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(extless_detail.files[0].text_previewable, None);
+        assert_eq!(cache.lookup_local_text(&extless_png), Some(false));
+
+        cache.clear_text_probes();
+        assert_eq!(cache.lookup_local_text(&txt_path), None);
+        assert_eq!(cache.lookup_local_text(&extless_png), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }
