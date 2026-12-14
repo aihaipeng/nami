@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { isRestrictedIpv4Address } from './smartNetwork';
 
 export type FaviconStatus = 'idle' | 'loading' | 'ready' | 'missing';
 
@@ -12,6 +13,7 @@ export interface LinkPreviewData {
 
 export interface LinkPreviewUpdatedPayload {
   recordId: string;
+  originUrl?: string;
   title: string | null;
   imageUrl: string | null;
   finalUrl?: string | null;
@@ -39,25 +41,6 @@ const FAVICON_BATCH_DELAY_MS = 80;
 const MAX_FAVICON_SESSION_CACHE = 128;
 const MAX_DETAIL_LINK_PREVIEW_CACHE = 8;
 
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-
-function isPrivateOrLocalIpv4(host: string): boolean {
-  const match = IPV4_RE.exec(host);
-  if (!match) return false;
-  const octets = match.slice(1).map(Number);
-  if (octets.some((n) => n > 255)) return true;
-  const [a, b, c] = octets;
-  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
-  if (a === 100 && (b & 0xc0) === 64) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && (b & 0xf0) === 16) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
-  if (a === 198 && (b & 0xfe) === 18) return true;
-  if ((a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)) return true;
-  return false;
-}
-
 export function canonicalFaviconHost(rawHost: string): string | null {
   let host = rawHost.trim().toLowerCase();
   if (!host) return null;
@@ -81,7 +64,7 @@ export function canonicalFaviconHost(rawHost: string): string | null {
   ) {
     return null;
   }
-  if (isPrivateOrLocalIpv4(host)) return null;
+  if (isRestrictedIpv4Address(host)) return null;
   if (host === 'youtu.be') return 'youtube.com';
   return host;
 }
@@ -148,8 +131,17 @@ function flushFaviconBatch() {
     });
 }
 
+function getCachedHostStatus(host: string): FaviconStatus | undefined {
+  const status = faviconStatusCache.get(host);
+  if (status !== undefined) {
+    faviconStatusCache.delete(host);
+    faviconStatusCache.set(host, status);
+  }
+  return status;
+}
+
 export function requestFavicon(host: string) {
-  const current = faviconStatusCache.get(host);
+  const current = getCachedHostStatus(host);
   if (current === 'ready' || current === 'missing' || current === 'loading') return;
   setHostStatus(host, 'loading');
   pendingBatch.add(host);
@@ -205,7 +197,7 @@ export function useFaviconStatus(host: string | null): FaviconStatus {
   }, [host]);
 
   const getSnapshot = useCallback(
-    () => (host ? faviconStatusCache.get(host) ?? 'idle' : 'idle'),
+    () => (host ? getCachedHostStatus(host) ?? 'idle' : 'idle'),
     [host],
   );
 
@@ -219,7 +211,11 @@ export function useFaviconStatus(host: string | null): FaviconStatus {
 const detailLinkPreviewCache = new Map<string, LinkPreviewData>();
 
 export function getCachedDetailLinkPreview(key: string): LinkPreviewData | undefined {
-  return detailLinkPreviewCache.get(key);
+  const value = detailLinkPreviewCache.get(key);
+  if (value === undefined) return undefined;
+  detailLinkPreviewCache.delete(key);
+  detailLinkPreviewCache.set(key, value);
+  return value;
 }
 
 export function putCachedDetailLinkPreview(key: string, value: LinkPreviewData) {
@@ -233,4 +229,15 @@ export function putCachedDetailLinkPreview(key: string, value: LinkPreviewData) 
 
 export function clearDetailLinkPreviewCache() {
   detailLinkPreviewCache.clear();
+}
+
+export function evictDetailLinkPreviewCacheByRecordId(recordId: string) {
+  if (!recordId) return;
+  const needle = `${recordId}:`;
+  for (const key of detailLinkPreviewCache.keys()) {
+    const firstColon = key.indexOf(':');
+    if (firstColon !== -1 && key.startsWith(needle, firstColon + 1)) {
+      detailLinkPreviewCache.delete(key);
+    }
+  }
 }

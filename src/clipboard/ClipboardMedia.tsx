@@ -241,6 +241,14 @@ function resolveSingleFileIcon(payload: FilesPreviewPayload): FilesPreviewIcon |
   };
 }
 
+function getLru<V>(map: Map<string, V>, key: string): V | undefined {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
 function putBounded<V>(map: Map<string, V>, key: string, value: V, limit: number) {
   map.delete(key);
   map.set(key, value);
@@ -472,7 +480,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
   const versionKey = cacheBust !== undefined && cacheBust !== null ? String(cacheBust) : '';
   const scopeKey = detailScope ? ':d' : '';
   const cacheKey = versionKey ? `${recordId}:${maxHeight ?? 0}${scopeKey}:${versionKey}` : `${recordId}:${maxHeight ?? 0}${scopeKey}`;
-  const warmUrl = native && mediaActive ? warmImageUrls.get(cacheKey) ?? null : null;
+  const warmUrl = native && mediaActive ? getLru(warmImageUrls, cacheKey) ?? null : null;
   const [imageState, setImageState] = useState<{ key: string; src: string; loaded: boolean } | null>(() => (
     warmUrl ? { key: cacheKey, src: warmUrl, loaded: true } : null
   ));
@@ -553,12 +561,12 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
       setFailedKey((current) => (current === cacheKey ? null : current));
       const current = activeStateRef.current;
       if (current?.key === cacheKey && current.src === next) return;
-      const nextLoaded = (current?.key === cacheKey && current.loaded) || warmImageUrls.get(cacheKey) === next;
+      const nextLoaded = (current?.key === cacheKey && current.loaded) || getLru(warmImageUrls, cacheKey) === next;
       const nextState = { key: cacheKey, src: next, loaded: nextLoaded };
       activeStateRef.current = nextState;
       setImageState(nextState);
     };
-    const isWarm = warmImageUrls.get(cacheKey) === next
+    const isWarm = getLru(warmImageUrls, cacheKey) === next
       || (activeStateRef.current?.key === cacheKey && activeStateRef.current.src === next);
     const effectiveDelay = !detailScope && loadDelayMs <= 0 && !isWarm && isFastScrolling()
       ? FAST_SCROLL_IMAGE_DEFER_MS
@@ -797,7 +805,7 @@ function SingleImageFileThumb({
   }, [active, mediaActive]);
 
   const cacheKey = version !== undefined ? `${recordId}:file-thumb-sq44:${version}` : `${recordId}:file-thumb-sq44`;
-  const [src, setSrc] = useState<string | null>(() => (native && active ? warmImageUrls.get(cacheKey) ?? null : null));
+  const [src, setSrc] = useState<string | null>(() => (native && active ? getLru(warmImageUrls, cacheKey) ?? null : null));
   const [localFailed, setLocalFailed] = useState(false);
   const failed = localFailed || externalFailed;
   const thumb = useVisible(native && mediaActive && visible && !failed, true);
@@ -808,7 +816,7 @@ function SingleImageFileThumb({
   }, []);
 
   useEffect(() => {
-    setSrc(native && mediaActiveRef.current ? warmImageUrls.get(cacheKey) ?? null : null);
+    setSrc(native && mediaActiveRef.current ? getLru(warmImageUrls, cacheKey) ?? null : null);
     setLocalFailed(false);
   }, [recordId, cacheKey, native]);
 
@@ -828,7 +836,7 @@ function SingleImageFileThumb({
       setLocalFailed(false);
       setSrc((current) => (current === next ? current : next));
     };
-    if (warmImageUrls.get(cacheKey) === next || !isFastScrolling()) {
+    if (getLru(warmImageUrls, cacheKey) === next || !isFastScrolling()) {
       commit();
       return;
     }
@@ -900,7 +908,7 @@ function SingleImageFileRow({
 export function useFilesPreview(record: ClipboardRecord, native: boolean, active: boolean, enabled = true, imageFilePreviewEnabled = true) {
   const { element, visible } = useVisible(enabled && native && active);
   const cacheKey = `${record.id}:${record.text}:${imageFilePreviewEnabled ? '1' : '0'}`;
-  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? filesPreviewCache.get(cacheKey) ?? null : null));
+  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? getLru(filesPreviewCache, cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
   const [thumbFailedKey, setThumbFailedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -948,7 +956,7 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       return () => window.clearTimeout(timer);
     }
     const needsRevalidate = staleAfterInactive.current;
-    const cached = native ? filesPreviewCache.get(cacheKey) : undefined;
+    const cached = native ? getLru(filesPreviewCache, cacheKey) : undefined;
     if (cached && !needsRevalidate) {
       setPreview(cached);
       setFailed(false);

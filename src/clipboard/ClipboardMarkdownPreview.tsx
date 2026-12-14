@@ -27,6 +27,9 @@ function renderInlines(
         href={node.href}
         className="clipboard-md-link"
         rel="noreferrer noopener"
+        draggable={false}
+        onAuxClick={(event) => event.preventDefault()}
+        onDragStart={(event) => event.preventDefault()}
         onClick={(event) => {
           event.preventDefault();
           onOpenLink(node.href);

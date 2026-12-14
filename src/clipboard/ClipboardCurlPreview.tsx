@@ -1,8 +1,9 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
-import { formatCopyLabel, SmartCopyButton } from './ClipboardSmartDetail';
+import { formatCopyLabel, SmartCopyButton } from './SmartCardPrimitives';
+import { truncatePreviewByParagraphBytes } from './previewText';
 import type { ParsedCurlRequest } from './smartCurl';
 
 function methodTone(method: string): 'get' | 'post' | 'put' | 'delete' | 'other' {
@@ -37,6 +38,10 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
     run(key, () => onCopy(value), { lockWhileDone: true, announcement: t('copiedToClipboard') });
 
   const tone = methodTone(request.method);
+  const previewBody = useMemo(
+    () => (request.body !== null ? truncatePreviewByParagraphBytes(request.body).text : null),
+    [request.body],
+  );
 
   return <div className="clipboard-smart-card clipboard-curl-preview" data-method={tone} data-tauri-drag-region="false">
     <div className="clipboard-curl-endpoint">
@@ -90,7 +95,7 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
           onClick={() => { void copyValue('body', request.body!); }}
         />
       </div>
-      <pre className="clipboard-smart-code">{request.body}</pre>
+      <pre className="clipboard-smart-code">{previewBody}</pre>
     </div>}
 
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>

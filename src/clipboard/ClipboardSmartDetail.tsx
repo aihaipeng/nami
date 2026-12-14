@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, CircleCheck, ScanQrCode } from 'lucide-react';
 import { swatchCheckColor, swatchTone } from './colorSwatch';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { OpenExternalIcon } from '../shared/OpenExternalIcon';
-import { useActionDone } from '../shared/useActionDone';
-import { HistoryIcon } from '../translation/HistoryIcon';
 import { FileIcon, type FileEntry } from './ClipboardMedia';
+import { truncatePreviewByParagraphBytes } from './previewText';
+import {
+  formatCopyLabel,
+  SmartCopyButton,
+  SmartCopyRows,
+  useCopiedKey,
+  type CopyableRow,
+} from './SmartCardPrimitives';
 import { FilePathTextIcon } from './TextKindIcons';
 import {
   computeNextCronRuns,
@@ -27,65 +33,15 @@ import {
   type SmartTimestamp,
 } from './smartDetail';
 
-function useCopiedKey(t: Translate, resetKey?: string) {
-  const { doneKey, announcement, run } = useActionDone(resetKey);
-  return {
-    copied: doneKey,
-    announcement,
-    copyValue: (key: string, value: string, onCopy: (text: string) => Promise<boolean>) =>
-      run(key, () => onCopy(value), { lockWhileDone: true, announcement: t('copiedToClipboard') }),
-    runAction: (key: string, action: () => boolean | void | Promise<boolean | void>) => run(key, action),
-  };
-}
+export {
+  formatCopyLabel,
+  SmartCopyButton,
+  SmartCopyRows,
+  useCopiedKey,
+  type CopyableRow,
+};
 
-export function formatCopyLabel(t: Translate, label: string) {
-  return t('copyNamedAria').replace('{label}', label);
-}
-
-export function SmartCopyButton({ active, disabled, label, onClick }: {
-  active: boolean;
-  disabled: boolean;
-  label: string;
-  onClick: () => void;
-}) {
-  return <button
-    type="button"
-    className={`icon-button clipboard-smart-icon-button${active ? ' record-copied' : ''}`}
-    disabled={disabled}
-    aria-label={label}
-    onClick={onClick}
-  >
-    {active ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
-  </button>;
-}
-
-interface CopyableRow {
-  key: string;
-  label: string;
-  value: string;
-}
-
-function SmartCopyRows({ rows, copied, canCopy, onCopy, copyValue, t }: {
-  rows: CopyableRow[];
-  copied: string | null;
-  canCopy: boolean;
-  onCopy: (text: string) => Promise<boolean>;
-  copyValue: (key: string, value: string, onCopy: (text: string) => Promise<boolean>) => void;
-  t: Translate;
-}) {
-  return <>{rows.map((row) => <div className="clipboard-smart-row" key={row.key}>
-    <span className="clipboard-smart-key">{row.label}</span>
-    <code className="clipboard-smart-value">{row.value}</code>
-    <SmartCopyButton
-      active={copied === row.key}
-      disabled={!canCopy}
-      label={formatCopyLabel(t, row.label)}
-      onClick={() => { copyValue(row.key, row.value, onCopy); }}
-    />
-  </div>)}</>;
-}
-
-export function ClipboardColorCard({ color, canCopy, onCopy, t }: {
+export const ClipboardColorCard = memo(function ClipboardColorCard({ color, canCopy, onCopy, t }: {
   color: SmartColor;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
@@ -104,9 +60,9 @@ export function ClipboardColorCard({ color, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardTimestampCard({ timestamp, locale, canCopy, onCopy, t }: {
+export const ClipboardTimestampCard = memo(function ClipboardTimestampCard({ timestamp, locale, canCopy, onCopy, t }: {
   timestamp: SmartTimestamp;
   locale: 'zh-CN' | 'en';
   canCopy: boolean;
@@ -129,9 +85,9 @@ export function ClipboardTimestampCard({ timestamp, locale, canCopy, onCopy, t }
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardDateTimeCard({ dateTime, locale, canCopy, onCopy, t }: {
+export const ClipboardDateTimeCard = memo(function ClipboardDateTimeCard({ dateTime, locale, canCopy, onCopy, t }: {
   dateTime: SmartDateTime;
   locale: 'zh-CN' | 'en';
   canCopy: boolean;
@@ -155,12 +111,12 @@ export function ClipboardDateTimeCard({ dateTime, locale, canCopy, onCopy, t }: 
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
 const FILE_LIST_CHUNK_THRESHOLD = 80;
 const FILE_LIST_CHUNK_SIZE = 40;
 
-export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, loadMoreError = false, onLoadMore, canCopy, onCopy, onOpenFile, openLabel, t }: {
+export const ClipboardFilesCard = memo(function ClipboardFilesCard({ entries, totalCount, loadingMore = false, loadMoreError = false, onLoadMore, canCopy, onCopy, onOpenFile, openLabel, resetKey, t }: {
   entries: ReadonlyArray<FileEntry>;
   totalCount?: number;
   loadingMore?: boolean;
@@ -170,9 +126,10 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
   onCopy: (text: string) => Promise<boolean>;
   onOpenFile?: (index: number) => boolean | void | Promise<boolean | void>;
   openLabel?: string;
+  resetKey?: string;
   t: Translate;
 }) {
-  const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
+  const { copied, announcement, copyValue, runAction } = useCopiedKey(t, resetKey);
   if (entries.length === 0) return null;
   const resolvedTotal = Math.max(entries.length, totalCount ?? entries.length);
   const hasMore = entries.length < resolvedTotal;
@@ -255,9 +212,9 @@ export function ClipboardFilesCard({ entries, totalCount, loadingMore = false, l
     </div>}
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardUrlCard({ source = null, sourceText = null, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
+export const ClipboardUrlCard = memo(function ClipboardUrlCard({ source = null, sourceText = null, title = null, finalUrl = null, recordKey, canCopy, onCopy, t }: {
   source?: ReactNode;
   sourceText?: string | null;
   title?: string | null;
@@ -308,9 +265,9 @@ export function ClipboardUrlCard({ source = null, sourceText = null, title = nul
     </div>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
+export const ClipboardJwtCard = memo(function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
   jwt: SmartJwt;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
@@ -343,10 +300,10 @@ export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
   }
   if (jwt.issuedAtMs !== null) metaRows.push({ key: 'iat', label: 'IAT', value: formatLocalTimestamp(new Date(jwt.issuedAtMs)) });
   if (jwt.notBeforeMs !== null) metaRows.push({ key: 'nbf', label: 'NBF', value: formatLocalTimestamp(new Date(jwt.notBeforeMs)) });
-  const sections = [
-    { key: 'header', label: t('clipboardJwtHeader'), code: jwt.headerPretty },
-    { key: 'payload', label: t('clipboardJwtPayload'), code: jwt.payloadPretty },
-  ] as const;
+  const sections = useMemo(() => [
+    { key: 'header', label: t('clipboardJwtHeader'), code: jwt.headerPretty, preview: truncatePreviewByParagraphBytes(jwt.headerPretty).text },
+    { key: 'payload', label: t('clipboardJwtPayload'), code: jwt.payloadPretty, preview: truncatePreviewByParagraphBytes(jwt.payloadPretty).text },
+  ] as const, [jwt.headerPretty, jwt.payloadPretty, t]);
 
   return <div className="clipboard-smart-card clipboard-smart-jwt" data-tauri-drag-region="false">
     {metaRows.length > 0 && <div className="clipboard-smart-rows">
@@ -377,14 +334,16 @@ export function ClipboardJwtCard({ jwt, canCopy, onCopy, t }: {
             onClick={() => { void copyValue(section.key, section.code, onCopy); }}
           />
         </div>
-        <pre className="clipboard-smart-code">{section.code}</pre>
+        <pre className="clipboard-smart-code">{section.preview}</pre>
       </div>
     ))}
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardImageDataPreview({
+const MAX_SMART_IMAGE_PIXELS = 64_000_000;
+
+export const ClipboardImageDataPreview = memo(function ClipboardImageDataPreview({
   imageData,
   src,
   canEnlarge = false,
@@ -407,13 +366,21 @@ export function ClipboardImageDataPreview({
     setFailed(false);
     const img = imgRef.current;
     if (img && img.complete && img.naturalWidth > 0) {
-      onImageReady?.(img);
-      onLoadStateChange?.('ready');
+      if (img.naturalWidth * img.naturalHeight > MAX_SMART_IMAGE_PIXELS) {
+        img.removeAttribute('src');
+        setFailed(true);
+        onImageReady?.(null);
+        onLoadStateChange?.('error');
+      } else {
+        onImageReady?.(img);
+        onLoadStateChange?.('ready');
+      }
     } else {
       onImageReady?.(null);
       onLoadStateChange?.('loading');
     }
     return () => {
+      img?.removeAttribute('src');
       onImageReady?.(null);
     };
   }, [src]);
@@ -424,10 +391,19 @@ export function ClipboardImageDataPreview({
     src={src}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
     onLoad={() => {
-      onImageReady?.(imgRef.current);
+      const img = imgRef.current;
+      if (img && img.naturalWidth * img.naturalHeight > MAX_SMART_IMAGE_PIXELS) {
+        img.removeAttribute('src');
+        setFailed(true);
+        onImageReady?.(null);
+        onLoadStateChange?.('error');
+        return;
+      }
+      onImageReady?.(img);
       onLoadStateChange?.('ready');
     }}
     onError={() => {
+      imgRef.current?.removeAttribute('src');
       setFailed(true);
       onImageReady?.(null);
       onLoadStateChange?.('error');
@@ -446,9 +422,9 @@ export function ClipboardImageDataPreview({
         </button>
         : <div className="clipboard-smart-image-stage">{imgEl}</div>}
   </div>;
-}
+});
 
-export function ClipboardCronCard({ cron, locale, canCopy, onCopy, t }: {
+export const ClipboardCronCard = memo(function ClipboardCronCard({ cron, locale, canCopy, onCopy, t }: {
   cron: SmartCron;
   locale: 'zh-CN' | 'en';
   canCopy: boolean;
@@ -491,9 +467,9 @@ export function ClipboardCronCard({ cron, locale, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardMathCard({ math, canCopy, onCopy, t }: {
+export const ClipboardMathCard = memo(function ClipboardMathCard({ math, canCopy, onCopy, t }: {
   math: SmartMath;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
@@ -512,9 +488,9 @@ export function ClipboardMathCard({ math, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardNumberCard({ number, canCopy, onCopy, t }: {
+export const ClipboardNumberCard = memo(function ClipboardNumberCard({ number, canCopy, onCopy, t }: {
   number: SmartNumber;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
@@ -539,9 +515,9 @@ export function ClipboardNumberCard({ number, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardIdCard({ idInfo, locale, canCopy, onCopy, t }: {
+export const ClipboardIdCard = memo(function ClipboardIdCard({ idInfo, locale, canCopy, onCopy, t }: {
   idInfo: SmartId;
   locale: 'zh-CN' | 'en';
   canCopy: boolean;
@@ -607,7 +583,7 @@ export function ClipboardIdCard({ idInfo, locale, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
 const IP_SCOPE_LABELS: Record<SmartIpScope, MessageKey> = {
   private: 'clipboardIpScopePrivate',
@@ -622,7 +598,7 @@ const IP_SCOPE_LABELS: Record<SmartIpScope, MessageKey> = {
   reserved: 'clipboardIpScopeReserved',
 };
 
-export function ClipboardIpCard({ ipInfo, canCopy, onCopy, t }: {
+export const ClipboardIpCard = memo(function ClipboardIpCard({ ipInfo, canCopy, onCopy, t }: {
   ipInfo: SmartIp;
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
@@ -652,18 +628,19 @@ export function ClipboardIpCard({ ipInfo, canCopy, onCopy, t }: {
     </div>
     <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
 const PALETTE_PLACEHOLDER_SLOTS = [0, 1, 2, 3, 4] as const;
 
-export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = false, t }: {
+export const ClipboardImagePalette = memo(function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = false, resetKey, t }: {
   colors: string[];
   canCopy: boolean;
   onCopy: (text: string) => Promise<boolean>;
   reserveSlot?: boolean;
+  resetKey?: string;
   t: Translate;
 }) {
-  const { copied, announcement, copyValue } = useCopiedKey(t);
+  const { copied, announcement, copyValue } = useCopiedKey(t, resetKey);
   if (!colors.length) {
     if (!reserveSlot) return null;
     return <div className="clipboard-smart-card clipboard-smart-palette" data-placeholder="true" aria-hidden="true" data-tauri-drag-region="false">
@@ -701,17 +678,18 @@ export function ClipboardImagePalette({ colors, canCopy, onCopy, reserveSlot = f
     </div>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});
 
-export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl, t }: {
+export const ClipboardImageQrBar = memo(function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl, resetKey, t }: {
   codes: string[];
   canCopy: boolean;
   canOpen: boolean;
   onCopy: (text: string) => Promise<boolean>;
   onOpenUrl: (url: string) => Promise<boolean | void>;
+  resetKey?: string;
   t: Translate;
 }) {
-  const { copied, announcement, copyValue, runAction } = useCopiedKey(t);
+  const { copied, announcement, copyValue, runAction } = useCopiedKey(t, resetKey);
   if (!codes.length) return null;
   return <div className="clipboard-smart-card clipboard-smart-qr-list" data-tauri-drag-region="false">
     {codes.map((code, index) => {
@@ -736,4 +714,4 @@ export function ClipboardImageQrBar({ codes, canCopy, canOpen, onCopy, onOpenUrl
     })}
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
-}
+});

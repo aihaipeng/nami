@@ -5,10 +5,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
-import { ClipboardUrlCard } from '../../src/clipboard/ClipboardSmartDetail';
+import { ClipboardImageDataPreview, ClipboardUrlCard } from '../../src/clipboard/ClipboardSmartDetail';
 import { ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { useRecordPointer } from '../../src/shared/recordFocus';
-import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
+import { computeVectorRasterSize, decodeUtf8Base64, prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge, sizeSvgMarkup } from '../../src/clipboard/imageDataExport';
+import * as imagePaletteModule from '../../src/clipboard/imagePalette';
+import { clearDetailLinkPreviewCache, getCachedDetailLinkPreview, putCachedDetailLinkPreview } from '../../src/clipboard/linkPreview';
+import * as contentRecognitionModule from '../../src/clipboard/contentRecognition';
+import * as smartDetailModule from '../../src/clipboard/smartDetail';
 import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
 import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { listen } from '@tauri-apps/api/event';
@@ -1735,7 +1739,11 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   await windowState({ clipboardDetailId: 'first' });
   await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Copy path: wallpaper.jpg' })).toBeTruthy());
 
-  const img = pane().querySelector('img') as HTMLImageElement;
+  const img = await waitFor(() => {
+    const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+    expect(node).toBeTruthy();
+    return node!;
+  });
   Object.defineProperty(img, 'naturalWidth', { value: 4, configurable: true });
   Object.defineProperty(img, 'naturalHeight', { value: 4, configurable: true });
   const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
@@ -5020,6 +5028,35 @@ it('renders invisible whitespace markers only in detail plain-text view without 
   expect(chunks[0].querySelectorAll('.clipboard-invis-newline')).toHaveLength(80);
   expect(chunks[1].querySelectorAll('.clipboard-invis-space')).toHaveLength(20 * 2);
   expect(chunks[1].querySelectorAll('.clipboard-invis-newline')).toHaveLength(19);
+
+  // Enforces the 4,000 invisible-marker DOM budget across unchunked and chunked detail text.
+  const bodyInvisText = `${' '.repeat(4_500)}body-tail`;
+  records[1] = {
+    ...first(),
+    kind: 'text',
+    text: bodyInvisText,
+    files: [],
+    characterCount: bodyInvisText.length,
+  };
+  await emit('clipboard_changed', 107);
+  await waitFor(() => expect(detailText().textContent).toBe(bodyInvisText));
+  expect(detailText().querySelectorAll('.clipboard-detail-chunk')).toHaveLength(0);
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(4_000);
+
+  const hugeLines = Array.from({ length: 240 }, (_, i) => `${' '.repeat(30)}Line ${i}: ${'x'.repeat(70)}`);
+  const hugeInvisText = hugeLines.join('\n');
+  records[1] = {
+    ...first(),
+    kind: 'text',
+    text: hugeInvisText,
+    files: [],
+    characterCount: hugeInvisText.length,
+  };
+  await emit('clipboard_changed', 108);
+  await waitFor(() => expect(detailText().querySelectorAll('.clipboard-detail-chunk').length).toBeGreaterThan(2));
+  const hugeChunks = Array.from(detailText().querySelectorAll<HTMLElement>('.clipboard-detail-chunk'));
+  expect(detailText().querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(4_000);
+  expect(hugeChunks[hugeChunks.length - 1].querySelectorAll('.clipboard-invis-space, .clipboard-invis-tab, .clipboard-invis-newline')).toHaveLength(0);
 });
 
 it('paginates large file lists incrementally, preserves total count and open-target availability, and supports retry', async () => {
@@ -5759,7 +5796,16 @@ it('cycles Markdown Raw | Preview via Tab, renders safe GFM without remote img l
   expect(pane().querySelector('.clipboard-md-table')).toBeTruthy();
   expect(pane().querySelector('[data-meta="characters"] span:last-child')?.textContent).toBe(String(expectedPlain.length));
 
-  fireEvent.click(within(pane()).getByRole('link', { name: 'Docs' }));
+  const link = within(pane()).getByRole('link', { name: 'Docs' });
+  expect(link.getAttribute('draggable')).toBe('false');
+  const auxClickEvent = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+  expect(link.dispatchEvent(auxClickEvent)).toBe(false);
+  expect(auxClickEvent.defaultPrevented).toBe(true);
+  const dragStartEvent = new Event('dragstart', { bubbles: true, cancelable: true });
+  expect(link.dispatchEvent(dragStartEvent)).toBe(false);
+  expect(dragStartEvent.defaultPrevented).toBe(true);
+
+  fireEvent.click(link);
   await waitFor(() => expect(calls('clipboard_open_url').at(-1)?.[1]).toEqual({ url: 'https://example.test/docs' }));
 
   // In Preview tab, ⌘C and Enter copy/paste stripped plain text with copiedPlainText feedback.
@@ -6529,5 +6575,803 @@ it('uses unified Raw tab in English and semantic zh-CN raw labels while keeping 
       expect(state.labels).toEqual(item.expectedZh);
       expect(state.firstDataTab).toBe(item.expectedFirstDataTab);
     });
+  }
+});
+
+it('evicts cached link preview by recordId on clipboard_changed/delete and clears image OCR on standalone clipboard_cache_cleared', async () => {
+  let linkCallsForFirst = 0;
+  let linkCallsForSecond = 0;
+  let ocrCalls = 0;
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_link_preview_get') {
+      const recordId = (args as { recordId?: string })?.recordId;
+      if (recordId === 'first') {
+        linkCallsForFirst += 1;
+        return { title: `First Title #${linkCallsForFirst}`, imageUrl: null };
+      }
+      if (recordId === 'second') {
+        linkCallsForSecond += 1;
+        return { title: `Second Title #${linkCallsForSecond}`, imageUrl: null };
+      }
+    }
+    if (name === 'clipboard_image_text_extract') {
+      ocrCalls += 1;
+      return `OCR #${ocrCalls}`;
+    }
+    return original(name, args);
+  });
+
+  bridge.snapshot.capabilities.imageOcr = true;
+  records = [
+    { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/first', characterCount: 26, files: [] },
+    { ...first(), id: 'second', kind: 'text', textSubtype: 'link', text: 'https://example.test/second', characterCount: 27, files: [] },
+    {
+      ...first(),
+      id: 'img',
+      kind: 'image',
+      text: '',
+      width: 64,
+      height: 64,
+      imageIndexStatus: 'unindexed',
+      files: [],
+    },
+  ];
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('First Title #1'));
+
+  // Cache second link preview too.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Second Title #1'));
+
+  // Targeted clipboard_changed for 'first' evicts 'first' from detailLinkPreviewCache while keeping 'second'.
+  await emit('clipboard_changed', { revision: 10, recordId: 'first' });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('First Title #2'));
+  expect(linkCallsForFirst).toBe(2);
+
+  // Returning to 'second' still hits cache (no extra fetch).
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Second Title #1'));
+  expect(linkCallsForSecond).toBe(1);
+
+  // Unscoped immediate clipboard_changed clears detailLinkPreviewCache across all records.
+  await emit('clipboard_changed', { revision: 11, immediate: true });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Second Title #2'));
+  expect(linkCallsForSecond).toBe(2);
+
+  // Standalone clipboard_cache_cleared resets imageOcr state so OCR re-runs on Text tab.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img' });
+  const textTab = await within(detail).findByRole('tab', { name: 'Text' });
+  fireEvent.click(textTab);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('OCR #1'));
+  await emit('clipboard_cache_cleared', null);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')).toBeNull());
+  fireEvent.click(within(detail).getByRole('tab', { name: 'Image' }));
+  fireEvent.click(within(detail).getByRole('tab', { name: 'Text' }));
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('OCR #2'));
+  expect(ocrCalls).toBe(2);
+});
+
+it('invalidates paletteCache on targeted and immediate clipboard_changed events', async () => {
+  let fillRgb: [number, number, number] = [255, 0, 0];
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = fillRgb[0];
+      data[i + 1] = fillRgb[1];
+      data[i + 2] = fillRgb[2];
+      data[i + 3] = 255;
+    }
+    return {
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data })),
+    } as unknown as CanvasRenderingContext2D;
+  });
+
+  try {
+    records = [
+      { ...first(), id: 'first', kind: 'image', text: '', width: 48, height: 48, size: 1024, characterCount: null, files: [] },
+      { ...first(), id: 'second', kind: 'image', text: '', width: 48, height: 48, size: 1024, characterCount: null, files: [] },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    const triggerImgLoad = async () => {
+      const img = await waitFor(() => {
+        const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+        expect(node).toBeTruthy();
+        return node!;
+      });
+      Object.defineProperties(img, {
+        naturalWidth: { value: 48, configurable: true },
+        naturalHeight: { value: 48, configurable: true },
+      });
+      fireEvent.load(img);
+    };
+
+    await mount('clipboard');
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#FF0000'));
+    const callsAfterA = getContext.mock.calls.length;
+
+    fillRgb = [0, 255, 0];
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#00FF00'));
+    const callsAfterB = getContext.mock.calls.length;
+    expect(callsAfterB).toBeGreaterThan(callsAfterA);
+
+    // Targeted invalidation for first clears first palette cache while preserving second.
+    fillRgb = [0, 0, 255];
+    await emit('clipboard_changed', { revision: 10, recordId: 'first' });
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#0000FF'));
+    const callsAfterReloadA = getContext.mock.calls.length;
+    expect(callsAfterReloadA).toBeGreaterThan(callsAfterB);
+
+    // second still hits palette cache (no new getContext call).
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#00FF00'));
+    expect(getContext.mock.calls.length).toBe(callsAfterReloadA);
+
+    // Switch back to first, then emit unscoped immediate clipboard_changed to clear paletteCache across all records.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#0000FF'));
+    const callsBeforeImmediate = getContext.mock.calls.length;
+
+    fillRgb = [255, 255, 0];
+    await emit('clipboard_changed', { revision: 11, immediate: true });
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+    await triggerImgLoad();
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#FFFF00'));
+    expect(getContext.mock.calls.length).toBeGreaterThan(callsBeforeImmediate);
+  } finally {
+    getContext.mockRestore();
+  }
+});
+
+it('caches smart view tab derivations across Raw <-> Tab toggles and clears on edit, delete, and toggle-off', async () => {
+  const jsonSpy = vi.spyOn(smartDetailModule, 'formatSmartJson');
+  const mdSpy = vi.spyOn(smartDetailModule, 'parseMarkdownBlocks');
+  const curlSpy = vi.spyOn(smartDetailModule, 'parseCurlRequest');
+  const urlSpy = vi.spyOn(smartDetailModule, 'parseUrlQueryParams');
+
+  try {
+    const template = first();
+    records = [
+      { ...template, id: 'first', kind: 'text', text: '{"alpha":1,"beta":2}', characterCount: 19, files: [] },
+      { ...template, id: 'md-rec', kind: 'text', text: '# Heading\n\n- **Bold** item', characterCount: 26, files: [] },
+      { ...template, id: 'curl-rec', kind: 'text', text: 'curl -X POST https://api.example.test/items -H "Accept: application/json"', characterCount: 73, files: [] },
+      { ...template, id: 'url-rec', kind: 'text', text: 'https://example.test/search?q=nami&page=2', characterCount: 41, files: [] },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    await mount('clipboard');
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+    // JSON Pretty: Raw -> Pretty (parse #1) -> Raw -> Pretty (cache hit, still 1 call).
+    await within(detail).findByRole('tab', { name: 'Pretty' });
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Pretty' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('\n'));
+    expect(jsonSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Raw' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Pretty' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('\n'));
+    expect(jsonSpy).toHaveBeenCalledTimes(1);
+
+    // Editing content invalidates stale cache entry.
+    records[0] = { ...records[0], text: '{"alpha":99,"beta":2}' };
+    await emit('clipboard_changed', { revision: 20, recordId: 'first' });
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toContain('99'));
+    expect(jsonSpy).toHaveBeenCalledTimes(2);
+
+    // Toggling json smart view off clears its cached entry.
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, json: false };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(within(detail).queryByRole('tab', { name: 'Pretty' })).toBeNull());
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, json: true };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await within(detail).findByRole('tab', { name: 'Pretty' });
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Pretty' }));
+    await waitFor(() => expect(jsonSpy).toHaveBeenCalledTimes(3));
+
+    // Markdown Raw <-> Preview hits cache on reopen.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'md-rec' });
+    fireEvent.click(await within(detail).findByRole('tab', { name: 'Preview' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-markdown-preview')).not.toBeNull());
+    expect(mdSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Raw' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Preview' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-markdown-preview')).not.toBeNull());
+    expect(mdSpy).toHaveBeenCalledTimes(1);
+
+    // Curl Raw <-> Request hits cache on reopen.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'curl-rec' });
+    fireEvent.click(await within(detail).findByRole('tab', { name: 'Request' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-curl-preview')).not.toBeNull());
+    expect(curlSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Raw' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Request' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-curl-preview')).not.toBeNull());
+    expect(curlSpy).toHaveBeenCalledTimes(1);
+
+    // URL Params Raw <-> Params hits cache on reopen, and immediate clipboard_changed clears cache.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'url-rec' });
+    fireEvent.click(await within(detail).findByRole('tab', { name: 'Params' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-url-params-preview')).not.toBeNull());
+    expect(urlSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Raw' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Params' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-url-params-preview')).not.toBeNull());
+    expect(urlSpy).toHaveBeenCalledTimes(1);
+
+    await emit('clipboard_changed', { revision: 23, immediate: true });
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Raw' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Params' }));
+    await waitFor(() => expect(urlSpy).toHaveBeenCalledTimes(2));
+  } finally {
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS };
+    jsonSpy.mockRestore();
+    mdSpy.mockRestore();
+    curlSpy.mockRestore();
+    urlSpy.mockRestore();
+  }
+});
+
+it('clears fileTextPreviewCache and paletteCache + releases palette canvas when toggled off', async () => {
+  let filePreviewCalls = 0;
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_file_text_preview') {
+      filePreviewCalls += 1;
+      return { text: `file content #${filePreviewCalls}`, isCode: false, truncated: false };
+    }
+    return original(name, args);
+  });
+
+  const releaseSpy = vi.spyOn(imagePaletteModule, 'releaseImagePaletteCanvas');
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 12;
+      data[i + 1] = 120;
+      data[i + 2] = 240;
+      data[i + 3] = 255;
+    }
+    return {
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data })),
+    } as unknown as CanvasRenderingContext2D;
+  });
+
+  try {
+    const template = first();
+    records = [
+      {
+        ...template,
+        id: 'first',
+        kind: 'files',
+        text: JSON.stringify(['/tmp/notes.txt']),
+        files: [{ path: '/tmp/notes.txt', name: 'notes.txt', exists: true, isDir: false, isImage: false, textPreviewable: true, iconDataUrl: null }],
+      },
+      {
+        ...template,
+        id: 'img-rec',
+        kind: 'image',
+        text: '',
+        width: 48,
+        height: 48,
+        size: 1024,
+        characterCount: null,
+        files: [],
+      },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    await mount('clipboard');
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+    // File text preview: Content -> File -> Content hits cache (1 IPC call).
+    fireEvent.click(await within(detail).findByRole('tab', { name: 'Content' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('file content #1'));
+    expect(filePreviewCalls).toBe(1);
+    fireEvent.click(within(detail).getByRole('tab', { name: 'File' }));
+    fireEvent.click(within(detail).getByRole('tab', { name: 'Content' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('file content #1'));
+    expect(filePreviewCalls).toBe(1);
+
+    // Toggling filePreview off clears fileTextPreviewCacheRef.
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, filePreview: false };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(within(detail).queryByRole('tab', { name: 'Content' })).toBeNull());
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, filePreview: true };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    fireEvent.click(await within(detail).findByRole('tab', { name: 'Content' }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('file content #2'));
+    expect(filePreviewCalls).toBe(2);
+
+    // Image palette: load image -> extract -> toggle imagePalette off clears paletteCache + releases canvas.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-rec' });
+    const img = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(img, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 48, configurable: true },
+      naturalHeight: { value: 48, configurable: true },
+    });
+    fireEvent.load(img);
+    await waitFor(() => expect(detail.querySelector('.clipboard-palette-hex')?.textContent).toBe('#0C78F0'));
+    const contextCallsBeforeOff = getContext.mock.calls.length;
+    const releaseCallsBeforeOff = releaseSpy.mock.calls.length;
+
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imagePalette: false };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-palette')).toBeNull());
+    expect(releaseSpy.mock.calls.length).toBeGreaterThan(releaseCallsBeforeOff);
+
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imagePalette: true };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(detail.querySelector('.clipboard-palette-hex')?.textContent).toBe('#0C78F0'));
+    expect(getContext.mock.calls.length).toBeGreaterThan(contextCallsBeforeOff);
+  } finally {
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS };
+    releaseSpy.mockRestore();
+    getContext.mockRestore();
+  }
+});
+
+it('evicts detailCache and detailLinkPreviewCache in true LRU order', async () => {
+  // 1) Unit check on detailLinkPreviewCache LRU (capacity 8).
+  clearDetailLinkPreviewCache();
+  for (let i = 1; i <= 8; i += 1) {
+    putCachedDetailLinkPreview(`k${i}`, { title: `Title ${i}`, imageUrl: null });
+  }
+  expect(getCachedDetailLinkPreview('k1')?.title).toBe('Title 1'); // Promote k1 to MRU.
+  putCachedDetailLinkPreview('k9', { title: 'Title 9', imageUrl: null });
+  expect(getCachedDetailLinkPreview('k2')).toBeUndefined(); // k2 was LRU and evicted.
+  expect(getCachedDetailLinkPreview('k1')?.title).toBe('Title 1');
+  clearDetailLinkPreviewCache();
+
+  // 2) UI check on detailCacheRef LRU (capacity 6).
+  const original = bridge.invoke.getMockImplementation()!;
+  const template = first();
+
+  records = Array.from({ length: 7 }, (_, idx) => ({
+    ...template,
+    id: idx === 0 ? 'first' : `r${idx + 1}`,
+    kind: 'text',
+    text: `Record body ${idx + 1}`,
+    characterCount: 13,
+    files: [],
+  }));
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Record body 1'));
+
+  // Populate r2..r6 into detailCacheRef.
+  for (const id of ['r2', 'r3', 'r4', 'r5', 'r6']) {
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: id });
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe(`Record body ${id.slice(1)}`));
+  }
+
+  // Re-open first so true LRU promotes first above r2.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Record body 1'));
+
+  // Load r7 -> evicts r2 (LRU), keeps first.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'r7' });
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Record body 7'));
+
+  // Hold detail fetches pending: first renders synchronously from cache, whereas evicted r2 must wait for fetch.
+  const pendingResolvers: Array<(value: ClipboardDetailData) => void> = [];
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_record_detail') {
+      return new Promise<ClipboardDetailData>((resolve) => {
+        pendingResolvers.push(resolve);
+      });
+    }
+    return original(name, args);
+  });
+
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Record body 1');
+
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'r2' });
+  expect(detail.querySelector('.clipboard-detail-text')).toBeNull();
+  for (const resolve of pendingResolvers) {
+    resolve(structuredClone(records[1]));
+  }
+});
+
+it('zeroes temporary canvas after rasterizeVectorImageForEnlarge and rejects > 64 MP ClipboardImageDataPreview', async () => {
+  const createdCanvases: HTMLCanvasElement[] = [];
+  const origCreateElement = document.createElement.bind(document);
+  const createSpy = vi.spyOn(document, 'createElement').mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+    const el = origCreateElement(tagName, options);
+    if (tagName.toLowerCase() === 'canvas') createdCanvases.push(el as HTMLCanvasElement);
+    return el;
+  }) as typeof document.createElement);
+  const ctxSpy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    clearRect: vi.fn(),
+    drawImage: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
+  const dataUrlSpy = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,QUJD');
+
+  try {
+    const img = origCreateElement('img');
+    const result = rasterizeVectorImageForEnlarge(img, 24, 24);
+    expect(result.imageBase64).toBe('QUJD');
+    expect(createdCanvases).toHaveLength(1);
+    expect(createdCanvases[0].width).toBe(0);
+    expect(createdCanvases[0].height).toBe(0);
+
+    dataUrlSpy.mockImplementationOnce(() => { throw new Error('encode_boom'); });
+    expect(() => rasterizeVectorImageForEnlarge(img, 24, 24)).toThrow('encode_boom');
+    expect(createdCanvases).toHaveLength(2);
+    expect(createdCanvases[1].width).toBe(0);
+    expect(createdCanvases[1].height).toBe(0);
+  } finally {
+    createSpy.mockRestore();
+    ctxSpy.mockRestore();
+    dataUrlSpy.mockRestore();
+  }
+
+  const onLoadStateChange = vi.fn();
+  const t = translator('en');
+  const { unmount } = render(
+    <ClipboardImageDataPreview
+      imageData={{ kind: 'imageData', sourceKind: 'data-uri', format: 'PNG', extension: 'png' }}
+      src="data:image/png;base64,iVBORw0KGgo="
+      onLoadStateChange={onLoadStateChange}
+      t={t}
+    />,
+  );
+  const previewImg = screen.getByRole('img', { name: 'PNG Preview' });
+  Object.defineProperties(previewImg, {
+    naturalWidth: { value: 10_000, configurable: true },
+    naturalHeight: { value: 7_000, configurable: true },
+  });
+  fireEvent.load(previewImg);
+  expect(await screen.findByText('Unable to preview this image data')).toBeTruthy();
+  expect(onLoadStateChange).toHaveBeenLastCalledWith('error');
+  expect(previewImg.getAttribute('src')).toBeNull();
+  unmount();
+});
+
+it('ignores clipboard_link_preview_updated with mismatched originUrl without poisoning cache', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    textSubtype: 'link',
+    text: 'https://example.test/url-b',
+    characterCount: 26,
+    files: [],
+  };
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_link_preview_get') {
+      return Promise.resolve({
+        title: 'URL B',
+        imageUrl: null,
+        finalUrl: null,
+        imagePending: true,
+      });
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('clipboard');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('URL B'));
+
+  // Mismatched originUrl from an older URL A must be ignored and never cached under URL B.
+  await emit('clipboard_link_preview_updated', {
+    recordId: 'first',
+    originUrl: 'https://example.test/url-a',
+    title: 'Stale URL A',
+    imageUrl: 'nami-media://localhost/link-preview/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?v=1',
+    finalUrl: 'https://stale.test/a',
+  });
+  expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('URL B');
+  expect(getCachedDetailLinkPreview('0:first:https://example.test/url-b')).toBeUndefined();
+
+  // Matching originUrl updates and caches normally.
+  const matchedImg = 'nami-media://localhost/link-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=2';
+  await emit('clipboard_link_preview_updated', {
+    recordId: 'first',
+    originUrl: 'https://example.test/url-b',
+    title: 'URL B Final',
+    imageUrl: matchedImg,
+    finalUrl: 'https://example.test/url-b/final',
+  });
+  await waitFor(() => expect(detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image')?.getAttribute('src')).toBe(matchedImg));
+  expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('URL B Final');
+  expect(getCachedDetailLinkPreview('0:first:https://example.test/url-b')?.title).toBe('URL B Final');
+});
+
+it('clears stale openTargetKind on text edit, resets same-length card state via editRevision, and avoids duplicate recognizeClipboardText in Decoded tab', async () => {
+  const urlA = 'https://example.test/aaa';
+  const urlB = 'https://example.test/bbb';
+  expect(urlA.length).toBe(urlB.length);
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'text',
+    title: 'Link note',
+    textSubtype: 'link',
+    text: urlA,
+    characterCount: urlA.length,
+    openTargetKind: 'link',
+    files: [],
+  };
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_open_target') {
+      return records[1].text.startsWith('https://') ? 'link' : null;
+    }
+    if (name === 'clipboard_record_update' && (args as { action?: string })?.action === 'edit') {
+      const text = (args as { text?: string }).text;
+      if (text !== undefined) {
+        records[1].openTargetKind = undefined;
+      }
+    }
+    if (name === 'clipboard_text_copy') return null;
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+  await mount('clipboard');
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(within(detail).getByRole('button', { name: 'Open Link' })).toBeTruthy());
+
+  // Copy Link marks ClipboardUrlCard button as copied.
+  const copyLinkBtn = within(detail).getByRole('button', { name: 'Copy Link' });
+  fireEvent.click(copyLinkBtn);
+  await waitFor(() => expect(copyLinkBtn.classList.contains('record-copied')).toBe(true));
+
+  // Edit to a different URL of identical length -> editRevision resets child card copied state.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Note' }));
+  const textBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+  fireEvent.change(textBox, { target: { value: urlB } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url .clipboard-detail-text')?.textContent).toBe(urlB));
+  await waitFor(() => expect(within(detail).getByRole('button', { name: 'Copy Link' }).classList.contains('record-copied')).toBe(false));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
+
+  // Edit link to plain text -> stale openTargetKind is cleared immediately and Open Link button disappears.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Note' }));
+  const plainBox = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Content' });
+  fireEvent.change(plainBox, { target: { value: 'plain text without link' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('plain text without link'));
+  expect(within(detail).queryByRole('button', { name: 'Open Link' })).toBeNull();
+  expect(calls('clipboard_open_target').length).toBeGreaterThanOrEqual(1);
+
+  // Decoded Tab must not trigger redundant recognizeClipboardText on the decoded payload.
+  records[1] = {
+    ...records[1],
+    text: 'eyJoZWxsbyI6IndvcmxkIn0=',
+    textSubtype: undefined,
+    openTargetKind: null,
+  };
+  await emit('clipboard_changed', { revision: 2, immediate: true });
+  const base64Tab = await within(detail).findByRole('tab', { name: 'Base64' });
+
+  const recognizeSpy = vi.spyOn(contentRecognitionModule, 'recognizeClipboardText');
+  try {
+    recognizeSpy.mockClear();
+    fireEvent.click(base64Tab);
+    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}'));
+    expect(recognizeSpy).toHaveBeenCalledTimes(0);
+  } finally {
+    recognizeSpy.mockRestore();
+  }
+});
+
+it('uses localImageVersion in palette cache key so same-size mtimeMs changes re-extract palette', async () => {
+  let fillRgb: [number, number, number] = [255, 0, 0];
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = fillRgb[0];
+      data[i + 1] = fillRgb[1];
+      data[i + 2] = fillRgb[2];
+      data[i + 3] = 255;
+    }
+    return {
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data })),
+    } as unknown as CanvasRenderingContext2D;
+  });
+
+  try {
+    records = [
+      {
+        ...first(),
+        id: 'first',
+        kind: 'files',
+        text: JSON.stringify(['/tmp/same-size.png']),
+        width: 48,
+        height: 48,
+        size: 512_000,
+        characterCount: null,
+        files: [{
+          path: '/tmp/same-size.png',
+          name: 'same-size.png',
+          exists: true,
+          isDir: false,
+          isImage: true,
+          previewable: true,
+          mtimeMs: 1000,
+          iconDataUrl: null,
+        }],
+      },
+      { ...first(), id: 'second', kind: 'text', text: 'Plain text', files: [] },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    await mount('clipboard');
+    const firstImg = await waitFor(() => {
+      const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(firstImg, { naturalWidth: { value: 48, configurable: true }, naturalHeight: { value: 48, configurable: true } });
+    fireEvent.load(firstImg);
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#FF0000'));
+
+    // Switch away, update mtimeMs (with identical byte size), and switch back without explicit cache invalidation.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+    await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Plain text'));
+
+    fillRgb = [0, 255, 0];
+    records[0] = {
+      ...records[0],
+      size: 512_000,
+      files: [{ ...records[0].files[0], mtimeMs: 2000 }],
+    };
+
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    const updatedImg = await waitFor(() => {
+      const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node?.getAttribute('src')).toContain('v=2000');
+      return node!;
+    });
+    Object.defineProperties(updatedImg, { naturalWidth: { value: 48, configurable: true }, naturalHeight: { value: 48, configurable: true } });
+    fireEvent.load(updatedImg);
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#00FF00'));
+  } finally {
+    getContext.mockRestore();
+  }
+});
+
+it('applies loadDelayMs during rapid switching across stored kind=image records and suppresses stale error toasts after switching', async () => {
+  const nowSpy = vi.spyOn(performance, 'now');
+  let nowMs = 1000;
+  nowSpy.mockImplementation(() => nowMs);
+
+  let rejectCopy!: (error: Error) => void;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+    if (name === 'clipboard_record_copy') {
+      return new Promise((_, reject) => { rejectCopy = reject; });
+    }
+    return baseInvoke(name, args);
+  });
+
+  try {
+    records = [
+      { ...first(), id: 'first', kind: 'image', text: '', width: 800, height: 600, size: 100_000, files: [] },
+      { ...first(), id: 'img-2', kind: 'image', text: '', width: 800, height: 600, size: 100_000, files: [] },
+      { ...first(), id: 'img-3', kind: 'image', text: '', width: 800, height: 600, size: 100_000, files: [] },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    const rendered = direct();
+
+    // Initial image loads immediately (0ms).
+    await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')?.getAttribute('src')).toContain('/image/first?'));
+
+    // Rapid switches across stored kind='image' records apply 70ms loadDelayMs.
+    nowMs += 30;
+    rendered.rerender(
+      <ClipboardDetail
+        snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'img-2' } }}
+        native
+        t={translator('en')}
+        command={async (name, args) => { await bridge.invoke(name, args); }}
+        activity={() => {}}
+      />,
+    );
+    await waitFor(() => expect(pane().getAttribute('data-switching')).toBeNull());
+    expect(pane().querySelector('.clipboard-image-preview img')).toBeNull();
+
+    nowMs += 30;
+    rendered.rerender(
+      <ClipboardDetail
+        snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'img-3' } }}
+        native
+        t={translator('en')}
+        command={async (name, args) => { await bridge.invoke(name, args); }}
+        activity={() => {}}
+      />,
+    );
+    await waitFor(() => expect(pane().getAttribute('data-switching')).toBeNull());
+    expect(pane().querySelector('.clipboard-image-preview img')).toBeNull();
+
+    // Resting on img-3 eventually mounts its <img> after the dwell delay.
+    await waitFor(() => expect(pane().querySelector('.clipboard-image-preview img')?.getAttribute('src')).toContain('/image/img-3?'), { timeout: 1000 });
+
+    // Trigger copy on img-3, switch away to first, then reject copy -> no stale copyFailed feedback toast.
+    const feedbackEvents: unknown[] = [];
+    const onFeedback = (event: Event) => {
+      feedbackEvents.push((event as CustomEvent).detail);
+    };
+    window.addEventListener('nami:clipboard-feedback', onFeedback);
+    try {
+      fireEvent.click(within(pane()).getByRole('button', { name: 'Copy' }));
+      nowMs += 200;
+      rendered.rerender(
+        <ClipboardDetail
+          snapshot={{ ...bridge.snapshot, window: { ...bridge.snapshot.window, clipboardDetailId: 'first' } }}
+          native
+          t={translator('en')}
+          command={async (name, args) => { await bridge.invoke(name, args); }}
+          activity={() => {}}
+        />,
+      );
+      await act(async () => {
+        rejectCopy(new Error('copy failed late'));
+        await Promise.resolve();
+      });
+      expect(feedbackEvents).toEqual([]);
+    } finally {
+      window.removeEventListener('nami:clipboard-feedback', onFeedback);
+    }
+  } finally {
+    nowSpy.mockRestore();
   }
 });

@@ -1,8 +1,6 @@
 import { memo, useId } from 'react';
 import type { BuiltinBrandId } from './builtinSite';
 
-export { resolveBuiltinSite, type BuiltinBrandId, type BuiltinSiteMatch } from './builtinSite';
-
 type BrandShape =
   | readonly ['p' | 'e', string, string?]
   | readonly ['c', number, number, number, string?]

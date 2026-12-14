@@ -6,7 +6,8 @@ import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
-import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
+import { BuiltinBrandIcon } from '../../src/clipboard/BrandIcons';
+import { resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/builtinSite';
 import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { countUnicodeScalars, formatListTitle } from '../../src/clipboard/previewText';
@@ -8244,5 +8245,49 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
       expect(evt.defaultPrevented).toBe(true);
     }
     expect(detailScroller.scrollTop).toBe(150);
+  });
+
+  it('keeps single ArrowDown/ArrowUp 0ms immediate while coalescing event.repeat preview selects per animation frame and flushing on keyup', async () => {
+    bridge.snapshot.capabilities.nativeHistory = false;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'r1';
+    records = [
+      { id: 'r1', kind: 'text', text: 'Record 1', date: '2026-11-16T12:04:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'r2', kind: 'text', text: 'Record 2', date: '2026-11-16T12:03:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'r3', kind: 'text', text: 'Record 3', date: '2026-11-16T12:02:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'r4', kind: 'text', text: 'Record 4', date: '2026-11-16T12:01:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('r1')).toBeTruthy());
+
+    const rowBtn = (id: string) => row(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+    act(() => rowBtn('r1').focus());
+
+    // Single (non-repeat) ArrowDown triggers clipboard_details_select immediately (0ms).
+    const baseSelectCalls = calls('clipboard_details_select').length;
+    fireEvent.keyDown(rowBtn('r1'), { key: 'ArrowDown', code: 'ArrowDown', repeat: false });
+    expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 1);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'r2' });
+
+    // Multiple repeat ArrowDown ticks within the same frame coalesce to the last target.
+    fireEvent.keyDown(rowBtn('r2'), { key: 'ArrowDown', code: 'ArrowDown', repeat: true });
+    fireEvent.keyDown(rowBtn('r3'), { key: 'ArrowDown', code: 'ArrowDown', repeat: true });
+    expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 1);
+    expect(document.activeElement).toBe(rowBtn('r4'));
+    expect(rowBtn('r4').getAttribute('aria-current')).toBe('true');
+
+    await flushFrames();
+    expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 2);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'r4' });
+    await waitFor(() => expect(row('r4').classList.contains('selected')).toBe(true));
+
+    // Repeat ArrowUp ticks flush immediately on ArrowUp keyup without waiting for the next frame.
+    fireEvent.keyDown(rowBtn('r4'), { key: 'ArrowUp', code: 'ArrowUp', repeat: true });
+    fireEvent.keyDown(rowBtn('r3'), { key: 'ArrowUp', code: 'ArrowUp', repeat: true });
+    expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 2);
+
+    fireEvent.keyUp(window, { key: 'ArrowUp', code: 'ArrowUp' });
+    expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 3);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'r2' });
   });
 });
