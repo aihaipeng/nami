@@ -8,11 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { BuiltinBrandIcon, resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/BrandIcons';
 import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/ClipboardMedia';
-import { ClipboardNotePreview, NOTE_COLLAPSE_MS, NOTE_REVEAL_DELAY_MS } from '../../src/clipboard/ClipboardNotePreview';
+import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
+import { countUnicodeScalars, formatListTitle } from '../../src/clipboard/previewText';
 import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
 import { isEditableOutsideTarget } from '../../src/shared/FloatingPanel';
+import { suppressHover } from '../../src/shared/windowMoveGuard';
 import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { RecordToolbar, type HistoryFilterId } from '../../src/shared/RecordToolbar';
 import { RecordHeading } from '../../src/shared/RecordHeading';
@@ -311,19 +313,24 @@ describe('clipboard type filters', () => {
         expect(scrollbar.classList.contains('visible')).toBe(false);
 
         fireEvent.keyDown(scrollbar, { key: 'End' });
-        expect(scroller.scrollTop).toBe(300);
-        expect(scrollbar.getAttribute('aria-valuenow')).toBe('300');
+        expect(scroller.scrollTop).toBe(0);
+        fireEvent.keyDown(scrollbar, { key: 'PageDown' });
+        expect(scroller.scrollTop).toBe(216);
+        expect(scrollbar.getAttribute('aria-valuenow')).toBe('216');
         expect(scrollbar.classList.contains('visible')).toBe(true);
 
         const thumb = scrollbar.firstElementChild as HTMLElement;
         fireEvent.pointerDown(thumb, { pointerId: 5, button: 0, clientY: 160 });
         fireEvent.pointerMove(scrollbar, { pointerId: 5, clientY: 110 });
-        expect(scroller.scrollTop).toBeLessThan(300);
+        expect(scroller.scrollTop).toBeLessThan(216);
         act(() => vi.advanceTimersByTime(1500));
         expect(scrollbar.classList.contains('visible')).toBe(true);
         fireEvent.lostPointerCapture(scrollbar, { pointerId: 5 });
 
         fireEvent.keyDown(scrollbar, { key: 'Home' });
+        const beforePageUp = scroller.scrollTop;
+        expect(beforePageUp).toBeGreaterThan(0);
+        fireEvent.keyDown(scrollbar, { key: 'PageUp' });
         expect(scroller.scrollTop).toBe(0);
         expect(scrollbar.getAttribute('aria-valuenow')).toBe('0');
 
@@ -1300,7 +1307,7 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pastePaths' });
     // Text row context menu maps Cmd+Return to Paste as Plain Text.
     fireEvent.contextMenu(row('first'));
-    fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
     expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Delete' }));
     fireEvent.keyDown(document.activeElement!, { ...key, repeat: true });
     expect(calls('clipboard_record_use')).toHaveLength(2);
@@ -1353,10 +1360,10 @@ describe('database clipboard history', () => {
     expect(pinKey.dataset.single).toBe('true');
     fireEvent.scroll(menu);
     expect(screen.getByRole('menu')).toBe(menu);
-    fireEvent.keyDown(document.activeElement!, { key: 'End', code: 'End' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
     expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Delete' }));
     const user = userEvent.setup();
-    await user.keyboard('{Home}{ArrowDown}{ArrowDown}{ArrowDown}');
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}');
     const favorite = within(menu).getByRole('menuitem', { name: 'Bookmark' });
     expect(document.activeElement).toBe(favorite);
     expect(fireEvent.keyDown(favorite, { key: 'ArrowDown', altKey: true })).toBe(true);
@@ -1594,7 +1601,7 @@ describe('database clipboard history', () => {
     expect(content.value).toBe('Saved text');
   });
 
-  it('renders styled note titles with note badge, reveals clamped accordion summary on hover without IPC, and unmounts tray after collapse', async () => {
+  it('renders styled note titles, swaps instantaneously to single-line content on hover without tray/IPC, and restores title on mouse leave', async () => {
     records[0].title = 'A compact note';
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
     const record = row('first');
@@ -1602,67 +1609,59 @@ describe('database clipboard history', () => {
     expect(record.querySelector('.clipboard-note-title-text')?.textContent).toBe('A compact note');
     expect(record.querySelector('.clipboard-note-badge')).toBeNull();
     expect(record.querySelector('.clipboard-record-tray')).toBeNull();
-    expect(record.querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('false');
+    expect(record.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('false');
+    expect(record.dataset.noteRevealed).toBe('false');
     expect(calls('clipboard_record_detail')).toHaveLength(0);
-
-    // Sweeping across the row before NOTE_REVEAL_DELAY_MS cancels reveal without expanding.
-    fireEvent.mouseEnter(record);
-    expect(record.dataset.noteRevealed).toBe('false');
-    expect(record.querySelector('.clipboard-record-tray')).toBeNull();
-    fireEvent.mouseLeave(record);
-    await new Promise((resolve) => setTimeout(resolve, NOTE_REVEAL_DELAY_MS + 40));
-    expect(record.dataset.noteRevealed).toBe('false');
-    expect(record.querySelector('.clipboard-record-tray')).toBeNull();
 
     for (let index = 0; index < 2; index++) {
       fireEvent.mouseEnter(record);
-      await waitFor(() => expect(record.dataset.noteRevealed).toBe('true'));
-      expect(record.querySelector('.clipboard-record-title')?.textContent).toBe('A compact note');
-      expect(record.querySelector('.clipboard-record-tray')).toBeTruthy();
-      const noteText = record.querySelector('.clipboard-record-content .clipboard-note-text');
+      expect(record.dataset.noteRevealed).toBe('true');
+      expect(record.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
+      expect(record.querySelector('.clipboard-record-tray')).toBeNull();
+      expect(record.querySelector('.clipboard-note-title-text')).toBeNull();
+      const noteText = record.querySelector('.clipboard-record-title .clipboard-note-text');
       expect(noteText?.textContent).toBe('Saved text');
       expect(record.querySelector('.clipboard-record-original')).toBeNull();
       fireEvent.mouseLeave(record);
       expect(record.dataset.noteRevealed).toBe('false');
-      await waitFor(() => expect(record.querySelector('.clipboard-record-content')).toBeNull());
-      expect(record.querySelector('.clipboard-record-title')?.textContent).toBe('A compact note');
+      expect(record.querySelector('.clipboard-note-text')).toBeNull();
+      expect(record.querySelector('.clipboard-note-title-text')?.textContent).toBe('A compact note');
     }
     expect(calls('clipboard_record_use')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
     expect(row('pinned').querySelector('.clipboard-record-body')).toBeNull();
   });
 
-  it('uses the 256-char summary for long notes without loading detail IPC or progress bars', async () => {
+  it('folds long multiline notes into single-line summaries on hover without loading detail IPC or progress bars', async () => {
     records[0].title = 'Long note';
     const longSummary = 'Line of clipboard text\n'.repeat(15).slice(0, 256);
     records[0].text = longSummary;
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
-    fireEvent.mouseEnter(row('first'));
-    expect(within(row('first')).queryByRole('progressbar')).toBeNull();
-    fireEvent.mouseLeave(row('first'));
-    await new Promise((resolve) => setTimeout(resolve, NOTE_REVEAL_DELAY_MS + 40));
-    expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('false');
 
     fireEvent.mouseEnter(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    expect(within(row('first')).queryByRole('progressbar')).toBeNull();
+    expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
     const previewText = row('first').querySelector('.clipboard-note-text')?.textContent ?? '';
-    expect(previewText).toBe(`${longSummary}…`);
+    expect(previewText).toBe(formatListTitle(longSummary));
+    expect(previewText).not.toContain('\n');
+    expect(countUnicodeScalars(previewText)).toBeLessThanOrEqual(256);
     expect(within(row('first')).queryByRole('progressbar')).toBeNull();
     expect(calls('clipboard_record_detail')).toHaveLength(0);
   });
 
-  it('allows inline note expansion whether the Detail pane is syncing, locked, or closed, and triggers on mousemove', async () => {
+  it('allows inline single-line note reveal whether the Detail pane is syncing, locked, or closed, and triggers on mousemove', async () => {
     records[0].title = 'Synced note';
     bridge.snapshot.window.clipboardDetailVisible = true;
     bridge.snapshot.window.recordsBrowsing = true;
     await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(2));
 
-    // Detail syncing: hover reveals inline preview normally.
+    // Detail syncing: hover reveals inline single-line preview immediately.
     fireEvent.mouseEnter(row('first'));
-    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
+    expect(row('first').dataset.noteRevealed).toBe('true');
     expect(row('first').querySelector('.clipboard-note-text')?.textContent).toBe('Saved text');
     fireEvent.mouseLeave(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-tray')).toBeNull());
+    expect(row('first').dataset.noteRevealed).toBe('false');
+    expect(row('first').querySelector('.clipboard-note-text')).toBeNull();
 
     // Detail closed + context menu close while cursor remains inside row: mousemove recovers reveal.
     await windowState({ clipboardDetailVisible: false });
@@ -1671,20 +1670,29 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu', { name: 'Actions' })).toBeNull());
     fireEvent.mouseMove(row('first'), { clientX: 62, clientY: 62 });
-    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
+    expect(row('first').dataset.noteRevealed).toBe('true');
     expect(row('first').querySelector('.clipboard-note-text')?.textContent).toBe('Saved text');
 
     // Detail locked on another record: hover reveals inline preview normally too.
     await windowState({ clipboardDetailVisible: true, recordsBrowsing: false });
     expect(row('first').dataset.noteRevealed).toBe('true');
     fireEvent.mouseLeave(row('first'));
-    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('false'));
+    expect(row('first').dataset.noteRevealed).toBe('false');
     fireEvent.mouseMove(row('first'), { clientX: 64, clientY: 64 });
-    await waitFor(() => expect(row('first').dataset.noteRevealed).toBe('true'));
+    expect(row('first').dataset.noteRevealed).toBe('true');
   });
 
-  it('collapses ClipboardNotePreview tray cleanly without ResizeObserver and leaves zero timers once settled', () => {
-    vi.useFakeTimers();
+  it('reveals noted text and file rows on keyboard focus without timers, ignores pointer-modality clicks, and keeps search focus on note titles', async () => {
+    records = [
+      { id: 'note-text', kind: 'text', title: 'Text note', text: 'Keyboard focused body', date: '2026-12-01T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'note-file', kind: 'files', title: 'File note', text: '["/tmp/spec.md"]', date: '2026-12-01T10:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'clipboard_files'
+        ? Promise.resolve([{ path: '/tmp/spec.md', name: 'spec.md', exists: true, isDir: false, isImage: false, iconDataUrl: null }])
+        : original(name, args)
+    ));
     const observerSpy = vi.fn();
     const previousObserver = globalThis.ResizeObserver;
     vi.stubGlobal('ResizeObserver', class {
@@ -1693,32 +1701,135 @@ describe('database clipboard history', () => {
       disconnect() {}
     });
     try {
-      const record: ClipboardRecord = { ...records[0], title: 'Note', kind: 'image' };
-      const view = render(<ClipboardNotePreview record={record} revealed={false} native />);
-      const expanded = () => view.container.querySelector('.clipboard-record-body')?.getAttribute('data-expanded');
-      for (let index = 0; index < 3; index++) {
-        view.rerender(<ClipboardNotePreview record={record} revealed native />);
-        expect(expanded()).toBe('true');
-        expect(view.container.querySelector('.clipboard-record-tray')).toBeTruthy();
-        act(() => { vi.advanceTimersByTime(220); });
-        expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('true');
+      await mount('clipboard');
+      await waitFor(() => expect(listRows()).toHaveLength(2));
+      await waitFor(() => expect(row('note-file').dataset.recordId).toBe('note-file'));
 
-        view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
-        expect(expanded()).toBe('false');
-        expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('false');
-        act(() => { vi.advanceTimersByTime(NOTE_COLLAPSE_MS); });
-        expect(view.container.querySelector('.clipboard-record-tray')).toBeNull();
-      }
+      // Initial state with search box focused: first row is tabbable but not DOM-focused, so note title stays visible.
+      const searchBox = screen.getByRole('searchbox');
+      expect(document.activeElement).toBe(searchBox);
+      expect(row('note-text').dataset.noteRevealed).toBe('false');
+      expect(row('note-text').querySelector('.clipboard-note-title-text')?.textContent).toBe('Text note');
+
+      // Moving down from search box steps from the implicit first row to row 2 (file note), revealing single-line filename; ArrowUp returns to row 1 (text note).
+      fireEvent.keyDown(searchBox, { key: 'ArrowDown' });
+      const btn2 = row('note-file').querySelector<HTMLButtonElement>('.history-row-select')!;
+      expect(document.activeElement).toBe(btn2);
+      expect(row('note-file').dataset.noteRevealed).toBe('true');
+      expect(row('note-file').querySelector('.clipboard-file-name')?.textContent).toBe('spec.md');
+      expect(row('note-text').dataset.noteRevealed).toBe('false');
+
+      fireEvent.keyDown(btn2, { key: 'ArrowUp' });
+      const btn1 = row('note-text').querySelector<HTMLButtonElement>('.history-row-select')!;
+      expect(document.activeElement).toBe(btn1);
+      expect(row('note-file').dataset.noteRevealed).toBe('false');
+      expect(row('note-file').querySelector('.clipboard-note-title-text')?.textContent).toBe('File note');
+      expect(row('note-text').dataset.noteRevealed).toBe('true');
+      expect(row('note-text').querySelector('.clipboard-note-text')?.textContent).toBe('Keyboard focused body');
+
+      // Blurring the row restores the note title.
+      fireEvent.blur(btn1);
+      expect(row('note-text').dataset.noteRevealed).toBe('false');
+      expect(row('note-text').querySelector('.clipboard-note-title-text')?.textContent).toBe('Text note');
+
+      // Pointer click sets focusModality=pointer before focus, so mouseLeave leaves the row collapsed on its note title.
+      fireEvent.mouseEnter(row('note-text'));
+      expect(row('note-text').dataset.noteRevealed).toBe('true');
+      fireEvent.pointerDown(btn1, { button: 0 });
+      fireEvent.mouseDown(btn1, { button: 0 });
+      btn1.focus();
+      expect(row('note-text').dataset.noteRevealed).toBe('false');
+      fireEvent.mouseLeave(row('note-text'));
+      expect(row('note-text').dataset.noteRevealed).toBe('false');
+      expect(row('note-text').querySelector('.clipboard-note-title-text')?.textContent).toBe('Text note');
+
+      // Direct ClipboardNotePreview render uses zero timers and zero ResizeObserver instances.
+      observerSpy.mockClear();
+      vi.useFakeTimers();
+      const standalone = render(<ClipboardNotePreview record={records[0]} revealed={false} native />);
+      standalone.rerender(<ClipboardNotePreview record={records[0]} revealed native />);
+      expect(standalone.container.querySelector('.clipboard-record-tray')).toBeNull();
+      standalone.rerender(<ClipboardNotePreview record={records[0]} revealed={false} native />);
+      standalone.unmount();
       expect(vi.getTimerCount()).toBe(0);
       expect(observerSpy).not.toHaveBeenCalled();
-      view.unmount();
     } finally {
-      vi.stubGlobal('ResizeObserver', previousObserver);
       vi.useRealTimers();
+      vi.stubGlobal('ResizeObserver', previousObserver);
     }
   });
 
-  it('switches adjacent notes without restoring the scroll anchor or calling detail IPC', async () => {
+  it('keeps highlight and note reveal locked to ArrowUp/ArrowDown against stationary WebKit pointer events, and cleanly yields to real pointer motion without focus stickiness', async () => {
+    records = [
+      { id: 'note-1', kind: 'text', title: 'Note One', text: 'Body One', date: '2026-12-01T10:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'note-2', kind: 'text', title: 'Note Two', text: 'Body Two', date: '2026-12-01T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'note-3', kind: 'text', title: 'Note Three', text: 'Body Three', date: '2026-12-01T10:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(3));
+
+    const r1 = row('note-1');
+    const r2 = row('note-2');
+    const r3 = row('note-3');
+
+    // 1. Hover Row 1: highlight and note reveal match on Row 1.
+    fireEvent.mouseEnter(r1, { clientX: 150, clientY: 110 });
+    fireEvent.mouseMove(r1, { clientX: 150, clientY: 110 });
+    expect(r1.dataset.recordTarget).toBe('true');
+    expect(r1.dataset.noteRevealed).toBe('true');
+    expect(r1.querySelector('.clipboard-note-text')?.textContent).toBe('Body One');
+
+    // 2. Press ArrowDown to Row 2: Row 2 highlights & reveals; Row 1 restores title.
+    const btn1 = r1.querySelector<HTMLButtonElement>('.history-row-select')!;
+    const btn2 = r2.querySelector<HTMLButtonElement>('.history-row-select')!;
+    const btn3 = r3.querySelector<HTMLButtonElement>('.history-row-select')!;
+    fireEvent.keyDown(btn1.closest('.history-row')!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(btn2);
+    expect(r2.dataset.recordTarget).toBe('true');
+    expect(r2.dataset.noteRevealed).toBe('true');
+    expect(r2.querySelector('.clipboard-note-text')?.textContent).toBe('Body Two');
+    expect(r1.dataset.recordTarget).toBeUndefined();
+    expect(r1.dataset.noteRevealed).toBe('false');
+    expect(r1.querySelector('.clipboard-note-title-text')?.textContent).toBe('Note One');
+
+    // 3. Stationary synthetic WebKit events at exact same coordinates must NOT hijack reveal or highlight, and mouseLeave on Row 1 must NOT collapse Row 2.
+    fireEvent.mouseMove(r1, { clientX: 150, clientY: 110 });
+    fireEvent.mouseEnter(r1, { clientX: 150, clientY: 110 });
+    fireEvent.mouseEnter(r3, { clientX: 150, clientY: 110 });
+    fireEvent.mouseLeave(r1);
+    expect(r2.dataset.recordTarget).toBe('true');
+    expect(r2.dataset.noteRevealed).toBe('true');
+    expect(r2.querySelector('.clipboard-note-text')?.textContent).toBe('Body Two');
+    expect(r1.dataset.noteRevealed).toBe('false');
+    expect(r3.dataset.noteRevealed).toBe('false');
+
+    // 4. Continue ArrowDown to Row 3 and ArrowUp back to Row 2: highlight & reveal stay synchronized.
+    fireEvent.keyDown(btn2, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(btn3);
+    expect(r3.dataset.recordTarget).toBe('true');
+    expect(r3.dataset.noteRevealed).toBe('true');
+    expect(r2.dataset.noteRevealed).toBe('false');
+
+    fireEvent.keyDown(btn3, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(btn2);
+    expect(r2.dataset.recordTarget).toBe('true');
+    expect(r2.dataset.noteRevealed).toBe('true');
+    expect(r3.dataset.noteRevealed).toBe('false');
+
+    // 5. Real pointer motion to new coordinates moves BOTH highlight and reveal cleanly to Row 1, and leaving restores title.
+    fireEvent.mouseMove(r1, { clientX: 156, clientY: 112 });
+    expect(r1.dataset.recordTarget).toBe('true');
+    expect(r1.dataset.noteRevealed).toBe('true');
+    expect(r1.querySelector('.clipboard-note-text')?.textContent).toBe('Body One');
+    expect(r2.dataset.recordTarget).toBeUndefined();
+    expect(r2.dataset.noteRevealed).toBe('false');
+
+    fireEvent.mouseLeave(r1);
+    expect(r1.dataset.noteRevealed).toBe('false');
+    expect(r1.querySelector('.clipboard-note-title-text')?.textContent).toBe('Note One');
+  });
+
+  it('switches adjacent notes instantaneously without restoring the scroll anchor or calling detail IPC', async () => {
     records = [0, 1].map((index) => ({ ...records[0], id: `adjacent-${index}`, title: `Note ${index}`, text: `Complete adjacent text ${index}` }));
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
@@ -1735,11 +1846,12 @@ describe('database clipboard history', () => {
     Object.defineProperty(first, 'offsetTop', { configurable: true, value: 80 });
     for (let index = 0; index < 4; index++) {
       fireEvent.mouseEnter(first);
-      await waitFor(() => expect(first.querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+      expect(first.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
+      expect(second.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('false');
       fireEvent.mouseLeave(first);
       fireEvent.mouseEnter(second);
-      await waitFor(() => expect(second.querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
-      expect(first.querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('false');
+      expect(second.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
+      expect(first.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('false');
       fireEvent.mouseLeave(second);
     }
     expect(writes).not.toHaveBeenCalled();
@@ -1828,7 +1940,11 @@ describe('database clipboard history', () => {
     expect(scrollbar.closest('.history-list, .history-pinned')).toBeNull();
     expect(scrollbar.getAttribute('aria-valuenow')).toBe('400');
     fireEvent.keyDown(scrollbar, { key: 'Home' });
-    expect(document.querySelector('.history-list')!.scrollTop).toBe(0);
+    expect(document.querySelector('.history-list')!.scrollTop).toBe(400);
+    fireEvent.keyDown(scrollbar, { key: 'PageUp' });
+    expect(document.querySelector('.history-list')!.scrollTop).toBe(400);
+    fireEvent.keyDown(scrollbar, { key: 'ArrowUp' });
+    expect(document.querySelector('.history-list')!.scrollTop).toBe(360);
     expect(row('pinned').parentElement?.scrollTop).toBe(0);
   });
 
@@ -2361,24 +2477,24 @@ describe('database clipboard history', () => {
       const pureImage = row('image-row').querySelector<HTMLImageElement>('.clipboard-image-preview img')!;
       expect(opacityOf(pureImage)).not.toBe('0');
 
-      // Noted rows: top-left leading icon stays stationary when expanded, so quick hint keeps replace placement pinned at top-left.
+      // Noted rows: top-left leading icon stays stationary when revealed in-place; noted images stay collapsed in the list.
       expect(row('note-text').dataset.quickHint).toBe('replace');
       expect(row('note-image').dataset.quickHint).toBe('replace');
       expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
       expect(opacityOf(row('note-text').querySelector('.clipboard-row-icon')!)).toBe('0');
 
       fireEvent.mouseEnter(row('note-text'));
-      await waitFor(() => expect(row('note-text').dataset.noteRevealed).toBe('true'));
+      expect(row('note-text').dataset.noteRevealed).toBe('true');
       expect(row('note-text').dataset.quickHint).toBe('replace');
-      expect(getComputedStyle(badge('note-text')!).top).toBe('6px');
+      expect(getComputedStyle(badge('note-text')!).top).toBe('50%');
 
       fireEvent.mouseEnter(row('note-image'));
-      await waitFor(() => expect(row('note-image').dataset.noteRevealed).toBe('true'));
+      expect(row('note-image').dataset.noteRevealed).toBe('false');
       expect(row('note-image').dataset.quickHint).toBe('replace');
-      expect(getComputedStyle(badge('note-image')!).top).toBe('6px');
+      expect(getComputedStyle(badge('note-image')!).top).toBe('50%');
 
       fireEvent.mouseEnter(row('pinned-note-file'));
-      await waitFor(() => expect(row('pinned-note-file').dataset.noteRevealed).toBe('true'));
+      expect(row('pinned-note-file').dataset.noteRevealed).toBe('true');
       expect(row('pinned-note-file').dataset.quickHint).toBe('replace');
 
       fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
@@ -3573,10 +3689,10 @@ describe('database clipboard history', () => {
     expect(row('noted-svg').querySelector('.clipboard-file-thumb')).toBeNull();
 
     fireEvent.mouseEnter(row('first'));
-    await waitFor(() => expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    expect(row('first').querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
     expect(row('first').querySelectorAll('.clipboard-file')).toHaveLength(1);
     expect(row('first').querySelector('.clipboard-record-title .clipboard-file-count-slot[data-file-icon="files"] .clipboard-file-count-badge')?.textContent).toBe('2');
-    expect(row('first').querySelector('.clipboard-record-content .clipboard-file-count-badge')).toBeNull();
+    expect(row('first').querySelectorAll('.clipboard-file-count-badge')).toHaveLength(1);
     expect(row('first').querySelector('.clipboard-file-name')?.textContent).toBe('a.png, b.png');
     expect(calls('clipboard_files')).toHaveLength(2);
     expect(calls('clipboard_image')).toHaveLength(0);
@@ -5793,6 +5909,109 @@ describe('clipboard open target', () => {
     }
   });
 
+  it('tracks data-hover-inactive and data-focus-modality across blur, mouseleave, hover-reset, popovers, pointer clicks, and keyboard navigation', async () => {
+    records = [{ id: 'first', kind: 'text', text: 'First record', date: '2026-11-30T10:00:00Z', isFavorite: false, isPinned: false }];
+    await mount('clipboard');
+    await waitFor(() => expect(row('first')).toBeTruthy());
+
+    const rootDataset = document.documentElement.dataset;
+    const pinButton = screen.getByRole('button', { name: 'Pin window' });
+    const filterButton = document.querySelector<HTMLButtonElement>('.history-filter-trigger')!;
+
+    expect(rootDataset.hoverInactive).toBeUndefined();
+    expect(rootDataset.focusModality).toBeUndefined();
+
+    // Record initial pointer position at (50, 50).
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 50, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    // 1) mouseleave, blur, visibilitychange(hidden), nami:hover-reset, and suppressHover() engage data-hover-inactive.
+    fireEvent.mouseLeave(document);
+    expect(rootDataset.hoverInactive).toBe('true');
+
+    // Clicking or pressing does NOT clear data-hover-inactive, while setting data-focus-modality="pointer".
+    fireEvent.pointerDown(pinButton, { button: 0 });
+    fireEvent.mouseDown(pinButton, { button: 0 });
+    fireEvent.click(pinButton);
+    expect(rootDataset.hoverInactive).toBe('true');
+    expect(rootDataset.focusModality).toBe('pointer');
+
+    // Same-coordinate synthetic pointermove does NOT clear data-hover-inactive.
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 50, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBe('true');
+
+    // Real coordinate-changing unpressed pointermove inside viewport clears data-hover-inactive.
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 60, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    fireEvent(window, new Event('blur'));
+    expect(rootDataset.hoverInactive).toBe('true');
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 70, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    fireEvent(document, new Event('visibilitychange'));
+    expect(rootDataset.hoverInactive).toBe('true');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 80, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    fireEvent(window, new Event('nami:hover-reset'));
+    expect(rootDataset.hoverInactive).toBe('true');
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 90, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    suppressHover();
+    expect(rootDataset.hoverInactive).toBe('true');
+    fireEvent.pointerMove(pinButton, { buttons: 0, clientX: 100, clientY: 50 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+
+    // 2) Keyboard modality: modifier keys preserve pointer modality; Tab/Arrow/Escape clears it.
+    fireEvent.pointerDown(filterButton, { button: 0 });
+    expect(rootDataset.focusModality).toBe('pointer');
+    fireEvent.keyDown(window, { key: 'Shift', code: 'ShiftLeft' });
+    expect(rootDataset.focusModality).toBe('pointer');
+    fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft' });
+    expect(rootDataset.focusModality).toBe('pointer');
+    fireEvent.keyDown(window, { key: 'Tab', code: 'Tab' });
+    expect(rootDataset.focusModality).toBeUndefined();
+
+    // 3) Opening and closing FloatingPanel category filter suppresses hover without leaving stuck buttons.
+    fireEvent.pointerDown(filterButton, { button: 0 });
+    fireEvent.click(filterButton);
+    expect(document.querySelector('.history-filter-popover')).toBeTruthy();
+    expect(rootDataset.hoverInactive).toBe('true');
+    expect(rootDataset.focusModality).toBe('pointer');
+
+    fireEvent.pointerMove(document.body, { buttons: 0, clientX: 110, clientY: 60 });
+    expect(rootDataset.hoverInactive).toBeUndefined();
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(document.querySelector('.history-filter-popover')).toBeNull());
+    expect(rootDataset.hoverInactive).toBe('true');
+
+    // 4) CSS invariants: :hover gates both moving & inactive, :focus-visible keeps outline: none unconditional,
+    // and bookmark row inline actions rely solely on data-row-active / :focus-within.
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+
+    expect(stylesCss).not.toMatch(/:where\(:root:not\(\[data-window-moving=true\]\)\)/);
+    expect(clipboardCss).not.toMatch(/:where\(:root:not\(\[data-window-moving=true\]\)\)/);
+    expect(settingsCss).not.toMatch(/:where\(:root:not\(\[data-window-moving=true\]\)\)/);
+    expect(clipboardCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-smart-files-more-button:hover:not(:disabled)');
+    expect(settingsCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-info-trigger:hover');
+    expect(stylesCss).toContain('.history-panel .history-toolbar > .icon-button:focus-visible');
+    expect(stylesCss).toMatch(/\.history-row-actions\s+\.icon-button\.history-delete:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
+    expect(stylesCss).toContain(':where(:root:not([data-focus-modality=pointer])) .history-panel .history-toolbar > .icon-button:focus-visible');
+    expect(stylesCss).not.toMatch(/\.history-filter-bookmark-row:hover\s+\.history-filter-row-actions/);
+    expect(clipboardCss).toContain(':is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section) .clipboard-smart-icon-button { opacity: 0; transition: opacity 0ms,');
+    expect(clipboardCss).toContain('opacity: 1; transition: opacity 70ms ease-out,');
+    expect(clipboardCss).not.toContain('opacity 110ms ease-out 120ms');
+    expect(clipboardCss).toContain(':where(:root:not([data-focus-modality=pointer])) :is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section):focus-within .clipboard-smart-icon-button:not(:disabled)');
+    expect(clipboardCss).not.toMatch(/\.clipboard-navigation-confirm\s*\{\s*position:\s*absolute;\s*inset:\s*0;/);
+    expect(stylesCss).not.toContain('.clipboard-navigation-confirm');
+  });
+
   it('reconciles pin paste keys and enforces page tail bounds during scrolled in-place pin/unpin/delete patches', async () => {
     let pinKeys = [{ id: 'pinned-old', key: 'B' }];
     records = [
@@ -5937,14 +6156,14 @@ describe('clipboard open target', () => {
 
     // C9: Note hover renders existing 256-char summary directly without clipboard_record_detail IPC.
     fireEvent.mouseEnter(row('note-1'));
-    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
-    expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe(`${noteSummary}…`);
+    expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
+    expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe(noteSummary);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
     fireEvent.mouseLeave(row('note-1'));
     await emit('clipboard_changed', { revision: 2 });
     await act(async () => {});
     fireEvent.mouseEnter(row('note-1'));
-    await waitFor(() => expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-expanded')).toBe('true'));
+    expect(row('note-1').querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('true');
     expect(calls('clipboard_record_detail')).toHaveLength(0);
     fireEvent.mouseLeave(row('note-1'));
 
@@ -5954,7 +6173,7 @@ describe('clipboard open target', () => {
     await emit('clipboard_changed', { revision: 3, immediate: true });
     await act(async () => {});
     fireEvent.mouseEnter(row('note-1'));
-    await waitFor(() => expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe('UPDATED_SUMMARY'));
+    expect(row('note-1').querySelector('.clipboard-note-text')?.textContent).toBe('UPDATED_SUMMARY');
     expect(calls('clipboard_record_detail')).toHaveLength(0);
 
     // C10: Brief inactivity (< 20s) keeps single-image file thumbnail mounted instead of flashing white.
@@ -5988,9 +6207,11 @@ describe('clipboard open target', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(calls('clipboard_record_use')).toHaveLength(0);
 
-    // Keyboard End -> ArrowUp twice + Enter jumps to Colors and filters cleanly (skipping custom bookmark & + Add bookmark).
+    // Keyboard End is blocked; ArrowUp wraps to Colors cleanly and Enter filters (skipping custom bookmark & + Add bookmark).
     await user.click(filterTrigger());
-    await user.keyboard('{End}{ArrowUp}{ArrowUp}{Enter}');
+    await user.keyboard('{End}');
+    expect(filterTrigger().dataset.filter).toBe('all');
+    await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}{Enter}');
     await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['color-row']));
     expect(filterTrigger().dataset.filter).toBe('color');
 
@@ -6380,16 +6601,16 @@ describe('clipboard open target', () => {
     };
     const { container, rerender } = render(<ClipboardNotePreview record={record} revealed native={false} />);
     const body = container.querySelector<HTMLElement>('.clipboard-record-body')!;
-    expect(body.dataset.expanded).toBe('true');
+    expect(body.dataset.revealed).toBe('true');
     const previewText = container.querySelector('.clipboard-note-text')?.textContent ?? '';
-    expect(previewText).toBe(`${'a'.repeat(255)}🚀…`);
-    // Must not leave an unpaired high surrogate before the ellipsis.
-    const charBeforeEllipsis = previewText.charCodeAt(previewText.length - 2);
-    expect(charBeforeEllipsis < 0xd800 || charBeforeEllipsis > 0xdbff).toBe(true);
+    expect(previewText).toBe(`${'a'.repeat(255)}🚀`);
+    // Must not leave an unpaired high surrogate at the boundary.
+    const lastChar = previewText.charCodeAt(previewText.length - 1);
+    expect(lastChar < 0xd800 || lastChar > 0xdbff).toBe(true);
 
     rerender(<ClipboardNotePreview record={{ ...record, text: `${'a'.repeat(4095)}🚀tail` }} revealed native={false} />);
     const cappedText = container.querySelector('.clipboard-note-text')?.textContent ?? '';
-    expect(cappedText).toBe(`${'a'.repeat(256)}…`);
+    expect(cappedText).toBe('a'.repeat(256));
   });
 
   it('allows right-click passthrough outside ShortcutsPopover and restricts isEditableOutsideTarget to editable text controls', async () => {
@@ -6525,7 +6746,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_record_use')).toHaveLength(0);
   });
 
-  it('defers noted image media mounting until reveal and unmounts it once the collapse transition settles', () => {
+  it('keeps noted image rows collapsed on the note title in the list and never mounts inline image media', () => {
     vi.useFakeTimers();
     try {
       const record: ClipboardRecord = {
@@ -6538,26 +6759,18 @@ describe('clipboard open target', () => {
         isPinned: false,
       };
       const view = render(<ClipboardNotePreview record={record} revealed={false} native />);
+      expect(view.container.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('false');
+      expect(view.container.querySelector('.clipboard-note-title-text')?.textContent).toBe('Lazy Image Note');
+      expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
+      expect(view.container.querySelector('img')).toBeNull();
+
+      view.rerender(<ClipboardNotePreview record={record} revealed native />);
+      expect(view.container.querySelector('.clipboard-record-body')?.getAttribute('data-revealed')).toBe('false');
+      expect(view.container.querySelector('.clipboard-note-title-text')?.textContent).toBe('Lazy Image Note');
+      expect(view.container.querySelector('.clipboard-record-tray')).toBeNull();
       expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
       expect(view.container.querySelector('img')).toBeNull();
       expect(vi.getTimerCount()).toBe(0);
-
-      view.rerender(<ClipboardNotePreview record={record} revealed native />);
-      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
-      act(() => { vi.advanceTimersByTime(220); });
-      expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('true');
-
-      // Leaving hover keeps image mounted during collapse transition, then unmounts once settled with zero remaining timers.
-      view.rerender(<ClipboardNotePreview record={record} revealed={false} native />);
-      expect(view.container.querySelector('.clipboard-record-tray')?.getAttribute('data-open')).toBe('false');
-      act(() => { vi.advanceTimersByTime(NOTE_COLLAPSE_MS); });
-      expect(view.container.querySelector('.clipboard-image-preview')).toBeNull();
-      expect(view.container.querySelector('img')).toBeNull();
-      expect(vi.getTimerCount()).toBe(0);
-
-      // Re-hovering cleanly mounts media again.
-      view.rerender(<ClipboardNotePreview record={record} revealed native />);
-      expect(view.container.querySelector('.clipboard-image-preview img')).toBeTruthy();
       view.unmount();
     } finally {
       vi.useRealTimers();
@@ -6573,10 +6786,11 @@ describe('clipboard open target', () => {
     expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#065F63;/);
     expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
     expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-family:\s*'New York'[^}]*font-weight:\s*700;[^}]*font-style:\s*italic;/);
-    expect(clipboardCss).toMatch(/\.clipboard-record-content-inner\s*\{[^}]*padding:\s*5px 0 1px 0;/);
+    expect(clipboardCss).toMatch(/\.clipboard-note-files\s+\.clipboard-file\s*\{\s*gap:\s*0;\s*\}/);
+    expect(clipboardCss).not.toMatch(/\.clipboard-record-tray/);
+    expect(clipboardCss).not.toMatch(/\.history-row\[data-note-revealed\]/);
     expect(clipboardCss).not.toMatch(/\.history-row\[data-bookmarked=true\]::before/);
     expect(clipboardCss).toMatch(/\.clipboard-panel \.history-row-select\s*\{[^}]*display:\s*flex;[^}]*align-items:\s*center;[^}]*gap:\s*6px;/);
-    expect(clipboardCss).toMatch(/\.clipboard-panel \.history-row\[data-note-revealed\]\s*>\s*\.history-row-select\s*\{[^}]*align-items:\s*flex-start;/);
     expect(clipboardCss).toMatch(/\.clipboard-row-bookmark\s*\{[^}]*color:\s*var\(--row-bookmark-color,\s*var\(--record-favorite-color\)\);/);
     expect(clipboardCss).toMatch(/\.clipboard-row-bookmark\s*>\s*\.history-symbol\s*\{[^}]*width:\s*13px;\s*height:\s*13px;/);
     expect(clipboardCss).toMatch(/\.clipboard-file-count-badge\s*\{[^}]*width:\s*24px;\s*height:\s*24px;[^}]*color:\s*hsl\(var\(--primary-foreground\)\);[^}]*font-weight:\s*700;/);
@@ -7150,6 +7364,12 @@ describe('clipboard open target', () => {
     await emit('records_navigation_requested', null);
 
     const confirm = await screen.findByRole('alertdialog', { name: 'Save changes?' });
+    expect(confirm.classList.contains('clipboard-delete-confirm')).toBe(true);
+    expect(confirm.parentElement?.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
+    expect(editor.contains(confirm)).toBe(false);
+    expect(editor.hasAttribute('inert')).toBe(true);
+    fireEvent.pointerDown(confirm.parentElement!, { button: 0 });
+    expect(screen.queryByRole('alertdialog')).toBe(confirm);
     const cancelBtn = within(confirm).getByRole('button', { name: 'Cancel' });
     const discardBtn = within(confirm).getByRole('button', { name: 'Discard' });
     const saveBtn = within(confirm).getByRole('button', { name: 'Save' });
@@ -7421,6 +7641,10 @@ describe('clipboard open target', () => {
     fireEvent.keyDown(pinnedContent, { key: 'Enter', code: 'Enter' });
 
     const confirmDelete = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    expect(confirmDelete.classList.contains('clipboard-delete-confirm')).toBe(true);
+    expect(confirmDelete.parentElement?.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
+    expect(pinnedEditor.contains(confirmDelete)).toBe(false);
+    expect(pinnedEditor.hasAttribute('inert')).toBe(true);
     expect(confirmDelete.textContent).toContain('This record is pinned and cannot be recovered once deleted.');
     expect(within(confirmDelete).queryByRole('button', { name: 'Discard' })).toBeNull();
     const confirmDeleteBtn = within(confirmDelete).getByRole('button', { name: 'Delete' });
@@ -7836,5 +8060,189 @@ describe('list thumbnail admission', () => {
       await act(async () => { for (const img of batch) { finished.add(img); fireEvent.load(img); } });
     }
     expect(view.container.querySelector('[data-thumb-blocked]')).toBeNull();
+  });
+});
+
+describe('note title clear button, detail-only PageUp/PageDown scrolling, and global Home/End blocking', () => {
+  it('renders a clear button in the note title input that clears the title without losing focus or deleting the record', async () => {
+    records = [
+      { id: 'empty-note', kind: 'text', text: 'Body stays intact', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'titled-note', kind: 'text', text: 'Second body', title: 'Very long existing note title', date: '2026-11-16T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('empty-note')).toBeTruthy());
+
+    // 1) Empty title -> clear button is hidden.
+    fireEvent.contextMenu(row('empty-note'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const emptyEditor = await screen.findByRole('dialog', { name: 'Note' });
+    const emptyTitle = within(emptyEditor).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    expect(within(emptyEditor).queryByRole('button', { name: 'Clear title' })).toBeNull();
+
+    // Typing a title reveals the clear button; clicking it clears only the title and keeps focus in the input.
+    fireEvent.change(emptyTitle, { target: { value: 'Temporary title' } });
+    const clearEmptyBtn = within(emptyEditor).getByRole<HTMLButtonElement>('button', { name: 'Clear title' });
+    expect(clearEmptyBtn.tabIndex).toBe(-1);
+    const downEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    clearEmptyBtn.dispatchEvent(downEvent);
+    expect(downEvent.defaultPrevented).toBe(true);
+    fireEvent.click(clearEmptyBtn);
+    expect(emptyTitle.value).toBe('');
+    expect(document.activeElement).toBe(emptyTitle);
+    expect(within(emptyEditor).queryByRole('button', { name: 'Clear title' })).toBeNull();
+    expect(within(emptyEditor).getByRole('button', { name: 'Save' }).className).not.toContain('clipboard-editor-danger-action');
+
+    fireEvent.click(within(emptyEditor).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    // 2) Pre-populated note title -> clear button visible, clears title without saving until user confirms, Save does not delete.
+    fireEvent.contextMenu(row('titled-note'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Note' }));
+    const titledEditor = await screen.findByRole('dialog', { name: 'Note' });
+    const titledInput = within(titledEditor).getByRole<HTMLInputElement>('textbox', { name: 'Title' });
+    expect(titledInput.value).toBe('Very long existing note title');
+    const clearTitledBtn = within(titledEditor).getByRole('button', { name: 'Clear title' });
+    fireEvent.click(clearTitledBtn);
+    expect(titledInput.value).toBe('');
+    expect(document.activeElement).toBe(titledInput);
+    expect(within(titledEditor).queryByRole('button', { name: 'Clear title' })).toBeNull();
+    expect(calls('clipboard_record_update')).toHaveLength(0);
+    fireEvent.click(within(titledEditor).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({
+      recordId: 'titled-note',
+      action: 'edit',
+      title: '',
+      text: 'Second body',
+    });
+  });
+
+  it('strictly blocks PageUp/PageDown scrolling in the record list and forwards them to the detail pane (portable + native)', async () => {
+    bridge.snapshot.capabilities.nativeHistory = false;
+    records = [
+      { id: 'long-1', kind: 'text', text: 'Line of long detail text\n'.repeat(60), date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'long-2', kind: 'text', text: 'Second item text', date: '2026-11-16T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_detail') {
+        const targetId = (args as { recordId: string }).recordId;
+        const found = records.find(({ id }) => id === targetId)!;
+        return { ...found, title: found.title ?? '', width: null, height: null, size: null, characterCount: found.text.length, files: [] };
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(row('long-1')).toBeTruthy());
+
+    const listScroller = document.querySelector<HTMLElement>('.clipboard-panel .history-list')!;
+    Object.defineProperties(listScroller, { clientHeight: { value: 120, configurable: true }, scrollHeight: { value: 600, configurable: true } });
+    const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search clipboard' });
+    const firstRowBtn = row('long-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+
+    // Detail closed: PageDown/PageUp from row or search input are prevented and do not scroll list or forward.
+    firstRowBtn.focus();
+    const closedRowDown = new KeyboardEvent('keydown', { key: 'PageDown', code: 'PageDown', bubbles: true, cancelable: true });
+    firstRowBtn.dispatchEvent(closedRowDown);
+    expect(closedRowDown.defaultPrevented).toBe(true);
+    expect(listScroller.scrollTop).toBe(0);
+    searchInput.focus();
+    const closedSearchDown = new KeyboardEvent('keydown', { key: 'PageDown', code: 'PageDown', bubbles: true, cancelable: true });
+    searchInput.dispatchEvent(closedSearchDown);
+    expect(closedSearchDown.defaultPrevented).toBe(true);
+    expect(listScroller.scrollTop).toBe(0);
+    expect(calls('clipboard_detail_action_trigger')).toHaveLength(0);
+
+    // Portable / embedded detail open: PageDown/PageUp from list row and search input scroll detail by 85% (including repeat), never list.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+    const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
+    await waitFor(() => expect(detailPane.querySelector('.clipboard-detail-text')?.textContent).toContain('Line of long detail text'));
+    const detailScroller = detailPane.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(detailScroller, { clientHeight: { value: 120, configurable: true }, scrollHeight: { value: 600, configurable: true } });
+
+    firstRowBtn.focus();
+    fireEvent.keyDown(firstRowBtn, { key: 'PageDown', code: 'PageDown' });
+    expect(listScroller.scrollTop).toBe(0);
+    expect(detailScroller.scrollTop).toBe(102);
+
+    fireEvent.keyDown(firstRowBtn, { key: 'PageDown', code: 'PageDown', repeat: true });
+    expect(detailScroller.scrollTop).toBe(204);
+
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: 'PageUp', code: 'PageUp' });
+    expect(listScroller.scrollTop).toBe(0);
+    expect(detailScroller.scrollTop).toBe(102);
+
+    // Embedded translate view inside detail pane also scrolls on PageDown forwarded from list.
+    await windowState({ clipboardDetailTranslate: true });
+    await waitFor(() => expect(detailPane.querySelector('.clipboard-translate-result')).toBeTruthy(), { timeout: 3000 });
+    const translateScroller = detailPane.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(translateScroller, { clientHeight: { value: 100, configurable: true }, scrollHeight: { value: 500, configurable: true } });
+    firstRowBtn.focus();
+    fireEvent.keyDown(firstRowBtn, { key: 'PageDown', code: 'PageDown' });
+    expect(translateScroller.scrollTop).toBe(85);
+    expect(listScroller.scrollTop).toBe(0);
+
+    // macOS dual-webview mode (nativeHistory = true): PageDown/PageUp invoke clipboard_detail_action_trigger.
+    const nativeBtn = row('long-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+    expect(nativeBtn).toBeTruthy();
+    const { cleanup } = await import('@testing-library/react');
+    cleanup();
+    bridge.snapshot.capabilities.nativeHistory = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    await mount('clipboard');
+    await waitFor(() => expect(row('long-1')).toBeTruthy());
+    const listRowNative = row('long-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+    listRowNative.focus();
+    fireEvent.keyDown(listRowNative, { key: 'PageDown', code: 'PageDown' });
+    fireEvent.keyDown(listRowNative, { key: 'PageUp', code: 'PageUp' });
+    expect(calls('clipboard_detail_action_trigger').slice(-2).map((entry) => entry[1])).toEqual([
+      { action: 'pageDown' },
+      { action: 'pageUp' },
+    ]);
+  });
+
+  it('globally blocks Home and End across list, search input, scrollbar, detail, and editor', async () => {
+    bridge.snapshot.capabilities.nativeHistory = false;
+    records = [
+      { id: 'rec-a', kind: 'text', text: 'First long record\n'.repeat(40), date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'rec-b', kind: 'text', text: 'Second record', date: '2026-11-16T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-a')).toBeTruthy());
+
+    const listScroller = document.querySelector<HTMLElement>('.clipboard-panel .history-list')!;
+    Object.defineProperties(listScroller, { clientHeight: { value: 100, configurable: true }, scrollHeight: { value: 500, configurable: true } });
+    listScroller.scrollTop = 200;
+    fireEvent.scroll(listScroller);
+
+    const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search clipboard' });
+    const rowBtn = row('rec-a').querySelector<HTMLButtonElement>('.history-row-select')!;
+    const scrollbar = document.querySelector<HTMLElement>('.clipboard-panel [role=scrollbar]')!;
+
+    for (const target of [searchInput, rowBtn, scrollbar]) {
+      act(() => target.focus());
+      for (const key of ['Home', 'End'] as const) {
+        const evt = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
+        target.dispatchEvent(evt);
+        expect(evt.defaultPrevented).toBe(true);
+      }
+    }
+    expect(listScroller.scrollTop).toBe(200);
+    expect(document.activeElement).toBe(scrollbar);
+
+    // Detail container also ignores Home/End.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+    const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
+    const detailScroller = detailPane.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperties(detailScroller, { clientHeight: { value: 120, configurable: true }, scrollHeight: { value: 600, configurable: true } });
+    detailScroller.scrollTop = 150;
+    act(() => detailPane.focus());
+    for (const key of ['Home', 'End'] as const) {
+      const evt = new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true });
+      detailPane.dispatchEvent(evt);
+      expect(evt.defaultPrevented).toBe(true);
+    }
+    expect(detailScroller.scrollTop).toBe(150);
   });
 });
