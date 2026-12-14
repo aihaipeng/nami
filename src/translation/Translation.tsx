@@ -2537,7 +2537,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               type="button"
               tabIndex={-1}
               className="icon-button translation-pin"
-              aria-label={t(state.translationPinned ? 'unpinTranslation' : 'pinTranslation')}
+              aria-label={t(state.translationPinned ? 'unpin' : 'pin')}
               aria-pressed={state.translationPinned}
               onMouseDown={(event) => event.preventDefault()}
               onClick={togglePin}

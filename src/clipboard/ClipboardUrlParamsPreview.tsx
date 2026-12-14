@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
-import { SmartCopyButton } from './ClipboardSmartDetail';
+import { formatCopyLabel, SmartCopyButton } from './ClipboardSmartDetail';
 import { formatUrlQueryParamsJson, type ParsedUrlQueryParams } from './smartUrlQuery';
 
 export const ClipboardUrlParamsPreview = memo(function ClipboardUrlParamsPreview({
@@ -38,7 +38,7 @@ export const ClipboardUrlParamsPreview = memo(function ClipboardUrlParamsPreview
       <SmartCopyButton
         active={doneKey === 'json'}
         disabled={!canCopy}
-        label={t('clipboardUrlCopyParamsJson')}
+        label={t('clipboardUrlCopyAllParams')}
         onClick={() => { void copyValue('json', () => formatUrlQueryParamsJson(parsed.params)); }}
       />
     </div>
@@ -57,7 +57,7 @@ export const ClipboardUrlParamsPreview = memo(function ClipboardUrlParamsPreview
               <SmartCopyButton
                 active={doneKey === key}
                 disabled={!canCopy}
-                label={`${t('copy')} ${copyTargetLabel}`}
+                label={formatCopyLabel(t, copyTargetLabel)}
                 onClick={() => { void copyValue(key, () => param.value); }}
               />
             </>

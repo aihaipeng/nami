@@ -1,9 +1,8 @@
-import { ChevronDown, ChevronRight, CircleCheck } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import type { Translate } from '../shared/i18n';
-import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { useActionDone } from '../shared/useActionDone';
-import { SmartCopyButton } from './ClipboardSmartDetail';
+import { formatCopyLabel, SmartCopyButton } from './ClipboardSmartDetail';
 import type { ParsedCurlRequest } from './smartCurl';
 
 function methodTone(method: string): 'get' | 'post' | 'put' | 'delete' | 'other' {
@@ -18,17 +17,13 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
   request,
   recordKey,
   canCopy,
-  canOpen,
   onCopy,
-  onOpenUrl,
   t,
 }: {
   request: ParsedCurlRequest;
   recordKey: string;
   canCopy: boolean;
-  canOpen: boolean;
   onCopy: (text: string) => Promise<boolean>;
-  onOpenUrl?: (url: string) => Promise<boolean | void>;
   t: Translate;
 }) {
   const { doneKey, announcement, run } = useActionDone(recordKey);
@@ -42,29 +37,17 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
     run(key, () => onCopy(value), { lockWhileDone: true, announcement: t('copiedToClipboard') });
 
   const tone = methodTone(request.method);
-  const showOpenUrl = Boolean(request.method === 'GET' && canOpen && onOpenUrl);
-  const openDone = doneKey === 'open-url';
 
   return <div className="clipboard-smart-card clipboard-curl-preview" data-method={tone} data-tauri-drag-region="false">
     <div className="clipboard-curl-endpoint">
       <span className={`clipboard-smart-badge clipboard-curl-method clipboard-curl-method-${tone}`}>{request.method}</span>
       <code className="clipboard-smart-value clipboard-smart-value-wrap clipboard-curl-url">{request.url}</code>
-      <span className="clipboard-smart-actions">
-        <SmartCopyButton
-          active={doneKey === 'url'}
-          disabled={!canCopy}
-          label={`${t('copy')} URL`}
-          onClick={() => { void copyValue('url', request.url); }}
-        />
-        {showOpenUrl && onOpenUrl && <button
-          type="button"
-          className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
-          aria-label={t('clipboardQrOpenLink')}
-          onClick={() => { void run('open-url', () => onOpenUrl(request.url)); }}
-        >
-          {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
-        </button>}
-      </span>
+      <SmartCopyButton
+        active={doneKey === 'url'}
+        disabled={!canCopy}
+        label={formatCopyLabel(t, 'URL')}
+        onClick={() => { void copyValue('url', request.url); }}
+      />
     </div>
 
     {request.headers.length > 0 && <div className="clipboard-smart-divider clipboard-curl-headers">
@@ -89,7 +72,7 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
             <SmartCopyButton
               active={doneKey === key}
               disabled={!canCopy}
-              label={`${t('copy')} ${header.name}`}
+              label={formatCopyLabel(t, header.name)}
               onClick={() => { void copyValue(key, header.value); }}
             />
           </div>;
@@ -103,7 +86,7 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
         <SmartCopyButton
           active={doneKey === 'body'}
           disabled={!canCopy}
-          label={`${t('copy')} ${t('clipboardCurlBody')}`}
+          label={formatCopyLabel(t, t('clipboardCurlBody'))}
           onClick={() => { void copyValue('body', request.body!); }}
         />
       </div>

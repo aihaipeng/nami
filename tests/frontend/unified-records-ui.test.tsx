@@ -88,7 +88,7 @@ describe('unified records workspace', () => {
     const toolbar = within(panel().querySelector<HTMLElement>('.history-toolbar')!);
     const help = () => within(panel()).queryByRole('dialog', { name: 'Shortcuts' });
     const key = (code: string, key: string, shiftKey = false, repeat = false) => fireEvent.keyDown(document.activeElement!, { code, key, metaKey: true, shiftKey, repeat });
-    toolbar.getByRole('button', { name: 'Pin records' }).focus();
+    toolbar.getByRole('button', { name: 'Pin window' }).focus();
     key('KeyP', 'P');
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
     await windowState({ clipboardPinned: true });
@@ -242,7 +242,7 @@ describe('unified records workspace', () => {
   it('blocks conflicting deletion during processing while keeping independent actions available', () => {
     render(<RecordActions t={translator('en')} native favorite={false} pinned={false} deleteLabel="Delete" onUpdate={vi.fn()} onNote={vi.fn()} onTranslate={vi.fn()} busy />);
     for (const label of ['Delete', 'Translate']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(true);
-    for (const label of ['Note', 'Bookmark', 'Pin record']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
+    for (const label of ['Note', 'Bookmark', 'Pin']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('suppresses very short activity without mounting glow layers and cancels its delayed reveal', () => {
@@ -792,7 +792,7 @@ describe('unified records workspace', () => {
   it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
     await mount('clipboard');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Pin records', 'Expand preview']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Pin window', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
     const trigger = filterTrigger();
@@ -857,7 +857,7 @@ describe('unified records workspace', () => {
       ? panel().querySelector<HTMLButtonElement>('[data-record-id="clip-first"] .history-row-select')
       : search();
     expect(document.activeElement).toBe(target());
-    const pin = within(panel()).getByRole('button', { name: 'Pin records' }); pin.focus();
+    const pin = within(panel()).getByRole('button', { name: 'Pin window' }); pin.focus();
     await windowState({ clipboardWidth: 420 });
     expect(document.activeElement).toBe(pin);
     await windowState({ recordsFocus: 1 });

@@ -1842,9 +1842,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         request={curlPreview}
         recordKey={recordKey}
         canCopy={canCopyDerived}
-        canOpen={native && snapshot.capabilities.clipboardOpenTarget}
         onCopy={copyDerivedText}
-        onOpenUrl={openQrUrl}
         t={t}
       />;
     }
@@ -1867,6 +1865,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       {isLinkRecord
         ? <ClipboardUrlCard
           source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
+          sourceText={current?.text ?? displayedText}
           url={smart?.kind === 'url' ? smart : null}
           title={activeLinkPreviewTitle}
           finalUrl={activeLinkPreviewFinalUrl}

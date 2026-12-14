@@ -1531,11 +1531,11 @@ describe('clipboard detail translate view', () => {
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark', pressed: true }));
       await waitFor(() => expect(actionsLive().textContent).toBe('Remove bookmark'));
 
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin record' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Pin record'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Pin'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Unpin record' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Unpin record'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Unpin' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Unpin'));
       expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
       actionsView.unmount();
 
@@ -1562,7 +1562,7 @@ describe('clipboard detail translate view', () => {
           t={en}
         />,
       );
-      fireEvent.click(within(filesView.container).getByRole('button', { name: 'Copy a.txt' }));
+      fireEvent.click(within(filesView.container).getByRole('button', { name: 'Copy path: a.txt' }));
       await waitFor(() => expect(filesView.container.querySelector('.sr-only[aria-live="polite"][aria-atomic="true"]')?.textContent).toBe('Copied to Clipboard'));
       expect(filesView.container.querySelector('.record-feedback')).toBeNull();
       filesView.unmount();
