@@ -3165,18 +3165,18 @@ describe('clipboard privacy, retention and behavior', () => {
     });
   });
 
-  it('renders Smart Views 4 scenario groups and 19 switches with independent group dimming while keeping child switches editable', async () => {
+  it('renders Smart Views 4 scenario groups and 20 switches with independent group dimming while keeping child switches editable', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Smart Views' }));
 
     const pageRegion = await screen.findByRole('region', { name: 'Smart Views' });
     expect(within(pageRegion).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(within(pageRegion).queryByText(/Enabled \d+\/19/)).toBeNull();
+    expect(within(pageRegion).queryByText(/Enabled \d+\/20/)).toBeNull();
 
     const sectionOrder = [
       { title: 'Documents & Utilities', items: ['smartViews.markdown', 'smartViews.table', 'smartViews.filePreview', 'smartViews.dateTime', 'smartViews.math'] },
       { title: 'URLs', items: ['smartViews.linkPreview', 'smartViews.urlParams'] },
-      { title: 'Images & Colors', items: ['smartViews.inlineImage', 'smartViews.imageQr', 'smartViews.imagePalette', 'smartViews.color'] },
+      { title: 'Images & Colors', items: ['smartViews.imageFilePreview', 'smartViews.inlineImage', 'smartViews.imageQr', 'smartViews.imagePalette', 'smartViews.color'] },
       { title: 'Developer & Debugging', items: ['smartViews.json', 'smartViews.curl', 'smartViews.decoded', 'smartViews.jwt', 'smartViews.cron', 'smartViews.numberBase', 'smartViews.identifier', 'smartViews.ipCidr'] },
     ];
 
@@ -3189,8 +3189,15 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     const allCheckboxes = within(pageRegion).getAllByRole<HTMLInputElement>('checkbox');
-    expect(allCheckboxes).toHaveLength(23); // 4 category switches + 19 item switches
+    expect(allCheckboxes).toHaveLength(24); // 4 category switches + 20 item switches
     expect(allCheckboxes.every((box) => box.checked)).toBe(true);
+
+    const imagesSection = within(pageRegion).getByRole('region', { name: 'Images & Colors' });
+    const imageFilePreviewSwitch = within(imagesSection).getByRole<HTMLInputElement>('checkbox', { name: 'Image File Preview' });
+    expect(imagesSection.querySelector('[data-setting-key="smartViews.imageFilePreview"] svg.lucide-file-image')).toBeTruthy();
+    fireEvent.click(imageFilePreviewSwitch);
+    await waitFor(() => expect(calls('clipboard_smart_views_set').at(-1)?.[1]).toEqual({ patch: { imageFilePreview: false } }));
+    expect(imageFilePreviewSwitch.checked).toBe(false);
 
     // Turning off a category switch dims its group card while keeping child switches editable and checked.
     const urlsSection = within(pageRegion).getByRole('region', { name: 'URLs' });

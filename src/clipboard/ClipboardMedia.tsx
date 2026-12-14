@@ -193,6 +193,16 @@ export function invalidateFilesPreview(recordId: string) {
   for (const listener of [...listeners]) listener();
 }
 
+export function invalidateAllFilesPreviews() {
+  filesPreviewCache.clear();
+  for (const key of [...warmImageUrls.keys()]) {
+    if (key.includes(':file-thumb-sq44')) warmImageUrls.delete(key);
+  }
+  for (const listeners of [...filesPreviewInvalidationListeners.values()]) {
+    for (const listener of [...listeners]) listener();
+  }
+}
+
 function normalizeFilesPreview(value: FilesPreviewResponse): FilesPreviewPayload {
   if (Array.isArray(value)) {
     return {
@@ -665,14 +675,14 @@ function SingleFileRowIcon({ icon, isDir }: { icon: FilesPreviewIcon | null; isD
   </span>;
 }
 
-export function FileRowIcon({ payload }: { payload: FilesPreviewPayload }) {
+export function FileRowIcon({ payload, imageFilePreviewEnabled = true }: { payload: FilesPreviewPayload; imageFilePreviewEnabled?: boolean }) {
   const resolvedTotal = Math.max(payload.totalCount, payload.entries.length);
   const kind = resolveFilesIconKind(payload);
   if (resolvedTotal >= 2) {
     return <MultiFileCountBadge kind={kind} count={resolvedTotal} />;
   }
   const single = payload.entries[0];
-  if (single && single.exists && !single.isDir && single.isImage && single.previewable === false) {
+  if (imageFilePreviewEnabled && single && single.exists && !single.isDir && single.isImage && single.previewable === false) {
     return <ImageFallbackBadge />;
   }
   const icon = resolveSingleFileIcon(payload);
@@ -696,13 +706,14 @@ export function isAllMissingFiles(entries: FileEntry[], totalCount: number): boo
   return resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
 }
 
-export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons, hideIcon = false }: {
+export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons, hideIcon = false, imageFilePreviewEnabled = true }: {
   entries: FileEntry[];
   totalCount?: number;
   hasFiles?: boolean;
   hasFolders?: boolean;
   stackIcons?: FilesPreviewIcon[];
   hideIcon?: boolean;
+  imageFilePreviewEnabled?: boolean;
 }) {
   if (entries.length === 0) return <span className="clipboard-files" />;
   const resolvedTotal = Math.max(totalCount ?? entries.length, entries.length);
@@ -719,7 +730,7 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
     <span className="clipboard-file" data-missing={allMissing}>
-      {!hideIcon && <FileRowIcon payload={payload} />}
+      {!hideIcon && <FileRowIcon payload={payload} imageFilePreviewEnabled={imageFilePreviewEnabled} />}
       <span className="clipboard-file-name">
         {single
           ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
@@ -735,10 +746,22 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   </span>;
 }
 
-type MediaProps = { record: ClipboardRecord; native: boolean; active: boolean; maxDisplayHeight?: number; t?: Translate };
+type MediaProps = {
+  record: ClipboardRecord;
+  native: boolean;
+  active: boolean;
+  maxDisplayHeight?: number;
+  imageFilePreviewEnabled?: boolean;
+  t?: Translate;
+};
 
 export function isSingleImage(entries: FileEntry[]) {
   return entries.length === 1 && entries[0].exists && !entries[0].isDir && entries[0].isImage && entries[0].previewable !== false;
+}
+
+function resolveSinglePreviewableImage(preview: FilesPreviewPayload | null, imageFilePreviewEnabled: boolean): FileEntry | null {
+  if (!imageFilePreviewEnabled || !preview || preview.totalCount !== 1 || !isSingleImage(preview.entries)) return null;
+  return preview.entries[0];
 }
 
 function SingleImageFileThumb({
@@ -874,9 +897,9 @@ function SingleImageFileRow({
   </span>;
 }
 
-export function useFilesPreview(record: ClipboardRecord, native: boolean, active: boolean, enabled = true) {
+export function useFilesPreview(record: ClipboardRecord, native: boolean, active: boolean, enabled = true, imageFilePreviewEnabled = true) {
   const { element, visible } = useVisible(enabled && native && active);
-  const cacheKey = `${record.id}:${record.text}`;
+  const cacheKey = `${record.id}:${record.text}:${imageFilePreviewEnabled ? '1' : '0'}`;
   const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? filesPreviewCache.get(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
   const [thumbFailedKey, setThumbFailedKey] = useState<string | null>(null);
@@ -896,8 +919,9 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       if (listeners.size === 0) filesPreviewInvalidationListeners.delete(record.id);
     };
   }, [enabled, native, active, record.id]);
-  const singleThumbKey = preview && preview.totalCount === 1 && isSingleImage(preview.entries)
-    ? `${record.id}:${preview.entries[0].path}:${preview.entries[0].mtimeMs ?? ''}`
+  const singleImageEntry = resolveSinglePreviewableImage(preview, imageFilePreviewEnabled);
+  const singleThumbKey = singleImageEntry
+    ? `${record.id}:${singleImageEntry.path}:${singleImageEntry.mtimeMs ?? ''}`
     : null;
   const thumbFailed = Boolean(singleThumbKey && thumbFailedKey === singleThumbKey);
   const markThumbFailed = useCallback(() => {
@@ -962,6 +986,7 @@ export function FilesPreviewIconSlot({
   visible,
   thumbFailed = false,
   onThumbError,
+  imageFilePreviewEnabled = true,
   fallback,
 }: {
   recordId: string;
@@ -971,10 +996,11 @@ export function FilesPreviewIconSlot({
   visible: boolean;
   thumbFailed?: boolean;
   onThumbError?: () => void;
+  imageFilePreviewEnabled?: boolean;
   fallback: ReactNode;
 }) {
   if (!preview || preview.entries.length === 0) return <>{fallback}</>;
-  const singleImageEntry = preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
+  const singleImageEntry = resolveSinglePreviewableImage(preview, imageFilePreviewEnabled);
   if (singleImageEntry) {
     return <SingleImageFileThumb
       recordId={recordId}
@@ -987,7 +1013,7 @@ export function FilesPreviewIconSlot({
       onError={onThumbError}
     />;
   }
-  return <FileRowIcon payload={preview} />;
+  return <FileRowIcon payload={preview} imageFilePreviewEnabled={imageFilePreviewEnabled} />;
 }
 
 export const FilesPreviewContent = memo(function FilesPreviewContent({
@@ -1000,6 +1026,7 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
   thumbFailed = false,
   onThumbError,
   hideIcon = false,
+  imageFilePreviewEnabled = true,
   t = fallbackTranslate,
 }: {
   recordId: string;
@@ -1011,6 +1038,7 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
   thumbFailed?: boolean;
   onThumbError?: () => void;
   hideIcon?: boolean;
+  imageFilePreviewEnabled?: boolean;
   t?: Translate;
 }) {
   if (failed) {
@@ -1019,7 +1047,7 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
   if (!preview) {
     return <span className="clipboard-media-placeholder">{active && visible ? <ActivityBeam label={t('working')} /> : null}</span>;
   }
-  const singleImageEntry = preview.totalCount === 1 && isSingleImage(preview.entries) ? preview.entries[0] : null;
+  const singleImageEntry = resolveSinglePreviewableImage(preview, imageFilePreviewEnabled);
   return singleImageEntry
     ? <SingleImageFileRow
       recordId={recordId}
@@ -1031,11 +1059,11 @@ export const FilesPreviewContent = memo(function FilesPreviewContent({
       onThumbError={onThumbError}
       hideIcon={hideIcon}
     />
-    : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} hideIcon={hideIcon} />;
+    : <FileList entries={preview.entries} totalCount={preview.totalCount} hasFiles={preview.hasFiles} hasFolders={preview.hasFolders} stackIcons={preview.stackIcons} hideIcon={hideIcon} imageFilePreviewEnabled={imageFilePreviewEnabled} />;
 });
 
-const FilesPreview = memo(function FilesPreview({ record, native, active, t = fallbackTranslate }: MediaProps) {
-  const { element, visible, preview, failed, thumbFailed, markThumbFailed } = useFilesPreview(record, native, active);
+const FilesPreview = memo(function FilesPreview({ record, native, active, imageFilePreviewEnabled = true, t = fallbackTranslate }: MediaProps) {
+  const { element, visible, preview, failed, thumbFailed, markThumbFailed } = useFilesPreview(record, native, active, true, imageFilePreviewEnabled);
   return <span ref={element} className="clipboard-media">
     <FilesPreviewContent
       recordId={record.id}
@@ -1046,13 +1074,14 @@ const FilesPreview = memo(function FilesPreview({ record, native, active, t = fa
       visible={visible}
       thumbFailed={thumbFailed}
       onThumbError={markThumbFailed}
+      imageFilePreviewEnabled={imageFilePreviewEnabled}
       t={t}
     />
   </span>;
 });
 
-export const ClipboardMedia = memo(function ClipboardMedia({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, t }: MediaProps) {
+export const ClipboardMedia = memo(function ClipboardMedia({ record, native, active, maxDisplayHeight = DEFAULT_CLIPBOARD_IMAGE_HEIGHT, imageFilePreviewEnabled = true, t }: MediaProps) {
   return record.kind === 'image'
     ? <ImagePreview recordId={record.id} native={native} active={active} maxDisplayHeight={maxDisplayHeight} t={t} />
-    : <FilesPreview record={record} native={native} active={active} maxDisplayHeight={maxDisplayHeight} t={t} />;
+    : <FilesPreview record={record} native={native} active={active} maxDisplayHeight={maxDisplayHeight} imageFilePreviewEnabled={imageFilePreviewEnabled} t={t} />;
 });

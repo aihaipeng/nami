@@ -13,6 +13,7 @@ import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFi
 import { translator } from '../../src/shared/i18n';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
 import { isEditableOutsideTarget } from '../../src/shared/FloatingPanel';
+import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { RecordToolbar, type HistoryFilterId } from '../../src/shared/RecordToolbar';
 import { RecordHeading } from '../../src/shared/RecordHeading';
 import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
@@ -3580,6 +3581,53 @@ describe('database clipboard history', () => {
     expect(calls('clipboard_files')).toHaveLength(2);
     expect(calls('clipboard_image')).toHaveLength(0);
     expect(calls('clipboard_record_detail')).toHaveLength(0);
+  });
+
+  it('renders plain file icons instead of thumbnails or image-fallback badges when imageFilePreview is disabled and refreshes live on toggle', async () => {
+    const fileIcon = 'data:image/png;base64,aWNvbg==';
+    records = [
+      { ...records[0], id: 'single-png', kind: 'files', text: 'photo.png' },
+      { ...records[0], id: 'corrupt-png', kind: 'files', text: 'broken.png' },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_files') {
+        const { recordId } = args as { recordId: string };
+        const enabled = bridge.snapshot.clipboardControls.smartViews?.imageFilePreview !== false
+          && bridge.snapshot.clipboardControls.smartViews?.imagesColors !== false;
+        if (recordId === 'single-png') {
+          return {
+            entries: [{ path: '/tmp/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, previewable: enabled ? true : undefined, iconDataUrl: null }],
+            totalCount: 1,
+            hasFiles: true,
+            hasFolders: false,
+            ...(enabled ? {} : { stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }] }),
+          };
+        }
+        return {
+          entries: [{ path: '/tmp/broken.png', name: 'broken.png', exists: true, isDir: false, isImage: true, previewable: enabled ? false : undefined, iconDataUrl: null }],
+          totalCount: 1,
+          hasFiles: true,
+          hasFolders: false,
+          ...(enabled ? {} : { stackIcons: [{ isDir: false, exists: true, iconDataUrl: fileIcon }] }),
+        };
+      }
+      return original(name, args);
+    });
+
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imageFilePreview: false };
+    await mount('clipboard');
+    await waitFor(() => expect(row('single-png').querySelector('.clipboard-file-icon-single img')).toBeTruthy());
+    expect(row('single-png').querySelector('.clipboard-file-thumb')).toBeNull();
+    expect(row('single-png').querySelector<HTMLImageElement>('.clipboard-file-icon-single img')?.getAttribute('src')).toBe(fileIcon);
+    expect(row('corrupt-png').querySelector('.clipboard-file-icon-single img')).toBeTruthy();
+    expect(row('corrupt-png').querySelector('.clipboard-row-icon[data-file-icon="image-fallback"]')).toBeNull();
+
+    // Hot-enabling imageFilePreview switches back to thumbnail and image-fallback immediately.
+    bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imageFilePreview: true };
+    await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+    await waitFor(() => expect(row('single-png').querySelector('.clipboard-file-thumb img')).toBeTruthy());
+    await waitFor(() => expect(row('corrupt-png').querySelector('.clipboard-row-icon[data-file-icon="image-fallback"]')).toBeTruthy());
   });
 
   it('does not request offscreen media, ignores late responses after unmount and disconnects observers', async () => {

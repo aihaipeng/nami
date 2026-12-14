@@ -6,7 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import type { MessageKey } from '../shared/i18n';
 import type { ClipboardResult } from '../shared/contracts';
-import { isEffectiveLinkPreviewEnabled } from '../shared/smartViews';
+import { isEffectiveLinkPreviewEnabled, isSmartViewEnabled } from '../shared/smartViews';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { isWindowHoverSuppressed, subscribeWindowMove } from '../shared/windowMoveGuard';
 import { RecordToolbar } from '../shared/RecordToolbar';
@@ -23,7 +23,7 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
-import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateAllFilesPreviews, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
 import { ClipboardNotePreview, NOTE_REVEAL_DELAY_MS } from './ClipboardNotePreview';
 import { ClipboardTextPreview, resolveListTextDisplay } from './ClipboardTextPreview';
 import { isTranslatableTextKind } from './contentRecognition';
@@ -99,6 +99,7 @@ const ClipboardRow = memo(function ClipboardRow({
   bookmarkColor,
   imageHeight,
   linkPreviewEnabled,
+  imageFilePreviewEnabled,
   primaryModifier,
   t,
   handlersRef,
@@ -122,6 +123,7 @@ const ClipboardRow = memo(function ClipboardRow({
   bookmarkColor?: string;
   imageHeight: number;
   linkPreviewEnabled: boolean;
+  imageFilePreviewEnabled: boolean;
   primaryModifier: 'meta' | 'control';
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
@@ -179,9 +181,9 @@ const ClipboardRow = memo(function ClipboardRow({
       onAuxClick={(event) => handlersRef.current.onAuxClickRow(event)}
     >
       {record.title
-        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageHeight={imageHeight} t={t} />
+        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageFilePreviewEnabled={imageFilePreviewEnabled} imageHeight={imageHeight} t={t} />
         : record.kind !== 'text'
-          ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} t={t} />
+          ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} imageFilePreviewEnabled={imageFilePreviewEnabled} t={t} />
           : <ClipboardTextPreview layout="list" text={record.text} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
       {bookmarked && <span className="clipboard-row-bookmark" aria-hidden="true"><HistoryIcon name="bookmark.fill" /></span>}
     </button>
@@ -261,13 +263,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const hoverPreviewEnabled = snapshot.clipboardControls.hoverPreviewEnabled !== false;
   const hoverPreviewDelayMs = snapshot.clipboardControls.hoverPreviewDelayMs ?? DEFAULT_HOVER_PREVIEW_DELAY_MS;
   const linkPreviewEnabled = isEffectiveLinkPreviewEnabled(snapshot.clipboardControls);
+  const imageFilePreviewEnabled = isSmartViewEnabled(snapshot.clipboardControls.smartViews, 'imageFilePreview');
   const prevLinkPreviewEnabled = useRef(linkPreviewEnabled);
+  const prevImageFilePreviewEnabled = useRef(imageFilePreviewEnabled);
   useEffect(() => {
     if (prevLinkPreviewEnabled.current !== linkPreviewEnabled) {
       prevLinkPreviewEnabled.current = linkPreviewEnabled;
       resetFaviconSessionCache(true);
     }
   }, [linkPreviewEnabled]);
+  useEffect(() => {
+    if (prevImageFilePreviewEnabled.current !== imageFilePreviewEnabled) {
+      prevImageFilePreviewEnabled.current = imageFilePreviewEnabled;
+      invalidateAllFilesPreviews();
+    }
+  }, [imageFilePreviewEnabled]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -1662,6 +1672,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       bookmarkColor={bookmarkColor}
       imageHeight={record.kind === 'text' ? DEFAULT_CLIPBOARD_IMAGE_HEIGHT : imageHeight}
       linkPreviewEnabled={linkPreviewEnabled}
+      imageFilePreviewEnabled={imageFilePreviewEnabled}
       primaryModifier={primaryModifier}
       t={t}
       handlersRef={rowHandlersRef}
@@ -1688,6 +1699,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     bookmarkColorById,
     imageHeight,
     linkPreviewEnabled,
+    imageFilePreviewEnabled,
     primaryModifier,
     t,
   ]);

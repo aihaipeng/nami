@@ -117,6 +117,8 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('Link Previews', en)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: 'URLs' });
     expect(searchSettingsIndex('网页链接预览', zh)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: '网址' });
     expect(searchSettingsIndex('File Content Preview', en)[0]).toMatchObject({ key: 'smartViews.filePreview', page: 'smartViews', sectionTitle: 'Documents & Utilities' });
+    expect(searchSettingsIndex('Image File Preview', en)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: 'Images & Colors' });
+    expect(searchSettingsIndex('图片文件预览', zh)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: '图像与色彩' });
     expect(searchSettingsIndex('二/八/十/十六进制', zh)[0]).toMatchObject({ key: 'smartViews.numberBase', page: 'smartViews', sectionTitle: '开发与调试' });
     expect(searchSettingsIndex('Search Rule', en)[0]?.sectionTitle).toBe('Window & Search');
     expect(searchSettingsIndex('搜索规则', zh)[0]?.sectionTitle).toBe('窗口与搜索');

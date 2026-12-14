@@ -46,6 +46,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   active = true,
   mediaActive = active,
   linkPreviewEnabled = true,
+  imageFilePreviewEnabled = true,
   imageHeight,
   media,
   t,
@@ -56,6 +57,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   active?: boolean;
   mediaActive?: boolean;
   linkPreviewEnabled?: boolean;
+  imageFilePreviewEnabled?: boolean;
   imageHeight?: number;
   media?: ReactNode;
   t?: Translate;
@@ -70,7 +72,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     ? (record.textSubtype ?? (summaryDisplay?.match.kind !== 'plain' ? summaryDisplay?.match.kind : undefined))
     : undefined;
   const useSharedFiles = record.kind === 'files' && !media;
-  const filesPreview = useFilesPreview(record, native, mediaActive, useSharedFiles);
+  const filesPreview = useFilesPreview(record, native, mediaActive, useSharedFiles, imageFilePreviewEnabled);
   const [prevRevealed, setPrevRevealed] = useState(revealed);
   const [closing, setClosing] = useState(false);
   const [trayOpen, setTrayOpen] = useState(revealed);
@@ -141,10 +143,11 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
           thumbFailed={filesPreview.thumbFailed}
           onThumbError={filesPreview.markThumbFailed}
           hideIcon
+          imageFilePreviewEnabled={imageFilePreviewEnabled}
           t={t}
         />
       </span>
-      : <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} t={t} />))
+      : <ClipboardMedia record={record} native={native} active={mediaActive} maxDisplayHeight={imageHeight} imageFilePreviewEnabled={imageFilePreviewEnabled} t={t} />))
     : null;
 
   return <span
@@ -164,6 +167,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
             visible={filesPreview.visible}
             thumbFailed={filesPreview.thumbFailed}
             onThumbError={filesPreview.markThumbFailed}
+            imageFilePreviewEnabled={imageFilePreviewEnabled}
             fallback={<ClipboardRowTypeIcon kind="files" />}
           />
           : <ClipboardRowTypeIcon

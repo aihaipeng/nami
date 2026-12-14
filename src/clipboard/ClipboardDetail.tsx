@@ -286,6 +286,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   );
   const linkPreviewEnabled = isEffectiveLinkPreviewEnabled(snapshot.clipboardControls);
   const filePreviewEnabled = isSmartViewEnabled(smartViews, 'filePreview');
+  const imageFilePreviewEnabled = isSmartViewEnabled(smartViews, 'imageFilePreview');
   const imagePaletteEnabled = isSmartViewEnabled(smartViews, 'imagePalette');
   const imageQrEnabled = isSmartViewEnabled(smartViews, 'imageQr');
   const showInvisibleCharacters = Boolean(snapshot.clipboardControls.showInvisibleCharacters);
@@ -642,7 +643,20 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setLocalImageFailed(false);
     previewImgRef.current = null;
   }, [localImageVersion]);
-  const singleImage = shown?.kind === 'image' || (shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
+  const prevImageFilePreviewEnabledRef = useRef(imageFilePreviewEnabled);
+  useEffect(() => {
+    if (prevImageFilePreviewEnabledRef.current === imageFilePreviewEnabled) return;
+    prevImageFilePreviewEnabledRef.current = imageFilePreviewEnabled;
+    clearDetailCache();
+    if (!imageFilePreviewEnabled) {
+      paletteCacheRef.current.clear();
+      releaseImagePaletteCanvas();
+    }
+    if (active && current?.kind === 'files') {
+      void loadDetailRef.current?.(true);
+    }
+  }, [imageFilePreviewEnabled, active, current?.kind]);
+  const singleImage = shown?.kind === 'image' || (imageFilePreviewEnabled && shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
   const { recognized: recognizedText, smart } = useMemo(
     () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews) : { recognized: null, smart: null }),
     [current?.kind, current?.text, smartViews],
@@ -1763,7 +1777,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (isCurrentLocalSvg) return enlargeLocalSvgImage(previewImgRef.current, current.width, current.height);
     return enlargeRecordImage(current.id);
   };
-  const isSingleImageFile = Boolean(current?.kind === 'files' && isSingleImage(current.files) && !localImageFailed);
+  const isSingleImageFile = Boolean(imageFilePreviewEnabled && current?.kind === 'files' && isSingleImage(current.files) && !localImageFailed);
   const renderFilesCard = () => (
     <ClipboardFilesCard
       entries={displayedFiles}
