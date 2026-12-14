@@ -1347,6 +1347,106 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
     Ok(())
 }
 
+pub(super) fn sync_title_search_index(
+    connection: &mut rusqlite::Connection,
+) -> Result<bool, String> {
+    let has_titles_table: bool = connection
+        .query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='clipboard_titles'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)?;
+    if !has_titles_table || !has_column(connection, "clipboard_records", "title")? {
+        return Ok(false);
+    }
+
+    let mut to_insert: Vec<(i64, String)> = Vec::new();
+    let mut to_delete: Vec<i64> = Vec::new();
+
+    {
+        let mut missing_stmt = connection
+            .prepare(
+                "SELECT r.sequence, r.title
+                 FROM clipboard_records r
+                 LEFT JOIN clipboard_titles t ON t.sequence = r.sequence
+                 WHERE r.title != '' AND t.sequence IS NULL",
+            )
+            .map_err(storage_error)?;
+        let mut rows = missing_stmt.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let sequence: i64 = row.get(0).map_err(storage_error)?;
+            let title: String = row.get(1).map_err(storage_error)?;
+            to_insert.push((sequence, title.to_lowercase()));
+        }
+    }
+
+    {
+        let mut orphan_stmt = connection
+            .prepare(
+                "SELECT t.sequence
+                 FROM clipboard_titles t
+                 JOIN clipboard_records r ON r.sequence = t.sequence
+                 WHERE r.title = ''",
+            )
+            .map_err(storage_error)?;
+        let mut rows = orphan_stmt.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            to_delete.push(row.get(0).map_err(storage_error)?);
+        }
+    }
+
+    {
+        let mut stale_stmt = connection
+            .prepare(
+                "SELECT t.sequence, r.title, t.search_folded
+                 FROM clipboard_titles t
+                 JOIN clipboard_records r ON r.sequence = t.sequence
+                 WHERE r.title != ''",
+            )
+            .map_err(storage_error)?;
+        let mut rows = stale_stmt.query([]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let sequence: i64 = row.get(0).map_err(storage_error)?;
+            let title: String = row.get(1).map_err(storage_error)?;
+            let existing_folded: String = row.get(2).map_err(storage_error)?;
+            let expected_folded = title.to_lowercase();
+            if existing_folded != expected_folded {
+                to_delete.push(sequence);
+                to_insert.push((sequence, expected_folded));
+            }
+        }
+    }
+
+    if to_delete.is_empty() && to_insert.is_empty() {
+        return Ok(false);
+    }
+
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    {
+        let mut delete_stmt = tx
+            .prepare("DELETE FROM clipboard_titles WHERE sequence=?1")
+            .map_err(storage_error)?;
+        for sequence in to_delete {
+            delete_stmt.execute([sequence]).map_err(storage_error)?;
+        }
+    }
+    {
+        let mut insert_stmt = tx
+            .prepare("INSERT INTO clipboard_titles(sequence,search_folded) VALUES(?1,?2)")
+            .map_err(storage_error)?;
+        for (sequence, folded) in to_insert {
+            insert_stmt
+                .execute(params![sequence, folded])
+                .map_err(storage_error)?;
+        }
+    }
+    tx.commit().map_err(storage_error)?;
+    Ok(true)
+}
+
 // Non-indexed modes use a bounded query-local matcher without retaining user input in the DB.
 const ADVANCED_MATCH: &str = "clipboard_advanced_match";
 
@@ -6388,6 +6488,109 @@ mod tests {
                 .total_records,
             0
         );
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn title_search_index_reconciles_missing_stale_and_orphan_rows_on_open() {
+        let root = std::env::temp_dir().join(format!("nami-title-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        db.clipboard_insert(&record("missing-row", "ordinary body 1"))
+            .unwrap();
+        db.clipboard_insert(&record("stale-unicode", "ordinary body 2"))
+            .unwrap();
+        db.clipboard_insert(&record("orphan-row", "ordinary body 3"))
+            .unwrap();
+        db.clipboard_insert(&record("clean-row", "ordinary body 4"))
+            .unwrap();
+
+        db.clipboard_edit("clean-row", "Clean 已有标题", None)
+            .unwrap();
+        db.clipboard_edit("stale-unicode", "Old Title", None)
+            .unwrap();
+        db.clipboard_edit("orphan-row", "PhantomTitle", None)
+            .unwrap();
+
+        // Simulate external SQLite seeding or drift:
+        // 1) missing-row has a Chinese title in clipboard_records but no clipboard_titles row
+        // 2) stale-unicode has updated Unicode title but stale search_folded
+        // 3) orphan-row had title cleared directly in clipboard_records but remains in clipboard_titles
+        db.connection
+            .execute(
+                "UPDATE clipboard_records SET title='安德森 · 备注搜索' WHERE id='missing-row'",
+                [],
+            )
+            .unwrap();
+        db.connection
+            .execute(
+                "UPDATE clipboard_records SET title='ÉCOLE 海浪' WHERE id='stale-unicode'",
+                [],
+            )
+            .unwrap();
+        db.connection
+            .execute(
+                "UPDATE clipboard_records SET title='' WHERE id='orphan-row'",
+                [],
+            )
+            .unwrap();
+        drop(db);
+
+        // Before reopen, verify a second reopen is a no-op once reconciled.
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        assert!(!sync_title_search_index(&mut db.connection).unwrap());
+
+        for mode in [
+            ClipboardSearchMode::Mixed,
+            ClipboardSearchMode::Exact,
+            ClipboardSearchMode::Regex,
+            ClipboardSearchMode::Fuzzy,
+        ] {
+            let options = ClipboardSearchOptions {
+                mode,
+                ..ClipboardSearchOptions::default()
+            };
+            // 2-char short literal (instr path) and 3+ char FTS5 trigram path
+            for needle in ["安德", "安德森"] {
+                let page = db
+                    .clipboard_page_with_search(needle, false, None, None, 20, options)
+                    .unwrap();
+                assert_eq!(page.total_records, 1, "mode={mode:?} needle={needle}");
+                assert_eq!(page.records[0].id, "missing-row");
+            }
+            // Non-ASCII Unicode case folding (ÉCOLE -> école) in case-folding modes,
+            // and case-sensitive / (?i) regex matching against clipboard_records.title.
+            let unicode_needles: &[&str] = if mode == ClipboardSearchMode::Regex {
+                &["(?i)école", "ÉCOLE", "海浪"]
+            } else {
+                &["école", "ÉCOLE", "海浪"]
+            };
+            for needle in unicode_needles {
+                let page = db
+                    .clipboard_page_with_search(needle, false, None, None, 20, options)
+                    .unwrap();
+                assert_eq!(page.total_records, 1, "mode={mode:?} needle={needle}");
+                assert_eq!(page.records[0].id, "stale-unicode");
+            }
+            // Cleared orphan title must no longer match
+            let orphan_page = db
+                .clipboard_page_with_search("PhantomTitle", false, None, None, 20, options)
+                .unwrap();
+            assert_eq!(orphan_page.total_records, 0, "mode={mode:?} orphan");
+        }
+        // Fuzzy match works with non-contiguous characters
+        let fuzzy = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Fuzzy,
+            ..ClipboardSearchOptions::default()
+        };
+        let fuzzy_page = db
+            .clipboard_page_with_search("安搜", false, None, None, 20, fuzzy)
+            .unwrap();
+        assert_eq!(fuzzy_page.total_records, 1);
+        assert_eq!(fuzzy_page.records[0].id, "missing-row");
+
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

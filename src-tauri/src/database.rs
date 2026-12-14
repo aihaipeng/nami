@@ -397,6 +397,7 @@ impl HistoryDatabase {
         clipboard::ensure_translation_preferences(&connection)?;
         clipboard::sync_pin_paste_keys(&connection)?;
         clipboard::migrate_legacy_bookmark_colors(&connection)?;
+        clipboard::sync_title_search_index(&mut connection)?;
         let clipboard_total_records = connection
             .query_row("SELECT count(*) FROM clipboard_records", [], |row| {
                 row.get::<_, i64>(0)
