@@ -11004,7 +11004,7 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-se
             r#"
 const previewBtn=document.querySelector('.clipboard-detail-toolbar [data-action="preview"] button');
 const toolbarMode=document.querySelector('.clipboard-detail-toolbar > .clipboard-detail-mode');
-const textTab=toolbarMode?.querySelector('[data-tab="text"]');
+const rawTab=toolbarMode?.querySelector('[data-tab="raw"]');
 const previewTab=toolbarMode?.querySelector('[data-tab="preview"]');
 const bodyMode=document.querySelector('.clipboard-detail-content .clipboard-detail-mode');
 const textCard=document.querySelector('.clipboard-detail .clipboard-smart-text-card');
@@ -11013,7 +11013,7 @@ const sourceText=document.querySelector('.clipboard-detail .clipboard-detail-tex
 const sizeRow=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="size"]');
 const labels=[...document.querySelectorAll('.clipboard-detail .clipboard-detail-metadata > div > span:first-child')].map(el=>el.textContent??'');
 const type=document.querySelector('.clipboard-detail .clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent??'';
-return {ready:!previewBtn&&!!toolbarMode&&textTab?.getAttribute('aria-selected')==='true'&&previewTab?.getAttribute('aria-selected')==='false'&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&!sizeRow&&labels.join('|')==='Application|Type|Characters|Copied'&&type==='Text',labels,type};
+return {ready:!previewBtn&&!!toolbarMode&&rawTab?.getAttribute('aria-selected')==='true'&&previewTab?.getAttribute('aria-selected')==='false'&&!bodyMode&&!textCard&&!eagerImg&&sourceText.startsWith('<svg')&&!sizeRow&&labels.join('|')==='Application|Type|Characters|Copied'&&type==='Text',labels,type};
 "#,
         )?;
         samples.push(serde_json::json!({"svgDetailLabels": svg_meta["labels"]}));

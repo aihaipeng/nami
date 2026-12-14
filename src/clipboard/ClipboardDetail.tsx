@@ -100,7 +100,7 @@ const MAX_DETAIL_CACHE_BYTES = 512 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 4;
 const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 256 * 1024;
 const IMAGE_VIEW_TABS = ['image', 'text'] as const;
-const IMAGE_DATA_VIEW_TABS = ['text', 'preview'] as const;
+const IMAGE_DATA_VIEW_TABS = ['raw', 'preview'] as const;
 const FILE_VIEW_TABS = ['file', 'content'] as const;
 const JSON_VIEW_TABS = ['raw', 'pretty', 'minified'] as const;
 const DECODED_VIEW_TABS = ['raw', 'decoded'] as const;
@@ -1114,7 +1114,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       if (showImageModeSwitch) {
         selectImageViewMode(inImageTextMode ? 'image' : 'text');
       } else if (canPreviewImageData) {
-        selectImageDataViewMode(showingImageDataPreview ? 'text' : 'preview');
+        selectImageDataViewMode(showingImageDataPreview ? 'raw' : 'preview');
       } else if (canPreviewFileText) {
         selectFileViewMode(inFileContentMode ? 'file' : 'content');
       } else if (canSwitchJsonView) {
@@ -1373,7 +1373,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         : t('clipboardOpenEmail'),
     onClick: () => openCurrentTarget(),
   } : undefined;
-  const selectImageDataViewMode = (nextMode: 'text' | 'preview') => {
+  const selectImageDataViewMode = (nextMode: 'raw' | 'preview') => {
     if (!canPreviewImageData) return;
     setImageDataPreviewOpen(nextMode === 'preview');
   };
@@ -1658,8 +1658,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       'image-data',
       t('clipboardImageDataViewMode'),
       IMAGE_DATA_VIEW_TABS,
-      showingImageDataPreview ? 'preview' : 'text',
-      { text: t('text'), preview: t('clipboardImagePreview') },
+      showingImageDataPreview ? 'preview' : 'raw',
+      { raw: t('clipboardDetailRawSource'), preview: t('clipboardImagePreview') },
       selectImageDataViewMode,
     );
   } else if (canPreviewFileText) {
@@ -1677,7 +1677,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardJsonViewMode'),
       JSON_VIEW_TABS,
       activeJsonMode,
-      { raw: t('clipboardJsonRaw'), pretty: t('clipboardJsonPretty'), minified: t('clipboardJsonMinified') },
+      { raw: t('clipboardDetailRawSource'), pretty: t('clipboardJsonPretty'), minified: t('clipboardJsonMinified') },
       setJsonViewMode,
     );
   } else if (canSwitchDecodedView && smart?.kind === 'decoded') {
@@ -1686,7 +1686,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardDecodedViewMode'),
       DECODED_VIEW_TABS,
       activeDecodedMode,
-      { raw: t('clipboardJsonRaw'), decoded: t(DECODED_TAB_LABEL_KEYS[smart.encoding]) },
+      { raw: t('clipboardDetailRaw'), decoded: t(DECODED_TAB_LABEL_KEYS[smart.encoding]) },
       setDecodedViewMode,
     );
   } else if (canSwitchMarkdownView) {
@@ -1695,7 +1695,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardMarkdownViewMode'),
       MARKDOWN_VIEW_TABS,
       activeMarkdownMode,
-      { raw: t('clipboardJsonRaw'), preview: t('clipboardImagePreview') },
+      { raw: t('clipboardDetailRawSource'), preview: t('clipboardImagePreview') },
       setMarkdownViewMode,
     );
   } else if (canSwitchTableView) {
@@ -1704,7 +1704,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardTableViewMode'),
       TABLE_VIEW_TABS,
       activeTableMode,
-      { raw: t('clipboardJsonRaw'), table: t('clipboardTableTab') },
+      { raw: t('clipboardDetailRaw'), table: t('clipboardTableTab') },
       setTableViewMode,
     );
   } else if (canSwitchCurlView) {
@@ -1713,7 +1713,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardCurlViewMode'),
       CURL_VIEW_TABS,
       activeCurlMode,
-      { raw: t('clipboardJsonRaw'), request: t('clipboardCurlTab') },
+      { raw: t('clipboardDetailRaw'), request: t('clipboardCurlTab') },
       setCurlViewMode,
     );
   } else if (canSwitchUrlView) {
@@ -1722,7 +1722,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardUrlViewMode'),
       URL_VIEW_TABS,
       activeUrlMode,
-      { raw: t('clipboardJsonRaw'), params: t('clipboardUrlParamsTab') },
+      { raw: t('clipboardDetailRawLink'), params: t('clipboardUrlParamsTab') },
       setUrlViewMode,
     );
   }
