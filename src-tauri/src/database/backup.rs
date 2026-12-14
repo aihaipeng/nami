@@ -1480,7 +1480,12 @@ impl HistoryDatabase {
                     )
                     .map_err(storage_error)?;
                 }
-                if let Some(folded) = title_folded {
+                let effective_title_folded = if !title.is_empty() {
+                    Some(title_folded.unwrap_or_else(|| title.to_lowercase()))
+                } else {
+                    None
+                };
+                if let Some(folded) = effective_title_folded {
                     tx.execute(
                         "INSERT INTO clipboard_titles(sequence, search_folded) VALUES(?1, ?2)",
                         params![sequence, folded],
@@ -2921,6 +2926,53 @@ mod tests {
 
         drop(src);
         drop(legacy_src);
+        drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_import_rebuilds_missing_title_search_index() {
+        let root =
+            std::env::temp_dir().join(format!("nami-bk-title-fallback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_img = root.join("src_img");
+        let dst_img = root.join("dst_img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        std::fs::create_dir_all(&dst_img).unwrap();
+
+        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        src.clipboard_insert(&clipboard::ClipboardRecord {
+            id: "bk-titled".into(),
+            kind: "text".into(),
+            text: "plain body without keyword".into(),
+            date: "2026-12-14T00:00:00.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: clipboard::fingerprint("text", b"plain body without keyword"),
+        })
+        .unwrap();
+        src.clipboard_edit("bk-titled", "ÉCOLE 备份标题", None)
+            .unwrap();
+        let staging = root.join("titled.namibak");
+        src.export_backup(&src_img, &staging).unwrap();
+
+        // Simulate a backup snapshot missing clipboard_titles for the titled record.
+        {
+            let conn = Connection::open(&staging).unwrap();
+            conn.execute("DELETE FROM clipboard_titles", []).unwrap();
+        }
+
+        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
+        dst.import_backup(&staging, &dst_img, BackupImportMode::Replace)
+            .unwrap();
+
+        let found = dst.clipboard_page("école 备份", false, None, 10).unwrap();
+        assert_eq!(found.total_records, 1);
+        assert_eq!(found.records[0].id, "bk-titled");
+
+        drop(src);
         drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
