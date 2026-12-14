@@ -1,3 +1,5 @@
+import { hslToRgbChannels, parseHexRgb } from './smartColor';
+
 export type SwatchTone = 'dark' | 'light';
 
 const DARK_LUMINANCE_MAX = 0.045;
@@ -13,44 +15,6 @@ function toLinearSrgb(channel: number): number {
 
 function relativeLuminance(r: number, g: number, b: number): number {
   return 0.2126 * toLinearSrgb(r) + 0.7152 * toLinearSrgb(g) + 0.0722 * toLinearSrgb(b);
-}
-
-function hslToRgb(hDeg: number, sPct: number, lPct: number): [number, number, number] {
-  const h = (((hDeg % 360) + 360) % 360) / 360;
-  const s = Math.max(0, Math.min(100, sPct)) / 100;
-  const l = Math.max(0, Math.min(100, lPct)) / 100;
-  if (s === 0) {
-    const v = Math.round(l * 255);
-    return [v, v, v];
-  }
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  const hue2rgb = (t: number) => {
-    let wrapped = t;
-    if (wrapped < 0) wrapped += 1;
-    if (wrapped > 1) wrapped -= 1;
-    if (wrapped < 1 / 6) return p + (q - p) * 6 * wrapped;
-    if (wrapped < 1 / 2) return q;
-    if (wrapped < 2 / 3) return p + (q - p) * (2 / 3 - wrapped) * 6;
-    return p;
-  };
-  return [hue2rgb(h + 1 / 3) * 255, hue2rgb(h) * 255, hue2rgb(h - 1 / 3) * 255];
-}
-
-function parseHexRgb(cssColor: string): [number, number, number] | null {
-  const hex = cssColor.slice(1);
-  let pairs: [string, string, string];
-  if (hex.length === 3 || hex.length === 4) {
-    pairs = [hex[0] + hex[0], hex[1] + hex[1], hex[2] + hex[2]];
-  } else if (hex.length === 6 || hex.length === 8) {
-    pairs = [hex.slice(0, 2), hex.slice(2, 4), hex.slice(4, 6)];
-  } else {
-    return null;
-  }
-  const r = Number.parseInt(pairs[0], 16);
-  const g = Number.parseInt(pairs[1], 16);
-  const b = Number.parseInt(pairs[2], 16);
-  return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : [r, g, b];
 }
 
 function toneFromRgb(r: number, g: number, b: number): SwatchTone | undefined {
@@ -88,7 +52,7 @@ export function swatchTone(cssColor: string, hasAlpha = false): SwatchTone | und
 
   const hslMatch = /^hsl\(\s*(-?[0-9.]+)(?:deg)?\s+([0-9.]+)%\s+([0-9.]+)%(?:\s*\/[^)]+)?\s*\)$/i.exec(trimmed);
   if (hslMatch) {
-    const [r, g, b] = hslToRgb(Number(hslMatch[1]), Number(hslMatch[2]), Number(hslMatch[3]));
+    const [r, g, b] = hslToRgbChannels(Number(hslMatch[1]), Number(hslMatch[2]), Number(hslMatch[3]));
     return toneFromRgb(r, g, b);
   }
 

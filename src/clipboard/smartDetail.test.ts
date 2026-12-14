@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { recognizeClipboardText } from './contentRecognition';
-import { DEFAULT_SMART_VIEWS } from '../shared/smartViews';
+import { DEFAULT_SMART_VIEWS, isResolvedSmartViewEnabled, resolveSmartViews } from '../shared/smartViews';
+import { MAX_MARKDOWN_TABLE_COLS, MAX_MARKDOWN_TABLE_ROWS } from './smartMarkdown';
 import {
   analyzeDetailText,
   analyzeSmartDetail,
@@ -15,6 +16,8 @@ import {
   markdownToPlainText,
   parseCurlRequest,
   parseMarkdownBlocks,
+  parseSmartJwt,
+  parseSmartMarkdown,
   parseTableData,
   parseUrlQueryParams,
   resolveSmartDecoded,
@@ -648,6 +651,105 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail(oversizedChars)).toBeNull();
     const oversizedLines = `## Many lines\n${'- **item**\n'.repeat(1_505)}`;
     expect(analyzeSmartDetail(oversizedLines)).toBeNull();
+
+    // Balanced-parenthesis URLs (e.g., Wikipedia links) are preserved cleanly.
+    const wikiMd = 'See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) for details.';
+    const wikiBlocks = parseMarkdownBlocks(wikiMd);
+    expect(wikiBlocks).toEqual([
+      {
+        type: 'paragraph',
+        inlines: [
+          { type: 'text', text: 'See ' },
+          {
+            type: 'link',
+            href: 'https://en.wikipedia.org/wiki/Rust_(programming_language)',
+            children: [{ type: 'text', text: 'Rust' }],
+          },
+          { type: 'text', text: ' for details.' },
+        ],
+      },
+    ]);
+
+    // GFM table caps: <= 30 columns and <= 200 body rows; parseMarkdownBlocks caps lines at 1,500.
+    const wideHeaders = Array.from({ length: 35 }, (_, idx) => `H${idx}`).join(' | ');
+    const wideSep = Array.from({ length: 35 }, () => '---').join(' | ');
+    const wideBodyRow = Array.from({ length: 35 }, (_, idx) => `v${idx}`).join(' | ');
+    const wideTableMd = [
+      `| ${wideHeaders} |`,
+      `| ${wideSep} |`,
+      ...Array.from({ length: 210 }, () => `| ${wideBodyRow} |`),
+    ].join('\n');
+    const boundedTableBlocks = parseMarkdownBlocks(wideTableMd);
+    expect(boundedTableBlocks).toHaveLength(1);
+    const boundedTable = boundedTableBlocks[0];
+    expect(boundedTable?.type).toBe('table');
+    if (boundedTable?.type === 'table') {
+      expect(boundedTable.header).toHaveLength(MAX_MARKDOWN_TABLE_COLS);
+      expect(boundedTable.alignments).toHaveLength(MAX_MARKDOWN_TABLE_COLS);
+      expect(boundedTable.rows).toHaveLength(MAX_MARKDOWN_TABLE_ROWS);
+      expect(boundedTable.rows[0]).toHaveLength(MAX_MARKDOWN_TABLE_COLS);
+    }
+
+    const manyHeadingLines = Array.from({ length: 1_600 }, (_, idx) => `# Line ${idx}`).join('\n');
+    expect(parseMarkdownBlocks(manyHeadingLines)).toHaveLength(1_500);
+  });
+
+  it('guards all parser paths against ReDoS and O(n^2) pathological inputs within 50ms', () => {
+    const timed = (fn: () => void) => {
+      const start = performance.now();
+      fn();
+      expect(performance.now() - start).toBeLessThan(50);
+    };
+
+    // 1) smartMarkdown CODE_LINE_RE: SELECT + 65k spaces
+    timed(() => {
+      expect(analyzeSmartDetail(`# Title\nSELECT${' '.repeat(64_000)}`)).toBeNull();
+    });
+
+    // 2) smartMarkdown LINK_SIGNAL_RE: 65k '['
+    timed(() => {
+      expect(analyzeSmartDetail('['.repeat(65_000))).toBeNull();
+      expect(analyzeSmartDetail(`${'['.repeat(64_900)}](`)).toBeNull();
+    });
+
+    // 3) smartMarkdown parseInlines: unmatched backticks, **, ~~, *, and [
+    timed(() => {
+      const backtickBlocks = parseMarkdownBlocks('`'.repeat(65_000));
+      expect(backtickBlocks).toHaveLength(1);
+      const multiTickBlocks = parseMarkdownBlocks('``` a '.repeat(10_000));
+      expect(multiTickBlocks).toHaveLength(1);
+      const strongBlocks = parseMarkdownBlocks('**a '.repeat(15_000));
+      expect(strongBlocks).toHaveLength(1);
+      const delBlocks = parseMarkdownBlocks('~~a '.repeat(15_000));
+      expect(delBlocks).toHaveLength(1);
+      const emBlocks = parseMarkdownBlocks('*a '.repeat(20_000));
+      expect(emBlocks).toHaveLength(1);
+      const bracketBlocks = parseMarkdownBlocks('['.repeat(65_000));
+      expect(bracketBlocks).toHaveLength(1);
+      const unclosedUrlBlocks = parseMarkdownBlocks('[a]('.repeat(15_000));
+      expect(unclosedUrlBlocks).toHaveLength(1);
+      expect(parseMarkdownBlocks('[a](()'.repeat(10_000))).toHaveLength(1);
+    });
+
+    // 4) smartTable DATA_VALUE_CELL_RE: 10 KB pathological CSV cell
+    timed(() => {
+      const evilEmailCell = `a@${'b.'.repeat(5_000)}x`;
+      const csv = `col1,col2,col3\n${evilEmailCell},1,2\n${evilEmailCell},3,4`;
+      const smart = analyzeSmartDetail(csv);
+      expect(smart).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 3 });
+      expect(parseTableData(csv, 'csv')?.rows[1]?.[0]).toBe(evilEmailCell);
+    });
+
+    // 5) smartDetail hasEmbeddedSingleQuoted: "'" + "\\n".repeat(40_000) + "'x"
+    timed(() => {
+      expect(analyzeSmartDetail(`'${'\\n'.repeat(40_000)}'x`)).toEqual({ kind: 'decoded', encoding: 'escape' });
+      expect(analyzeSmartDetail(`s = '${'\\n'.repeat(40_000)}' `)).toBeNull();
+    });
+
+    // 6) smartDetail unescapeTextSequences: "\\u{".repeat(40_000)
+    timed(() => {
+      expect(analyzeSmartDetail('\\u{'.repeat(40_000))).toBeNull();
+    });
   });
 
   it('recognizes inline SVG and data:image/* URIs lazily while building canonical data URIs only on demand', () => {
@@ -1360,5 +1462,37 @@ describe('smartDetail', () => {
     });
     expect(analyzeDetailText('2026-12-14', allOff).smart).toBeNull();
     expect(analyzeDetailText('1700000000', allOff).smart).toBeNull();
+  });
+
+  it('skips JWT pretty-printing when disabled and enforces resolved smart-view and markdown line bounds', () => {
+    const encodeB64Url = (obj: object) => btoa(JSON.stringify(obj)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const jwtSample = `${encodeB64Url({ alg: 'HS256', typ: 'JWT' })}.${encodeB64Url({ sub: '123', iat: 1_700_000_000, exp: 1_800_000_000 })}.sig_test_123`;
+
+    const full = parseSmartJwt(jwtSample);
+    expect(full?.headerPretty).toContain('"alg": "HS256"');
+    expect(full?.payloadPretty).toContain('"sub": "123"');
+
+    const slim = parseSmartJwt(jwtSample, { includePretty: false });
+    expect(slim).toMatchObject({
+      kind: 'jwt',
+      algorithm: 'HS256',
+      headerPretty: '',
+      payloadPretty: '',
+      issuedAtMs: 1_700_000_000_000,
+      expiresAtMs: 1_800_000_000_000,
+    });
+
+    const disabledJwt = analyzeDetailText(jwtSample, { ...DEFAULT_SMART_VIEWS, jwt: false });
+    expect(disabledJwt.recognized.match).toEqual({ kind: 'token' });
+    expect(disabledJwt.smart).toBeNull();
+
+    const resolved = resolveSmartViews({ ...DEFAULT_SMART_VIEWS, devDebugging: false, markdown: false });
+    expect(isResolvedSmartViewEnabled(resolved, 'json')).toBe(false);
+    expect(isResolvedSmartViewEnabled(resolved, 'markdown')).toBe(false);
+    expect(isResolvedSmartViewEnabled(resolved, 'table')).toBe(true);
+
+    expect(parseSmartMarkdown('```ts\nconst x = 1;\n   ```   ')).toEqual({ kind: 'markdown' });
+    expect(parseSmartMarkdown('```ts\nconst x = 1;\n``')).toBeNull();
+    expect(parseSmartMarkdown(`# Title\n${'- item\n'.repeat(1_505)}`)).toBeNull();
   });
 });

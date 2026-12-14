@@ -20,7 +20,11 @@ export const MAX_SMART_TABLE_COLS = 30;
 const CODE_LINE_PREFIX_RE = /^(?:\/\/|\/\*|#include\b|#define\b|import\s|export\s|const\s|let\s|var\s|function\s|def\s|class\s|return\s|SELECT\s|INSERT\s|UPDATE\s|DELETE\s|CREATE\s)/i;
 const CODE_TAIL_RE = /[;{}]$/;
 const SENTENCE_END_RE = /[.?!。？！]$/;
-const DATA_VALUE_CELL_RE = /^(?:[+-]?(?:[$€£¥]?\d[\d,]*(?:\.\d+)?%?)|true|false|null|yes|no|\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https?:\/\/\S+|\S+@\S+\.\S+)$/i;
+const DATA_VALUE_CELL_RE = /^(?:[+-]?(?:[$€£¥]?\d[\d,]*(?:\.\d+)?%?)|true|false|null|yes|no|\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https?:\/\/\S+|[^\s@]+@(?:[^\s@.]+\.)+[^\s@.]+)$/i;
+
+function isDataValueCell(cell: string): boolean {
+  return cell.length <= 256 && DATA_VALUE_CELL_RE.test(cell);
+}
 
 function stripEdgeNewlines(raw: string): string {
   let start = 0;
@@ -204,7 +208,7 @@ function validateCsv(text: string): string[][] | null {
         nonEmptyCells += 1;
         totalTrimmedLength += value.length;
         rowTrimmedLast = value;
-        if (DATA_VALUE_CELL_RE.test(value)) dataValueCells += 1;
+        if (isDataValueCell(value)) dataValueCells += 1;
       }
     }
     if (rowTrimmedLast && SENTENCE_END_RE.test(rowTrimmedLast)) {
@@ -234,7 +238,7 @@ export function detectTableHeader(rows: string[][]): boolean {
   for (const rawCell of first) {
     const cell = rawCell.trim();
     if (!cell || cell.length > 48 || cell.includes('\n') || cell.includes('\r')) return false;
-    if (DATA_VALUE_CELL_RE.test(cell) || SENTENCE_END_RE.test(cell)) return false;
+    if (isDataValueCell(cell) || SENTENCE_END_RE.test(cell)) return false;
     const key = cell.toLowerCase();
     if (seen.has(key)) return false;
     seen.add(key);
@@ -250,7 +254,7 @@ export function detectTableHeader(rows: string[][]): boolean {
       if (!cell) continue;
       bodyNonEmpty += 1;
       bodyTotalLen += cell.length;
-      if (DATA_VALUE_CELL_RE.test(cell)) bodyHasDataValue = true;
+      if (isDataValueCell(cell)) bodyHasDataValue = true;
     }
   }
 
