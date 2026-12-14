@@ -185,6 +185,7 @@ function ActionTooltipPortal() {
     window.addEventListener('nami:window-moving', clear);
     window.addEventListener('nami:window-moved', clear);
     window.addEventListener('nami:window-resized', clear);
+    window.addEventListener('nami:hover-reset', clear);
 
     return () => {
       unsubscribeMove();
@@ -205,6 +206,7 @@ function ActionTooltipPortal() {
       window.removeEventListener('nami:window-moving', clear);
       window.removeEventListener('nami:window-moved', clear);
       window.removeEventListener('nami:window-resized', clear);
+      window.removeEventListener('nami:hover-reset', clear);
     };
   }, []);
 

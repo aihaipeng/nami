@@ -684,6 +684,11 @@ objc2::define_class!(
             self.apply_frames();
         }
 
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: *mut AnyObject) {
+            unsafe { handle_stage_key_down(event); }
+        }
+
         #[unsafe(method(setStageView:forTag:))]
         fn set_stage_view(&self, view: *mut AnyObject, tag: isize) {
             match tag {
@@ -899,8 +904,93 @@ objc2::define_class!(
             }
             self.apply_frame();
         }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: *mut AnyObject) {
+            unsafe { handle_stage_key_down(event); }
+        }
     }
 );
+
+unsafe fn handle_stage_key_down(event: *mut AnyObject) {
+    if event.is_null() {
+        return;
+    }
+    let app: *mut AnyObject = objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
+    if app.is_null() {
+        return;
+    }
+    let menu: *mut AnyObject = objc2::msg_send![app, mainMenu];
+    if !menu.is_null() {
+        let _: bool = objc2::msg_send![menu, performKeyEquivalent: event];
+    }
+}
+
+unsafe fn dispatch_webview_out_of_bounds_hover_reset(wk: *mut AnyObject) {
+    if wk.is_null() {
+        return;
+    }
+    let ns_window: *mut AnyObject = objc2::msg_send![wk, window];
+    let window_number: isize = if ns_window.is_null() {
+        0
+    } else {
+        objc2::msg_send![ns_window, windowNumber]
+    };
+    let event: Option<Retained<AnyObject>> = objc2::msg_send![
+        objc2::class!(NSEvent),
+        mouseEventWithType: 5usize,
+        location: NSPoint::new(-10000.0, -10000.0),
+        modifierFlags: 0usize,
+        timestamp: 0.0f64,
+        windowNumber: window_number,
+        context: std::ptr::null_mut::<AnyObject>(),
+        eventNumber: 0isize,
+        clickCount: 0isize,
+        pressure: 0.0_f32
+    ];
+    if let Some(event) = event {
+        if objc2::msg_send![wk, respondsToSelector: objc2::sel!(mouseMoved:)] {
+            let _: () = objc2::msg_send![wk, mouseMoved: &*event];
+        }
+    }
+}
+
+fn reset_webview_hover(view: &tauri::Webview) {
+    let _ = view.with_webview(|webview| unsafe {
+        dispatch_webview_out_of_bounds_hover_reset(webview.inner().cast::<AnyObject>());
+    });
+    let _ = view.eval("window.dispatchEvent(new Event('nami:hover-reset'))");
+}
+
+unsafe fn set_webview_hidden(wk: *mut AnyObject, hidden: bool) {
+    if hidden {
+        let was_hidden: bool = objc2::msg_send![wk, isHidden];
+        if !was_hidden {
+            dispatch_webview_out_of_bounds_hover_reset(wk);
+            let _: () = objc2::msg_send![
+                wk,
+                evaluateJavaScript: objc2_foundation::ns_string!(
+                    "window.dispatchEvent(new Event('nami:hover-reset'))"
+                ),
+                completionHandler: std::ptr::null::<AnyObject>()
+            ];
+        }
+    }
+    let _: () = objc2::msg_send![wk, setHidden: hidden];
+}
+
+fn reset_host_webviews_hover(app: &AppHandle, host: &str) {
+    let labels: &[&str] = match host {
+        "clipboard" => crate::CLIPBOARD_WEBVIEWS,
+        "translation" => &["translation"],
+        _ => crate::FLOATING_WEBVIEWS,
+    };
+    for label in labels {
+        if let Some(view) = app.get_webview(label) {
+            reset_webview_hover(&view);
+        }
+    }
+}
 
 impl StandaloneTranslationStage {
     fn apply_frame(&self) {
@@ -962,6 +1052,7 @@ objc2::define_class!(
     impl AppBlurObserver {
         #[unsafe(method(didResignActive:))]
         fn did_resign_active(&self, _: *mut AnyObject) {
+            reset_host_webviews_hover(self.ivars(), "all");
             let _ = blur_unpinned_windows(self.ivars());
         }
     }
@@ -2136,6 +2227,11 @@ objc2::define_class!(
                 }
             }
         }
+
+        #[unsafe(method(didResignKey:))]
+        fn did_resign_key(&self, _: *mut AnyObject) {
+            reset_host_webviews_hover(self.ivars(), "clipboard");
+        }
     }
 );
 
@@ -2167,6 +2263,11 @@ objc2::define_class!(
                 }
             }
         }
+
+        #[unsafe(method(didResignKey:))]
+        fn did_resign_key(&self, _: *mut AnyObject) {
+            reset_host_webviews_hover(self.ivars(), "translation");
+        }
     }
 );
 
@@ -2187,6 +2288,7 @@ fn observe_clipboard_resize(app: &AppHandle, window: &Window) -> Result<(), Stri
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(didMove:), name: objc2_foundation::ns_string!("NSWindowDidMoveNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(beginResize:), name: objc2_foundation::ns_string!("NSWindowWillStartLiveResizeNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(endResize:), name: objc2_foundation::ns_string!("NSWindowDidEndLiveResizeNotification"), object: native];
+        let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(didResignKey:), name: objc2_foundation::ns_string!("NSWindowDidResignKeyNotification"), object: native];
         // The window owns its observer for exactly the native window's lifetime.
         objc_setAssociatedObject(
             native,
@@ -2214,6 +2316,7 @@ fn observe_standalone_translation_resize(app: &AppHandle, window: &Window) -> Re
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(willMove:), name: objc2_foundation::ns_string!("NSWindowWillMoveNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(beginResize:), name: objc2_foundation::ns_string!("NSWindowWillStartLiveResizeNotification"), object: native];
         let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(endResize:), name: objc2_foundation::ns_string!("NSWindowDidEndLiveResizeNotification"), object: native];
+        let _: () = objc2::msg_send![center, addObserver: &*observer, selector: objc2::sel!(didResignKey:), name: objc2_foundation::ns_string!("NSWindowDidResignKeyNotification"), object: native];
         objc_setAssociatedObject(
             native,
             &OBSERVER_KEY,
@@ -2813,8 +2916,7 @@ fn sync_clipboard_webviews(app: &AppHandle, layout: PanelLayoutSnapshot) -> Resu
         if let Some(view) = app.get_webview(label) {
             let hidden = !layout.clipboard_visible || (!visible && extent <= 0.0);
             view.with_webview(move |webview| unsafe {
-                let _: () =
-                    objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
+                set_webview_hidden(webview.inner().cast::<AnyObject>(), hidden);
             })
             .map_err(|_| "window_geometry")?;
         }
@@ -2826,7 +2928,7 @@ fn sync_standalone_translation_webview(app: &AppHandle, visible: bool) -> Result
     if let Some(view) = app.get_webview("translation") {
         let hidden = !visible;
         view.with_webview(move |webview| unsafe {
-            let _: () = objc2::msg_send![webview.inner().cast::<AnyObject>(), setHidden: hidden];
+            set_webview_hidden(webview.inner().cast::<AnyObject>(), hidden);
         })
         .map_err(|_| "window_geometry")?;
     }
@@ -3226,6 +3328,7 @@ fn end_clipboard_resize(app: &AppHandle, window: &Window) -> Result<(), String> 
     sync_clipboard_views(app, window)?;
     update_clipboard_size_limits(app, window)?;
     invalidate_shadow(window);
+    reset_host_webviews_hover(app, "clipboard");
     emit_state(app)
 }
 
@@ -3599,6 +3702,7 @@ fn apply_panel_frame_ns_y(
         if let Ok(stage) = clipboard_stage(window) {
             stage.invalidate_resize_cursors();
         }
+        reset_host_webviews_hover(app, "clipboard");
         emit_state_with_visibility(app, sync_webviews, false)?;
     }
     Ok(!finished)
@@ -3858,6 +3962,7 @@ fn layout_standalone_translation_with_visibility(
                     },
                 );
             }
+            reset_host_webviews_hover(app, "translation");
             window.hide().map_err(|_| "window_hide")?;
         }
         schedule_translation_idle_destroy(app);
@@ -4048,6 +4153,7 @@ fn layout_clipboard_with_visibility(
                     .record_origin(nami::model::WindowKind::Clipboard, origin);
             }
             if visible {
+                reset_host_webviews_hover(app, "clipboard");
                 window.hide().map_err(|_| "window_hide")?;
             }
             if restore_left_park {

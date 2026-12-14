@@ -22,12 +22,17 @@ const INTERACTIVE_ROLES = new Set([
   'option',
 ]);
 
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'CapsLock']);
+
 type WindowMoveListener = (moving: boolean, target: EventTarget | null) => void;
 
 const listeners = new Set<WindowMoveListener>();
 let active = false;
 let dragPress = false;
 let lastMoveAt = 0;
+let hoverInactive = false;
+let lastPointerPos: { x: number; y: number } | null = null;
+let suppressedAtPos: { x: number; y: number } | null = null;
 let installedCount = 0;
 let teardownListeners: (() => void) | null = null;
 
@@ -77,6 +82,38 @@ function syncAttribute() {
   }
 }
 
+function syncHoverInactive() {
+  if (typeof document === 'undefined') return;
+  const { dataset } = document.documentElement;
+  if (hoverInactive) {
+    if (dataset.hoverInactive !== 'true') {
+      dataset.hoverInactive = 'true';
+    }
+  } else if ('hoverInactive' in dataset) {
+    delete dataset.hoverInactive;
+  }
+}
+
+function setFocusModality(mode: 'pointer' | null) {
+  if (typeof document === 'undefined') return;
+  const { dataset } = document.documentElement;
+  if (mode === 'pointer') {
+    if (dataset.focusModality !== 'pointer') {
+      dataset.focusModality = 'pointer';
+    }
+  } else if ('focusModality' in dataset) {
+    delete dataset.focusModality;
+  }
+}
+
+export function suppressHover() {
+  suppressedAtPos = lastPointerPos ? { ...lastPointerPos } : null;
+  if (!hoverInactive) {
+    hoverInactive = true;
+    syncHoverInactive();
+  }
+}
+
 function enterMoving(moved: boolean) {
   lastMoveAt = performance.now();
   const changed = !active;
@@ -117,7 +154,12 @@ export function resetWindowMoveGuard() {
   active = false;
   dragPress = false;
   lastMoveAt = 0;
+  hoverInactive = false;
+  lastPointerPos = null;
+  suppressedAtPos = null;
   syncAttribute();
+  syncHoverInactive();
+  setFocusModality(null);
 }
 
 export function installWindowMoveGuard(): () => void {
@@ -128,6 +170,7 @@ export function installWindowMoveGuard(): () => void {
     };
 
     const onDown = (event: MouseEvent) => {
+      setFocusModality('pointer');
       if (event.button === 0 && event.detail <= 2 && isDragRegionEvent(event)) {
         enterMoving(false);
       } else {
@@ -148,8 +191,24 @@ export function installWindowMoveGuard(): () => void {
     };
 
     const onMove = (event: MouseEvent) => {
-      if (!active && !dragPress) return;
       if (typeof PointerEvent !== 'undefined' && event instanceof PointerEvent && event.pointerType === 'touch') return;
+      const insideViewport = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+        && event.clientX >= 0 && event.clientY >= 0
+        && event.clientX <= window.innerWidth && event.clientY <= window.innerHeight;
+      if (insideViewport) {
+        lastPointerPos = { x: event.clientX, y: event.clientY };
+      }
+      if (hoverInactive && event.buttons === 0 && insideViewport) {
+        const movedSinceSuppress = !suppressedAtPos
+          || event.clientX !== suppressedAtPos.x
+          || event.clientY !== suppressedAtPos.y;
+        if (movedSinceSuppress) {
+          hoverInactive = false;
+          suppressedAtPos = null;
+          syncHoverInactive();
+        }
+      }
+      if (!active && !dragPress) return;
       if (event.buttons !== 0) {
         lastMoveAt = performance.now();
         return;
@@ -159,13 +218,34 @@ export function installWindowMoveGuard(): () => void {
 
     const onBlur = () => {
       dragPress = false;
+      suppressHover();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        suppressHover();
+      }
+    };
+
+    const onHoverReset = () => {
+      suppressHover();
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!MODIFIER_KEYS.has(event.key)) {
+        setFocusModality(null);
+      }
     };
 
     window.addEventListener('nami:window-moving', onWindowMotion);
     window.addEventListener('nami:window-moved', onWindowMotion);
     window.addEventListener('nami:window-resized', onWindowMotion);
+    window.addEventListener('nami:hover-reset', onHoverReset);
     window.addEventListener('resize', onWindowMotion);
     window.addEventListener('blur', onBlur);
+    window.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('mouseleave', onHoverReset);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('mousedown', onDown, true);
     document.addEventListener('click', onClick, true);
@@ -178,8 +258,12 @@ export function installWindowMoveGuard(): () => void {
       window.removeEventListener('nami:window-moving', onWindowMotion);
       window.removeEventListener('nami:window-moved', onWindowMotion);
       window.removeEventListener('nami:window-resized', onWindowMotion);
+      window.removeEventListener('nami:hover-reset', onHoverReset);
       window.removeEventListener('resize', onWindowMotion);
       window.removeEventListener('blur', onBlur);
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('mouseleave', onHoverReset);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('mousedown', onDown, true);
       document.removeEventListener('click', onClick, true);
