@@ -87,14 +87,21 @@ def test_detail_metadata_height_stays_four_rows():
 
 def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_values():
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
-    assert '.clipboard-smart-rows { display: grid; grid-template-columns: minmax(52px, max-content) minmax(0, 1fr) auto;' in clipboard
+    assert '.clipboard-smart-rows { display: grid; grid-template-columns: minmax(52px, max-content) minmax(0, 1fr) auto; column-gap: 0;' in clipboard
     assert '.clipboard-smart-section { display: contents; }' in clipboard
     assert '.clipboard-smart-rows .clipboard-smart-row { display: contents; }' in clipboard
     assert '.clipboard-smart-section.clipboard-smart-divider::before { position: static; grid-column: 1 / -1; margin: 4px 0; }' in clipboard
     assert 'grid-template-columns: subgrid' not in clipboard
     assert 'max-width: 104px;' in clipboard
     assert 'text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;' in clipboard
-    assert '.clipboard-smart-rows .clipboard-smart-value { margin: 3px 0; line-height: 18px; white-space: normal; overflow-wrap: anywhere;' in clipboard
+    assert '.clipboard-smart-rows .clipboard-smart-value { margin: 0; padding: 3px 10px; line-height: 18px; white-space: normal; overflow-wrap: anywhere;' in clipboard
+    assert '.clipboard-smart-rows .clipboard-smart-row > .clipboard-smart-value:last-child,' in clipboard
+    assert '.clipboard-smart-rows .clipboard-smart-row > .clipboard-smart-jwt-value:last-child { grid-column: 2 / -1; padding-right: 0; }' in clipboard
+    assert '.clipboard-smart-rows .clipboard-smart-jwt-value .clipboard-smart-value { flex: 0 1 auto; margin: 0; padding: 0; }' in clipboard
+    assert ':is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section) .clipboard-smart-icon-button { opacity: 0; transition: opacity 0ms,' in clipboard
+    assert 'opacity 110ms ease-out 120ms' not in clipboard
+    assert ':where(:root:not([data-focus-modality=pointer])) :is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section):focus-within .clipboard-smart-icon-button:not(:disabled)' in clipboard
+    assert '.clipboard-navigation-confirm { position: absolute; inset: 0;' not in clipboard
     assert '.clipboard-detail-metadata > div > span:first-child { color: var(--history-secondary); flex: 0 0 72px; text-align: left;' in clipboard
 
 

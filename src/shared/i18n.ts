@@ -19,6 +19,7 @@ export const messages = {
   collapseDetails: ['收起预览', 'Collapse preview'],
   recordNote: ['备注', 'Note'],
   clearSearch: ['清除搜索', 'Clear search'],
+  clearTitle: ['清空标题', 'Clear title'],
   clipboardOpenEmail: ['发送邮件', 'Send Email'],
   clipboardFilterAll: ['全部', 'All'],
   clipboardAllRecords: ['全部记录', 'All records'],
