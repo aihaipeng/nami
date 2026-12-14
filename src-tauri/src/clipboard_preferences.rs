@@ -182,6 +182,8 @@ pub struct SmartViewsOptions {
     #[serde(default = "default_true")]
     pub url_params: bool,
     #[serde(default = "default_true")]
+    pub image_file_preview: bool,
+    #[serde(default = "default_true")]
     pub inline_image: bool,
     #[serde(default = "default_true")]
     pub image_qr: bool,
@@ -220,6 +222,7 @@ impl Default for SmartViewsOptions {
             date_time: true,
             math: true,
             url_params: true,
+            image_file_preview: true,
             inline_image: true,
             image_qr: true,
             image_palette: true,
@@ -249,6 +252,7 @@ pub struct SmartViewsPatch {
     pub date_time: Option<bool>,
     pub math: Option<bool>,
     pub url_params: Option<bool>,
+    pub image_file_preview: Option<bool>,
     pub inline_image: Option<bool>,
     pub image_qr: Option<bool>,
     pub image_palette: Option<bool>,
@@ -282,6 +286,7 @@ impl SmartViewsPatch {
         apply(&mut target.date_time, self.date_time);
         apply(&mut target.math, self.math);
         apply(&mut target.url_params, self.url_params);
+        apply(&mut target.image_file_preview, self.image_file_preview);
         apply(&mut target.inline_image, self.inline_image);
         apply(&mut target.image_qr, self.image_qr);
         apply(&mut target.image_palette, self.image_palette);
@@ -553,6 +558,10 @@ impl ClipboardOptions {
 
     pub(crate) fn effective_link_preview_enabled(&self) -> bool {
         self.smart_views.urls && self.link_preview_enabled
+    }
+
+    pub(crate) fn effective_image_file_preview_enabled(&self) -> bool {
+        self.smart_views.images_colors && self.smart_views.image_file_preview
     }
 
     pub(crate) fn apply_display_preview_reset(&mut self) {
@@ -1469,17 +1478,27 @@ pub async fn clipboard_smart_views_set(
         db.preference_set("clipboard_smart_views", &value)
     })
     .await?;
-    let (was_effective, is_effective) = {
+    let (was_effective, is_effective, was_image_file_effective, is_image_file_effective) = {
         let mut options = nami::lock_or_recover(&state.clipboard_options);
         let was_effective = options.effective_link_preview_enabled();
+        let was_image_file_effective = options.effective_image_file_preview_enabled();
         options.smart_views = next;
-        (was_effective, options.effective_link_preview_enabled())
+        (
+            was_effective,
+            options.effective_link_preview_enabled(),
+            was_image_file_effective,
+            options.effective_image_file_preview_enabled(),
+        )
     };
     if was_effective && !is_effective {
         state.link_preview.on_clipboard_hidden();
         crate::link_preview::clear_http_clients();
     } else if !was_effective && is_effective {
         state.link_preview.reset_favicon_state();
+    }
+    if was_image_file_effective && !is_image_file_effective {
+        state.verified_image_cache.clear_local_probes();
+        crate::media::clear_preview_source_cache();
     }
     publish_controls(&app, &state);
     Ok(next)
@@ -2671,11 +2690,19 @@ mod tests {
         // Effective link preview requires both urls group and link_preview_enabled.
         let mut opts = ClipboardOptions::default();
         assert!(opts.effective_link_preview_enabled());
+        assert!(opts.effective_image_file_preview_enabled());
         opts.smart_views.urls = false;
         assert!(!opts.effective_link_preview_enabled());
         opts.smart_views.urls = true;
         opts.link_preview_enabled = false;
         assert!(!opts.effective_link_preview_enabled());
+
+        // Effective image file preview requires both images_colors group and image_file_preview.
+        opts.smart_views.images_colors = false;
+        assert!(!opts.effective_image_file_preview_enabled());
+        opts.smart_views.images_colors = true;
+        opts.smart_views.image_file_preview = false;
+        assert!(!opts.effective_image_file_preview_enabled());
     }
 
     #[test]

@@ -3164,10 +3164,13 @@ pub async fn clipboard_record_detail(
         detail.image_index_status = Some(jobs.status(&record_id));
     }
     let root = crate::clipboard_runtime::image_root(&app)?;
-    let verified_cache = app.state::<AppState>().verified_image_cache.clone();
+    let state = app.state::<AppState>();
+    let verified_cache = state.verified_image_cache.clone();
+    let image_file_preview =
+        nami::lock_or_recover(&state.clipboard_options).effective_image_file_preview_enabled();
     let resolve_open_target = platform::capabilities().clipboard_open_target;
     let (detail, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let mut detail = crate::clipboard_detail::enrich_with_options(
+        let mut detail = crate::clipboard_detail::enrich_with_preview_options(
             detail,
             &root,
             measure_files,
@@ -3175,6 +3178,7 @@ pub async fn clipboard_record_detail(
             &directory_paths,
             Some(&verified_cache),
             resolve_open_target,
+            image_file_preview,
         )?;
         let updated_dirs = if detail.kind == "files" {
             nami::clipboard::merge_observed_directory_paths(&directory_paths, &detail.files)
@@ -3182,7 +3186,7 @@ pub async fn clipboard_record_detail(
             None
         };
         if !detail.files.is_empty() {
-            attach_file_entry_icons(&mut detail.files, 0);
+            attach_file_entry_icons(&mut detail.files, 0, image_file_preview);
         }
         if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
             let missing_icon = source
@@ -3216,19 +3220,35 @@ pub async fn clipboard_record_detail(
     Ok(detail)
 }
 
-fn attach_file_entry_icons(entries: &mut [nami::clipboard::FileEntry], base_index: usize) {
+fn resolve_file_icon_data_url(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    extension_only: bool,
+) -> Option<String> {
+    if extension_only {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        platform::file_icon_data_url_for_extension(ext, is_dir)
+    } else {
+        platform::file_icon_data_url(path, exists, is_dir)
+    }
+}
+
+fn attach_file_entry_icons(
+    entries: &mut [nami::clipboard::FileEntry],
+    base_index: usize,
+    image_file_preview: bool,
+) {
     const PER_FILE_ICON_LIMIT: usize = 48;
     for (offset, entry) in entries.iter_mut().enumerate() {
         let index = base_index.saturating_add(offset);
-        entry.icon_data_url = if index < PER_FILE_ICON_LIMIT {
-            platform::file_icon_data_url(&entry.path, entry.exists, entry.is_dir)
-        } else {
-            let ext = std::path::Path::new(&entry.path)
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
-            platform::file_icon_data_url_for_extension(ext, entry.is_dir)
-        };
+        let extension_only = index >= PER_FILE_ICON_LIMIT
+            || (!image_file_preview && entry.is_image && !entry.is_dir);
+        entry.icon_data_url =
+            resolve_file_icon_data_url(&entry.path, entry.exists, entry.is_dir, extension_only);
     }
     if !entries.is_empty() {
         platform::release_allocator_memory();
@@ -3276,6 +3296,8 @@ pub async fn clipboard_record_files_page(
             has_more: false,
         });
     }
+    let image_file_preview = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_image_file_preview_enabled();
     let (page, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
         let mut page = nami::clipboard::file_entries_page_from_paths(
             &paths,
@@ -3289,7 +3311,7 @@ pub async fn clipboard_record_files_page(
             None
         };
         if !page.entries.is_empty() {
-            attach_file_entry_icons(&mut page.entries, offset);
+            attach_file_entry_icons(&mut page.entries, offset, image_file_preview);
         }
         Ok::<_, String>((page, updated_dirs))
     })
@@ -5160,9 +5182,14 @@ pub async fn clipboard_files(
     if record.kind != "files" {
         return Err("invalid_argument".into());
     }
+    let image_file_preview = nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+        .effective_image_file_preview_enabled();
     let (summary, updated_dirs) = tauri::async_runtime::spawn_blocking(move || {
-        let (mut summary, targets) =
-            nami::clipboard::file_preview_summary_with_targets(&record.text, &directory_paths)?;
+        let (mut summary, targets) = nami::clipboard::file_preview_summary_with_options(
+            &record.text,
+            &directory_paths,
+            image_file_preview,
+        )?;
         let updated_dirs =
             nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
         summary.stack_icons = targets
@@ -5170,10 +5197,11 @@ pub async fn clipboard_files(
             .map(|target| nami::clipboard::FilesPreviewIcon {
                 is_dir: target.is_dir,
                 exists: target.exists,
-                icon_data_url: platform::file_icon_data_url(
+                icon_data_url: resolve_file_icon_data_url(
                     &target.path,
                     target.exists,
                     target.is_dir,
+                    target.extension_only,
                 ),
             })
             .collect();
