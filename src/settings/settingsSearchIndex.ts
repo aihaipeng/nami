@@ -293,7 +293,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'smartViewsGroupUrls',
     titleKey: 'smartViewsUrlParams',
     subtitleKey: 'smartViewsUrlParamsSubtitle',
-    keywords: ['url', 'query', 'params', 'clean', 'tracking', '网址', '参数', '追踪'],
+    keywords: ['url', 'query', 'hash', 'params', '网址', '参数', '查询', '哈希'],
   },
 
   // Smart Views — Images & Colors

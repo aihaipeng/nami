@@ -709,7 +709,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!showingCurlPreview || !current) return null;
     return parseCurlRequest(current.text);
   }, [showingCurlPreview, current?.text]);
-  const canSwitchUrlView = Boolean(current?.kind === 'text' && smart?.kind === 'url' && smart.hasQueryParams);
+  const canSwitchUrlView = Boolean(current?.kind === 'text' && smart?.kind === 'url');
   const activeUrlMode = canSwitchUrlView ? urlViewMode : 'raw';
   const showingUrlParamsPreview = canSwitchUrlView && activeUrlMode === 'params';
   const urlParamsPreview = useMemo(() => {
@@ -1876,11 +1876,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         alt={activeLinkPreviewTitle ?? ''}
         onError={() => setLinkPreviewImageFailed(true)}
       />}
-      {isLinkRecord
+      {isHttpLinkRecord && linkPreviewEnabled
         ? <ClipboardUrlCard
           source={<ClipboardTextPreview as="div" text={displayedText} recognized={recognizedText} showInvisible={showInvisibleCharacters} className="clipboard-detail-text" data-tauri-drag-region="false" />}
           sourceText={current?.text ?? displayedText}
-          url={smart?.kind === 'url' ? smart : null}
           title={activeLinkPreviewTitle}
           finalUrl={activeLinkPreviewFinalUrl}
           recordKey={recordKey}
@@ -1957,7 +1956,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${activeJsonMode}:${activeDecodedMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${activeJsonMode}:${activeDecodedMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewEnabled}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}

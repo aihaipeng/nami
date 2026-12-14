@@ -152,9 +152,6 @@ export interface SmartDateTime {
 
 export interface SmartUrl {
   kind: 'url';
-  cleanUrl: string | null;
-  removedTrackingCount: number;
-  hasQueryParams: boolean;
 }
 
 export interface SmartJwt {
@@ -264,14 +261,6 @@ const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
 const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
 const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const DECODED_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
-const TRACKING_PARAMS = new Set([
-  'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'twclid', 'ttclid', 'yclid', 'li_fat_id',
-  'mc_cid', 'mc_eid', 'igshid', 'igsh', 'si', 'spm', 'spm_id_from', 'from_spmid', 'vd_source',
-  'share_source', 'share_medium', 'share_plat', 'share_session_id', 'share_tag', 'share_times',
-  'share_from', 'is_story_h5', 'buvid', 'up_id', 'ref_src', 'ref_url', '_hsenc', '_hsmi', 'mkt_tok',
-  'oly_anon_id', 'oly_enc_id', 'rb_clickid', 'wickedid', 's_kwcid', 'ef_id', 'guccounter',
-  'guce_referrer', 'guce_referrer_sig',
-]);
 const RFC2822_MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
@@ -653,50 +642,15 @@ export function parseSmartDateTime(trimmed: string): SmartDateTime | null {
   return null;
 }
 
-function isTrackingParam(key: string): boolean {
-  const lower = key.toLowerCase();
-  return lower.startsWith('utm_') || TRACKING_PARAMS.has(lower);
-}
-
-function parseSmartUrlFromUrl(trimmed: string, url: URL): SmartUrl | null {
-  let removedTrackingCount = 0;
-  const kept: Array<[string, string]> = [];
-  if (url.search.length > 1) {
-    for (const [key, value] of url.searchParams.entries()) {
-      if (isTrackingParam(key)) removedTrackingCount += 1;
-      else kept.push([key, value]);
-    }
-  }
-
-  let cleanUrl: string | null = null;
-  if (removedTrackingCount > 0) {
-    const clean = new URL(url.toString());
-    clean.search = '';
-    for (const [key, value] of kept) clean.searchParams.append(key, value);
-    const serialized = clean.toString();
-    if (serialized !== trimmed) {
-      cleanUrl = serialized;
-    } else {
-      removedTrackingCount = 0;
-    }
-  }
-
-  const hasQueryParams = hasSmartUrlQueryParams(url);
-  if (cleanUrl === null && !hasQueryParams) return null;
-
-  return {
-    kind: 'url',
-    cleanUrl,
-    removedTrackingCount,
-    hasQueryParams,
-  };
+function parseSmartUrlFromUrl(url: URL): SmartUrl | null {
+  return hasSmartUrlQueryParams(url) ? { kind: 'url' } : null;
 }
 
 export function parseSmartUrl(trimmed: string): SmartUrl | null {
   if (!trimmed.includes('?')) return null;
   const parsed = parseClipboardLinkTrimmed(trimmed);
   if (!parsed || !parsed.httpPreviewable) return null;
-  return parseSmartUrlFromUrl(trimmed, parsed.url);
+  return parseSmartUrlFromUrl(parsed.url);
 }
 
 function decodeBase64Bytes(input: string, urlSafe: boolean): Uint8Array | null {
@@ -1464,7 +1418,7 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
         && raw.length <= MAX_SMART_TEXT_CHARS
         && link.httpPreviewable
         && trimmed.includes('?')
-        ? parseSmartUrlFromUrl(trimmed, link.url)
+        ? parseSmartUrlFromUrl(link.url)
         : null;
       return makeResult({
         kind: 'link',
@@ -1527,7 +1481,7 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
     const link = parseClipboardLinkTrimmed(trimmed);
     if (link) {
       return link.httpPreviewable && trimmed.includes('?')
-        ? parseSmartUrlFromUrl(trimmed, link.url)
+        ? parseSmartUrlFromUrl(link.url)
         : null;
     }
     if (isClipboardFtpUrlTrimmed(trimmed)) return null;
