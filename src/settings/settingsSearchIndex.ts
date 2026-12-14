@@ -298,6 +298,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 
   // Smart Views — Images & Colors
   {
+    key: 'smartViews.imageFilePreview',
+    page: 'smartViews',
+    sectionTitleKey: 'smartViewsGroupImagesColors',
+    titleKey: 'smartViewsImageFilePreview',
+    subtitleKey: 'smartViewsImageFilePreviewSubtitle',
+    keywords: ['image', 'file', 'photo', 'thumbnail', 'preview', 'png', 'jpg', 'svg', '图片', '文件', '缩略图', '预览'],
+  },
+  {
     key: 'smartViews.inlineImage',
     page: 'smartViews',
     sectionTitleKey: 'smartViewsGroupImagesColors',

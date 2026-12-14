@@ -735,6 +735,8 @@ export const messages = {
   smartViewsMathSubtitle: ['计算四则与幂运算表达式的结果', 'Evaluate arithmetic and power expressions'],
   smartViewsUrlParams: ['网址参数', 'URL Parameters'],
   smartViewsUrlParamsSubtitle: ['解析网址查询参数并清理常见追踪参数', 'Parse URL query parameters and remove common tracking parameters'],
+  smartViewsImageFilePreview: ['图片文件预览', 'Image File Preview'],
+  smartViewsImageFilePreviewSubtitle: ['在列表与详情页中展示单个图片文件的缩略图与完整预览', 'Show thumbnails and full previews for single image files in the list and detail pane'],
   smartViewsInlineImage: ['内嵌图片预览', 'Inline Image Preview'],
   smartViewsInlineImageSubtitle: ['预览并放大 SVG 源码与 Base64 Data URI 图像', 'Preview and zoom SVG markup and Base64 Data URI images'],
   smartViewsImageQr: ['图片二维码识别', 'Image QR Codes'],

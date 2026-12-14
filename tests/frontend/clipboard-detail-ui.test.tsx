@@ -6306,3 +6306,46 @@ it('formats zh-CN smart copy aria-labels cleanly without extra spaces and uses c
   expect(await within(zhPane()).findByRole('button', { name: '复制全部参数' })).toBeTruthy();
   expect(within(zhPane()).getByRole('button', { name: '复制foo' })).toBeTruthy();
 });
+
+it('falls back single image files to plain file card without image preview or palette when imageFilePreview is disabled while keeping raw images intact', async () => {
+  records[1] = {
+    ...first(),
+    id: 'first',
+    kind: 'files',
+    text: JSON.stringify(['/tmp/photo.png']),
+    files: [{ path: '/tmp/photo.png', name: 'photo.png', exists: true, isDir: false, isImage: true, previewable: true, iconDataUrl: 'data:image/png;base64,aWNvbg==' }],
+  };
+  records[2] = {
+    ...first(),
+    id: 'raw-img',
+    kind: 'image',
+    text: '',
+    width: 120,
+    height: 90,
+    files: [],
+  };
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imageFilePreview: false };
+  await mount('clipboard');
+  await waitFor(() => expect(row('first')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
+
+  const detail = pane();
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-files')).not.toBeNull());
+  expect(detail.querySelector('.clipboard-image-preview')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-palette')).toBeNull();
+  expect(detail.querySelector('.clipboard-smart-file-head .clipboard-file img')?.getAttribute('src')).toBe('data:image/png;base64,aWNvbg==');
+
+  // Hot-enabling imageFilePreview immediately switches the active single image file to full image preview.
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imageFilePreview: true };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).not.toBeNull());
+
+  // Disabling the imagesColors group also disables single image file preview, while raw clipboard images still render.
+  bridge.snapshot.clipboardControls.smartViews = { ...DEFAULT_SMART_VIEWS, imagesColors: false };
+  await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).toBeNull());
+  expect(detail.querySelector('.clipboard-smart-files')).not.toBeNull();
+
+  fireEvent.mouseMove(row('raw-img'), { clientX: 40, clientY: 90 });
+  await waitFor(() => expect(detail.querySelector('.clipboard-image-preview')).not.toBeNull());
+});

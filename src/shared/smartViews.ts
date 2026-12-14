@@ -11,6 +11,7 @@ export type SmartViewsItemKey =
   | 'dateTime'
   | 'math'
   | 'urlParams'
+  | 'imageFilePreview'
   | 'inlineImage'
   | 'imageQr'
   | 'imagePalette'
@@ -39,6 +40,7 @@ export const DEFAULT_SMART_VIEWS: Readonly<SmartViewsOptions> = {
   dateTime: true,
   math: true,
   urlParams: true,
+  imageFilePreview: true,
   inlineImage: true,
   imageQr: true,
   imagePalette: true,
@@ -60,6 +62,7 @@ export const SMART_VIEW_ITEM_GROUP: Readonly<Record<SmartViewsItemKey, SmartView
   dateTime: 'docsUtilities',
   math: 'docsUtilities',
   urlParams: 'urls',
+  imageFilePreview: 'imagesColors',
   inlineImage: 'imagesColors',
   imageQr: 'imagesColors',
   imagePalette: 'imagesColors',

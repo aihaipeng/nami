@@ -5,6 +5,7 @@ import {
   Braces,
   CalendarClock,
   Clock,
+  FileImage,
   FileText,
   Info,
   KeyRound,
@@ -121,6 +122,13 @@ const SMART_VIEW_GROUPS: readonly SmartViewGroupSpec[] = [
     id: 'imagesColors',
     titleKey: 'smartViewsGroupImagesColors',
     items: [
+      {
+        id: 'imageFilePreview',
+        settingKey: 'smartViews.imageFilePreview',
+        labelKey: 'smartViewsImageFilePreview',
+        subtitleKey: 'smartViewsImageFilePreviewSubtitle',
+        icon: <FileImage aria-hidden="true" />,
+      },
       {
         id: 'inlineImage',
         settingKey: 'smartViews.inlineImage',
