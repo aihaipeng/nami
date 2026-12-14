@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { suppressHover } from './windowMoveGuard';
 
 let pendingOutsideFocusFrame = 0;
 
@@ -186,6 +187,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
     observer.observe(element);
     place();
     if (role !== 'tooltip') {
+      suppressHover();
       panelOutsideSwallower.clear();
       cancelAnimationFrame(pendingOutsideFocusFrame);
       pendingOutsideFocusFrame = 0;
@@ -244,6 +246,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
     window.addEventListener('resize', dismissOnResize);
     window.addEventListener('nami:window-moved', dismiss);
     return () => {
+      if (role !== 'tooltip') suppressHover();
       observer.disconnect();
       settingsScroll?.removeEventListener('scroll', dismissForScroll);
       document.removeEventListener('pointerdown', outside, true);
