@@ -258,6 +258,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const pendingDetailSelect = useRef<string | null>(null);
   const pendingHoverSelectFrame = useRef<number | null>(null);
   const pendingHoverSelectId = useRef<string | null>(null);
+  const pendingRepeatSelectFrame = useRef<number | null>(null);
+  const pendingRepeatSelectTarget = useRef<{ id: string; explicit: boolean } | null>(null);
   const middlePressId = useRef<string | null>(null);
   const suppressFocusPreview = useRef<string | null>(null);
   const suppressFocusNoteReveal = useRef<string | null>(null);
@@ -320,6 +322,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       pendingHoverSelectFrame.current = null;
     }
     pendingHoverSelectId.current = null;
+  }, []);
+  const cancelRepeatSelect = useCallback(() => {
+    if (pendingRepeatSelectFrame.current !== null) {
+      window.cancelAnimationFrame(pendingRepeatSelectFrame.current);
+      pendingRepeatSelectFrame.current = null;
+    }
+    pendingRepeatSelectTarget.current = null;
   }, []);
   const cancelHoverPreview = useCallback(() => {
     if (hoverPreviewTimer.current !== null) {
@@ -506,7 +515,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     hoverPreviewTimer.current = window.setTimeout(() => openHoveredDetail(recordId), ctx.delayMs);
   }
-  useEffect(() => () => { cancelHoverPreview(); cancelHoverSelect(); }, [cancelHoverPreview, cancelHoverSelect]);
+  useEffect(() => () => { cancelHoverPreview(); cancelHoverSelect(); cancelRepeatSelect(); }, [cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect]);
   useEffect(() => {
     const visible = snapshot.window.clipboardDetailVisible;
     cancelHoverSelect();
@@ -514,16 +523,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       hoverPreviewOpening.current = false;
       cancelHoverPreview();
     } else if (wasDetailVisible.current && active && snapshot.window.clipboardVisible) {
+      cancelRepeatSelect();
       suppressedHoverRow.current = hoveredRow.current;
       cancelHoverPreview();
+    } else {
+      cancelRepeatSelect();
     }
     wasDetailVisible.current = visible;
-  }, [snapshot.window.clipboardDetailVisible, active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect]);
+  }, [snapshot.window.clipboardDetailVisible, active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect]);
   useEffect(() => {
     const visible = active && snapshot.window.clipboardVisible;
     if (!visible) {
       cancelHoverPreview();
       cancelHoverSelect();
+      cancelRepeatSelect();
       clearNoteReveal();
       pointerHoverLocked.current = false;
       pointerHoverPos.current = null;
@@ -531,7 +544,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       suppressedHoverRow.current = null;
       hoverPreviewOpening.current = false;
     }
-  }, [active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
+  }, [active, snapshot.window.clipboardVisible, cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect, clearNoteReveal]);
   useEffect(() => {
     if (!active) return;
     const clearHoverState = () => {
@@ -566,10 +579,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (editorBlocked || menuOpen || pendingDelete) {
       cancelHoverPreview();
       cancelHoverSelect();
+      cancelRepeatSelect();
       clearNoteReveal();
       middlePressId.current = null;
     }
-  }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
+  }, [editorBlocked, menuOpen, pendingDelete, cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect, clearNoteReveal]);
   useEffect(() => {
     if (editorBlocked || pendingDelete) setCommandHeld(false);
   }, [editorBlocked, pendingDelete]);
@@ -633,7 +647,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return () => { disposed = true; remove?.(); };
   }, [native, snapshot.window.recordsSession, resetTransientState, resetOnHide]);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
-  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); closeMenu(); clearNoteReveal(); middlePressId.current = null; }, [query, bookmarkId, kindFilter, cancelHoverPreview, cancelHoverSelect, closeMenu, clearNoteReveal]);
+  useEffect(() => { cancelHoverPreview(); cancelHoverSelect(); cancelRepeatSelect(); closeMenu(); clearNoteReveal(); middlePressId.current = null; }, [query, bookmarkId, kindFilter, cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect, closeMenu, clearNoteReveal]);
   useEffect(() => {
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Element && event.target.closest('.record-context-menu-keys'))) closeMenu();
@@ -668,7 +682,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [native, closeMenu]);
 
   function previewRecord(id: string, explicit = false) {
-    if (explicit) cancelHoverSelect();
+    if (explicit) {
+      cancelHoverSelect();
+      cancelRepeatSelect();
+    }
     if (!explicit && snapshot.window.recordsBrowsing === false) return;
     if (!snapshot.window.clipboardDetailVisible || (!explicit && (snapshot.window.clipboardDetailId === id || pendingDetailSelect.current === id)) || editorBlocked) return;
     pendingDetailSelect.current = id;
@@ -684,6 +701,30 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         const nextId = pendingHoverSelectId.current;
         pendingHoverSelectId.current = null;
         if (nextId) previewRecordRef.current(nextId);
+      });
+    }
+  }, []);
+  const flushRepeatSelect = useCallback(() => {
+    if (pendingRepeatSelectFrame.current !== null) {
+      window.cancelAnimationFrame(pendingRepeatSelectFrame.current);
+      pendingRepeatSelectFrame.current = null;
+    }
+    const target = pendingRepeatSelectTarget.current;
+    pendingRepeatSelectTarget.current = null;
+    if (target && activeRef.current) {
+      previewRecordRef.current(target.id, target.explicit);
+    }
+  }, []);
+  const scheduleRepeatSelect = useCallback((id: string, explicit = false) => {
+    pendingRepeatSelectTarget.current = { id, explicit };
+    if (pendingRepeatSelectFrame.current === null) {
+      pendingRepeatSelectFrame.current = window.requestAnimationFrame(() => {
+        pendingRepeatSelectFrame.current = null;
+        const target = pendingRepeatSelectTarget.current;
+        pendingRepeatSelectTarget.current = null;
+        if (target && activeRef.current) {
+          previewRecordRef.current(target.id, target.explicit);
+        }
       });
     }
   }, []);
@@ -846,7 +887,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     if (listHandle.current?.scrollToId(id, 'instant')) pendingFocus.current = id;
   }
-  function focusKeyboardRow(id: string) {
+  function focusKeyboardRow(id: string, coalesceRepeat = false) {
+    if (coalesceRepeat) {
+      focusRow(id, false, true);
+      scheduleRepeatSelect(id, snapshot.window.recordsBrowsing === false);
+      return;
+    }
+    cancelRepeatSelect();
     const previousActive = document.activeElement;
     focusRow(id, true, true);
     if (snapshot.window.recordsBrowsing === false || (previousActive === rowRefs.current.get(id) && snapshot.window.clipboardDetailId !== id)) {
@@ -1317,9 +1364,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         return;
       }
       if (next) {
-        focusKeyboardRow(next.id);
+        focusKeyboardRow(next.id, key.repeat);
       } else if (!fromRecord) {
-        focusRow(record.id, true, true);
+        focusRow(record.id, !key.repeat, true);
       } else {
         setNoteReveal(record.title && record.kind !== 'image' ? { mode: 'keyboard', id: record.id } : null);
       }
@@ -1425,14 +1472,24 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => {
     if (!active) return;
     const keydown = (event: KeyboardEvent) => handleClipboardKeyDown(event);
+    const keyup = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        flushRepeatSelect();
+      }
+    };
     const copy = (event: ClipboardEvent) => handleClipboardCopy(event);
+    const blur = () => flushRepeatSelect();
     window.addEventListener('keydown', keydown);
+    window.addEventListener('keyup', keyup);
     window.addEventListener('copy', copy);
+    window.addEventListener('blur', blur);
     return () => {
       window.removeEventListener('keydown', keydown);
+      window.removeEventListener('keyup', keyup);
       window.removeEventListener('copy', copy);
+      window.removeEventListener('blur', blur);
     };
-  }, [active]);
+  }, [active, flushRepeatSelect]);
   useEffect(() => {
     if (!active) return;
     const onLocalFeedback = (event: Event) => {
@@ -1576,6 +1633,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         setNoteReveal(!pointerFocus && record.title && record.kind !== 'image' ? { mode: 'keyboard', id: record.id } : null);
       }
       if (suppressFocusPreview.current === record.id) return;
+      cancelRepeatSelect();
       previewRecord(record.id);
     },
     onBlurRow: (id) => {
@@ -1588,6 +1646,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     onMouseDownRow: (event, id) => {
       cancelHoverPreview();
       cancelHoverSelect();
+      cancelRepeatSelect();
       clearNoteReveal();
       suppressedHoverRow.current = id;
       if (event.button === 1) {
@@ -1649,7 +1708,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         rowRefs.current.set(id, element);
         if (pendingFocus.current === id && active && visibleIds.has(id)) {
           pendingFocus.current = null;
-          element.focus({ preventScroll: true });
+          if (pendingRepeatSelectTarget.current?.id === id) {
+            suppressFocusPreview.current = id;
+            try {
+              element.focus({ preventScroll: true });
+            } finally {
+              if (suppressFocusPreview.current === id) suppressFocusPreview.current = null;
+            }
+          } else {
+            element.focus({ preventScroll: true });
+          }
         }
       } else {
         rowRefs.current.delete(id);
@@ -1659,6 +1727,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (!native || !snapshot.capabilities.clipboardDrag || editorBlocked || menuOpen) return;
       cancelHoverPreview();
       cancelHoverSelect();
+      cancelRepeatSelect();
       clearNoteReveal();
       event.preventDefault();
       void dragRecord(id);

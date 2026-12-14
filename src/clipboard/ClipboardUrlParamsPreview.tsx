@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import type { Translate } from '../shared/i18n';
 import { useActionDone } from '../shared/useActionDone';
-import { formatCopyLabel, SmartCopyButton } from './ClipboardSmartDetail';
+import { formatCopyLabel, SmartCopyButton } from './SmartCardPrimitives';
 import { formatUrlQueryParamsJson, type ParsedUrlQueryParams } from './smartUrlQuery';
 
 export const ClipboardUrlParamsPreview = memo(function ClipboardUrlParamsPreview({

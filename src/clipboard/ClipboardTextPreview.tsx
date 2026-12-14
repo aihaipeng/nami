@@ -26,7 +26,7 @@ import {
   type TextRecognitionResult,
 } from './contentRecognition';
 import { EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
-import { tokenizeInvisibleCharacters } from './invisibleCharacters';
+import { MAX_INVISIBLE_MARKERS, tokenizeInvisibleCharacters } from './invisibleCharacters';
 import {
   canonicalFaviconHost,
   getFaviconEpoch,
@@ -432,15 +432,22 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
   );
 });
 
-function renderInvisibleText(text: string): ReactNode {
-  return tokenizeInvisibleCharacters(text).map((token, index) => {
+function renderInvisibleText(text: string, maxMarkers = MAX_INVISIBLE_MARKERS): { content: ReactNode; emittedMarkers: number } {
+  if (maxMarkers <= 0) {
+    return { content: text, emittedMarkers: 0 };
+  }
+  let emittedMarkers = 0;
+  const nodes = tokenizeInvisibleCharacters(text, maxMarkers).map((token, index) => {
     if (token.kind === 'space') {
+      emittedMarkers += 1;
       return <span key={index} className="clipboard-invis-space" data-invis="·">{' '}</span>;
     }
     if (token.kind === 'tab') {
+      emittedMarkers += 1;
       return <span key={index} className="clipboard-invis-tab" data-invis="⇥">{'\t'}</span>;
     }
     if (token.kind === 'newline') {
+      emittedMarkers += 1;
       return (
         <Fragment key={index}>
           <span className="clipboard-invis-newline" aria-hidden="true" />
@@ -450,6 +457,7 @@ function renderInvisibleText(text: string): ReactNode {
     }
     return token.text;
   });
+  return { content: emittedMarkers === 0 ? text : nodes, emittedMarkers };
 }
 
 export const ClipboardTextPreview = memo(function ClipboardTextPreview({
@@ -508,14 +516,30 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   const showInvisibles = showInvisible && !filePreviewMode && detailPreview !== null;
   const invisibleChunks = useMemo(() => {
     if (!showInvisibles || !detailPreview?.chunks) return null;
-    return detailPreview.chunks.map((chunk, index, all) => ({
-      content: renderInvisibleText(chunk.text),
-      trailingBreak: index < all.length - 1 && !chunk.text.endsWith('\r'),
-    }));
+    let remainingMarkers = MAX_INVISIBLE_MARKERS;
+    return detailPreview.chunks.map((chunk, index, all) => {
+      if (remainingMarkers <= 0) {
+        return {
+          content: chunk.text,
+          trailingBreak: false,
+        };
+      }
+      const { content, emittedMarkers } = renderInvisibleText(chunk.text, remainingMarkers);
+      remainingMarkers = Math.max(0, remainingMarkers - emittedMarkers);
+      const wantsTrailingBreak = index < all.length - 1 && !chunk.text.endsWith('\r');
+      const trailingBreak = wantsTrailingBreak && remainingMarkers > 0;
+      if (trailingBreak) {
+        remainingMarkers -= 1;
+      }
+      return {
+        content,
+        trailingBreak,
+      };
+    });
   }, [showInvisibles, detailPreview]);
   const invisibleBody = useMemo(() => {
     if (!showInvisibles || !detailPreview || detailPreview.chunks) return null;
-    return renderInvisibleText(detailPreview.text);
+    return renderInvisibleText(detailPreview.text, MAX_INVISIBLE_MARKERS).content;
   }, [showInvisibles, detailPreview]);
   const Tag = as;
 
