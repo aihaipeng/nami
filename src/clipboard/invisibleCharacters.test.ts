@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { tokenizeInvisibleCharacters } from './invisibleCharacters';
+import { MAX_INVISIBLE_MARKERS, tokenizeInvisibleCharacters } from './invisibleCharacters';
 
 describe('tokenizeInvisibleCharacters', () => {
   it('returns an empty array for an empty string', () => {
@@ -73,5 +73,23 @@ describe('tokenizeInvisibleCharacters', () => {
       { kind: 'text', text: '🚀 a b' },
     ]);
     expect(tokens.map((t) => t.text).join('')).toBe(input);
+  });
+
+  it('caps emitted marker tokens at maxMarkers while reconstructing the exact original text', () => {
+    expect(MAX_INVISIBLE_MARKERS).toBe(4_000);
+
+    const mixed = '  alpha\t\tbeta   gamma\n\t  delta\r\n  epsilon';
+    for (const limit of [0, 1, 3, 5, 8]) {
+      const tokens = tokenizeInvisibleCharacters(mixed, limit);
+      const markerCount = tokens.filter((t) => t.kind !== 'text').length;
+      expect(markerCount).toBeLessThanOrEqual(limit);
+      expect(tokens.map((t) => t.text).join('')).toBe(mixed);
+    }
+
+    const huge = `${'  a\tb\n'.repeat(2_000)}`;
+    const cappedTokens = tokenizeInvisibleCharacters(huge, MAX_INVISIBLE_MARKERS);
+    const cappedMarkers = cappedTokens.filter((t) => t.kind !== 'text').length;
+    expect(cappedMarkers).toBe(MAX_INVISIBLE_MARKERS);
+    expect(cappedTokens.map((t) => t.text).join('')).toBe(huge);
   });
 });

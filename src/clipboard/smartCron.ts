@@ -160,6 +160,10 @@ export function parseSmartCron(trimmed: string): SmartCron | null {
   };
 }
 
+export function isValidCronExpression(trimmed: string): boolean {
+  return parseSmartCron(trimmed) !== null;
+}
+
 function matchesCronDay(cron: SmartCron, date: Date): boolean {
   if (cron.dom.wildcard && cron.dow.wildcard) return true;
   const domMatch = cron.dom.valueSet.has(date.getDate());

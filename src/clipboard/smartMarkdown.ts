@@ -32,6 +32,9 @@ const MAX_SMART_MARKDOWN_CHARS = 65_536;
 const MAX_SMART_MARKDOWN_LINES = 1_500;
 const MAX_BLOCKQUOTE_DEPTH = 4;
 const MAX_INLINE_DEPTH = 4;
+const MAX_MARKDOWN_LINK_URL_CHARS = 2_048;
+export const MAX_MARKDOWN_TABLE_ROWS = 200;
+export const MAX_MARKDOWN_TABLE_COLS = 30;
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)[ \t]*$/;
 const HEADING_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
@@ -43,9 +46,37 @@ const TASK_PREFIX_RE = /^\[([ xX])\][ \t]+(.*)$/;
 const BLOCKQUOTE_RE = /^[ \t]{0,3}>[ \t]?(.*)$/;
 
 const STRONG_SIGNAL_RE = /\*\*(?!\s)[^*\r\n]+?(?<!\s)\*\*|~~(?!\s)[^~\r\n]+?(?<!\s)~~/;
-const LINK_SIGNAL_RE = /!?\[[^\]\r\n]+\]\((?:https?:\/\/|mailto:|\/|#)[^)\s\r\n]+\)/i;
+const LINK_SIGNAL_RE = /!?\[[^\[\]\r\n]+\]\((?:https?:\/\/|mailto:|\/|#)[^)\s\r\n]+\)/i;
 const INLINE_CODE_SIGNAL_RE = /`[^`\r\n]+`/;
-const CODE_LINE_RE = /^(?:import\s+|export\s+|from\s+\S+\s+import\s+|def\s+\w+\s*\(|class\s+\w+|function\s+\w+|(?:const|let|var)\s+\w+\s*=|pub\s+(?:fn|struct|enum|mod)\s+|fn\s+\w+\s*\(|package\s+\w+|#include\b|SELECT\s+.+\s+FROM\b)/;
+const CODE_LINE_RE = /^(?:import\s+|export\s+|from\s+\S+\s+import\s+|def\s+\w+\s*\(|class\s+\w+|function\s+\w+|(?:const|let|var)\s+\w+\s*=|pub\s+(?:fn|struct|enum|mod)\s+|fn\s+\w+\s*\(|package\s+\w+|#include\b)/;
+
+function isSqlSelectFromLine(stripped: string): boolean {
+  if (!stripped.startsWith('SELECT') || stripped.length < 13) return false;
+  let i = 6;
+  while (i < stripped.length) {
+    const code = stripped.charCodeAt(i);
+    if (code !== 32 && (code < 9 || code > 13)) break;
+    i += 1;
+  }
+  if (i === 6 || i >= stripped.length) return false;
+  let searchFrom = i + 1;
+  while (searchFrom < stripped.length) {
+    const idx = stripped.indexOf('FROM', searchFrom);
+    if (idx === -1) return false;
+    const prev = stripped.charCodeAt(idx - 1);
+    const prevIsWs = prev === 32 || (prev >= 9 && prev <= 13);
+    const next = idx + 4 < stripped.length ? stripped.charCodeAt(idx + 4) : 32;
+    const nextIsBoundary = !(
+      (next >= 48 && next <= 57)
+      || (next >= 65 && next <= 90)
+      || (next >= 97 && next <= 122)
+      || next === 95
+    );
+    if (prevIsWs && nextIsBoundary) return true;
+    searchFrom = idx + 4;
+  }
+  return false;
+}
 
 function hasMarkdownHintChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -67,7 +98,7 @@ function hasMarkdownHintChar(text: string): boolean {
   return false;
 }
 
-function splitTableRow(line: string): string[] {
+function splitTableRow(line: string, maxCols = MAX_MARKDOWN_TABLE_COLS): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
   if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
@@ -79,18 +110,21 @@ function splitTableRow(line: string): string[] {
       i += 1;
     } else if (trimmed[i] === '|') {
       cells.push(current.trim());
+      if (cells.length >= maxCols) return cells;
       current = '';
     } else {
       current += trimmed[i];
     }
   }
-  cells.push(current.trim());
+  if (cells.length < maxCols) {
+    cells.push(current.trim());
+  }
   return cells;
 }
 
 function parseTableAlignments(line: string, expectedCols: number): MarkdownAlignment[] | null {
   if (!TABLE_SEP_RE.test(line)) return null;
-  const cells = splitTableRow(line);
+  const cells = splitTableRow(line, expectedCols);
   if (cells.length < 2) return null;
   const alignments: MarkdownAlignment[] = [];
   for (let i = 0; i < expectedCols; i += 1) {
@@ -115,18 +149,35 @@ function isSafeLinkHref(raw: string): string | null {
   return null;
 }
 
+function isRepeatedFenceChar(trimmedLine: string, fenceCode: number, minLen: number): boolean {
+  if (trimmedLine.length < minLen) return false;
+  for (let i = 0; i < trimmedLine.length; i += 1) {
+    if (trimmedLine.charCodeAt(i) !== fenceCode) return false;
+  }
+  return true;
+}
+
+function exceedsMarkdownLineLimit(text: string, maxLines: number): boolean {
+  let lineCount = 1;
+  let nlIdx = text.indexOf('\n');
+  while (nlIdx !== -1) {
+    lineCount += 1;
+    if (lineCount > maxLines) return true;
+    nlIdx = text.indexOf('\n', nlIdx + 1);
+  }
+  return false;
+}
+
 export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
   if (trimmed.length < 8 || trimmed.length > MAX_SMART_MARKDOWN_CHARS || !hasMarkdownHintChar(trimmed)) {
     return null;
   }
   if (trimmed.startsWith('#!')) return null;
+  if (exceedsMarkdownLineLimit(trimmed, MAX_SMART_MARKDOWN_LINES)) return null;
 
   const lines = trimmed.split(/\r?\n/);
-  if (lines.length > MAX_SMART_MARKDOWN_LINES) return null;
-  let inFenceChar = '';
+  let inFenceCode = 0;
   let inFenceLen = 0;
-  let hasClosedFence = false;
-  let hasTable = false;
   let hasHeading = false;
   let hasEmphasis = false;
   let hasLink = false;
@@ -140,19 +191,16 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (inFenceChar) {
-      const closeTrim = line.trim();
-      if (closeTrim.length >= inFenceLen && closeTrim.split('').every((c) => c === inFenceChar)) {
-        hasClosedFence = true;
-        inFenceChar = '';
-        inFenceLen = 0;
+    if (inFenceCode !== 0) {
+      if (isRepeatedFenceChar(line.trim(), inFenceCode, inFenceLen)) {
+        return { kind: 'markdown' };
       }
       continue;
     }
 
     const fenceOpen = FENCE_OPEN_RE.exec(line);
     if (fenceOpen) {
-      inFenceChar = fenceOpen[1][0];
+      inFenceCode = fenceOpen[1].charCodeAt(0);
       inFenceLen = fenceOpen[1].length;
       continue;
     }
@@ -161,32 +209,45 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
     if (!stripped) continue;
     nonEmptyLines += 1;
 
-    if (CODE_LINE_RE.test(stripped) || stripped.endsWith(';') || stripped.endsWith('{') || stripped === '}') {
+    if (
+      !hasLink
+      && !hasEmphasis
+      && (CODE_LINE_RE.test(stripped) || isSqlSelectFromLine(stripped) || stripped.endsWith(';') || stripped.endsWith('{') || stripped === '}')
+    ) {
       codeLikeLines += 1;
     }
 
-    if (!hasTable && i + 1 < lines.length && line.includes('|') && TABLE_SEP_RE.test(lines[i + 1])) {
-      if (splitTableRow(line).length >= 2) hasTable = true;
+    if (i + 1 < lines.length && line.includes('|') && TABLE_SEP_RE.test(lines[i + 1])) {
+      if (splitTableRow(line).length >= 2) return { kind: 'markdown' };
     }
     if (!hasHeading && HEADING_RE.test(line)) hasHeading = true;
     if (!hasHr && HR_RE.test(line)) hasHr = true;
     if (!hasBlockquote && BLOCKQUOTE_RE.test(line) && stripped.length > 1) hasBlockquote = true;
     if (!hasEmphasis && STRONG_SIGNAL_RE.test(line)) hasEmphasis = true;
-    if (!hasLink && LINK_SIGNAL_RE.test(line)) hasLink = true;
+    if (!hasLink && line.includes('](') && LINK_SIGNAL_RE.test(line)) hasLink = true;
     if (!hasInlineCode && INLINE_CODE_SIGNAL_RE.test(line)) hasInlineCode = true;
 
-    const unordered = UNORDERED_ITEM_RE.exec(line);
-    if (unordered) {
-      listItemCount += 1;
-      if (TASK_PREFIX_RE.test(unordered[1])) hasTaskItem = true;
-    } else if (ORDERED_ITEM_RE.test(line)) {
-      listItemCount += 1;
+    if (listItemCount < 2 && !hasTaskItem) {
+      const unordered = UNORDERED_ITEM_RE.exec(line);
+      if (unordered) {
+        listItemCount += 1;
+        if (TASK_PREFIX_RE.test(unordered[1])) hasTaskItem = true;
+      } else if (ORDERED_ITEM_RE.test(line)) {
+        listItemCount += 1;
+      }
     }
-  }
 
-  // Strong standalone Markdown constructs.
-  if (hasClosedFence || hasTable) {
-    return { kind: 'markdown' };
+    if (hasLink || hasEmphasis) {
+      let signals = 0;
+      if (hasHeading) signals += 1;
+      if (hasEmphasis) signals += 1;
+      if (hasLink) signals += 1;
+      if (hasBlockquote) signals += 1;
+      if (hasInlineCode) signals += 1;
+      if (hasHr) signals += 1;
+      if (listItemCount >= 2 || hasTaskItem) signals += 1;
+      if (signals >= 2) return { kind: 'markdown' };
+    }
   }
 
   // Exclude code/config snippets (e.g. Python/Shell/JS files with `# comments`) when no strong Markdown prose exists.
@@ -230,6 +291,14 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
     }
   };
 
+  const noCloseDelims = new Set<string>();
+  let minUnmatchedTickLen = Number.POSITIVE_INFINITY;
+  let noCloseBracket = false;
+  let cachedCloseBracket = -2;
+  let noCloseParen = false;
+  let failedUrlScanChars = 0;
+  const failedUrlScanBudget = Math.max(8_192, len * 2);
+
   let i = 0;
   while (i < len) {
     const ch = input[i];
@@ -254,7 +323,7 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
       let tickEnd = i;
       while (tickEnd < len && input[tickEnd] === '`') tickEnd += 1;
       const ticks = input.slice(i, tickEnd);
-      const close = input.indexOf(ticks, tickEnd);
+      const close = ticks.length >= minUnmatchedTickLen ? -1 : input.indexOf(ticks, tickEnd);
       if (close !== -1) {
         flushPlain();
         const inner = input.slice(tickEnd, close);
@@ -265,19 +334,59 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
         i = close + ticks.length;
         continue;
       }
+      minUnmatchedTickLen = Math.min(minUnmatchedTickLen, ticks.length);
+      plain += ticks;
+      i = tickEnd;
+      continue;
     }
 
     // Image or Link: ![alt](url) or [label](url)
-    if (depth < MAX_INLINE_DEPTH && (ch === '[' || (ch === '!' && input[i + 1] === '['))) {
+    if (depth < MAX_INLINE_DEPTH && !noCloseBracket && (ch === '[' || (ch === '!' && input[i + 1] === '['))) {
       const isImage = ch === '!';
       const labelStart = isImage ? i + 2 : i + 1;
-      const labelEnd = input.indexOf(']', labelStart);
-      if (labelEnd !== -1 && input[labelEnd + 1] === '(') {
+      if (cachedCloseBracket < labelStart) {
+        cachedCloseBracket = input.indexOf(']', labelStart);
+        if (cachedCloseBracket === -1) noCloseBracket = true;
+      }
+      const labelEnd = cachedCloseBracket;
+      if (labelEnd !== -1 && input[labelEnd + 1] === '(' && !noCloseParen) {
         const urlStart = labelEnd + 2;
-        const urlEnd = input.indexOf(')', urlStart);
-        if (urlEnd !== -1 && !input.slice(urlStart, urlEnd).includes('\n')) {
+        const urlScanEnd = Math.min(len, urlStart + MAX_MARKDOWN_LINK_URL_CHARS);
+        let urlEnd = -1;
+        let parenDepth = 0;
+        let stoppedEarly = false;
+        let sawCloseParen = false;
+        let j = urlStart;
+        for (; j < urlScanEnd; j += 1) {
+          const code = input.charCodeAt(j);
+          if (code <= 0x20 || code === 0x7f) {
+            stoppedEarly = true;
+            break;
+          }
+          if (code === 40) {
+            parenDepth += 1;
+            if (parenDepth > 16) {
+              stoppedEarly = true;
+              break;
+            }
+          } else if (code === 41) {
+            sawCloseParen = true;
+            if (parenDepth === 0) {
+              urlEnd = j;
+              break;
+            }
+            parenDepth -= 1;
+          }
+        }
+        if (urlEnd === -1) {
+          failedUrlScanChars += j - urlStart;
+          if ((!stoppedEarly && j === len && !sawCloseParen) || failedUrlScanChars > failedUrlScanBudget) {
+            noCloseParen = true;
+          }
+        }
+        if (urlEnd !== -1) {
           const rawLabel = input.slice(labelStart, labelEnd);
-          const rawUrl = input.slice(urlStart, urlEnd).trim().split(/\s+/)[0] ?? '';
+          const rawUrl = input.slice(urlStart, urlEnd).trim();
           const safeHref = isSafeLinkHref(rawUrl);
           flushPlain();
           if (isImage) {
@@ -297,7 +406,7 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
     // Strong (**...**) or Strikethrough (~~...~~)
     if (depth < MAX_INLINE_DEPTH && ((ch === '*' && input[i + 1] === '*') || (ch === '~' && input[i + 1] === '~'))) {
       const delim = ch + ch;
-      if (i + 2 < len && input[i + 2] !== ' ' && input[i + 2] !== '\t') {
+      if (!noCloseDelims.has(delim) && i + 2 < len && input[i + 2] !== ' ' && input[i + 2] !== '\t') {
         const close = findClosingDelimiter(input, i + 2, delim);
         if (close !== -1) {
           flushPlain();
@@ -306,11 +415,12 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
           i = close + 2;
           continue;
         }
+        noCloseDelims.add(delim);
       }
     }
 
     // Emphasis (*...*) — deliberately avoids `_` to prevent breaking snake_case identifiers.
-    if (depth < MAX_INLINE_DEPTH && ch === '*' && input[i + 1] !== '*' && i + 1 < len && input[i + 1] !== ' ' && input[i + 1] !== '\t') {
+    if (depth < MAX_INLINE_DEPTH && ch === '*' && input[i + 1] !== '*' && !noCloseDelims.has('*') && i + 1 < len && input[i + 1] !== ' ' && input[i + 1] !== '\t') {
       const close = findClosingDelimiter(input, i + 1, '*');
       if (close !== -1) {
         flushPlain();
@@ -318,6 +428,7 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
         i = close + 1;
         continue;
       }
+      noCloseDelims.add('*');
     }
 
     plain += ch;
@@ -353,14 +464,13 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlock[] {
     // 1. Fenced code block
     const fenceOpen = FENCE_OPEN_RE.exec(line);
     if (fenceOpen) {
-      const fenceChar = fenceOpen[1][0];
+      const fenceCode = fenceOpen[1].charCodeAt(0);
       const fenceLen = fenceOpen[1].length;
       const lang = fenceOpen[2] ? fenceOpen[2] : null;
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length) {
-        const closeTrim = lines[i].trim();
-        if (closeTrim.length >= fenceLen && closeTrim.split('').every((c) => c === fenceChar)) {
+        if (isRepeatedFenceChar(lines[i].trim(), fenceCode, fenceLen)) {
           i += 1;
           break;
         }
@@ -389,19 +499,21 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlock[] {
 
     // 4. GFM Table
     if (i + 1 < lines.length && line.includes('|') && TABLE_SEP_RE.test(lines[i + 1])) {
-      const headerCells = splitTableRow(line);
+      const headerCells = splitTableRow(line, MAX_MARKDOWN_TABLE_COLS);
       const alignments = headerCells.length >= 2 ? parseTableAlignments(lines[i + 1], headerCells.length) : null;
       if (alignments) {
         const header = headerCells.map((cell) => parseInlines(cell));
         const rows: MarkdownInline[][][] = [];
         i += 2;
         while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-          const rawCells = splitTableRow(lines[i]);
-          const normalized: MarkdownInline[][] = [];
-          for (let col = 0; col < headerCells.length; col += 1) {
-            normalized.push(parseInlines(rawCells[col] ?? ''));
+          if (rows.length < MAX_MARKDOWN_TABLE_ROWS) {
+            const rawCells = splitTableRow(lines[i], headerCells.length);
+            const normalized: MarkdownInline[][] = [];
+            for (let col = 0; col < headerCells.length; col += 1) {
+              normalized.push(parseInlines(rawCells[col] ?? ''));
+            }
+            rows.push(normalized);
           }
-          rows.push(normalized);
           i += 1;
         }
         blocks.push({ type: 'table', alignments, header, rows });
@@ -463,7 +575,9 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlock[] {
 
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   const capped = raw.length > MAX_SMART_MARKDOWN_CHARS ? raw.slice(0, MAX_SMART_MARKDOWN_CHARS) : raw;
-  return parseBlockLines(capped.split(/\r?\n/), 0);
+  const rawLines = capped.split(/\r?\n/);
+  const lines = rawLines.length > MAX_SMART_MARKDOWN_LINES ? rawLines.slice(0, MAX_SMART_MARKDOWN_LINES) : rawLines;
+  return parseBlockLines(lines, 0);
 }
 
 function inlinesToPlainText(inlines: MarkdownInline[]): string {

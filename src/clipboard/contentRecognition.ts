@@ -1,3 +1,4 @@
+import { isValidCronExpression } from './smartCron';
 import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
 import { parseSmartMarkdown } from './smartMarkdown';
@@ -127,10 +128,6 @@ const RFC2822_MONTHS: Record<string, number> = {
   jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
 };
 const RFC2822_WEEKDAYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
-const CRON_DOW_ALIASES: Record<string, number> = {
-  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
-};
-const MAX_DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 const CLI_FLAG_ARG_RE = /^(?:-[A-Za-z0-9]|--[A-Za-z0-9]|\S*[/@=.~:+])/;
 const CLI_FS_ARG_RE = /^(?:-[A-Za-z]+|[./~])/;
@@ -450,155 +447,6 @@ function isDateTimeText(value: string): boolean {
       && isValidTzOffset(rfc[7]);
   }
   return false;
-}
-
-function parseCronAtom(token: string, min: number, max: number, aliases?: Record<string, number>): number {
-  if (!token) return -1;
-  if (aliases) {
-    const alias = aliases[token.toLowerCase()];
-    if (alias !== undefined) return alias;
-  }
-  if (token.length > 2) return -1;
-  for (let i = 0; i < token.length; i += 1) {
-    const ch = token.charCodeAt(i);
-    if (ch < 48 || ch > 57) return -1;
-  }
-  const num = Number(token);
-  return num >= min && num <= max ? num : -1;
-}
-
-// Returns a bitmask (for max <= 31) or 1 (non-zero valid sentinel for minute) or 0 (invalid).
-function validateCronField(
-  raw: string,
-  min: number,
-  max: number,
-  aliases?: Record<string, number>,
-  normalizeSevenToZero = false,
-): number {
-  if (!raw || raw.length > 48) return 0;
-  const upperDefault = normalizeSevenToZero ? 6 : max;
-  const maxStep = upperDefault - min + 1;
-  const useBitmask = max <= 31;
-  let mask = 0;
-  let segCount = 0;
-  let segStart = 0;
-
-  while (segStart <= raw.length) {
-    let segEnd = raw.indexOf(',', segStart);
-    if (segEnd === -1) segEnd = raw.length;
-    segCount += 1;
-    if (segCount > 24 || segEnd === segStart) return 0;
-
-    const seg = raw.slice(segStart, segEnd);
-    const slashIdx = seg.indexOf('/');
-    if (slashIdx !== -1 && seg.indexOf('/', slashIdx + 1) !== -1) return 0;
-    const base = slashIdx === -1 ? seg : seg.slice(0, slashIdx);
-    let step = 1;
-    if (slashIdx !== -1) {
-      const stepStr = seg.slice(slashIdx + 1);
-      if (!/^[1-9]\d?$/.test(stepStr)) return 0;
-      step = Number(stepStr);
-      if (step < 1 || step > maxStep) return 0;
-    }
-
-    let start: number;
-    let end: number;
-    if (base === '*') {
-      start = min;
-      end = upperDefault;
-    } else {
-      const dashIdx = base.indexOf('-');
-      if (dashIdx !== -1) {
-        if (base.indexOf('-', dashIdx + 1) !== -1) return 0;
-        const a = parseCronAtom(base.slice(0, dashIdx), min, max, aliases);
-        const rightStr = base.slice(dashIdx + 1);
-        let b = parseCronAtom(rightStr, min, max, aliases);
-        if (a === -1 || b === -1) return 0;
-        if (normalizeSevenToZero && b === 0 && a > 0 && rightStr.toLowerCase() === 'sun') {
-          b = 7;
-        }
-        if (a > b) return 0;
-        start = a;
-        end = b;
-      } else {
-        const val = parseCronAtom(base, min, max, aliases);
-        if (val === -1) return 0;
-        start = val;
-        end = slashIdx !== -1 ? upperDefault : val;
-        if (start > end) {
-          if (normalizeSevenToZero && start === 7 && slashIdx !== -1) start = 0;
-          else return 0;
-        }
-      }
-    }
-
-    if (useBitmask) {
-      for (let cur = start; cur <= end; cur += step) {
-        const bit = normalizeSevenToZero && cur === 7 ? 0 : cur;
-        mask |= (1 << bit);
-      }
-    } else {
-      mask = 1;
-    }
-
-    if (segEnd === raw.length) break;
-    segStart = segEnd + 1;
-  }
-
-  return mask;
-}
-
-function isCronText(value: string): boolean {
-  if (value.length < 9 || value.length > 120 || hasLineBreak(value)) return false;
-  const fields: string[] = [];
-  let hasCronMarker = false;
-  let i = 0;
-  const len = value.length;
-
-  while (i < len) {
-    i = skipHorizontalSpaces(value, i);
-    if (i >= len) break;
-    if (fields.length === 5) return false;
-    const start = i;
-    while (i < len) {
-      const ch = value.charCodeAt(i);
-      if (ch === 32 || ch === 9) break;
-      if (
-        ch === 42 || ch === 47 || ch === 44 || ch === 45
-        || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
-      ) {
-        hasCronMarker = true;
-      }
-      i += 1;
-    }
-    fields.push(value.slice(start, i));
-  }
-
-  if (fields.length !== 5 || !hasCronMarker) return false;
-  const [f0, f1, f2, f3, f4] = fields;
-
-  // Reject multiplication expressions such as "2 * 3 * 4".
-  if (f1 === '*' && f3 === '*' && /^\d+$/.test(f0) && /^\d+$/.test(f2) && /^\d+$/.test(f4)) {
-    return false;
-  }
-
-  if (!validateCronField(f0, 0, 59) || !validateCronField(f1, 0, 23)) return false;
-  const domMask = validateCronField(f2, 1, 31);
-  const monthMask = domMask ? validateCronField(f3, 1, 12, RFC2822_MONTHS) : 0;
-  if (!monthMask || !validateCronField(f4, 0, 7, CRON_DOW_ALIASES, true)) return false;
-
-  // Reachable calendar day check (when dom is constrained and dow is wildcard).
-  if (f2 !== '*' && f4 === '*') {
-    for (let m = 1; m <= 12; m += 1) {
-      if ((monthMask & (1 << m)) === 0) continue;
-      for (let d = 1; d <= MAX_DAYS_IN_MONTH[m]; d += 1) {
-        if ((domMask & (1 << d)) !== 0) return true;
-      }
-    }
-    return false;
-  }
-
-  return true;
 }
 
 // --- Terminal / CLI ---
@@ -958,9 +806,10 @@ function isStrictReadableDecodedText(text: string): boolean {
   if (text.length < 3 || DECODED_BASE64_CONTROL_RE.test(text)) return false;
   let readable = 0;
   let total = 0;
-  for (const ch of text) {
+  for (let i = 0; i < text.length; ) {
+    const code = text.codePointAt(i)!;
+    i += code > 0xffff ? 2 : 1;
     total += 1;
-    const code = ch.codePointAt(0)!;
     if (
       code === 0x09 || code === 0x0a || code === 0x0d
       || (code >= 0x20 && code <= 0x7e)
@@ -987,22 +836,44 @@ export function decodeSmartBase64Text(trimmed: string): string | null {
   ) {
     return null;
   }
-  const compact = hasLineBreak(trimmed) ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
-  const len = compact.length;
-  if (len < 8 || len % 4 === 1) return null;
 
-  let bodyEnd = len;
-  if (compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
-  if (bodyEnd > 0 && compact.charCodeAt(bodyEnd - 1) === 61) bodyEnd -= 1;
-  if (bodyEnd === 0) return null;
+  // Validate Base64 characters and padding in-place before stripping line breaks to avoid copying large plain-text inputs.
+  let bodyLimit = trimmed.length;
+  while (bodyLimit > 0) {
+    const ch = trimmed.charCodeAt(bodyLimit - 1);
+    if (ch !== 10 && ch !== 13) break;
+    bodyLimit -= 1;
+  }
+  let padCount = 0;
+  while (padCount < 2 && bodyLimit > 0) {
+    const ch = trimmed.charCodeAt(bodyLimit - 1);
+    if (ch === 61) {
+      padCount += 1;
+      bodyLimit -= 1;
+      while (bodyLimit > 0) {
+        const prev = trimmed.charCodeAt(bodyLimit - 1);
+        if (prev !== 10 && prev !== 13) break;
+        bodyLimit -= 1;
+      }
+    } else {
+      break;
+    }
+  }
 
   let hasStandardOnly = false;
   let hasUrlSafeOnly = false;
   let allHex = true;
   let allLower = true;
   let allUpper = true;
-  for (let i = 0; i < bodyEnd; i += 1) {
-    const c = compact.charCodeAt(i);
+  let bodyLen = 0;
+  let hasBreak = false;
+  for (let i = 0; i < bodyLimit; i += 1) {
+    const c = trimmed.charCodeAt(i);
+    if (c === 10 || c === 13) {
+      hasBreak = true;
+      continue;
+    }
+    bodyLen += 1;
     if (c >= 65 && c <= 90) {
       allLower = false;
       if (c > 70) allHex = false;
@@ -1026,14 +897,17 @@ export function decodeSmartBase64Text(trimmed: string): string | null {
       return null;
     }
   }
-  if (hasStandardOnly && hasUrlSafeOnly) return null;
+
+  if (bodyLen === 0 || (hasStandardOnly && hasUrlSafeOnly)) return null;
+  const len = bodyLen + padCount;
+  if (len < 8 || len % 4 === 1) return null;
 
   const isUrlSafe = hasUrlSafeOnly;
-  const padded = bodyEnd < len;
-  if (!padded) {
-    if (len < 16 || allHex || allLower || allUpper) return null;
-    if (hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
-  }
+  const padded = padCount > 0;
+  if (!padded && (len < 16 || allHex || allLower || allUpper)) return null;
+
+  const compact = hasBreak ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
+  if (!padded && hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
 
   const normalized = isUrlSafe ? compact.replace(/-/g, '+').replace(/_/g, '/') : compact;
   const padLen = (4 - (normalized.length % 4)) % 4;
@@ -1211,7 +1085,7 @@ export function classifyPlainTextKind(
       if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
         if (c0 !== 42 && isUnixTimestampText(value)) return 'time';
         if (c0 !== 42 && isDateTimeText(value)) return 'time';
-        if (isCronText(value)) return 'time';
+        if (isValidCronExpression(value)) return 'time';
       }
       if (c0 === 48 && isNumericLiteralText(value)) return 'number';
       if (c0 >= 48 && c0 <= 57 && isIpv4OrCidr(value)) return 'ip';

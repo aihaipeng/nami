@@ -121,8 +121,19 @@ export function sizeSvgMarkup(
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('svg_load_failed'));
+    const cleanup = () => {
+      img.onload = null;
+      img.onerror = null;
+    };
+    img.onload = () => {
+      cleanup();
+      resolve(img);
+    };
+    img.onerror = () => {
+      cleanup();
+      img.removeAttribute?.('src');
+      reject(new Error('svg_load_failed'));
+    };
     img.src = src;
   });
 }
@@ -154,21 +165,26 @@ export function rasterizeVectorImageForEnlarge(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('canvas_unavailable');
-  ctx.clearRect(0, 0, width, height);
-  ctx.drawImage(sourceImg, 0, 0, width, height);
-  const pngUrl = canvas.toDataURL('image/png');
-  const prefix = 'data:image/png;base64,';
-  if (!pngUrl.startsWith(prefix) || pngUrl.length <= prefix.length) {
-    throw new Error('canvas_encode_failed');
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas_unavailable');
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(sourceImg, 0, 0, width, height);
+    const pngUrl = canvas.toDataURL('image/png');
+    const prefix = 'data:image/png;base64,';
+    if (!pngUrl.startsWith(prefix) || pngUrl.length <= prefix.length) {
+      throw new Error('canvas_encode_failed');
+    }
+    return {
+      imageBase64: pngUrl.slice(prefix.length),
+      naturalWidth: Math.max(1, Math.round(nw)),
+      naturalHeight: Math.max(1, Math.round(nh)),
+      vector: true,
+    };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  return {
-    imageBase64: pngUrl.slice(prefix.length),
-    naturalWidth: Math.max(1, Math.round(nw)),
-    naturalHeight: Math.max(1, Math.round(nh)),
-    vector: true,
-  };
 }
 
 export async function prepareSmartImageForEnlarge(
@@ -190,12 +206,14 @@ export async function prepareSmartImageForEnlarge(
     ?? (renderedImg && renderedImg.naturalHeight > 0 ? renderedImg.naturalHeight : 300);
   const { width, height } = resolveVectorRasterSize(nw, nh);
 
+  let tempImg: HTMLImageElement | null = null;
   let sourceImg: HTMLImageElement | null = null;
   if (rawSvg) {
     const sized = sizeSvgMarkup(rawSvg, width, height, nw, nh);
     const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sized)}`;
     try {
-      sourceImg = await loadImageElement(dataUrl);
+      tempImg = await loadImageElement(dataUrl);
+      sourceImg = tempImg;
     } catch {
       sourceImg = renderedImg;
     }
@@ -204,5 +222,13 @@ export async function prepareSmartImageForEnlarge(
   }
   if (!sourceImg) throw new Error('svg_raster_failed');
 
-  return rasterizeVectorImageForEnlarge(sourceImg, nw, nh);
+  try {
+    return rasterizeVectorImageForEnlarge(sourceImg, nw, nh);
+  } finally {
+    if (tempImg) {
+      tempImg.onload = null;
+      tempImg.onerror = null;
+      tempImg.removeAttribute?.('src');
+    }
+  }
 }

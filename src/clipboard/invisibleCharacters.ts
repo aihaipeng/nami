@@ -4,12 +4,19 @@ export type InvisibleToken =
   | { kind: 'tab'; text: '\t' }
   | { kind: 'newline'; text: '\r\n' | '\n' | '\r' };
 
-export function tokenizeInvisibleCharacters(text: string): InvisibleToken[] {
+export const MAX_INVISIBLE_MARKERS = 4_000;
+
+export function tokenizeInvisibleCharacters(
+  text: string,
+  maxMarkers = Number.POSITIVE_INFINITY,
+): InvisibleToken[] {
   const len = text.length;
   if (len === 0) return [];
+  if (maxMarkers <= 0) return [{ kind: 'text', text }];
 
   const tokens: InvisibleToken[] = [];
   let pos = 0;
+  let markers = 0;
 
   const pushText = (chunk: string) => {
     if (!chunk) return;
@@ -40,8 +47,17 @@ export function tokenizeInvisibleCharacters(text: string): InvisibleToken[] {
           pushText(text.slice(textStart, cursor));
           textStart = -1;
         }
+        if (markers >= maxMarkers) {
+          pushText(text.slice(cursor));
+          return tokens;
+        }
         tokens.push({ kind: 'tab', text: '\t' });
+        markers += 1;
         cursor += 1;
+        if (markers >= maxMarkers) {
+          pushText(text.slice(cursor));
+          return tokens;
+        }
         continue;
       }
 
@@ -66,8 +82,14 @@ export function tokenizeInvisibleCharacters(text: string): InvisibleToken[] {
         textStart = -1;
 
         const markedSpaces = isEdge ? runLen : runLen - 1;
-        for (let s = 0; s < markedSpaces; s += 1) {
+        const allowed = Math.min(markedSpaces, maxMarkers - markers);
+        for (let s = 0; s < allowed; s += 1) {
           tokens.push({ kind: 'space', text: ' ' });
+        }
+        markers += allowed;
+        if (markers >= maxMarkers) {
+          pushText(text.slice(flushEnd + allowed));
+          return tokens;
         }
         continue;
       }
@@ -81,6 +103,10 @@ export function tokenizeInvisibleCharacters(text: string): InvisibleToken[] {
     }
 
     if (lineEnd < len) {
+      if (markers >= maxMarkers) {
+        pushText(text.slice(lineEnd));
+        return tokens;
+      }
       const br = text.charCodeAt(lineEnd);
       if (br === 0x0d && lineEnd + 1 < len && text.charCodeAt(lineEnd + 1) === 0x0a) {
         tokens.push({ kind: 'newline', text: '\r\n' });
@@ -91,6 +117,11 @@ export function tokenizeInvisibleCharacters(text: string): InvisibleToken[] {
       } else {
         tokens.push({ kind: 'newline', text: '\n' });
         pos = lineEnd + 1;
+      }
+      markers += 1;
+      if (markers >= maxMarkers) {
+        pushText(text.slice(pos));
+        return tokens;
       }
     } else {
       pos = lineEnd;

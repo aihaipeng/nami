@@ -27,201 +27,40 @@ import {
   SvgTextIcon,
   WebUrlIcon,
 } from '../clipboard/TextKindIcons';
-import type { MessageKey } from '../shared/i18n';
 import {
   resolveSmartViews,
-  type SmartViewsGroupKey,
+  SMART_VIEW_GROUP_ITEMS,
+  type SmartViewsItemKey,
   type SmartViewsOptions,
   type SmartViewsPatch,
+  type SmartViewToggleKey,
 } from '../shared/smartViews';
 import { useClipboardOptions } from './ClipboardOptions';
 import { SettingsField, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
-type SmartViewToggleKey = keyof SmartViewsOptions | 'linkPreview';
-
-interface SmartViewRowSpec {
-  id: SmartViewToggleKey;
-  settingKey: string;
-  labelKey: MessageKey;
-  subtitleKey: MessageKey;
-  icon: ReactNode;
-  infoTooltipKey?: MessageKey;
-}
-
-interface SmartViewGroupSpec {
-  id: SmartViewsGroupKey;
-  titleKey: MessageKey;
-  items: readonly SmartViewRowSpec[];
-}
-
-const SMART_VIEW_GROUPS: readonly SmartViewGroupSpec[] = [
-  {
-    id: 'docsUtilities',
-    titleKey: 'smartViewsGroupDocsUtilities',
-    items: [
-      {
-        id: 'markdown',
-        settingKey: 'smartViews.markdown',
-        labelKey: 'smartViewsMarkdown',
-        subtitleKey: 'smartViewsMarkdownSubtitle',
-        icon: <MarkdownTextIcon />,
-      },
-      {
-        id: 'table',
-        settingKey: 'smartViews.table',
-        labelKey: 'smartViewsTable',
-        subtitleKey: 'smartViewsTableSubtitle',
-        icon: <Table2 aria-hidden="true" />,
-      },
-      {
-        id: 'filePreview',
-        settingKey: 'smartViews.filePreview',
-        labelKey: 'smartViewsFilePreview',
-        subtitleKey: 'smartViewsFilePreviewSubtitle',
-        icon: <FileText aria-hidden="true" />,
-      },
-      {
-        id: 'dateTime',
-        settingKey: 'smartViews.dateTime',
-        labelKey: 'smartViewsDateTime',
-        subtitleKey: 'smartViewsDateTimeSubtitle',
-        icon: <Clock aria-hidden="true" />,
-      },
-      {
-        id: 'math',
-        settingKey: 'smartViews.math',
-        labelKey: 'smartViewsMath',
-        subtitleKey: 'smartViewsMathSubtitle',
-        icon: <MathTextIcon />,
-      },
-    ],
-  },
-  {
-    id: 'urls',
-    titleKey: 'smartViewsGroupUrls',
-    items: [
-      {
-        id: 'linkPreview',
-        settingKey: 'smartViews.linkPreview',
-        labelKey: 'clipboardLinkPreviews',
-        subtitleKey: 'clipboardLinkPreviewsSubtitle',
-        icon: <WebUrlIcon />,
-        infoTooltipKey: 'smartViewsLinkPreviewInfo',
-      },
-      {
-        id: 'urlParams',
-        settingKey: 'smartViews.urlParams',
-        labelKey: 'smartViewsUrlParams',
-        subtitleKey: 'smartViewsUrlParamsSubtitle',
-        icon: <Link aria-hidden="true" />,
-      },
-    ],
-  },
-  {
-    id: 'imagesColors',
-    titleKey: 'smartViewsGroupImagesColors',
-    items: [
-      {
-        id: 'imageFilePreview',
-        settingKey: 'smartViews.imageFilePreview',
-        labelKey: 'smartViewsImageFilePreview',
-        subtitleKey: 'smartViewsImageFilePreviewSubtitle',
-        icon: <FileImage aria-hidden="true" />,
-      },
-      {
-        id: 'inlineImage',
-        settingKey: 'smartViews.inlineImage',
-        labelKey: 'smartViewsInlineImage',
-        subtitleKey: 'smartViewsInlineImageSubtitle',
-        icon: <SvgTextIcon />,
-      },
-      {
-        id: 'imageQr',
-        settingKey: 'smartViews.imageQr',
-        labelKey: 'smartViewsImageQr',
-        subtitleKey: 'smartViewsImageQrSubtitle',
-        icon: <QrCode aria-hidden="true" />,
-      },
-      {
-        id: 'imagePalette',
-        settingKey: 'smartViews.imagePalette',
-        labelKey: 'smartViewsImagePalette',
-        subtitleKey: 'smartViewsImagePaletteSubtitle',
-        icon: <Palette aria-hidden="true" />,
-      },
-      {
-        id: 'color',
-        settingKey: 'smartViews.color',
-        labelKey: 'smartViewsColor',
-        subtitleKey: 'smartViewsColorSubtitle',
-        icon: <Pipette aria-hidden="true" />,
-      },
-    ],
-  },
-  {
-    id: 'devDebugging',
-    titleKey: 'smartViewsGroupDevDebugging',
-    items: [
-      {
-        id: 'json',
-        settingKey: 'smartViews.json',
-        labelKey: 'smartViewsJson',
-        subtitleKey: 'smartViewsJsonSubtitle',
-        icon: <Braces aria-hidden="true" />,
-      },
-      {
-        id: 'curl',
-        settingKey: 'smartViews.curl',
-        labelKey: 'smartViewsCurl',
-        subtitleKey: 'smartViewsCurlSubtitle',
-        icon: <ApiTextIcon />,
-      },
-      {
-        id: 'decoded',
-        settingKey: 'smartViews.decoded',
-        labelKey: 'smartViewsDecoded',
-        subtitleKey: 'smartViewsDecodedSubtitle',
-        icon: <Base64TextIcon />,
-      },
-      {
-        id: 'jwt',
-        settingKey: 'smartViews.jwt',
-        labelKey: 'smartViewsJwt',
-        subtitleKey: 'smartViewsJwtSubtitle',
-        icon: <KeyRound aria-hidden="true" />,
-      },
-      {
-        id: 'cron',
-        settingKey: 'smartViews.cron',
-        labelKey: 'smartViewsCron',
-        subtitleKey: 'smartViewsCronSubtitle',
-        icon: <CalendarClock aria-hidden="true" />,
-      },
-      {
-        id: 'numberBase',
-        settingKey: 'smartViews.numberBase',
-        labelKey: 'smartViewsNumberBase',
-        subtitleKey: 'smartViewsNumberBaseSubtitle',
-        icon: <NumberTextIcon />,
-      },
-      {
-        id: 'identifier',
-        settingKey: 'smartViews.identifier',
-        labelKey: 'smartViewsIdentifier',
-        subtitleKey: 'smartViewsIdentifierSubtitle',
-        icon: <IdTextIcon />,
-      },
-      {
-        id: 'ipCidr',
-        settingKey: 'smartViews.ipCidr',
-        labelKey: 'smartViewsIpCidr',
-        subtitleKey: 'smartViewsIpCidrSubtitle',
-        icon: <IpTextIcon />,
-      },
-    ],
-  },
-];
+const SMART_VIEW_ITEM_ICONS: Readonly<Record<SmartViewsItemKey | 'linkPreview', ReactNode>> = {
+  markdown: <MarkdownTextIcon />,
+  table: <Table2 aria-hidden="true" />,
+  filePreview: <FileText aria-hidden="true" />,
+  dateTime: <Clock aria-hidden="true" />,
+  math: <MathTextIcon />,
+  linkPreview: <WebUrlIcon />,
+  urlParams: <Link aria-hidden="true" />,
+  imageFilePreview: <FileImage aria-hidden="true" />,
+  inlineImage: <SvgTextIcon />,
+  imageQr: <QrCode aria-hidden="true" />,
+  imagePalette: <Palette aria-hidden="true" />,
+  color: <Pipette aria-hidden="true" />,
+  json: <Braces aria-hidden="true" />,
+  curl: <ApiTextIcon />,
+  decoded: <Base64TextIcon />,
+  jwt: <KeyRound aria-hidden="true" />,
+  cron: <CalendarClock aria-hidden="true" />,
+  numberBase: <NumberTextIcon />,
+  identifier: <IdTextIcon />,
+  ipCidr: <IpTextIcon />,
+};
 
 function InfoTooltipTrigger({ text }: { text: string }) {
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -360,7 +199,7 @@ export function SmartViewsSettings({
       action={<button type="button" className="settings-action" onClick={optionsState.retry}>{t('retry')}</button>}
     />}
 
-    {SMART_VIEW_GROUPS.map((group) => {
+    {SMART_VIEW_GROUP_ITEMS.map((group) => {
       const headingId = `${baseId}-heading-${group.id}`;
       const groupOn = smartViews[group.id];
       return <section key={group.id} aria-labelledby={headingId}>
@@ -391,7 +230,7 @@ export function SmartViewsSettings({
             const infoText = item.infoTooltipKey ? t(item.infoTooltipKey) : undefined;
             return <div key={item.id} className="settings-search-row" data-setting-key={item.settingKey}>
               <SettingsField
-                icon={item.icon}
+                icon={SMART_VIEW_ITEM_ICONS[item.id]}
                 htmlFor={canManage ? inputId : undefined}
                 label={t(item.labelKey)}
                 status={infoText ? <InfoTooltipTrigger text={infoText} /> : undefined}

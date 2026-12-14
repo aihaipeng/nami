@@ -52,7 +52,23 @@ function classifyIpv4Scope(a: number, b: number, c: number, d: number): SmartIpS
   if ((a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)) {
     return 'documentation';
   }
+  if ((a === 192 && b === 0 && c === 0) || (a === 198 && (b & 0xfe) === 18)) {
+    return 'reserved';
+  }
   return 'public';
+}
+
+const IPV4_DOTTED_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+export function isRestrictedIpv4Address(host: string): boolean {
+  const match = IPV4_DOTTED_RE.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  return classifyIpv4Scope(a, b, c, d) !== 'public';
 }
 
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {

@@ -1,4 +1,5 @@
 import type { MessageKey, Translate } from '../shared/i18n';
+import { SMART_VIEW_GROUP_ITEMS } from '../shared/smartViews';
 
 export type SettingsPageId =
   | 'general'
@@ -235,174 +236,18 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     subtitleKey: 'clipboardShowInvisibleCharactersSubtitle',
   },
 
-  // Smart Views — Documents & Utilities
-  {
-    key: 'smartViews.markdown',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDocsUtilities',
-    titleKey: 'smartViewsMarkdown',
-    subtitleKey: 'smartViewsMarkdownSubtitle',
-    keywords: ['markdown', 'md', 'preview', '排版', '预览'],
-  },
-  {
-    key: 'smartViews.table',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDocsUtilities',
-    titleKey: 'smartViewsTable',
-    subtitleKey: 'smartViewsTableSubtitle',
-    keywords: ['table', 'csv', 'tsv', '表格'],
-  },
-  {
-    key: 'smartViews.filePreview',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDocsUtilities',
-    titleKey: 'smartViewsFilePreview',
-    subtitleKey: 'smartViewsFilePreviewSubtitle',
-    keywords: ['file', 'content', 'text', 'code', 'preview', 'single file', 'tab', '文件', '内容', '预览'],
-  },
-  {
-    key: 'smartViews.dateTime',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDocsUtilities',
-    titleKey: 'smartViewsDateTime',
-    subtitleKey: 'smartViewsDateTimeSubtitle',
-    keywords: ['timestamp', 'datetime', 'unix', 'iso', 'time', 'date', '时间戳', '日期'],
-  },
-  {
-    key: 'smartViews.math',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDocsUtilities',
-    titleKey: 'smartViewsMath',
-    subtitleKey: 'smartViewsMathSubtitle',
-    keywords: ['math', 'arithmetic', 'expression', '计算', '算式'],
-  },
-
-  // Smart Views — URLs
-  {
-    key: 'smartViews.linkPreview',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupUrls',
-    titleKey: 'clipboardLinkPreviews',
-    subtitleKey: 'clipboardLinkPreviewsSubtitle',
-    extraKeys: ['smartViewsLinkPreviewInfo'],
-    keywords: ['link', 'preview', 'favicon', 'title', 'cover', 'network', 'request', 'web page info', '网页', '链接', '预览', '联网', '网络请求', '网页信息'],
-  },
-  {
-    key: 'smartViews.urlParams',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupUrls',
-    titleKey: 'smartViewsUrlParams',
-    subtitleKey: 'smartViewsUrlParamsSubtitle',
-    keywords: ['url', 'query', 'hash', 'params', '网址', '参数', '查询', '哈希'],
-  },
-
-  // Smart Views — Images & Colors
-  {
-    key: 'smartViews.imageFilePreview',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupImagesColors',
-    titleKey: 'smartViewsImageFilePreview',
-    subtitleKey: 'smartViewsImageFilePreviewSubtitle',
-    keywords: ['image', 'file', 'photo', 'thumbnail', 'preview', 'png', 'jpg', 'svg', '图片', '文件', '缩略图', '预览'],
-  },
-  {
-    key: 'smartViews.inlineImage',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupImagesColors',
-    titleKey: 'smartViewsInlineImage',
-    subtitleKey: 'smartViewsInlineImageSubtitle',
-    keywords: ['svg', 'data uri', 'base64', 'image', 'preview', '内嵌', '图片'],
-  },
-  {
-    key: 'smartViews.imageQr',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupImagesColors',
-    titleKey: 'smartViewsImageQr',
-    subtitleKey: 'smartViewsImageQrSubtitle',
-    keywords: ['qr', 'code', 'barcode', '图片', '二维码'],
-  },
-  {
-    key: 'smartViews.imagePalette',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupImagesColors',
-    titleKey: 'smartViewsImagePalette',
-    subtitleKey: 'smartViewsImagePaletteSubtitle',
-    keywords: ['image', 'palette', 'dominant', 'color', '图片', '主色调', '色板'],
-  },
-  {
-    key: 'smartViews.color',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupImagesColors',
-    titleKey: 'smartViewsColor',
-    subtitleKey: 'smartViewsColorSubtitle',
-    keywords: ['color', 'hex', 'rgb', 'hsl', 'swatch', '颜色', '色值'],
-  },
-
-  // Smart Views — Developer & Debugging
-  {
-    key: 'smartViews.json',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsJson',
-    subtitleKey: 'smartViewsJsonSubtitle',
-    keywords: ['json', 'format', 'minify', 'pretty', '格式化', '压缩'],
-  },
-  {
-    key: 'smartViews.curl',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsCurl',
-    subtitleKey: 'smartViewsCurlSubtitle',
-    keywords: ['curl', 'http', 'request', 'header', 'body', '请求'],
-  },
-  {
-    key: 'smartViews.decoded',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsDecoded',
-    subtitleKey: 'smartViewsDecodedSubtitle',
-    keywords: ['decode', 'base64', 'url', 'percent', 'html', 'entity', 'escape', '编码', '解码'],
-  },
-  {
-    key: 'smartViews.jwt',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsJwt',
-    subtitleKey: 'smartViewsJwtSubtitle',
-    keywords: ['jwt', 'token', 'header', 'payload', 'exp', '令牌'],
-  },
-  {
-    key: 'smartViews.cron',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsCron',
-    subtitleKey: 'smartViewsCronSubtitle',
-    keywords: ['cron', 'schedule', '调度', '定时'],
-  },
-  {
-    key: 'smartViews.numberBase',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsNumberBase',
-    subtitleKey: 'smartViewsNumberBaseSubtitle',
-    keywords: ['number', 'hex', 'binary', 'octal', 'chmod', 'permission', '进制', '权限'],
-  },
-  {
-    key: 'smartViews.identifier',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsIdentifier',
-    subtitleKey: 'smartViewsIdentifierSubtitle',
-    keywords: ['uuid', 'ulid', 'snowflake', 'objectid', 'id', '标识符'],
-  },
-  {
-    key: 'smartViews.ipCidr',
-    page: 'smartViews',
-    sectionTitleKey: 'smartViewsGroupDevDebugging',
-    titleKey: 'smartViewsIpCidr',
-    subtitleKey: 'smartViewsIpCidrSubtitle',
-    keywords: ['ip', 'ipv4', 'cidr', 'subnet', 'network', '子网', '网段'],
-  },
+  // Smart Views
+  ...SMART_VIEW_GROUP_ITEMS.flatMap((group) =>
+    group.items.map((item): SettingsSearchEntry => ({
+      key: item.settingKey,
+      page: 'smartViews',
+      sectionTitleKey: group.titleKey,
+      titleKey: item.labelKey,
+      subtitleKey: item.subtitleKey,
+      ...(item.infoTooltipKey ? { extraKeys: [item.infoTooltipKey] } : {}),
+      keywords: item.keywords,
+    })),
+  ),
 
   // Capture Rules — Capture
   {

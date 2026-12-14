@@ -4,6 +4,7 @@ import {
   formatListTitle,
   hasAtLeastUnicodeScalars,
   PREVIEW_MAX_PARAGRAPH_BYTES,
+  PREVIEW_MAX_TOTAL_BYTES,
   splitLargeDetailChunks,
   splitMiddleTruncate,
   stripUnsafeTitleScalars,
@@ -39,6 +40,23 @@ describe('previewText (Maccy 2.8.0 alignment)', () => {
     const emojiEdge = 'abcdefg😀tail'; // 7 ASCII + 4-byte emoji = 11 bytes > 10
     const emojiResult = truncatePreviewByParagraphBytes(emojiEdge, 10);
     expect(emojiResult).toEqual({ text: 'abcdefg', truncated: true });
+  });
+
+  it('caps total preview bytes at 256 KiB across multi-paragraph documents on valid UTF-8 scalar boundaries', () => {
+    // 60 paragraphs × 5,000 bytes = 300,000+ bytes > 256 KiB, even though each paragraph <= 10,000 bytes.
+    const multiOver256k = Array.from({ length: 60 }, (_, i) => `p${String(i).padStart(2, '0')}: ${'a'.repeat(4_995)}`).join('\n');
+    const totalResult = truncatePreviewByParagraphBytes(multiOver256k);
+    expect(totalResult.truncated).toBe(true);
+    expect(new TextEncoder().encode(totalResult.text).length).toBeLessThanOrEqual(PREVIEW_MAX_TOTAL_BYTES);
+    expect(new TextEncoder().encode(totalResult.text).length).toBeGreaterThan(PREVIEW_MAX_TOTAL_BYTES - 10);
+
+    // Surrogate pair and CRLF straddling custom maxTotalBytes must not split code points or CRLF.
+    const emojiAtTotal = `${'a'.repeat(8)}\n${'b'.repeat(8)}😀tail`; // 8 + 1 + 8 + 4 = 21 bytes
+    const emojiTotalResult = truncatePreviewByParagraphBytes(emojiAtTotal, 100, 19);
+    expect(emojiTotalResult).toEqual({ text: `${'a'.repeat(8)}\n${'b'.repeat(8)}`, truncated: true });
+
+    const crlfAtTotal = `${'a'.repeat(8)}\r\n${'b'.repeat(8)}`;
+    expect(truncatePreviewByParagraphBytes(crlfAtTotal, 100, 9)).toEqual({ text: 'a'.repeat(8), truncated: true });
   });
 
   it('resets paragraph byte counts on CRLF and Unicode line separators', () => {

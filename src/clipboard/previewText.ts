@@ -1,4 +1,5 @@
 export const PREVIEW_MAX_PARAGRAPH_BYTES = 10_000;
+export const PREVIEW_MAX_TOTAL_BYTES = 256 * 1024;
 export const LARGE_DETAIL_CHUNK_MIN_CHARS = 16_000;
 export const LARGE_DETAIL_CHUNK_LINES = 80;
 export const LIST_TITLE_MAX_SCALARS = 256;
@@ -263,18 +264,22 @@ export function splitMiddleTruncate(
 export function truncatePreviewByParagraphBytes(
   text: string,
   maxParagraphBytes = PREVIEW_MAX_PARAGRAPH_BYTES,
+  maxTotalBytes = PREVIEW_MAX_TOTAL_BYTES,
 ): TruncatedPreviewText {
-  const limit = Math.max(0, maxParagraphBytes);
-  if (limit === 0) {
+  const paragraphLimit = Math.max(0, maxParagraphBytes);
+  const totalLimit = Math.max(0, maxTotalBytes);
+  if (paragraphLimit === 0 || totalLimit === 0) {
     return { text: '', truncated: text.length > 0 };
   }
   // Every UTF-16 code unit encodes to at most 3 UTF-8 bytes (a 4-byte astral
-  // scalar uses 2 UTF-16 units = 2 bytes/unit), so <= limit/3 cannot exceed limit.
-  if (text.length * 3 <= limit) {
+  // scalar uses 2 UTF-16 units = 2 bytes/unit), so <= min(paragraphLimit, totalLimit)/3 cannot exceed either limit.
+  const fastLimit = Math.min(paragraphLimit, totalLimit);
+  if (text.length * 3 <= fastLimit) {
     return { text, truncated: false };
   }
 
   let paragraphBytes = 0;
+  let totalBytes = 0;
   let i = 0;
   const len = text.length;
   while (i < len) {
@@ -287,13 +292,23 @@ export function truncatePreviewByParagraphBytes(
       || code === 0x2028
       || code === 0x2029
     ) {
+      const breakBytes = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+      if (totalBytes + breakBytes > totalLimit) {
+        return { text: text.slice(0, i), truncated: true };
+      }
+      totalBytes += breakBytes;
       paragraphBytes = 0;
       i += 1;
       continue;
     }
     if (code === 0x0d) {
+      const step = i + 1 < len && text.charCodeAt(i + 1) === 0x0a ? 2 : 1;
+      if (totalBytes + step > totalLimit) {
+        return { text: text.slice(0, i), truncated: true };
+      }
+      totalBytes += step;
       paragraphBytes = 0;
-      i += i + 1 < len && text.charCodeAt(i + 1) === 0x0a ? 2 : 1;
+      i += step;
       continue;
     }
 
@@ -315,10 +330,11 @@ export function truncatePreviewByParagraphBytes(
       charBytes = 3;
     }
 
-    if (paragraphBytes + charBytes > limit) {
+    if (paragraphBytes + charBytes > paragraphLimit || totalBytes + charBytes > totalLimit) {
       return { text: text.slice(0, i), truncated: true };
     }
     paragraphBytes += charBytes;
+    totalBytes += charBytes;
     i += step;
   }
 

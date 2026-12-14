@@ -7,11 +7,13 @@ import {
   type TextRecognitionResult,
 } from './contentRecognition';
 import {
-  isSmartViewEnabled,
+  isResolvedSmartViewEnabled,
   resolveSmartViews,
-  type SmartViewsItemKey,
+  SMART_DETAIL_MATCH_ITEMS,
+  TEXT_ANALYSIS_SMART_ITEMS,
   type SmartViewsOptions,
 } from '../shared/smartViews';
+import { parseSmartColor, type SmartColor } from './smartColor';
 import {
   computeNextCronRuns,
   describeCron,
@@ -117,15 +119,6 @@ export type {
   UrlQueryParam,
   UrlQuerySource,
 };
-
-export interface SmartColor {
-  kind: 'color';
-  cssColor: string;
-  hasAlpha: boolean;
-  hex: string;
-  rgb: string;
-  hsl: string;
-}
 
 export interface SmartJson {
   kind: 'json';
@@ -256,10 +249,6 @@ function getRelativeTimeFormatter(locale: 'zh-CN' | 'en'): Intl.RelativeTimeForm
   }
   return formatter;
 }
-const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
-const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
-const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const DECODED_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
 const RFC2822_MONTHS: Record<string, number> = {
   jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
@@ -272,224 +261,7 @@ const COMMON_URL_ENCODED_TOKENS = new Set([
 const MIN_UNIX_SECONDS = 1_000_000_000; // 2001-09-09T01:46:40Z
 const MAX_UNIX_SECONDS = 4_102_444_800; // 2100-01-01T00:00:00Z
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
-function parseBoundedNumber(token: string, min: number, max: number): number | null {
-  if (!NUMBER_RE.test(token)) return null;
-  const value = Number(token);
-  return Number.isFinite(value) && value >= min && value <= max ? value : null;
-}
-
-function parseBoundedPercent(token: string, min = 0, max = 100): number | null {
-  if (!PERCENT_RE.test(token)) return null;
-  const value = Number(token.slice(0, -1));
-  return Number.isFinite(value) && value >= min && value <= max ? value : null;
-}
-
-function parseAlpha(token: string): number | null {
-  const percent = parseBoundedPercent(token);
-  if (percent !== null) return percent / 100;
-  return parseBoundedNumber(token, 0, 1);
-}
-
-function parseAngleDegrees(token: string): number | null {
-  const match = ANGLE_RE.exec(token);
-  if (!match) return null;
-  const value = Number(match[1]);
-  if (!Number.isFinite(value)) return null;
-  const unit = (match[2] ?? 'deg').toLowerCase();
-  if (unit === 'rad') return (value * 180) / Math.PI;
-  if (unit === 'grad') return value * 0.9;
-  if (unit === 'turn') return value * 360;
-  return value;
-}
-
-function splitColorArgs(inner: string): { channels: string[]; alpha: string | null } | null {
-  if (inner.includes(',')) {
-    if (inner.includes('/')) return null;
-    const parts = inner.split(',').map((part) => part.trim());
-    if ((parts.length !== 3 && parts.length !== 4) || parts.some((part) => !part)) return null;
-    return { channels: parts.slice(0, 3), alpha: parts[3] ?? null };
-  }
-  const slashParts = inner.split('/');
-  if (slashParts.length > 2) return null;
-  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean);
-  if (channels.length !== 3) return null;
-  const alpha = slashParts.length === 2 ? slashParts[1].trim() : null;
-  if (slashParts.length === 2 && (!alpha || /\s/.test(alpha))) return null;
-  return { channels, alpha };
-}
-
-function hslToRgb(hDeg: number, sPct: number, lPct: number): [number, number, number] {
-  const h = (((hDeg % 360) + 360) % 360) / 360;
-  const s = clamp(sPct / 100, 0, 1);
-  const l = clamp(lPct / 100, 0, 1);
-  if (s === 0) {
-    const gray = Math.round(l * 255);
-    return [gray, gray, gray];
-  }
-  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-  const p = 2 * l - q;
-  const hue2rgb = (t: number) => {
-    let wrapped = t;
-    if (wrapped < 0) wrapped += 1;
-    if (wrapped > 1) wrapped -= 1;
-    if (wrapped < 1 / 6) return p + (q - p) * 6 * wrapped;
-    if (wrapped < 1 / 2) return q;
-    if (wrapped < 2 / 3) return p + (q - p) * (2 / 3 - wrapped) * 6;
-    return p;
-  };
-  return [
-    Math.round(hue2rgb(h + 1 / 3) * 255),
-    Math.round(hue2rgb(h) * 255),
-    Math.round(hue2rgb(h - 1 / 3) * 255),
-  ];
-}
-
-function oklchToRgb(l: number, c: number, hDeg: number): [number, number, number] {
-  const rad = (hDeg * Math.PI) / 180;
-  const a = c * Math.cos(rad);
-  const b = c * Math.sin(rad);
-  const l_ = l + 0.3963377774 * a + 0.2158037573 * b;
-  const m_ = l - 0.1055613458 * a - 0.0638541728 * b;
-  const s_ = l - 0.0894841775 * a - 1.2914855480 * b;
-  const l3 = l_ * l_ * l_;
-  const m3 = m_ * m_ * m_;
-  const s3 = s_ * s_ * s_;
-  const linR = +4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
-  const linG = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
-  const linB = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
-  const toSrgb = (v: number) => {
-    const clamped = clamp(v, 0, 1);
-    const gamma = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
-    return Math.round(clamp(gamma, 0, 1) * 255);
-  };
-  return [toSrgb(linR), toSrgb(linG), toSrgb(linB)];
-}
-
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) / 2;
-  if (max === min) return [0, 0, Math.round(l * 100)];
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = 0;
-  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
-  else if (max === gn) h = (bn - rn) / d + 2;
-  else h = (rn - gn) / d + 4;
-  return [Math.round(h * 60) % 360, Math.round(s * 100), Math.round(l * 100)];
-}
-
-function formatAlpha(alpha: number): string {
-  return String(Math.round(alpha * 1000) / 1000);
-}
-
-function toHexByte(value: number): string {
-  return clamp(Math.round(value), 0, 255).toString(16).padStart(2, '0').toUpperCase();
-}
-
-function buildSmartColor(r: number, g: number, b: number, alpha: number, cssColor: string): SmartColor {
-  const cr = clamp(Math.round(r), 0, 255);
-  const cg = clamp(Math.round(g), 0, 255);
-  const cb = clamp(Math.round(b), 0, 255);
-  const ca = clamp(alpha, 0, 1);
-  const hasAlpha = ca < 0.9995;
-  const [h, s, l] = rgbToHsl(cr, cg, cb);
-  const hex = hasAlpha
-    ? `#${toHexByte(cr)}${toHexByte(cg)}${toHexByte(cb)}${toHexByte(ca * 255)}`
-    : `#${toHexByte(cr)}${toHexByte(cg)}${toHexByte(cb)}`;
-  const alphaText = formatAlpha(ca);
-  const rgb = hasAlpha ? `rgba(${cr}, ${cg}, ${cb}, ${alphaText})` : `rgb(${cr}, ${cg}, ${cb})`;
-  const hsl = hasAlpha ? `hsla(${h}, ${s}%, ${l}%, ${alphaText})` : `hsl(${h}, ${s}%, ${l}%)`;
-  return { kind: 'color', cssColor, hasAlpha, hex, rgb, hsl };
-}
-
-export function parseSmartColor(trimmed: string): SmartColor | null {
-  if (trimmed.length < 4 || trimmed.length > 96 || hasLineBreak(trimmed)) return null;
-  const c0 = trimmed.charCodeAt(0);
-  if (
-    c0 !== 35 // '#'
-    && c0 !== 114 && c0 !== 82 // 'r' / 'R'
-    && c0 !== 104 && c0 !== 72 // 'h' / 'H'
-    && c0 !== 111 && c0 !== 79 // 'o' / 'O'
-  ) {
-    return null;
-  }
-  const hexMatch = c0 === 35 ? HEX_RE.exec(trimmed) : null;
-  if (hexMatch) {
-    const raw = hexMatch[1];
-    if (raw.length === 4 && /^[0-9]{4}$/.test(raw)) return null;
-    const lower = raw.toLowerCase();
-    const expanded = lower.length === 3 || lower.length === 4
-      ? lower.split('').map((ch) => ch + ch).join('')
-      : lower;
-    const r = parseInt(expanded.slice(0, 2), 16);
-    const g = parseInt(expanded.slice(2, 4), 16);
-    const b = parseInt(expanded.slice(4, 6), 16);
-    const a = expanded.length === 8 ? parseInt(expanded.slice(6, 8), 16) / 255 : 1;
-    return buildSmartColor(r, g, b, a, `#${lower}`);
-  }
-
-  const fnMatch = /^(rgba?|hsla?|oklch)\(\s*([^()]+)\s*\)$/i.exec(trimmed);
-  if (!fnMatch) return null;
-  const fn = fnMatch[1].toLowerCase();
-  const parsedArgs = splitColorArgs(fnMatch[2]);
-  if (!parsedArgs) return null;
-  const { channels, alpha: alphaToken } = parsedArgs;
-  const alpha = alphaToken !== null ? parseAlpha(alphaToken) : 1;
-  if (alpha === null) return null;
-
-  if (fn === 'rgb' || fn === 'rgba') {
-    const nums = channels.map((token) => parseBoundedNumber(token, 0, 255));
-    if (nums.every((n) => n !== null)) {
-      const [r, g, b] = nums;
-      const css = alpha < 1 ? `rgb(${r} ${g} ${b} / ${formatAlpha(alpha)})` : `rgb(${r} ${g} ${b})`;
-      return buildSmartColor(r, g, b, alpha, css);
-    }
-    const pcts = channels.map((token) => parseBoundedPercent(token));
-    if (pcts.every((n) => n !== null)) {
-      const [r, g, b] = pcts;
-      const css = alpha < 1 ? `rgb(${r}% ${g}% ${b}% / ${formatAlpha(alpha)})` : `rgb(${r}% ${g}% ${b}%)`;
-      return buildSmartColor((r / 100) * 255, (g / 100) * 255, (b / 100) * 255, alpha, css);
-    }
-    return null;
-  }
-
-  if (fn === 'hsl' || fn === 'hsla') {
-    const hue = parseAngleDegrees(channels[0]);
-    const sat = parseBoundedPercent(channels[1]);
-    const light = parseBoundedPercent(channels[2]);
-    if (hue === null || sat === null || light === null) return null;
-    const [r, g, b] = hslToRgb(hue, sat, light);
-    const css = alpha < 1 ? `hsl(${hue}deg ${sat}% ${light}% / ${formatAlpha(alpha)})` : `hsl(${hue}deg ${sat}% ${light}%)`;
-    return buildSmartColor(r, g, b, alpha, css);
-  }
-
-  if (fn === 'oklch') {
-    if (fnMatch[2].includes(',')) return null;
-    const lPct = parseBoundedPercent(channels[0]);
-    const lNum = lPct === null ? parseBoundedNumber(channels[0], 0, 1) : null;
-    const lVal = lPct !== null ? lPct / 100 : lNum;
-    const cPct = parseBoundedPercent(channels[1]);
-    const cNum = cPct === null ? parseBoundedNumber(channels[1], 0, 1) : null;
-    const cVal = cPct !== null ? (cPct / 100) * 0.4 : cNum;
-    const hue = parseAngleDegrees(channels[2]);
-    if (lVal === null || cVal === null || hue === null) return null;
-    const [r, g, b] = oklchToRgb(lVal, cVal, hue);
-    const css = alpha < 1
-      ? `oklch(${channels[0]} ${channels[1]} ${hue}deg / ${formatAlpha(alpha)})`
-      : `oklch(${channels[0]} ${channels[1]} ${hue}deg)`;
-    return buildSmartColor(r, g, b, alpha, css);
-  }
-
-  return null;
-}
+export { parseSmartColor, type SmartColor };
 
 export function parseSmartJson(trimmed: string): SmartJson | null {
   const parsed = parseStructuredJson(trimmed, MAX_SMART_TEXT_CHARS);
@@ -682,7 +454,10 @@ function parseJwtClaimEpochMs(value: unknown): number | null {
   return Math.round(value * 1000);
 }
 
-export function parseSmartJwt(trimmed: string): SmartJwt | null {
+export function parseSmartJwt(
+  trimmed: string,
+  { includePretty = true }: { includePretty?: boolean } = {},
+): SmartJwt | null {
   const len = trimmed.length;
   if (len < 20 || len > MAX_SMART_TEXT_CHARS || !trimmed.startsWith('eyJ')) return null;
   // First 8 chars must be valid Base64URL (rejects malformed prefixes before scanning for '.').
@@ -715,8 +490,8 @@ export function parseSmartJwt(trimmed: string): SmartJwt | null {
     return {
       kind: 'jwt',
       algorithm: typeof headerRecord.alg === 'string' ? headerRecord.alg : null,
-      headerPretty: JSON.stringify(headerRecord, null, 2),
-      payloadPretty: JSON.stringify(payloadRecord, null, 2),
+      headerPretty: includePretty ? JSON.stringify(headerRecord, null, 2) : '',
+      payloadPretty: includePretty ? JSON.stringify(payloadRecord, null, 2) : '',
       issuedAtMs: parseJwtClaimEpochMs(payloadRecord.iat),
       notBeforeMs: parseJwtClaimEpochMs(payloadRecord.nbf),
       expiresAtMs: parseJwtClaimEpochMs(payloadRecord.exp),
@@ -771,7 +546,14 @@ function unescapeTextSequences(input: string): {
     const next = input[i + 1];
     if (next === 'u') {
       if (input[i + 2] === '{') {
-        const end = input.indexOf('}', i + 3);
+        let end = -1;
+        const scanLimit = Math.min(input.length, i + 10);
+        for (let j = i + 3; j < scanLimit; j += 1) {
+          if (input.charCodeAt(j) === 0x7d) {
+            end = j;
+            break;
+          }
+        }
         const hex = end > i + 3 ? input.slice(i + 3, end) : '';
         if (/^[0-9a-fA-F]{1,6}$/.test(hex)) {
           const cp = parseInt(hex, 16);
@@ -886,7 +668,7 @@ function decodeSmartEscapeText(trimmed: string): string | null {
 
   const unescaped = unescapeTextSequences(trimmed);
   const hasEmbeddedSingleQuoted = trimmed.includes("'")
-    && /(?:^|[\s(=:,])'[^'\r\n]*\\[uUnrtbf"'\\][^'\r\n]*'(?:$|[\s),;])/.test(trimmed);
+    && /(?:^|[\s(=:,])'[^'\\\r\n]*\\[uUnrtbf"'\\][^'\r\n]*'(?:$|[\s),;])/.test(trimmed);
 
   // 2. Unicode escape sequences (\uXXXX / \u{XXXXX}).
   if (unescaped.unicodeCount > 0) {
@@ -1301,10 +1083,15 @@ export function buildSmartImageDataSrc(raw: string): string | null {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizeSvgMarkup(parsed.svg, parsed.openEnd))}`;
 }
 
-function analyzeNonStructuredSmartDetail(trimmed: string, raw: string, allowDecodedTail = true): SmartDetailMatch | null {
+function analyzeNonStructuredSmartDetail(
+  trimmed: string,
+  raw: string,
+  allowDecodedTail = true,
+  includeJwtPretty = true,
+): SmartDetailMatch | null {
   const primary = parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
-    ?? parseSmartJwt(trimmed)
+    ?? parseSmartJwt(trimmed, { includePretty: includeJwtPretty })
     ?? parseSmartImageData(trimmed)
     ?? parseSmartNumber(trimmed)
     ?? parseSmartCron(trimmed)
@@ -1328,47 +1115,12 @@ function analyzeNonStructuredSmartDetail(trimmed: string, raw: string, allowDeco
     ?? parseSmartPercentEncoded(trimmed, true);
 }
 
-const SMART_DETAIL_MATCH_ITEMS: Record<SmartDetailMatch['kind'], SmartViewsItemKey> = {
-  color: 'color',
-  url: 'urlParams',
-  json: 'json',
-  timestamp: 'dateTime',
-  datetime: 'dateTime',
-  jwt: 'jwt',
-  imageData: 'inlineImage',
-  number: 'numberBase',
-  cron: 'cron',
-  math: 'math',
-  id: 'identifier',
-  ip: 'ipCidr',
-  curl: 'curl',
-  table: 'table',
-  markdown: 'markdown',
-  decoded: 'decoded',
-};
-
-const TEXT_ANALYSIS_SMART_ITEMS: readonly SmartViewsItemKey[] = [
-  'json',
-  'dateTime',
-  'jwt',
-  'inlineImage',
-  'numberBase',
-  'cron',
-  'math',
-  'identifier',
-  'ipCidr',
-  'curl',
-  'decoded',
-  'table',
-  'markdown',
-];
-
 export function isSmartDetailMatchEnabled(match: SmartDetailMatch, smartViews: SmartViewsOptions): boolean {
-  return isSmartViewEnabled(smartViews, SMART_DETAIL_MATCH_ITEMS[match.kind]);
+  return isResolvedSmartViewEnabled(smartViews, SMART_DETAIL_MATCH_ITEMS[match.kind]);
 }
 
 function hasAnyTextSmartViewEnabled(smartViews: SmartViewsOptions): boolean {
-  return TEXT_ANALYSIS_SMART_ITEMS.some((item) => isSmartViewEnabled(smartViews, item));
+  return TEXT_ANALYSIS_SMART_ITEMS.some((item) => isResolvedSmartViewEnabled(smartViews, item));
 }
 
 function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
@@ -1414,7 +1166,7 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
   if (trimmed.length <= 4096 && !hasAnyWhitespace(trimmed)) {
     const link = parseClipboardLinkTrimmed(trimmed);
     if (link) {
-      const smart = (!resolved || isSmartViewEnabled(resolved, 'urlParams'))
+      const smart = (!resolved || isResolvedSmartViewEnabled(resolved, 'urlParams'))
         && raw.length <= MAX_SMART_TEXT_CHARS
         && link.httpPreviewable
         && trimmed.includes('?')
@@ -1445,7 +1197,7 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
 
   const color = parseClipboardColorTrimmed(trimmed);
   if (color) {
-    const smart = (!resolved || isSmartViewEnabled(resolved, 'color')) && raw.length <= MAX_SMART_TEXT_CHARS
+    const smart = (!resolved || isResolvedSmartViewEnabled(resolved, 'color')) && raw.length <= MAX_SMART_TEXT_CHARS
       ? parseSmartColor(trimmed)
       : null;
     return makeResult(color, smart);
@@ -1461,11 +1213,12 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
 
   const json = parseSmartJson(trimmed);
   if (json) {
-    return makeResult({ kind: 'json' }, !resolved || isSmartViewEnabled(resolved, 'json') ? json : null);
+    return makeResult({ kind: 'json' }, !resolved || isResolvedSmartViewEnabled(resolved, 'json') ? json : null);
   }
 
-  const allowDecodedTail = !resolved || isSmartViewEnabled(resolved, 'decoded');
-  const rawSmart = analyzeNonStructuredSmartDetail(trimmed, raw, allowDecodedTail);
+  const allowDecodedTail = !resolved || isResolvedSmartViewEnabled(resolved, 'decoded');
+  const includeJwtPretty = !resolved || isResolvedSmartViewEnabled(resolved, 'jwt');
+  const rawSmart = analyzeNonStructuredSmartDetail(trimmed, raw, allowDecodedTail, includeJwtPretty);
   const match = resolveFallbackMatch(trimmed, rawSmart);
   const smart = rawSmart && (!resolved || isSmartDetailMatchEnabled(rawSmart, resolved)) ? rawSmart : null;
   return makeResult(match, smart);
