@@ -714,20 +714,27 @@ describe('smartDetail', () => {
 
     // 3) smartMarkdown parseInlines: unmatched backticks, **, ~~, *, and [
     timed(() => {
-      const backtickBlocks = parseMarkdownBlocks('`'.repeat(65_000));
-      expect(backtickBlocks).toHaveLength(1);
-      const multiTickBlocks = parseMarkdownBlocks('``` a '.repeat(10_000));
-      expect(multiTickBlocks).toHaveLength(1);
-      const strongBlocks = parseMarkdownBlocks('**a '.repeat(15_000));
-      expect(strongBlocks).toHaveLength(1);
-      const delBlocks = parseMarkdownBlocks('~~a '.repeat(15_000));
-      expect(delBlocks).toHaveLength(1);
-      const emBlocks = parseMarkdownBlocks('*a '.repeat(20_000));
-      expect(emBlocks).toHaveLength(1);
-      const bracketBlocks = parseMarkdownBlocks('['.repeat(65_000));
-      expect(bracketBlocks).toHaveLength(1);
-      const unclosedUrlBlocks = parseMarkdownBlocks('[a]('.repeat(15_000));
-      expect(unclosedUrlBlocks).toHaveLength(1);
+      expect(parseMarkdownBlocks('`'.repeat(65_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('``` a '.repeat(10_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('**a '.repeat(15_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('~~a '.repeat(15_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('*a '.repeat(20_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('['.repeat(65_000))).toHaveLength(1);
+    });
+    timed(() => {
+      expect(parseMarkdownBlocks('[a]('.repeat(15_000))).toHaveLength(1);
+    });
+    timed(() => {
       expect(parseMarkdownBlocks('[a](()'.repeat(10_000))).toHaveLength(1);
     });
 

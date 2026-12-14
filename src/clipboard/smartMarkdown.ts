@@ -283,8 +283,13 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
   const nodes: MarkdownInline[] = [];
   const len = input.length;
   let plain = '';
+  let plainStart = -1;
 
-  const flushPlain = () => {
+  const flushPlain = (end = i) => {
+    if (plainStart !== -1 && end > plainStart) {
+      plain += input.slice(plainStart, end);
+      plainStart = -1;
+    }
     if (plain) {
       nodes.push({ type: 'text', text: plain });
       plain = '';
@@ -313,6 +318,10 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
 
     // Backslash escape for punctuation.
     if (ch === '\\' && i + 1 < len && /[!#()*+\-.[\]_`{}~\\|>]/.test(input[i + 1])) {
+      if (plainStart !== -1) {
+        plain += input.slice(plainStart, i);
+        plainStart = -1;
+      }
       plain += input[i + 1];
       i += 2;
       continue;
@@ -325,7 +334,7 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
       const ticks = input.slice(i, tickEnd);
       const close = ticks.length >= minUnmatchedTickLen ? -1 : input.indexOf(ticks, tickEnd);
       if (close !== -1) {
-        flushPlain();
+        flushPlain(i);
         const inner = input.slice(tickEnd, close);
         const trimmedCode = inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim().length > 0
           ? inner.slice(1, -1)
@@ -335,7 +344,7 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
         continue;
       }
       minUnmatchedTickLen = Math.min(minUnmatchedTickLen, ticks.length);
-      plain += ticks;
+      if (plainStart === -1) plainStart = i;
       i = tickEnd;
       continue;
     }
@@ -431,11 +440,11 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
       noCloseDelims.add('*');
     }
 
-    plain += ch;
+    if (plainStart === -1) plainStart = i;
     i += 1;
   }
 
-  flushPlain();
+  flushPlain(len);
   return nodes;
 }
 
