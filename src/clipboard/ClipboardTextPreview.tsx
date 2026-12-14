@@ -104,7 +104,7 @@ export function renderMiddleTruncatedTitle(text: string): ReactNode {
   );
 }
 
-function renderListTextContent(text: string, display: ListTextDisplay): ReactNode {
+export function renderListTextContent(text: string, display: ListTextDisplay): ReactNode {
   const { recognized: { leading, trailing }, match, linkParts } = display;
   if (linkParts) {
     const cleanLeading = collapseSingleLine(linkParts.leading);
