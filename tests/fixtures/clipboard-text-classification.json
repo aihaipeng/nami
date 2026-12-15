@@ -112,6 +112,15 @@
     { "input": "mailto://a@example.com", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "git@github.com:aihaipeng/nami.git", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "#2026", "subtype": null, "openTarget": null, "httpPreviewable": false },
-    { "input": "#8080", "subtype": null, "openTarget": null, "httpPreviewable": false }
+    { "input": "#8080", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/learn", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/compact", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/help", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/plan fix/bug", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/api/v1/users", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/v1/clipboard/sync", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/users/123", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/Users apple", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "/tmp foo", "subtype": null, "openTarget": null, "httpPreviewable": false }
   ]
 }

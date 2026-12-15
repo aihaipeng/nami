@@ -3,6 +3,7 @@ import {
   decodeSmartBase64Text,
   hasPriorityNonStructuredPrefix,
   parseStructuredJson,
+  type LocalPathPlatform,
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
@@ -1127,6 +1128,7 @@ function analyzeNonStructuredSmartDetail(
   raw: string,
   allowDecodedTail = true,
   includeJwtPretty = true,
+  platform?: LocalPathPlatform,
 ): SmartDetailMatch | null {
   const primary = parseSmartTimestamp(trimmed)
     ?? parseSmartDateTime(trimmed)
@@ -1142,7 +1144,7 @@ function analyzeNonStructuredSmartDetail(
     ?? parseSmartCurl(trimmed);
   if (primary) return primary;
 
-  if (!hasPriorityNonStructuredPrefix(trimmed)) {
+  if (!hasPriorityNonStructuredPrefix(trimmed, platform)) {
     const structured = parseSmartBase64(trimmed)
       ?? parseSmartTable(raw)
       ?? parseSmartMarkdown(trimmed);
@@ -1164,7 +1166,11 @@ function hasAnyTextSmartViewEnabled(smartViews: SmartViewsOptions): boolean {
   return TEXT_ANALYSIS_SMART_ITEMS.some((item) => isResolvedSmartViewEnabled(smartViews, item));
 }
 
-function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): RecognizedText {
+function resolveFallbackMatch(
+  trimmed: string,
+  smart: SmartDetailMatch | null,
+  platform?: LocalPathPlatform,
+): RecognizedText {
   if (smart?.kind === 'timestamp' || smart?.kind === 'datetime' || smart?.kind === 'cron') {
     return { kind: 'time' };
   }
@@ -1191,7 +1197,7 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
   if (smart?.kind === 'decoded' && smart.encoding === 'base64') {
     return { kind: 'decoded' };
   }
-  return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true, skipStructured: true }) };
+  return { kind: classifyPlainTextKind(trimmed, false, { skipJson: true, skipStructured: true, platform }) };
 }
 
 /**
@@ -1200,7 +1206,11 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
  * auto-formatted JSON display while eliminating duplicate trims, URL parses, and
  * JSON.parse passes.
  */
-export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOptions> | null): DetailTextAnalysis {
+export function analyzeDetailText(
+  raw: string,
+  smartViews?: Partial<SmartViewsOptions> | null,
+  platform?: LocalPathPlatform,
+): DetailTextAnalysis {
   const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
   const makeResult = (match: RecognizedText, smart: SmartDetailMatch | null = null): DetailTextAnalysis => ({
     recognized: { leading, trimmed, trailing, match },
@@ -1251,11 +1261,11 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
   }
 
   if (raw.length > MAX_SMART_TEXT_CHARS) {
-    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { skipJson: true }) });
+    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { skipJson: true, platform }) });
   }
 
   if (resolved && !hasAnyTextSmartViewEnabled(resolved)) {
-    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { rawTableInput: raw }) }, null);
+    return makeResult({ kind: classifyPlainTextKind(trimmed, false, { rawTableInput: raw, platform }) }, null);
   }
 
   const json = parseSmartJson(trimmed);
@@ -1265,13 +1275,13 @@ export function analyzeDetailText(raw: string, smartViews?: Partial<SmartViewsOp
 
   const allowDecodedTail = !resolved || isResolvedSmartViewEnabled(resolved, 'decoded');
   const includeJwtPretty = !resolved || isResolvedSmartViewEnabled(resolved, 'jwt');
-  const rawSmart = analyzeNonStructuredSmartDetail(trimmed, raw, allowDecodedTail, includeJwtPretty);
-  const match = resolveFallbackMatch(trimmed, rawSmart);
+  const rawSmart = analyzeNonStructuredSmartDetail(trimmed, raw, allowDecodedTail, includeJwtPretty, platform);
+  const match = resolveFallbackMatch(trimmed, rawSmart, platform);
   const smart = rawSmart && (!resolved || isSmartDetailMatchEnabled(rawSmart, resolved)) ? rawSmart : null;
   return makeResult(match, smart);
 }
 
-export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
+export function analyzeSmartDetail(raw: string, platform?: LocalPathPlatform): SmartDetailMatch | null {
   if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
   const { trimmed } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return null;
@@ -1286,7 +1296,7 @@ export function analyzeSmartDetail(raw: string): SmartDetailMatch | null {
     }
     if (isClipboardFtpUrlTrimmed(trimmed)) return null;
   }
-  return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed, raw);
+  return parseSmartJson(trimmed) ?? analyzeNonStructuredSmartDetail(trimmed, raw, true, true, platform);
 }
 
 export function isOpenableQrLink(raw: string): boolean {

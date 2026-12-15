@@ -505,8 +505,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }, [imageFilePreviewEnabled, active, current?.kind]);
   const singleImage = shown?.kind === 'image' || (imageFilePreviewEnabled && shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
   const { recognized: recognizedText, smart } = useMemo(
-    () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews) : { recognized: null, smart: null }),
-    [current?.kind, current?.text, smartViews],
+    () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews, snapshot.capabilities.platform) : { recognized: null, smart: null }),
+    [current?.kind, current?.text, smartViews, snapshot.capabilities.platform],
   );
   const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
     ? (recognizedText?.match.kind === 'link' || recognizedText?.match.kind === 'email' || recognizedText?.match.kind === 'color'

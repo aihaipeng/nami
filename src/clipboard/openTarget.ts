@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { isLocalFilePathText, type LocalPathPlatform } from './localPath';
 import { hasAtLeastUnicodeScalars } from './previewText';
 import {
   parseClipboardEmailTrimmed,
@@ -21,34 +22,12 @@ export function isClipboardFileMissingError(error: unknown): boolean {
     || (error instanceof Error && error.message === 'clipboard_file_missing');
 }
 
-function stripMatchingQuotes(value: string): string {
-  if (value.length >= 2) {
-    const first = value[0];
-    const last = value[value.length - 1];
-    if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
-      const inner = value.slice(1, -1);
-      if (!inner.includes(first)) return inner.trim();
-    }
-  }
-  return value;
-}
-
-export function mayHaveTextOpenTarget(summary: string): boolean {
+export function mayHaveTextOpenTarget(summary: string, platform?: LocalPathPlatform): boolean {
   const truncated = hasAtLeastUnicodeScalars(summary, TEXT_SUMMARY_MAX_CHARS);
   const { leading, trimmed } = trimClassifyNoiseBounds(summary);
   if (!trimmed) return truncated;
   if (OPEN_TARGET_CONTROL_RE.test(trimmed)) return false;
-  const unquoted = stripMatchingQuotes(trimmed);
-  if (
-    (!unquoted.startsWith('//') && unquoted.startsWith('/'))
-    || unquoted.startsWith('~/')
-    || unquoted.startsWith('~\\')
-    || /^[A-Za-z]:[\\/]/.test(unquoted)
-    || /^\\\\\?\\[A-Za-z]:\\/.test(unquoted)
-  ) {
-    return true;
-  }
-  if (unquoted.startsWith('\\\\')) return false;
+  if (isLocalFilePathText(trimmed, { allowTruncatedQuote: truncated, platform })) return true;
   if (/[\s\\]/.test(trimmed)) return false;
   if (truncated) {
     if (leading.length > 0) return true;

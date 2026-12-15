@@ -21,6 +21,7 @@ import { swatchTone } from './colorSwatch';
 import {
   classifyPlainTextKind,
   recognizeClipboardText,
+  type LocalPathPlatform,
   type PlainTextVisualKind,
   type RecognizedText,
   type TextRecognitionResult,
@@ -65,14 +66,15 @@ export function resolveListTextDisplay(
   text: string,
   textSubtype: ClipboardTextSubtype | undefined,
   summaryTruncated: boolean,
+  platform?: LocalPathPlatform,
 ): ListTextDisplay {
-  const recognized = recognizeClipboardText(text, summaryTruncated);
+  const recognized = recognizeClipboardText(text, summaryTruncated, { platform });
   const { leading, trimmed, trailing } = recognized;
   const suppressedByTruncation = textSubtype === undefined
     && summaryTruncated
     && (recognized.match.kind === 'link' || recognized.match.kind === 'email' || recognized.match.kind === 'color');
   const match: RecognizedText = suppressedByTruncation
-    ? { kind: classifyPlainTextKind(trimmed, true, { rawTableInput: text }) }
+    ? { kind: classifyPlainTextKind(trimmed, true, { rawTableInput: text, platform }) }
     : recognized.match;
 
   let linkParts: TruncatedLinkDisplay | null = null;
@@ -473,6 +475,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   native = false,
   active = true,
   linkPreviewEnabled = true,
+  platform,
   'data-tauri-drag-region': dragRegion,
 }: {
   text: string;
@@ -487,6 +490,7 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   native?: boolean;
   active?: boolean;
   linkPreviewEnabled?: boolean;
+  platform?: LocalPathPlatform;
   'data-tauri-drag-region'?: string;
 }) {
   const listDisplay = useMemo(
@@ -495,13 +499,14 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
         text,
         textSubtype,
         summaryTruncated ?? hasAtLeastUnicodeScalars(text, TEXT_SUMMARY_MAX_CHARS),
+        platform,
       )
       : null),
-    [layout, text, textSubtype, summaryTruncated],
+    [layout, text, textSubtype, summaryTruncated, platform],
   );
   const detailRecognized = useMemo(
-    () => (layout === 'list' || filePreviewMode ? null : recognized ?? recognizeClipboardText(text)),
-    [layout, filePreviewMode, recognized, text],
+    () => (layout === 'list' || filePreviewMode ? null : recognized ?? recognizeClipboardText(text, false, { platform })),
+    [layout, filePreviewMode, recognized, text, platform],
   );
   const detailPreview = useMemo(() => {
     if (layout === 'list') return null;
