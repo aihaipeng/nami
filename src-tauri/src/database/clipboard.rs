@@ -159,10 +159,20 @@ fn build_text_summary(text: &str) -> String {
     if !started {
         return text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect();
     }
-    if !truncated {
-        if let Some(pos) = trailing_spaces_start {
-            out.truncate(pos);
+    if truncated {
+        if chars_written < TEXT_SUMMARY_MAX_CHARS {
+            // Preserve the 256-scalar truncation signal when >16 KiB whitespace after a line
+            // hit the scan budget so list rows never misclassify truncated plain text as a link.
+            if pending_newline {
+                out.push('\n');
+                chars_written += 1;
+            }
+            for _ in chars_written..TEXT_SUMMARY_MAX_CHARS {
+                out.push(' ');
+            }
         }
+    } else if let Some(pos) = trailing_spaces_start {
+        out.truncate(pos);
     }
     out
 }
@@ -10042,6 +10052,16 @@ mod tests {
             build_text_summary(&huge_blank_prefix).chars().count(),
             TEXT_SUMMARY_MAX_CHARS
         );
+
+        // Link line followed by > 16 KiB whitespace and trailing body keeps 256-scalar truncation
+        // signal so frontend list rows stay Text in lockstep with backend text_subtype = "".
+        let huge_gap_body = format!(
+            "https://a.com\n{}正文",
+            " ".repeat(MAX_SUMMARY_SCAN_BYTES + 128)
+        );
+        let huge_gap_summary = build_text_summary(&huge_gap_body);
+        assert_eq!(huge_gap_summary.chars().count(), TEXT_SUMMARY_MAX_CHARS);
+        assert!(huge_gap_summary.starts_with("https://a.com\n"));
 
         // Whitespace-only input falls back cleanly without empty crash.
         assert_eq!(build_text_summary("   \t  "), "   \t  ");
