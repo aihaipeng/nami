@@ -98,9 +98,9 @@ def test_detail_key_value_fields_use_shared_grid_with_left_aligned_keys_and_valu
     assert '.clipboard-smart-rows .clipboard-smart-row > .clipboard-smart-value:last-child,' in clipboard
     assert '.clipboard-smart-rows .clipboard-smart-row > .clipboard-smart-jwt-value:last-child { grid-column: 2 / -1; padding-right: 0; }' in clipboard
     assert '.clipboard-smart-rows .clipboard-smart-jwt-value .clipboard-smart-value { flex: 0 1 auto; margin: 0; padding: 0; }' in clipboard
-    assert ':is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section) .clipboard-smart-icon-button { opacity: 0; transition: opacity 0ms,' in clipboard
+    assert ':is(.clipboard-smart-row, .clipboard-smart-header, .clipboard-curl-endpoint, .clipboard-smart-jwt-section) .clipboard-smart-icon-button { opacity: 0; transition: opacity 0ms,' in clipboard
     assert 'opacity 110ms ease-out 120ms' not in clipboard
-    assert ':where(:root:not([data-focus-modality=pointer])) :is(.clipboard-smart-row, .clipboard-curl-endpoint, .clipboard-smart-jwt-section):focus-within .clipboard-smart-icon-button:not(:disabled)' in clipboard
+    assert ':where(:root:not([data-focus-modality=pointer])) :is(.clipboard-smart-row, .clipboard-smart-header, .clipboard-curl-endpoint, .clipboard-smart-jwt-section):focus-within .clipboard-smart-icon-button:not(:disabled)' in clipboard
     assert '.clipboard-navigation-confirm { position: absolute; inset: 0;' not in clipboard
     assert '.clipboard-detail-metadata > div > span:first-child { color: var(--history-secondary); flex: 0 0 72px; text-align: left;' in clipboard
 
@@ -234,7 +234,7 @@ def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
     assert 'overflow: hidden' in preview
     assert 'overflow: visible' not in preview
     assert 'overflow: hidden' in trigger
-    assert 'clip-path: inset(0 round 6px)' in trigger
+    assert 'clip-path: inset(0 round 8px)' in trigger
     assert '.clipboard-image-trigger:hover {' not in clipboard
     assert '.clipboard-image-trigger:active {' not in clipboard
     assert '.clipboard-image-trigger:hover img { transform: scale(1.01); }' in clipboard

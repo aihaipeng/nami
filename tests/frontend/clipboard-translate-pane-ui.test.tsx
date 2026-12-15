@@ -400,7 +400,7 @@ describe('clipboard detail translate view', () => {
 
     // Single-row replacement toolbar has 5 fixed icons: Paste, Copy, Back, Language, Engine (no Note/Favorite/Pin/Delete)
     const actionItems = Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])'));
-    expect(actionItems.map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
+    expect(actionItems.map((el) => el.dataset.action)).toEqual(['translate', 'paste', 'copy', 'language', 'engine']);
     expect(within(translateView()).queryByRole('button', { name: 'Note' })).toBeNull();
     expect(within(translateView()).queryByRole('button', { name: 'Bookmark' })).toBeNull();
 
@@ -491,7 +491,8 @@ describe('clipboard detail translate view', () => {
     // While translating, Paste and Copy remain anchored before Back/Language/Engine in disabled state
     const copyBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="copy"] button')!;
     const pasteBtn = () => translateView().querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
-    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
+    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['translate', 'paste', 'copy', 'language', 'engine']);
+    expect(translateView().querySelector('[data-action="engine"] .clipboard-translate-service-icon')).toBeTruthy();
     expect(pasteBtn().disabled).toBe(true);
     expect(copyBtn().disabled).toBe(true);
     expect(within(translateView()).getByRole('button', { name: 'Back' })).toBeTruthy();
@@ -508,7 +509,8 @@ describe('clipboard detail translate view', () => {
       });
     });
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['paste', 'copy', 'translate', 'language', 'engine']);
+    expect(Array.from(translateView().querySelectorAll<HTMLElement>('.clipboard-detail-toolbar .history-action:not([aria-hidden="true"])')).map((el) => el.dataset.action)).toEqual(['translate', 'paste', 'copy', 'language', 'engine']);
+    expect(translateView().querySelector('[data-action="engine"] .clipboard-translate-service-icon')).toBeTruthy();
     expect(copyBtn().getAttribute('aria-label')).toBe('Copy primary translation');
     expect(pasteBtn().getAttribute('aria-label')).toBe('Paste primary translation');
     expect(copyBtn().disabled).toBe(false);
@@ -1851,29 +1853,29 @@ describe('clipboard detail translate view', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
-    // 1) Cold start before clipboard_translation_take resolves renders skeleton and '-' character count.
+    // 1) Cold start before clipboard_translation_take resolves renders skeleton and '—' character count.
     holdColdTake = true;
     failTakes = true;
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(translateView()).toBeTruthy());
     expect(translateView().querySelector('.translation-detail-skeleton')).toBeTruthy();
-    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('—');
 
-    // 2) Rejecting take shows error on Primary AND when switching to Source tab (never blank), with '-' character count.
+    // 2) Rejecting take shows error on Primary AND when switching to Source tab (never blank), with '—' character count.
     await act(async () => { releaseColdTake(new Error('read_failed')); });
     await waitFor(() => expect(within(translateView()).getByText('Unable to read clipboard text.')).toBeTruthy());
-    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('—');
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
     expect(within(translateView()).getByText('Unable to read clipboard text.')).toBeTruthy();
     expect(within(translateView()).getByRole('button', { name: 'Retry' })).toBeTruthy();
 
-    // 3) Oversized record (> 2,000 lines) enters translate pane, shows inputLimit notice, '-' characters, and readable Source.
+    // 3) Oversized record (> 2,000 lines) enters translate pane, shows inputLimit notice, '—' characters, and readable Source.
     failTakes = false;
     const oversizedText = Array.from({ length: 2005 }, (_, i) => `line-${i}`).join('\n');
     records[1] = { ...records[1], text: oversizedText };
     clickRowMenu('second', 'Translate');
     await waitFor(() => expect(within(translateView()).getByRole('status')).toBeTruthy());
-    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    expect(translateView().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('—');
     expect(calls('translation_run')).toHaveLength(0);
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
     expect(translateView().querySelector('.clipboard-detail-text')?.textContent).toContain('line-2004');
@@ -1884,7 +1886,7 @@ describe('clipboard detail translate view', () => {
     clickRowMenu('first', '翻译');
     const zhPane = () => document.querySelector<HTMLElement>('.clipboard-detail[data-translate-view="true"]')!;
     await waitFor(() => expect(within(zhPane()).getByText('翻译失败')).toBeTruthy());
-    expect(zhPane().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('-');
+    expect(zhPane().querySelector('[data-meta="characters"] > span:last-child')?.textContent).toBe('—');
 
     fireEvent.click(zhPane().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     await waitFor(() => expect(within(zhPane()).getByText('次选成功')).toBeTruthy());

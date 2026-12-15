@@ -96,7 +96,7 @@ describe('unified records workspace', () => {
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: false });
     await windowState({ clipboardPinned: false });
     key('KeyK', 'k');
-    expect(help()?.textContent).toContain('Focus Input');
+    expect(help()?.textContent).toContain('Focus Search');
     expect(screen.getAllByRole('dialog', { name: 'Shortcuts' })).toHaveLength(1);
     key('KeyK', 'k', false, true);
     expect(help()).toBeTruthy();
@@ -880,7 +880,7 @@ describe('unified records workspace', () => {
     fireEvent.change(input, { target: { value: 'Changed content' } });
     await waitFor(() => expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: true, open: true }));
     await emit('records_navigation_requested', null);
-    const confirmation = screen.getByRole('alertdialog', { name: 'Save changes?' });
+    const confirmation = screen.getByRole('alertdialog', { name: 'Save Changes?' });
     fireEvent.click(within(confirmation).getByRole('button', { name: choice }));
     await waitFor(() => expect(calls('records_navigation_resolve').at(-1)?.[1]).toEqual({ proceed: choice !== 'Cancel' }));
     if (choice === 'Cancel') expect(screen.getByRole('textbox', { name: 'Content' })).toHaveProperty('value', 'Changed content');
