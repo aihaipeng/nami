@@ -5985,7 +5985,7 @@ it('cycles cURL Raw | Request via Tab lazily, collapses headers by default, neve
   expect(pane().querySelector('.clipboard-curl-preview')).toBeNull();
   expect(calls('clipboard_link_preview')).toHaveLength(0);
 
-  // Tab switches to concise Request overview: POST badge, URL copy (no Open link for POST), collapsed headers, pretty JSON body.
+  // Tab switches to concise Request overview: POST badge, URL copy (no Open link for POST), directly expanded headers (<= 5), pretty JSON body.
   const firstRowBtn = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
   act(() => firstRowBtn.focus());
   fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
@@ -5995,12 +5995,11 @@ it('cycles cURL Raw | Request via Tab lazily, collapses headers by default, neve
   expect(pane().querySelector('.clipboard-curl-method')?.textContent).toBe('POST');
   expect(within(pane()).queryByRole('button', { name: 'Open Link' })).toBeNull();
 
-  // Headers start collapsed; expanding reveals per-header copy.
-  const headersToggle = within(pane()).getByRole('button', { name: /Headers/i });
-  expect(headersToggle.getAttribute('aria-expanded')).toBe('false');
-  expect(pane().querySelector('.clipboard-curl-header-rows')).toBeNull();
-  fireEvent.click(headersToggle);
-  await waitFor(() => expect(headersToggle.getAttribute('aria-expanded')).toBe('true'));
+  // Small header sets (<= 5) render expanded directly without a collapse button.
+  expect(within(pane()).queryByRole('button', { name: /Headers/i })).toBeNull();
+  const headersHeading = pane().querySelector('.clipboard-curl-headers-heading');
+  expect(headersHeading?.querySelector('.clipboard-smart-jwt-section-label')?.textContent).toBe('Headers');
+  expect(headersHeading?.querySelector('.clipboard-curl-count')?.textContent).toBe('2');
   expect(pane().querySelectorAll('.clipboard-curl-header-rows .clipboard-smart-row')).toHaveLength(2);
 
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Authorization' }));
@@ -6035,6 +6034,30 @@ it('cycles cURL Raw | Request via Tab lazily, collapses headers by default, neve
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: 'https://api.example.test/v1/status?verbose=1' }));
   expect(calls('clipboard_open_url')).toHaveLength(0);
   expect(calls('clipboard_link_preview')).toHaveLength(0);
+
+  // Larger header sets (> 5) collapse by default and toggle on click.
+  const manyHeadersCurl = [
+    'curl -X POST https://api.example.test/v1/many',
+    "-H 'Accept: application/json'",
+    "-H 'Content-Type: application/json'",
+    "-H 'Authorization: Bearer tok_many'",
+    "-H 'X-Request-Id: req_123'",
+    "-H 'X-Trace-Id: trace_456'",
+    "-H 'User-Agent: Nami/1.0'",
+  ].join(' ');
+  first().text = manyHeadersCurl;
+  await emit('clipboard_changed', 3);
+  await waitFor(() => expect(within(pane()).queryByRole('button', { name: /Headers/i })).toBeTruthy());
+  const manyToggle = within(pane()).getByRole('button', { name: /Headers/i });
+  expect(manyToggle.getAttribute('aria-expanded')).toBe('false');
+  expect(pane().querySelector('.clipboard-curl-headers-heading')).toBeNull();
+  expect(pane().querySelector('.clipboard-curl-header-rows')).toBeNull();
+  fireEvent.click(manyToggle);
+  await waitFor(() => expect(manyToggle.getAttribute('aria-expanded')).toBe('true'));
+  expect(pane().querySelectorAll('.clipboard-curl-header-rows .clipboard-smart-row')).toHaveLength(6);
+  fireEvent.click(manyToggle);
+  await waitFor(() => expect(manyToggle.getAttribute('aria-expanded')).toBe('false'));
+  expect(pane().querySelector('.clipboard-curl-header-rows')).toBeNull();
 });
 
 it('cycles URL Raw | Params via Tab lazily, decodes query and hash params, exports JSON, and keeps ⌘C/Enter intact', async () => {
@@ -7456,6 +7479,7 @@ it('unifies detail monospace code styling, preview radii/tables, translate metad
     '<strong class="bookmark-dialog-title"><span class="bookmark-dialog-title-icon clipboard-dialog-title-danger"></span><span>Delete Bookmark?</span></strong>',
     '<p class="dialog-body">Description</p>',
     '<p class="bookmark-dialog-error">Invalid name</p>',
+    '<div class="clipboard-curl-headers-heading"><span class="clipboard-smart-jwt-section-label">Headers</span><span class="clipboard-curl-count">3</span></div>',
   ].join('');
   document.head.appendChild(styleTag);
   document.body.appendChild(host);
@@ -7474,6 +7498,12 @@ it('unifies detail monospace code styling, preview radii/tables, translate metad
     expect(errorStyle.fontSize).toBe('11.5px');
     expect(errorStyle.marginTop).toBe('5px');
     expect(clipboardCss).toMatch(/\.clipboard-delete-confirm p\.bookmark-dialog-error,\s*\.bookmark-dialog-error\s*\{[^}]*color:\s*hsl\(var\(--destructive-text\)\);/);
+
+    const curlHeadingStyle = window.getComputedStyle(host.querySelector<HTMLElement>('.clipboard-curl-headers-heading')!);
+    expect(curlHeadingStyle.display).toBe('inline-flex');
+    expect(curlHeadingStyle.alignItems).toBe('center');
+    expect(curlHeadingStyle.columnGap || curlHeadingStyle.gap).toBe('6px');
+    expect(curlHeadingStyle.minHeight).toBe('24px');
   } finally {
     host.remove();
     styleTag.remove();

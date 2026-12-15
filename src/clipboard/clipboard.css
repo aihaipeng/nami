@@ -534,6 +534,7 @@
 .clipboard-curl-method-other { color: var(--history-secondary); background: hsl(var(--foreground) / .08); }
 .clipboard-curl-url { padding: 3px 0; line-height: 18px; }
 .clipboard-curl-headers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.clipboard-curl-headers-heading { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; }
 .clipboard-curl-headers-toggle { display: inline-flex; align-items: center; gap: 5px; align-self: flex-start; min-height: 24px; padding: 0 6px 0 2px; border: 0; border-radius: 6px; background: transparent; color: var(--history-secondary); font: inherit; font-size: 11px; font-weight: 500; cursor: pointer; transition: background-color 110ms ease-out, color 110ms ease-out; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-curl-headers-toggle[data-hovered=true] { background: hsl(var(--foreground) / .08); color: var(--history-label); }
 .clipboard-curl-headers-toggle:focus-visible { outline: none; }
