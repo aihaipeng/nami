@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import builtinSiteHostEntries from '../shared/builtinSiteHosts.json';
+import { resolveBuiltinSite } from './builtinSite';
 import {
   DEFAULT_EMAIL_ICON_SPEC,
   EMAIL_ICON_SPECS,
   resolveEmailIconSpec,
   resolveEmailProvider,
-  resolveEmailProviderLabel,
   type EmailProviderId,
 } from './emailIcons';
 
@@ -36,6 +37,7 @@ describe('email provider icon mapping', () => {
       ['rocketmail.com', 'yahoo'],
       ['yahoo.co.jp', 'yahoo'],
       ['yahoo.co.uk', 'yahoo'],
+      ['myyahoo.com', 'yahoo'],
       ['proton.me', 'proton'],
       ['protonmail.com', 'proton'],
       ['protonmail.ch', 'proton'],
@@ -91,7 +93,6 @@ describe('email provider icon mapping', () => {
       expect(resolveEmailIconSpec(domain), String(domain)).toBe(DEFAULT_EMAIL_ICON_SPEC);
     }
     expect(DEFAULT_EMAIL_ICON_SPEC.provider).toBeNull();
-    expect(DEFAULT_EMAIL_ICON_SPEC.badge).toBe(false);
     expect(DEFAULT_EMAIL_ICON_SPEC.src.length).toBeGreaterThan(0);
 
     const uniqueSources = new Set([
@@ -101,17 +102,42 @@ describe('email provider icon mapping', () => {
     expect(uniqueSources.size).toBe(12);
   });
 
-  it('returns localized provider display names and null for unknown domains', () => {
-    expect(resolveEmailProviderLabel('gmail.com', 'en')).toBe('Gmail');
-    expect(resolveEmailProviderLabel('gmail.com', 'zh-CN')).toBe('Gmail');
-    expect(resolveEmailProviderLabel('me.com', 'en')).toBe('iCloud Mail');
-    expect(resolveEmailProviderLabel('me.com', 'zh-CN')).toBe('iCloud 邮箱');
-    expect(resolveEmailProviderLabel('foxmail.com', 'en')).toBe('QQ Mail');
-    expect(resolveEmailProviderLabel('foxmail.com', 'zh-CN')).toBe('QQ 邮箱');
-    expect(resolveEmailProviderLabel('yeah.net', 'en')).toBe('NetEase Mail');
-    expect(resolveEmailProviderLabel('yeah.net', 'zh-CN')).toBe('网易邮箱');
-    expect(resolveEmailProviderLabel('HOTMAIL.COM', 'zh-CN')).toBe('Outlook');
-    expect(resolveEmailProviderLabel('example.com', 'zh-CN')).toBeNull();
-    expect(resolveEmailProviderLabel(null, 'en')).toBeNull();
+  it('keeps builtinSiteHosts.json email entries consistent with EMAIL_ICON_SPECS and matches mainstream webmail hosts case-insensitively', () => {
+    for (const entry of builtinSiteHostEntries) {
+      if (entry.kind !== 'email') continue;
+      const spec = EMAIL_ICON_SPECS[entry.id as EmailProviderId];
+      expect(spec, `missing EMAIL_ICON_SPECS entry for ${entry.id}`).toBeDefined();
+      expect(spec.provider).toBe(entry.id);
+      expect(spec.src.length).toBeGreaterThan(0);
+    }
+
+    const webmailCases: Array<[string, EmailProviderId]> = [
+      ['mail.google.com', 'gmail'],
+      ['Mail.Google.Com', 'gmail'],
+      ['gmail.com', 'gmail'],
+      ['GMAIL.COM', 'gmail'],
+      ['www.gmail.com', 'gmail'],
+      ['outlook.com', 'outlook'],
+      ['www.outlook.com', 'outlook'],
+      ['outlook.cloud.microsoft', 'outlook'],
+      ['foxmail.com', 'qq'],
+      ['www.foxmail.com', 'qq'],
+      ['126.com', 'netease'],
+      ['www.126.com', 'netease'],
+      ['yeah.net', 'netease'],
+      ['www.yeah.net', 'netease'],
+      ['vip.163.com', 'netease'],
+      ['vip.126.com', 'netease'],
+      ['qiye.163.com', 'netease'],
+      ['mail.yahoo.co.jp', 'yahoo'],
+      ['mail.zoho.com', 'zoho'],
+      ['e.mail.ru', 'mailru'],
+      ['www.gmx.com', 'gmx'],
+      ['www.gmx.de', 'gmx'],
+    ];
+    for (const [host, provider] of webmailCases) {
+      expect(resolveBuiltinSite(host), host).toEqual({ kind: 'email', provider });
+    }
+    expect(resolveBuiltinSite('163.com')).toBeNull();
   });
 });

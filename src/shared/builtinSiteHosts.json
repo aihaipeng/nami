@@ -68,11 +68,14 @@
   { "id": "coursera", "kind": "brand", "exact": ["coursera.org"], "suffix": [".coursera.org"] },
   { "id": "freecodecamp", "kind": "brand", "exact": ["freecodecamp.org"], "suffix": [".freecodecamp.org"] },
   { "id": "roadmap", "kind": "brand", "exact": ["roadmap.sh", "www.roadmap.sh"], "suffix": [] },
-  { "id": "gmail", "kind": "email", "exact": ["mail.google.com"], "suffix": [] },
-  { "id": "outlook", "kind": "email", "exact": ["outlook.live.com", "outlook.office.com", "outlook.office365.com"], "suffix": [] },
-  { "id": "qq", "kind": "email", "exact": ["mail.qq.com", "wx.mail.qq.com", "exmail.qq.com"], "suffix": [] },
-  { "id": "netease", "kind": "email", "exact": ["mail.163.com", "mail.126.com", "email.163.com", "mail.yeah.net"], "suffix": [] },
+  { "id": "gmail", "kind": "email", "exact": ["mail.google.com", "gmail.com", "www.gmail.com"], "suffix": [] },
+  { "id": "outlook", "kind": "email", "exact": ["outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.com", "www.outlook.com", "outlook.cloud.microsoft"], "suffix": [] },
+  { "id": "qq", "kind": "email", "exact": ["mail.qq.com", "wx.mail.qq.com", "exmail.qq.com", "foxmail.com", "www.foxmail.com"], "suffix": [] },
+  { "id": "netease", "kind": "email", "exact": ["mail.163.com", "mail.126.com", "email.163.com", "mail.yeah.net", "126.com", "www.126.com", "yeah.net", "www.yeah.net", "vip.163.com", "vip.126.com", "qiye.163.com"], "suffix": [] },
   { "id": "proton", "kind": "email", "exact": ["mail.proton.me", "mail.protonmail.com"], "suffix": [] },
-  { "id": "yahoo", "kind": "email", "exact": ["mail.yahoo.com", "finance.yahoo.com", "tw.stock.yahoo.com"], "suffix": [".finance.yahoo.com"] },
-  { "id": "yandex", "kind": "email", "exact": ["mail.yandex.com", "mail.yandex.ru"], "suffix": [] }
+  { "id": "yahoo", "kind": "email", "exact": ["mail.yahoo.com", "mail.yahoo.co.jp", "finance.yahoo.com", "tw.stock.yahoo.com"], "suffix": [".finance.yahoo.com"] },
+  { "id": "yandex", "kind": "email", "exact": ["mail.yandex.com", "mail.yandex.ru"], "suffix": [] },
+  { "id": "zoho", "kind": "email", "exact": ["mail.zoho.com"], "suffix": [] },
+  { "id": "mailru", "kind": "email", "exact": ["e.mail.ru"], "suffix": [] },
+  { "id": "gmx", "kind": "email", "exact": ["www.gmx.com", "www.gmx.de"], "suffix": [] }
 ]

@@ -103,11 +103,16 @@ SUFFIX_SITE_RULES.sort((a, b) => b.suffix.length - a.suffix.length);
 
 export function resolveBuiltinSite(canonicalHost: string | null): BuiltinSiteMatch | null {
   if (!canonicalHost) return null;
-  const exact = EXACT_SITE_MAP.get(canonicalHost);
-  if (exact) return exact;
+  const direct = EXACT_SITE_MAP.get(canonicalHost);
+  if (direct) return direct;
+  const lower = canonicalHost.toLowerCase();
+  if (lower !== canonicalHost) {
+    const exact = EXACT_SITE_MAP.get(lower);
+    if (exact) return exact;
+  }
   for (let i = 0; i < SUFFIX_SITE_RULES.length; i += 1) {
     const rule = SUFFIX_SITE_RULES[i];
-    if (canonicalHost.endsWith(rule.suffix)) return rule.match;
+    if (lower.endsWith(rule.suffix)) return rule.match;
   }
   return null;
 }
