@@ -485,7 +485,8 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const primaryAriaModifier = resolvedPrimaryModifier === 'meta' ? 'Meta' : 'Control';
   const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
     const entry = shortcuts.find((item) => item.action === action);
-    return entry ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(entry.binding)] }] : [];
+    const titleKey = clipboard && action === 'focusSearch' ? 'focusClipboardSearch' : shortcutTitles[action];
+    return entry ? [{ key: action, label: t(titleKey), chords: [keyLabels(entry.binding)] }] : [];
   };
   const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
   const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: [['Esc']] };
@@ -570,7 +571,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
           id: 'bookmarks',
           title: t('hotkeyGroupBookmarks'),
           items: [
-            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [['←']] },
+            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [keyLabels({ code: 'Backspace', modifiers: [] })] },
             { key: 'bookmark-menu-edit', label: t('hotkeyGroupEditBookmark'), chords: [['→']] },
           ],
         }] : []),

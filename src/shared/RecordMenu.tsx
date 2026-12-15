@@ -87,7 +87,9 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
         const next = (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
         buttons[next]?.focus();
       }}>
-        {items.map((item) => <Fragment key={item.action}>
+        {items.map((item) => {
+          const hintKeys = item.shortcut?.keys ?? (item.keyHint ? [item.keyHint] : null);
+          return <Fragment key={item.action}>
           {item.separatorBefore && <div role="separator" className="record-menu-divider" />}
           <button type="button" role="menuitem" disabled={item.disabled}
             onPointerMove={(event) => {
@@ -100,9 +102,10 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
             aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : item.action === 'note' && item.active ? 'record-noted' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>
-            {item.shortcut !== undefined && <RecordShortcutHint keys={item.shortcut?.keys ?? [item.keyHint ?? '—']} separator={mac ? '' : '+'} decorative />}
+            {hintKeys ? <RecordShortcutHint keys={hintKeys} separator={mac ? '' : '+'} decorative /> : null}
           </button>
-        </Fragment>)}
+        </Fragment>;
+        })}
       </div>
     </FloatingPanel>
   </>;

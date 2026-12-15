@@ -4,6 +4,11 @@ import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './runtimeLanguages';
 import type { Translate } from './i18n';
 
+function nextWrappedIndex(current: number, step: 1 | -1, length: number): number {
+  if (current < 0) return step > 0 ? 0 : length - 1;
+  return (current + step + length) % length;
+}
+
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, onRestoreFocus, triggerTabIndex, preventTriggerMouseFocus = false, showTooltip = true }: {
   value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean; leading?: ReactNode }[];
   t: Translate; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
@@ -109,8 +114,9 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
         }} onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            if (visible.length === 0) return;
             event.preventDefault();
-            const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+            const index = nextWrappedIndex(current, event.key === 'ArrowDown' ? 1 : -1, visible.length);
             scrollActiveIntoView.current = true;
             setActive(visible[index]?.code ?? '');
           } else if (event.key === 'Enter') {
@@ -123,7 +129,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           if (visible.length === 0) return;
           event.preventDefault();
-          const index = Math.max(0, Math.min(visible.length - 1, current + (event.key === 'ArrowDown' ? 1 : -1)));
+          const index = nextWrappedIndex(current, event.key === 'ArrowDown' ? 1 : -1, visible.length);
           scrollActiveIntoView.current = true;
           setActive(visible[index]?.code ?? '');
           event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[index]?.focus();

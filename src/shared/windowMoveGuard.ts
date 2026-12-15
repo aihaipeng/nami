@@ -269,6 +269,7 @@ export function installWindowMoveGuard(): () => void {
         return;
       }
       if (!MODIFIER_KEYS.has(event.key)) {
+        setHoveredButton(null);
         setFocusModality(null);
       }
     };

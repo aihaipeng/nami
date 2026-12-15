@@ -2,7 +2,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Bookmark, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
+import { ActivityBeam } from '../shared/ActivityBeam';
+import { HistoryIcon } from '../translation/HistoryIcon';
 import {
   BOOKMARK_COLORS,
   bookmarkCheckVar,
@@ -177,9 +179,10 @@ export function BookmarkGroupDialog({
       void handleSubmit();
     }}
   >
+        <ActivityBeam label={t('working')} active={saving} />
         <strong id={titleId} className="bookmark-dialog-title">
           <span className="bookmark-dialog-title-icon" data-symbol="bookmark" aria-hidden="true">
-            <Bookmark className="bookmark-dialog-title-svg" strokeWidth={2.1} aria-hidden="true" />
+            <HistoryIcon name="bookmark" />
           </span>
           <span>{t(mode === 'edit' ? 'editBookmark' : 'addBookmark')}</span>
         </strong>
@@ -246,21 +249,21 @@ export function BookmarkGroupDialog({
               </button>;
             })}
           </div>
-          <div className="clipboard-delete-confirm-actions bookmark-dialog-actions">
-            <button type="button" data-group-action="cancel" disabled={saving} aria-keyshortcuts="Escape" onClick={onCancel}>
-              {t('clipboardCancel')}
-              <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
-            </button>
-            <button
-              type="submit"
-              disabled={saving || localError !== null}
-              aria-keyshortcuts="Enter"
-              className="bookmark-dialog-primary"
-            >
-              {t(mode === 'edit' ? 'bookmarkSaveConfirm' : 'bookmarkCreateConfirm')}
-              <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
-            </button>
-          </div>
+        </div>
+        <div className="clipboard-delete-confirm-actions bookmark-dialog-actions">
+          <button type="button" data-group-action="cancel" disabled={saving} aria-keyshortcuts="Escape" onClick={onCancel}>
+            {t('clipboardCancel')}
+            <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          </button>
+          <button
+            type="submit"
+            disabled={saving || localError !== null}
+            aria-keyshortcuts="Enter"
+            className="bookmark-dialog-primary"
+          >
+            {t(mode === 'edit' ? 'bookmarkSaveConfirm' : 'bookmarkCreateConfirm')}
+            <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+          </button>
         </div>
       </form>;
 
