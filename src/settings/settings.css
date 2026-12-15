@@ -2485,7 +2485,7 @@ html:root[data-window="settings"] *:focus-visible {
   min-width: 96px;
   gap: 0;
   height: 12px;
-  border-radius: 2px;
+  border-radius: 6px;
   overflow: hidden;
   background: var(--s-fg-10);
 }
