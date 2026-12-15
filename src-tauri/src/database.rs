@@ -28,7 +28,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 21;
+const VERSION: i64 = 24;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
@@ -215,34 +215,57 @@ fn migrate_v15(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
-fn migrate_v21(connection: &mut Connection) -> Result<(), String> {
+fn reclassify_text_subtype_records_and_bump_version(
+    connection: &mut Connection,
+    old_subtypes: &[&str],
+    target_version: i64,
+) -> Result<(), String> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
     if clipboard::has_column(&tx, "clipboard_records", "text_subtype")? {
         let mut select = tx
             .prepare(
-                "SELECT r.sequence, c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='text' AND r.text_subtype='link'",
+                "SELECT r.sequence, c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='text' AND r.text_subtype=?1",
             )
             .map_err(storage_error)?;
         let mut update = tx
             .prepare("UPDATE clipboard_records SET text_subtype=?1 WHERE sequence=?2")
             .map_err(storage_error)?;
-        let mut rows = select.query([]).map_err(storage_error)?;
-        while let Some(row) = rows.next().map_err(storage_error)? {
-            let sequence: i64 = row.get(0).map_err(storage_error)?;
-            let text: String = row.get(1).map_err(storage_error)?;
-            let subtype = crate::clipboard::classify::classify_text_subtype(&text).unwrap_or("");
-            if subtype != "link" {
-                update
-                    .execute(rusqlite::params![subtype, sequence])
-                    .map_err(storage_error)?;
+        for &old_subtype in old_subtypes {
+            let mut rows = select.query([old_subtype]).map_err(storage_error)?;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let sequence: i64 = row.get(0).map_err(storage_error)?;
+                let text: String = row.get(1).map_err(storage_error)?;
+                let subtype =
+                    crate::clipboard::classify::classify_text_subtype(&text).unwrap_or("");
+                if subtype != old_subtype {
+                    update
+                        .execute(rusqlite::params![subtype, sequence])
+                        .map_err(storage_error)?;
+                }
             }
         }
     }
-    tx.pragma_update(None, "user_version", 21)
+    tx.pragma_update(None, "user_version", target_version)
         .map_err(storage_error)?;
     tx.commit().map_err(storage_error)
+}
+
+fn migrate_v21(connection: &mut Connection) -> Result<(), String> {
+    reclassify_text_subtype_records_and_bump_version(connection, &["link"], 21)
+}
+
+fn migrate_v22(connection: &mut Connection) -> Result<(), String> {
+    reclassify_text_subtype_records_and_bump_version(connection, &["link"], 22)
+}
+
+fn migrate_v23(connection: &mut Connection) -> Result<(), String> {
+    reclassify_text_subtype_records_and_bump_version(connection, &["email"], 23)
+}
+
+fn migrate_v24(connection: &mut Connection) -> Result<(), String> {
+    reclassify_text_subtype_records_and_bump_version(connection, &["link", "email", "color"], 24)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -391,6 +414,15 @@ impl HistoryDatabase {
         }
         if version < 21 {
             migrate_v21(&mut connection)?;
+        }
+        if version < 22 {
+            migrate_v22(&mut connection)?;
+        }
+        if version < 23 {
+            migrate_v23(&mut connection)?;
+        }
+        if version < 24 {
+            migrate_v24(&mut connection)?;
         }
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
@@ -1035,11 +1067,12 @@ mod tests {
     }
 
     #[test]
-    fn migration_v14_to_v15_reclassifies_bare_domains_mailto_and_false_positives() {
+    fn migration_v14_to_v15_reclassifies_www_mailto_and_false_positives() {
         let fixture = Fixture::new();
         {
             let mut db = HistoryDatabase::open(&fixture.0).unwrap();
             for (id, text, stale_subtype) in [
+                ("www-link", "www.github.com/aihaipeng/nami", ""),
                 ("bare-domain", "github.com/aihaipeng/nami", ""),
                 ("ftp-link", "ftp://ftp.example.com/pub", ""),
                 ("mailto-email", "mailto:team@example.com", ""),
@@ -1086,7 +1119,7 @@ mod tests {
             .map(|r| r.id)
             .collect();
         link_ids.sort();
-        assert_eq!(link_ids, vec!["bare-domain"]);
+        assert_eq!(link_ids, vec!["www-link"]);
 
         let email_ids: Vec<_> = db
             .clipboard_page_filtered("", false, Some("email"), None, 20)
@@ -1108,6 +1141,7 @@ mod tests {
         assert_eq!(
             text_ids,
             vec![
+                "bare-domain",
                 "false-email",
                 "false-link-int",
                 "false-link-paren",
@@ -1154,6 +1188,7 @@ mod tests {
             for (id, text) in [
                 ("plain-note", "Plain note"),
                 ("https-link", "https://example.test/docs?a=1"),
+                ("www-link", "www.github.com/aihaipeng/nami"),
                 ("bare-domain", "github.com/aihaipeng/nami"),
                 ("ftp-link", "ftp://ftp.example.com/pub"),
                 ("email-addr", "team@example.test"),
@@ -1213,12 +1248,13 @@ mod tests {
             ids.sort();
             ids
         };
-        assert_eq!(ids_for("link"), vec!["bare-domain", "https-link"]);
+        assert_eq!(ids_for("link"), vec!["https-link", "www-link"]);
         assert_eq!(ids_for("email"), vec!["email-addr", "mailto-email"]);
         assert_eq!(ids_for("color"), vec!["hex-color"]);
         assert_eq!(
             ids_for("text"),
             vec![
+                "bare-domain",
                 "false-email",
                 "false-link-int",
                 "false-link-paren",
@@ -1604,5 +1640,235 @@ mod tests {
         };
         assert_eq!(ids_for("link"), vec!["https-link"]);
         assert_eq!(ids_for("text"), vec!["ftp-link", "ftps-link", "plain-note"]);
+    }
+
+    #[test]
+    fn migration_v21_to_v22_reclassifies_legacy_bare_domains_and_idn_false_positives_as_text() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text, stale_subtype) in [
+                ("https-link", "https://example.com/docs", "link"),
+                ("www-link", "www.example.com/docs", "link"),
+                ("cn-numbered", "4.现有解析器的高频边界补全", "link"),
+                ("bare-domain", "github.com/aihaipeng/nami", "link"),
+                ("product-name", "MacBook.Pro", "link"),
+                ("www-cn", "www.1.中文", "link"),
+                ("plain-note", "Hello", ""),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-15T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+                db.connection
+                    .execute(
+                        "UPDATE clipboard_records SET text_subtype=?1 WHERE id=?2",
+                        rusqlite::params![stale_subtype, id],
+                    )
+                    .unwrap();
+            }
+            db.connection
+                .pragma_update(None, "user_version", 21)
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |subtype: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(subtype), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids_for("link"), vec!["https-link", "www-link"]);
+        assert_eq!(
+            ids_for("text"),
+            vec![
+                "bare-domain",
+                "cn-numbered",
+                "plain-note",
+                "product-name",
+                "www-cn",
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_v22_to_v23_reclassifies_legacy_email_false_positives_as_text() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text, stale_subtype) in [
+                ("retina-png", "icon@2x.png", "email"),
+                ("path-retina", "/Users/apple/logo@3x.png", "email"),
+                ("versioned-md", "draft@v2.md", "email"),
+                ("local-host", "root@server.local", "email"),
+                ("retina-ai", "logo@2x.ai", "email"),
+                ("query-local", "a+b?c%0a@example.test", "email"),
+                ("valid-email", "user@example.com", "email"),
+                ("valid-ai-email", "support@openai.ai", "email"),
+                ("valid-mailto", "mailto:team@example.test", "email"),
+                ("valid-link", "https://example.com/docs", "link"),
+                ("valid-color", "#ff6b00", "color"),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-15T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+                db.connection
+                    .execute(
+                        "UPDATE clipboard_records SET text_subtype=?1 WHERE id=?2",
+                        rusqlite::params![stale_subtype, id],
+                    )
+                    .unwrap();
+            }
+            db.connection
+                .pragma_update(None, "user_version", 22)
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |subtype: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(subtype), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(
+            ids_for("email"),
+            vec!["valid-ai-email", "valid-email", "valid-mailto"]
+        );
+        assert_eq!(ids_for("link"), vec!["valid-link"]);
+        assert_eq!(ids_for("color"), vec!["valid-color"]);
+        assert_eq!(
+            ids_for("text"),
+            vec![
+                "local-host",
+                "path-retina",
+                "query-local",
+                "retina-ai",
+                "retina-png",
+                "versioned-md",
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_v23_to_v24_reclassifies_tightened_link_email_and_color_edge_cases() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, text, stale_subtype) in [
+                ("www-conf", "www.example.conf", "link"),
+                ("unmatched-brace", "https://example.com}", "link"),
+                ("emoji-tld", "https://foo.🎉", "link"),
+                ("zw-link", "https://exa\u{200b}mple.com", "link"),
+                ("zw-email", "user@\u{200b}example.com", "email"),
+                ("issue-123", "#123", "color"),
+                ("http-404", "#404", "color"),
+                ("date-tag", "#20261215", "color"),
+                ("trailing-dot-rgb", "rgb(255., 0, 0)", "color"),
+                ("valid-gray", "#333", "color"),
+                ("valid-hex8", "#00000080", "color"),
+                (
+                    "valid-template-url",
+                    "https://example.com/users/{id}",
+                    "link",
+                ),
+                ("valid-email", "user@example.com", "email"),
+            ] {
+                db.clipboard_insert(&crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: "text".into(),
+                    fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+                    text: text.into(),
+                    date: "2026-12-15T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: None,
+                })
+                .unwrap();
+                db.connection
+                    .execute(
+                        "UPDATE clipboard_records SET text_subtype=?1 WHERE id=?2",
+                        rusqlite::params![stale_subtype, id],
+                    )
+                    .unwrap();
+            }
+            db.connection
+                .pragma_update(None, "user_version", 23)
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |subtype: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(subtype), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids_for("link"), vec!["valid-template-url"]);
+        assert_eq!(ids_for("email"), vec!["valid-email"]);
+        assert_eq!(ids_for("color"), vec!["valid-gray", "valid-hex8"]);
+        assert_eq!(
+            ids_for("text"),
+            vec![
+                "date-tag",
+                "emoji-tld",
+                "http-404",
+                "issue-123",
+                "trailing-dot-rgb",
+                "unmatched-brace",
+                "www-conf",
+                "zw-email",
+                "zw-link",
+            ]
+        );
     }
 }

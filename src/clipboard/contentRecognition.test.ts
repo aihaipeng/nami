@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import goldenMatrix from '../../tests/fixtures/clipboard-text-classification.json';
 import { isTranslatableTextKind, recognizeClipboardText, type RecognizedText } from './contentRecognition';
 import { mayHaveTextOpenTarget, normalizeTextOpenTargetKind } from './openTarget';
+import { analyzeDetailText } from './smartDetail';
 import {
-  BARE_DOMAIN_TLDS,
   classifyClipboardTextSubtype,
   extractTruncatedLinkDisplay,
 } from './textClassify';
@@ -51,14 +51,29 @@ describe('clipboard L1 text content recognition', () => {
         mayHaveTextOpenTarget(entry.input),
         `mayHaveTextOpenTarget for ${JSON.stringify(entry.input)}`,
       ).toBe(entry.openTarget !== null);
+
+      const detail = analyzeDetailText(entry.input);
+      if (entry.subtype === 'link' || entry.subtype === 'email' || entry.subtype === 'color') {
+        expect(detail.recognized.match.kind, `detail kind for ${JSON.stringify(entry.input)}`).toBe(entry.subtype);
+      } else {
+        expect(
+          detail.recognized.match.kind !== 'link'
+            && detail.recognized.match.kind !== 'email'
+            && detail.recognized.match.kind !== 'color',
+          `detail unexpected structured kind for ${JSON.stringify(entry.input)}: ${detail.recognized.match.kind}`,
+        ).toBe(true);
+      }
     }
 
-    for (const blocked of [
-      'app', 'at', 'be', 'by', 'cc', 'do', 'email', 'host', 'id', 'in', 'info', 'is', 'it',
-      'link', 'md', 'ml', 'mov', 'my', 'name', 'no', 'page', 'pl', 'pub', 'py', 'rs', 'run',
-      'sh', 'so', 'store', 'to', 'top', 'zip',
+    for (const pathWithAt of [
+      '/Users/apple/icon@2x.png',
+      '~/Desktop/logo@3x.png',
+      'C:\\Users\\demo\\icon@2x.png',
     ]) {
-      expect(BARE_DOMAIN_TLDS.has(blocked), `${blocked} must stay excluded`).toBe(false);
+      expect(classifyClipboardTextSubtype(pathWithAt), pathWithAt).toBeUndefined();
+      expect(recognizeClipboardText(pathWithAt).match.kind, pathWithAt).toBe('filePath');
+      expect(analyzeDetailText(pathWithAt).recognized.match.kind, pathWithAt).toBe('filePath');
+      expect(mayHaveTextOpenTarget(pathWithAt), pathWithAt).toBe(true);
     }
   });
 
@@ -73,13 +88,15 @@ describe('clipboard L1 text content recognition', () => {
     });
     expect(wikiParts!.leading + wikiParts!.prefix + wikiParts!.host + wikiParts!.rest + wikiParts!.trailing).toBe(truncatedWiki);
 
-    const truncatedBare = `github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`;
-    expect(extractTruncatedLinkDisplay(truncatedBare)).toMatchObject({
+    const truncatedWww = `www.github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`;
+    expect(extractTruncatedLinkDisplay(truncatedWww)).toMatchObject({
       prefix: '',
-      host: 'github.com',
-      canonicalHost: 'github.com',
+      host: 'www.github.com',
+      canonicalHost: 'www.github.com',
       httpPreviewable: true,
     });
+    expect(extractTruncatedLinkDisplay(`github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`)).toBeNull();
+    expect(extractTruncatedLinkDisplay(`4.现有解析器的高频边界补全${'a'.repeat(240)}`)).toBeNull();
   });
 
   it('recognizes valid CSS colors and marks translucent colors for checkerboard preview', () => {
@@ -142,10 +159,6 @@ describe('clipboard L1 text content recognition', () => {
         { kind: 'link', prefix: '', host: 'www.example.test', rest: '/abc', canonicalHost: 'www.example.test', httpPreviewable: true },
       ],
       [
-        'github.com/aihaipeng/nami',
-        { kind: 'link', prefix: '', host: 'github.com', rest: '/aihaipeng/nami', canonicalHost: 'github.com', httpPreviewable: true },
-      ],
-      [
         'HTTPS://Docs.Example.Test',
         { kind: 'link', prefix: 'HTTPS://', host: 'Docs.Example.Test', rest: '', canonicalHost: 'docs.example.test', httpPreviewable: true },
       ],
@@ -163,6 +176,10 @@ describe('clipboard L1 text content recognition', () => {
     }
 
     for (const rejected of [
+      '4.现有解析器的高频边界补全',
+      'www.1.中文',
+      'MacBook.Pro',
+      'github.com/aihaipeng/nami',
       'example.test',
       'README.md',
       'main.rs',
@@ -594,7 +611,6 @@ describe('clipboard L1 text content recognition', () => {
       'https://example.test/path',
       '  http://localhost:8080  ',
       'www.example.test/abc',
-      'github.com/aihaipeng/nami',
       'mailto:team@example.com',
       'a+b@example.test',
       '/Users/demo/My File.png',
@@ -615,6 +631,10 @@ describe('clipboard L1 text content recognition', () => {
       'Hello world',
       'ftp://ftp.example.com/pub',
       'ftps://files.example.org/backup',
+      'github.com/aihaipeng/nami',
+      '4.现有解析器的高频边界补全',
+      'www.1.中文',
+      'MacBook.Pro',
       'example.test',
       'README.md',
       'react@19.3.1',
