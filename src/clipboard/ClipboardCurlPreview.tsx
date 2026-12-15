@@ -6,6 +6,8 @@ import { formatCopyLabel, SmartCopyButton } from './SmartCardPrimitives';
 import { truncatePreviewByParagraphBytes } from './previewText';
 import type { ParsedCurlRequest } from './smartCurl';
 
+export const CURL_HEADERS_COLLAPSE_THRESHOLD = 5;
+
 function methodTone(method: string): 'get' | 'post' | 'put' | 'delete' | 'other' {
   if (method === 'GET' || method === 'HEAD') return 'get';
   if (method === 'POST') return 'post';
@@ -28,11 +30,14 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
   t: Translate;
 }) {
   const { doneKey, announcement, run } = useActionDone(recordKey);
+  const collapsibleHeaders = request.headers.length > CURL_HEADERS_COLLAPSE_THRESHOLD;
   const [headersExpanded, setHeadersExpanded] = useState(false);
 
   useEffect(() => {
     setHeadersExpanded(false);
-  }, [recordKey]);
+  }, [recordKey, collapsibleHeaders]);
+
+  const showHeaders = !collapsibleHeaders || headersExpanded;
 
   const copyValue = (key: string, value: string) =>
     run(key, () => onCopy(value), { lockWhileDone: true, announcement: t('copiedToClipboard') });
@@ -56,19 +61,24 @@ export const ClipboardCurlPreview = memo(function ClipboardCurlPreview({
     </div>
 
     {request.headers.length > 0 && <div className="clipboard-smart-divider clipboard-curl-headers">
-      <button
-        type="button"
-        className="clipboard-curl-headers-toggle"
-        aria-expanded={headersExpanded}
-        onClick={() => setHeadersExpanded((prev) => !prev)}
-      >
-        {headersExpanded
-          ? <ChevronDown className="clipboard-curl-chevron" aria-hidden="true" />
-          : <ChevronRight className="clipboard-curl-chevron" aria-hidden="true" />}
-        <span>{t('clipboardCurlHeaders')}</span>
-        <span className="clipboard-curl-count">{request.headers.length}</span>
-      </button>
-      {headersExpanded && <div className="clipboard-smart-rows clipboard-curl-header-rows">
+      {collapsibleHeaders
+        ? <button
+          type="button"
+          className="clipboard-curl-headers-toggle"
+          aria-expanded={headersExpanded}
+          onClick={() => setHeadersExpanded((prev) => !prev)}
+        >
+          {headersExpanded
+            ? <ChevronDown className="clipboard-curl-chevron" aria-hidden="true" />
+            : <ChevronRight className="clipboard-curl-chevron" aria-hidden="true" />}
+          <span>{t('clipboardCurlHeaders')}</span>
+          <span className="clipboard-curl-count">{request.headers.length}</span>
+        </button>
+        : <div className="clipboard-curl-headers-heading">
+          <span className="clipboard-smart-jwt-section-label">{t('clipboardCurlHeaders')}</span>
+          <span className="clipboard-curl-count">{request.headers.length}</span>
+        </div>}
+      {showHeaders && <div className="clipboard-smart-rows clipboard-curl-header-rows">
         {request.headers.map((header, index) => {
           const key = `header:${index}`;
           return <div className="clipboard-smart-row" key={`${index}:${header.name}`}>
