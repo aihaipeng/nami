@@ -33,6 +33,7 @@ let lastMoveAt = 0;
 let hoverInactive = false;
 let lastPointerPos: { x: number; y: number } | null = null;
 let suppressedAtPos: { x: number; y: number } | null = null;
+let hoveredButton: HTMLElement | null = null;
 let installedCount = 0;
 let teardownListeners: (() => void) | null = null;
 
@@ -106,7 +107,28 @@ function setFocusModality(mode: 'pointer' | null) {
   }
 }
 
+function resolveHoveredButton(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null;
+  const button = target.closest<HTMLElement>('button');
+  if (!button) return null;
+  if (button.hasAttribute('disabled') || button.getAttribute('aria-disabled') === 'true' || button.hidden) return null;
+  if (button.closest('[inert], [hidden]')) return null;
+  return button;
+}
+
+function setHoveredButton(next: HTMLElement | null) {
+  if (hoveredButton === next) return;
+  if (hoveredButton) {
+    delete hoveredButton.dataset.hovered;
+  }
+  hoveredButton = next;
+  if (hoveredButton) {
+    hoveredButton.dataset.hovered = 'true';
+  }
+}
+
 export function suppressHover() {
+  setHoveredButton(null);
   suppressedAtPos = lastPointerPos ? { ...lastPointerPos } : null;
   if (!hoverInactive) {
     hoverInactive = true;
@@ -115,6 +137,7 @@ export function suppressHover() {
 }
 
 function enterMoving(moved: boolean) {
+  setHoveredButton(null);
   lastMoveAt = performance.now();
   const changed = !active;
   dragPress = !moved;
@@ -157,6 +180,7 @@ export function resetWindowMoveGuard() {
   hoverInactive = false;
   lastPointerPos = null;
   suppressedAtPos = null;
+  setHoveredButton(null);
   syncAttribute();
   syncHoverInactive();
   setFocusModality(null);
@@ -208,12 +232,19 @@ export function installWindowMoveGuard(): () => void {
           syncHoverInactive();
         }
       }
-      if (!active && !dragPress) return;
-      if (event.buttons !== 0) {
-        lastMoveAt = performance.now();
-        return;
+      if (active || dragPress) {
+        if (event.buttons !== 0) {
+          lastMoveAt = performance.now();
+          setHoveredButton(null);
+          return;
+        }
+        leaveMoving(event.target);
       }
-      leaveMoving(event.target);
+      setHoveredButton(
+        !hoverInactive && event.buttons === 0 && insideViewport
+          ? resolveHoveredButton(event.target)
+          : null,
+      );
     };
 
     const onBlur = () => {
@@ -250,6 +281,7 @@ export function installWindowMoveGuard(): () => void {
     window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('mouseleave', onHoverReset);
+    document.addEventListener('pointercancel', onHoverReset, true);
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('mousedown', onDown, true);
@@ -268,6 +300,7 @@ export function installWindowMoveGuard(): () => void {
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('mouseleave', onHoverReset);
+      document.removeEventListener('pointercancel', onHoverReset, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('mousedown', onDown, true);
