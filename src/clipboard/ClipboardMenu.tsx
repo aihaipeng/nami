@@ -16,7 +16,7 @@ type Item = RecordMenuItem & { action: Action };
 
 export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canCopy = snapshot.capabilities.clipboardWrite && !snapshot.storageError, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, bookmarkGroups = snapshot.bookmarkGroups, onClose, onReturnFocus, onAction }: {
   record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canCopy?: boolean; canTranslate: boolean; translateDisabled?: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean; bookmarkGroups?: readonly BookmarkGroup[];
-  onReturnFocus: (action?: Action) => void; onClose: () => void; onAction: (action: Action) => void;
+  onReturnFocus: (action?: Action) => void; onClose: () => void; onAction: (action: Action, pointer?: { x: number; y: number }) => void;
 }) {
   const mac = snapshot.capabilities.platform === 'macos';
   const pasteIcon = <ClipboardPaste aria-hidden="true" />;
@@ -90,5 +90,5 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     if (itemAction === 'copy') return copyBindingTaken ? null : copyBinding;
     return configured.find(({ action, enabled, globalConflict }) => action === shortcutActionFor(itemAction) && enabled && !globalConflict)?.binding;
   });
-  return <RecordMenu x={x} y={y} items={items} mac={mac} label={t('actions')} onClose={onClose} onReturnFocus={(action) => onReturnFocus(action as Action | undefined)} onAction={(action) => onAction(action as Action)} />;
+  return <RecordMenu x={x} y={y} items={items} mac={mac} label={t('actions')} onClose={onClose} onReturnFocus={(action) => onReturnFocus(action as Action | undefined)} onAction={(action, pointer) => onAction(action as Action, pointer)} />;
 }

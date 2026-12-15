@@ -8451,4 +8451,97 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     expect(calls('clipboard_details_select')).toHaveLength(baseSelectCalls + 3);
     expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'r2' });
   });
+
+  it('locks hover on list Translate until any mouse click, sibling blur, keyboard move, or exit, and does not lock from Detail button', async () => {
+    bridge.snapshot.capabilities.nativeHistory = false;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'rec-a';
+    records = [
+      { id: 'rec-a', kind: 'text', text: 'Translate this sentence please.', date: '2026-12-01T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+      { id: 'rec-b', kind: 'text', text: 'Underlying second record', date: '2026-12-01T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
+    ];
+    let finishTranslate: (() => void) | null = null;
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_process') {
+        const recordId = (args as { recordId: string }).recordId;
+        return new Promise<void>((resolve) => {
+          finishTranslate = () => {
+            void windowState({
+              clipboardDetailVisible: true,
+              clipboardDetailTranslate: true,
+              clipboardDetailId: recordId,
+            }).then(() => resolve());
+          };
+        });
+      }
+      return baseInvoke(name, args);
+    });
+
+    await mount('clipboard');
+    await waitFor(() => expect(row('rec-a')).toBeTruthy());
+
+    // 1) Right-click rec-a -> Translate: hover stays locked across processing AND open translate view until user clicks or blurs.
+    fireEvent.mouseMove(row('rec-a'), { clientX: 80, clientY: 140 });
+    fireEvent.contextMenu(row('rec-a'), { clientX: 80, clientY: 140 });
+    const translateItem = await screen.findByRole('menuitem', { name: 'Translate' });
+    const selectCountBefore = calls('clipboard_details_select').length;
+
+    fireEvent.click(translateItem, { detail: 1, clientX: 110, clientY: 220 });
+    expect(calls('clipboard_record_process').at(-1)?.[1]).toEqual({ recordId: 'rec-a', action: 'translate' });
+    expect(row('rec-a').classList.contains('selected')).toBe(true);
+
+    await act(async () => { finishTranslate?.(); });
+    fireEvent.mouseMove(row('rec-b'), { clientX: 140, clientY: 230 });
+    fireEvent.mouseMove(row('rec-b'), { clientX: 185, clientY: 245 });
+    await flushFrames();
+    expect(calls('clipboard_details_select')).toHaveLength(selectCountBefore);
+    expect(row('rec-a').classList.contains('selected')).toBe(true);
+
+    // 2) Clicking ANY non-row UI element (e.g. search input) immediately unlocks hover.
+    const searchInput = screen.getByRole('searchbox', { name: 'Search clipboard' });
+    fireEvent.mouseDown(searchInput);
+    fireEvent.click(searchInput);
+    fireEvent.mouseMove(row('rec-b'), { clientX: 195, clientY: 255 });
+    await flushFrames();
+    expect(calls('clipboard_details_select')).toHaveLength(selectCountBefore + 1);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'rec-b' });
+    expect(row('rec-b').classList.contains('selected')).toBe(true);
+    await windowState({ clipboardDetailTranslate: false, clipboardDetailId: 'rec-b' });
+
+    // 3) Re-opening Translate via menu and clicking inside sibling Detail WebView (window blur) immediately unlocks hover.
+    fireEvent.mouseMove(row('rec-a'), { clientX: 80, clientY: 140 });
+    fireEvent.contextMenu(row('rec-a'), { clientX: 80, clientY: 140 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Translate' }), { detail: 1, clientX: 110, clientY: 220 });
+    await act(async () => { finishTranslate?.(); });
+    const selectBeforeBlur = calls('clipboard_details_select').length;
+
+    fireEvent(window, new Event('blur'));
+    fireEvent.mouseMove(row('rec-b'), { clientX: 160, clientY: 240 });
+    await flushFrames();
+    expect(calls('clipboard_details_select')).toHaveLength(selectBeforeBlur + 1);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'rec-b' });
+    await windowState({ clipboardDetailTranslate: false, clipboardDetailId: 'rec-b' });
+
+    // 4) ArrowDown overrides lock at 0ms, and exiting translate view unlocks + rearms resting pointer.
+    fireEvent.mouseMove(row('rec-a'), { clientX: 80, clientY: 140 });
+    fireEvent.contextMenu(row('rec-a'), { clientX: 80, clientY: 140 });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Translate' }), { detail: 1, clientX: 110, clientY: 220 });
+    await act(async () => { finishTranslate?.(); });
+    const selectBeforeKey = calls('clipboard_details_select').length;
+
+    const rowABtn = row('rec-a').querySelector<HTMLButtonElement>('.history-row-select')!;
+    act(() => rowABtn.focus());
+    fireEvent.keyDown(rowABtn, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect(calls('clipboard_details_select')).toHaveLength(selectBeforeKey + 1);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'rec-b' });
+
+    // 5) Opening translate view directly via Detail pane button (snapshot change without list processRecord) does NOT lock left hover.
+    await windowState({ clipboardDetailVisible: true, clipboardDetailTranslate: true, clipboardDetailId: 'rec-a' });
+    const selectBeforeDetailButton = calls('clipboard_details_select').length;
+    fireEvent.mouseMove(row('rec-b'), { clientX: 170, clientY: 250 });
+    await flushFrames();
+    expect(calls('clipboard_details_select')).toHaveLength(selectBeforeDetailButton + 1);
+    expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'rec-b' });
+  });
 });

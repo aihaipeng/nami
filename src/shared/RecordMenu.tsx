@@ -35,7 +35,7 @@ export function recordMenuItems(
 
 export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onReturnFocus, onAction }: {
   x: number; y: number; items: readonly RecordMenuItem[]; mac: boolean; label?: string;
-  onClose: () => void; onReturnFocus: (action?: string) => void; onAction: (action: string) => void;
+  onClose: () => void; onReturnFocus: (action?: string) => void; onAction: (action: string, pointer?: { x: number; y: number }) => void;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
   const pointer = useRef({ x, y });
@@ -98,7 +98,13 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
               pointer.current = { x: event.clientX, y: event.clientY };
               if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
             }}
-            onClick={() => { if (item.action !== 'note') onReturnFocus(item.action); onAction(item.action); }}
+            onClick={(event) => {
+              const pointerPos = event.detail > 0 && (event.clientX !== 0 || event.clientY !== 0)
+                ? { x: event.clientX, y: event.clientY }
+                : undefined;
+              if (item.action !== 'note') onReturnFocus(item.action);
+              onAction(item.action, pointerPos);
+            }}
             aria-description={item.description} aria-keyshortcuts={item.shortcut?.aria}
             className={item.destructive ? 'clipboard-menu-delete' : item.action === 'favorite' && item.active ? 'record-favorite' : item.action === 'note' && item.active ? 'record-noted' : undefined}>
             {item.icon}<span className="record-menu-label">{item.label}</span>

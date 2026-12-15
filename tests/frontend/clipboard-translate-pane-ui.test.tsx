@@ -19,6 +19,11 @@ let pendingContext: { recordId: string; text: string; error: string | null } | n
 let pasteOutcome: { status: 'dispatched' | 'failed'; copyStatus: 'not_written' | 'current' | 'superseded'; code: string | null };
 
 const listRow = (id: string) => document.querySelector<HTMLElement>(`.clipboard-panel [data-record-id="${id}"]`)!;
+const arrowDownFrom = (id: string) => {
+  const button = listRow(id).querySelector<HTMLButtonElement>('.history-row-select')!;
+  act(() => button.focus());
+  fireEvent.keyDown(button, { key: 'ArrowDown', code: 'ArrowDown' });
+};
 const clickRowMenu = (id: string, name: string) => {
   fireEvent.contextMenu(listRow(id));
   fireEvent.click(screen.getByRole('menuitem', { name }));
@@ -184,14 +189,19 @@ describe('clipboard detail translate view', () => {
 
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
-    // Switch to Secondary tab on first record to verify tab state is also preserved in cache.
+    // Pure hover before any click stays locked on first's translate view.
+    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(detailPane().dataset.translateView).toBe('true');
+
+    // Switch to Secondary tab on first record (explicit click unlocks hover) to verify tab state is preserved in cache.
     fireEvent.click(within(translateView()).getByRole('tab', { name: 'Secondary' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 2')).toBeTruthy());
     const runsAfterFirst = calls('translation_run').length;
     const cancelsBefore = calls('translation_cancel').length;
 
-    // Hovering another record exits translate to that record's normal preview without discarding first record's cache.
-    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    // Hovering another record after clicking inside the window resumes hover and switches without discarding first record's cache.
+    fireEvent.mouseMove(listRow('second'), { clientX: 45, clientY: 85 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
     expect(calls('translation_cancel')).toHaveLength(cancelsBefore);
@@ -269,10 +279,15 @@ describe('clipboard detail translate view', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRow('rec-1')).toBeTruthy());
 
-    // Start translating rec-1, hover rec-2 BEFORE translation resolves -> rec-2 shows normal preview without aborting rec-1.
+    // Start translating rec-1; accidental hover over rec-2 does not hijack rec-1, and explicit click switches to rec-2 without aborting rec-1.
     clickRowMenu('rec-1', 'Translate');
     await waitFor(() => expect(resolvePending).not.toBeNull());
     fireEvent.mouseMove(listRow('rec-2'), { clientX: 40, clientY: 80 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(detailPane().dataset.translateView).toBe('true');
+    expect(bridge.snapshot.window.clipboardDetailId).toBe('rec-1');
+
+    arrowDownFrom('rec-1');
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Record body 2')).toBeTruthy());
 
@@ -307,12 +322,14 @@ describe('clipboard detail translate view', () => {
     expect(calls('clipboard_detail_mode_forget').some(([, args]) => ((args as { recordIds?: string[] })?.recordIds ?? []).includes('rec-1'))).toBe(true);
     expect(bridge.detailModes.has('rec-1')).toBe(false);
 
-    // Hovering back to evicted rec-1 shows normal preview (no blank translate pane, no surprise re-fetch).
-    const runsBeforeEvictedHover = calls('translation_run').length;
+    // Exiting rec-21 translate view unlocks hover; hovering back to evicted rec-1 shows normal preview (no blank translate pane, no surprise re-fetch).
+    const runsBeforeEvictedSwitch = calls('translation_run').length;
+    fireEvent.click(within(translateView()).getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     fireEvent.mouseMove(listRow('rec-1'), { clientX: 42, clientY: 42 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Record body 1')).toBeTruthy());
-    expect(calls('translation_run')).toHaveLength(runsBeforeEvictedHover);
+    expect(calls('translation_run')).toHaveLength(runsBeforeEvictedSwitch);
   });
 
   it('keeps image translation aligned with the standard 3 tabs (no extra Image tab) and returns to the default Image preview on Back', async () => {
@@ -1615,10 +1632,14 @@ describe('clipboard detail translate view', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRow('first')).toBeTruthy());
 
-    // Trigger translate on 'first', then immediately hover to 'second' while take() is still in flight.
+    // Trigger translate on 'first'; accidental hover does not hijack while take() is in flight, then click 'second' to switch away.
     clickRowMenu('first', 'Translate');
     await waitFor(() => expect(delayedTakeStarted).toBe(true));
     fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(detailPane().dataset.translateView).toBe('true');
+
+    arrowDownFrom('first');
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     await waitFor(() => expect(within(detailPane()).getByText('Good morning')).toBeTruthy());
 
@@ -1634,7 +1655,7 @@ describe('clipboard detail translate view', () => {
     fireEvent.click(within(detailPane()).getByRole('button', { name: 'Translate' }));
     await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
 
-    // Now trigger translate on 'second' while take() rejects -> shows clipboardReadError with a working Retry button.
+    // Now switch to 'second' and trigger translate while take() rejects -> shows clipboardReadError with a working Retry button.
     fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     failTakes = true;
@@ -1807,10 +1828,14 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(within(translateView()).getByText('Result:zh-CN')).toBeTruthy());
     expect(translateView().querySelector('[data-tab="secondary"]')?.getAttribute('aria-selected')).toBe('true');
 
-    // User manually clicks Primary; switching to another record resets to raw preview, and re-opening Translate preserves Primary.
+    // Pure hover before any click stays locked; clicking Primary tab immediately unlocks hover so moving to another record resets to raw preview.
+    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(detailPane().dataset.translateView).toBe('true');
+
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="primary"]')!);
     expect(within(translateView()).getByText('Result:en')).toBeTruthy();
-    fireEvent.mouseMove(listRow('second'), { clientX: 40, clientY: 80 });
+    fireEvent.mouseMove(listRow('second'), { clientX: 45, clientY: 85 });
     await waitFor(() => expect(detailPane().dataset.translateView).toBeUndefined());
     fireEvent.mouseMove(listRow('first'), { clientX: 40, clientY: 40 });
     await waitFor(() => expect(within(detailPane()).getByText('Hello world')).toBeTruthy());

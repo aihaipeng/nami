@@ -12162,6 +12162,24 @@ return {ready:!!pane&&pane.getBoundingClientRect().width>=360&&actions.join(',')
                 ));
             }
         }
+        // Accidental hover immediately after right-click Translate stays locked before any click/focus change.
+        evaluate_view_dom(
+            app,
+            "clipboard",
+            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:40,clientY:120}));return true;"#,
+        )?;
+        std::thread::sleep(Duration::from_millis(80));
+        {
+            let state = app.state::<AppState>();
+            let windows = state.windows.lock().unwrap();
+            if !windows.clipboard_detail_translate
+                || windows.clipboard_detail_id.as_deref() != Some("translate-first")
+            {
+                return Err(format!(
+                    "hovering right after menu Translate must keep translate-first locked before user click/blur: {windows:?}"
+                ));
+            }
+        }
         // 2. Verify ⌘1 is unhandled in translate view, standalone translation_copy rejects clipboard scope,
         //    and toolbar Copy/Paste buttons work (Copy writes pasteboard, Paste without target stays silent).
         on_main(app, |app| {
@@ -12282,9 +12300,9 @@ return true;
                 "Copy original of existing latest plain-text record must deduplicate (expected 2 records, got {total_after_copy})"
             ));
         }
-        // 3. Hover-browsing another record shows that record's normal preview without losing translate-first's
-        //    remembered translate view or cached result; hovering back restores translate-first on Original tab
-        //    with 0 extra translation requests.
+        // 3. After interacting/clicking in the detail translate view (step 2), hover-browsing another record
+        //    automatically works again without losing translate-first's remembered translate view or cached result;
+        //    hovering back restores translate-first on Original tab with 0 extra translation requests.
         let revision_before_hover_roundtrip = app
             .state::<AppState>()
             .clipboard_side_translation
@@ -12292,7 +12310,7 @@ return true;
         evaluate_view_dom(
             app,
             "clipboard",
-            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:40,clientY:120}));return true;"#,
+            r#"document.querySelector('[data-record-id="translate-second"]').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:50,clientY:130}));return true;"#,
         )?;
         samples.push(wait_dom(
             app,
