@@ -6391,13 +6391,18 @@ describe('clipboard open target', () => {
     expect([...truncatedPlainSummary].length).toBe(256);
     const truncatedTrueLink = `https://docs.example.com/wiki/Rust_(${'b'.repeat(220)}`;
     expect([...truncatedTrueLink].length).toBe(256);
+    const paddedGapPlainSummary = `https://a.com\n${' '.repeat(242)}`;
+    expect([...paddedGapPlainSummary].length).toBe(256);
 
     records = [
       { id: 'truncated-plain', kind: 'text', text: truncatedPlainSummary, date: '2026-12-02T10:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'padded-gap-plain', kind: 'text', text: paddedGapPlainSummary, date: '2026-12-02T10:04:30Z', isFavorite: false, isPinned: false },
       { id: 'truncated-link', kind: 'text', textSubtype: 'link', text: truncatedTrueLink, date: '2026-12-02T10:04:00Z', isFavorite: false, isPinned: false },
       { id: 'ftp-link', kind: 'text', text: 'ftp://ftp.example.com/pub/archive.tar.gz', date: '2026-12-02T10:03:00Z', isFavorite: false, isPinned: false },
-      { id: 'bare-gh', kind: 'text', textSubtype: 'link', text: 'github.com/aihaipeng/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'www-gh', kind: 'text', textSubtype: 'link', text: 'www.github.com/aihaipeng/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'bare-gh', kind: 'text', text: 'github.com/aihaipeng/nami', date: '2026-12-02T10:01:30Z', isFavorite: false, isPinned: false },
       { id: 'mailto-row', kind: 'text', textSubtype: 'email', text: 'mailto:team@example.com', date: '2026-12-02T10:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'fallback-color', kind: 'text', textSubtype: 'color', text: 'color(unparsed-fallback)', date: '2026-12-02T10:00:45Z', isFavorite: false, isPinned: false },
       { id: 'pkg-ver', kind: 'text', text: 'react@19.3.1', date: '2026-12-02T10:00:30Z', isFavorite: false, isPinned: false },
       { id: 'readme-md', kind: 'text', text: 'README.md', date: '2026-12-02T10:00:00Z', isFavorite: false, isPinned: false },
     ];
@@ -6414,11 +6419,15 @@ describe('clipboard open target', () => {
     });
 
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(7));
+    await waitFor(() => expect(listRows()).toHaveLength(10));
 
     // Truncated plain multi-line summary (no backend textSubtype) stays plain Text, never Link.
     expect(row('truncated-plain').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('truncated-plain').querySelector('.clipboard-link-host')).toBeNull();
+    // 256-scalar padded summary from >16 KiB whitespace gap stays plain Text and trims trailing spaces cleanly.
+    expect(row('padded-gap-plain').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+    expect(row('padded-gap-plain').querySelector('.clipboard-link-host')).toBeNull();
+    expect(row('padded-gap-plain').querySelector('.history-text-preview')?.textContent).toBe('https://a.com');
 
     // Backend-verified >256-char Link keeps host highlight and fetches favicon despite unbalanced truncated tail.
     expect(row('truncated-link').querySelector('.clipboard-link-host')?.textContent).toBe('docs.example.com');
@@ -6430,14 +6439,20 @@ describe('clipboard open target', () => {
     expect(row('ftp-link').querySelector('.clipboard-link-host')).toBeNull();
     expect(prefetchedHosts).not.toContain('ftp.example.com');
     expect(prefetchedHosts).not.toContain('multiline.example.com');
+    expect(prefetchedHosts).not.toContain('a.com');
 
-    // Bare domain github.com uses built-in GitHub brand icon; mailto: uses modern email icon; README.md & react@19.3.1 stay Text.
-    expect(row('bare-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('brand');
-    expect(row('bare-gh').querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
+    // www.github.com uses built-in GitHub brand icon; bare github.com stays Text; mailto: uses modern email icon;
+    // backend color subtype without parsed swatch falls back to Pipette color icon; README.md & react@19.3.1 stay Text.
+    expect(row('www-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('brand');
+    expect(row('www-gh').querySelector('.clipboard-link-host')?.textContent).toBe('www.github.com');
+    expect(row('bare-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+    expect(row('bare-gh').querySelector('.clipboard-link-host')).toBeNull();
     expect(row('mailto-row').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('email');
     expect(row('mailto-row').querySelector('.clipboard-row-icon')?.getAttribute('data-email-provider')).toBeNull();
     expect(row('mailto-row').querySelector('.clipboard-row-icon img.clipboard-email-img')).not.toBeNull();
     expect(row('mailto-row').querySelector('.history-text-preview')?.textContent).toBe('mailto:team@example.com');
+    expect(row('fallback-color').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('color');
+    expect(row('fallback-color').querySelector('.clipboard-row-icon svg.clipboard-row-icon-svg')).not.toBeNull();
     expect(row('pkg-ver').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('readme-md').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
   });
