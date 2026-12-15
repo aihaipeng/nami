@@ -28,6 +28,10 @@ export type ClipboardFeedbackKind =
   | 'pastedJsonPretty'
   | 'copiedJsonMinified'
   | 'pastedJsonMinified'
+  | 'copiedXmlPretty'
+  | 'pastedXmlPretty'
+  | 'copiedXmlMinified'
+  | 'pastedXmlMinified'
   | 'copiedDecoded'
   | 'pastedDecoded'
   | 'copiedPlainText'
@@ -69,6 +73,10 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   pastedJsonPretty: { tone: 'success', label: 'clipboardFeedbackPastedJsonPretty' },
   copiedJsonMinified: { tone: 'success', label: 'clipboardFeedbackCopiedJsonMinified' },
   pastedJsonMinified: { tone: 'success', label: 'clipboardFeedbackPastedJsonMinified' },
+  copiedXmlPretty: { tone: 'success', label: 'clipboardFeedbackCopiedXmlPretty' },
+  pastedXmlPretty: { tone: 'success', label: 'clipboardFeedbackPastedXmlPretty' },
+  copiedXmlMinified: { tone: 'success', label: 'clipboardFeedbackCopiedXmlMinified' },
+  pastedXmlMinified: { tone: 'success', label: 'clipboardFeedbackPastedXmlMinified' },
   copiedDecoded: { tone: 'success', label: 'clipboardFeedbackCopiedDecoded' },
   pastedDecoded: { tone: 'success', label: 'clipboardFeedbackPastedDecoded' },
   copiedPlainText: { tone: 'success', label: 'clipboardFeedbackCopiedPlainText' },

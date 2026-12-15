@@ -414,6 +414,9 @@ describe('clipboard L1 text content recognition', () => {
       '1024 / 16 - 4',
       '-5 + 10',
       '.5 + 1.5',
+      '536870912 B',
+      'PT1H30M',
+      '72 °F',
     ]) {
       expect(recognizeClipboardText(math).match.kind, math).toBe('math');
     }
@@ -423,6 +426,9 @@ describe('clipboard L1 text content recognition', () => {
       '8.8.8.8',
       '10.0.0.0/24',
       '172.16.0.0/12',
+      '::1',
+      'fe80::1',
+      '2001:db8::/32',
     ]) {
       expect(recognizeClipboardText(ip).match.kind, ip).toBe('ip');
     }

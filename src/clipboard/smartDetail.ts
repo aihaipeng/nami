@@ -18,6 +18,7 @@ import {
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
+  formatCronRunTimeWithSeconds,
   parseSmartCron,
   type CronField,
   type SmartCron,
@@ -53,6 +54,17 @@ import {
   type SmartIpScope,
 } from './smartNetwork';
 import {
+  parseSmartUnit,
+  type SmartUnit,
+  type SmartUnitCategory,
+  type SmartUnitRow,
+} from './smartUnits';
+import {
+  formatSmartXml,
+  parseSmartXml,
+  type SmartXml,
+} from './smartXml';
+import {
   detectTableHeader,
   parseSmartTable,
   parseTableData,
@@ -82,6 +94,8 @@ export {
   describeCron,
   detectTableHeader,
   formatCronRunTime,
+  formatCronRunTimeWithSeconds,
+  formatSmartXml,
   formatUrlQueryParamsJson,
   hasSmartUrlQueryParams,
   markdownToPlainText,
@@ -95,6 +109,8 @@ export {
   parseSmartMath,
   parseSmartNumber,
   parseSmartTable,
+  parseSmartUnit,
+  parseSmartXml,
   parseTableData,
   parseUrlQueryParams,
 };
@@ -116,6 +132,10 @@ export type {
   SmartNumber,
   SmartTable,
   SmartTableFormat,
+  SmartUnit,
+  SmartUnitCategory,
+  SmartUnitRow,
+  SmartXml,
   UrlQueryParam,
   UrlQuerySource,
 };
@@ -126,7 +146,7 @@ export interface SmartJson {
 
 export interface SmartTimestamp {
   kind: 'timestamp';
-  unit: 'seconds' | 'milliseconds';
+  unit: 'seconds' | 'milliseconds' | 'microseconds' | 'nanoseconds';
   epochMs: number;
   local: string;
   iso: string;
@@ -182,6 +202,7 @@ export interface SmartImageData {
 export type SmartDetailMatch =
   | SmartColor
   | SmartJson
+  | SmartXml
   | SmartTimestamp
   | SmartDateTime
   | SmartUrl
@@ -189,6 +210,7 @@ export type SmartDetailMatch =
   | SmartImageData
   | SmartNumber
   | SmartMath
+  | SmartUnit
   | SmartCron
   | SmartId
   | SmartIp
@@ -297,19 +319,36 @@ export function formatRelativeTime(epochMs: number, locale: 'zh-CN' | 'en', nowM
 
 export function parseSmartTimestamp(trimmed: string): SmartTimestamp | null {
   const len = trimmed.length;
-  if (len !== 10 && len !== 13) return null;
+  if (len !== 10 && len !== 13 && len !== 16 && len !== 19) return null;
   const c0 = trimmed.charCodeAt(0);
   if (c0 < 49 || c0 > 52) return null;
   for (let i = 1; i < len; i += 1) {
     const ch = trimmed.charCodeAt(i);
     if (ch < 48 || ch > 57) return null;
   }
-  const unit: 'seconds' | 'milliseconds' = len === 10 ? 'seconds' : 'milliseconds';
-  const raw = Number(trimmed);
-  if (!Number.isSafeInteger(raw)) return null;
-  const seconds = unit === 'seconds' ? raw : raw / 1000;
-  if (seconds < MIN_UNIX_SECONDS || seconds > MAX_UNIX_SECONDS) return null;
-  const epochMs = unit === 'seconds' ? raw * 1000 : raw;
+
+  let unit: SmartTimestamp['unit'];
+  let epochMs: number;
+  if (len === 10) {
+    const raw = Number(trimmed);
+    if (!Number.isSafeInteger(raw) || raw < MIN_UNIX_SECONDS || raw > MAX_UNIX_SECONDS) return null;
+    unit = 'seconds';
+    epochMs = raw * 1000;
+  } else if (len === 13) {
+    const raw = Number(trimmed);
+    const seconds = raw / 1000;
+    if (!Number.isSafeInteger(raw) || seconds < MIN_UNIX_SECONDS || seconds > MAX_UNIX_SECONDS) return null;
+    unit = 'milliseconds';
+    epochMs = raw;
+  } else {
+    const divisor = len === 16 ? 1_000n : 1_000_000n;
+    const ms = Number(BigInt(trimmed) / divisor);
+    const seconds = ms / 1000;
+    if (!Number.isSafeInteger(ms) || seconds < MIN_UNIX_SECONDS || seconds > MAX_UNIX_SECONDS) return null;
+    unit = len === 16 ? 'microseconds' : 'nanoseconds';
+    epochMs = ms;
+  }
+
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return null;
   return { kind: 'timestamp', unit, epochMs, local: formatLocalTimestamp(date), iso: date.toISOString() };
@@ -1093,9 +1132,11 @@ function analyzeNonStructuredSmartDetail(
     ?? parseSmartDateTime(trimmed)
     ?? parseSmartJwt(trimmed, { includePretty: includeJwtPretty })
     ?? parseSmartImageData(trimmed)
+    ?? parseSmartXml(trimmed)
     ?? parseSmartNumber(trimmed)
     ?? parseSmartCron(trimmed)
     ?? parseSmartMath(trimmed)
+    ?? parseSmartUnit(trimmed)
     ?? parseSmartId(trimmed)
     ?? parseSmartIp(trimmed)
     ?? parseSmartCurl(trimmed);
@@ -1129,6 +1170,12 @@ function resolveFallbackMatch(trimmed: string, smart: SmartDetailMatch | null): 
   }
   if (smart?.kind === 'jwt') {
     return { kind: 'token' };
+  }
+  if (smart?.kind === 'xml') {
+    return { kind: 'code' };
+  }
+  if (smart?.kind === 'unit') {
+    return { kind: 'math' };
   }
   if (
     smart?.kind === 'imageData'

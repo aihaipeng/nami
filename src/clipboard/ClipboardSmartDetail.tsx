@@ -17,6 +17,7 @@ import {
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
+  formatCronRunTimeWithSeconds,
   formatLocalTimestamp,
   formatRelativeTime,
   isOpenableQrLink,
@@ -31,6 +32,7 @@ import {
   type SmartMath,
   type SmartNumber,
   type SmartTimestamp,
+  type SmartUnit,
 } from './smartDetail';
 
 export {
@@ -433,7 +435,8 @@ export const ClipboardCronCard = memo(function ClipboardCronCard({ cron, locale,
 }) {
   const summary = useMemo(() => describeCron(cron, locale), [cron, locale]);
   const runs = useMemo(() => computeNextCronRuns(cron, Date.now(), 3), [cron]);
-  const { copied, announcement, copyValue } = useCopiedKey(t, `${summary}\0${runs[0]?.getTime() ?? ''}`);
+  const { copied, announcement, copyValue } = useCopiedKey(t, `${cron.expression}\0${summary}\0${runs[0]?.getTime() ?? ''}`);
+  const includeSeconds = cron.second !== null;
   const scheduleLabel = t('clipboardCronSchedule');
   return <div className="clipboard-smart-card clipboard-smart-cron" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
@@ -451,7 +454,7 @@ export const ClipboardCronCard = memo(function ClipboardCronCard({ cron, locale,
         {runs.map((run, index) => {
           const key = `run-${index}`;
           const label = t('clipboardCronNextRun').replace('{index}', String(index + 1));
-          const formatted = formatCronRunTime(run);
+          const formatted = includeSeconds ? formatCronRunTimeWithSeconds(run) : formatCronRunTime(run);
           return <div className="clipboard-smart-row" key={key}>
             <span className="clipboard-smart-key">{label}</span>
             <code className="clipboard-smart-value">{formatted}</code>
@@ -483,6 +486,27 @@ export const ClipboardMathCard = memo(function ClipboardMathCard({ math, canCopy
     rows.push({ key: 'formatted', label: t('clipboardMathFormatted'), value: math.formatted });
   }
   return <div className="clipboard-smart-card clipboard-smart-math" data-tauri-drag-region="false">
+    <div className="clipboard-smart-rows">
+      <SmartCopyRows rows={rows} copied={copied} canCopy={canCopy} onCopy={onCopy} copyValue={copyValue} t={t} />
+    </div>
+    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
+  </div>;
+});
+
+export const ClipboardUnitCard = memo(function ClipboardUnitCard({ unit, canCopy, onCopy, t }: {
+  unit: SmartUnit;
+  canCopy: boolean;
+  onCopy: (text: string) => Promise<boolean>;
+  t: Translate;
+}) {
+  const resetKey = unit.rows.map((row) => `${row.key}:${row.value}`).join('\0');
+  const { copied, announcement, copyValue } = useCopiedKey(t, resetKey);
+  const rows: CopyableRow[] = unit.rows.map((row) => ({
+    key: row.key,
+    label: t(row.labelKey),
+    value: row.value,
+  }));
+  return <div className="clipboard-smart-card clipboard-smart-unit" data-unit-category={unit.category} data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       <SmartCopyRows rows={rows} copied={copied} canCopy={canCopy} onCopy={onCopy} copyValue={copyValue} t={t} />
     </div>
@@ -590,6 +614,7 @@ const IP_SCOPE_LABELS: Record<SmartIpScope, MessageKey> = {
   public: 'clipboardIpScopePublic',
   loopback: 'clipboardIpScopeLoopback',
   linkLocal: 'clipboardIpScopeLinkLocal',
+  uniqueLocal: 'clipboardIpScopeUniqueLocal',
   cgnat: 'clipboardIpScopeCgnat',
   multicast: 'clipboardIpScopeMulticast',
   broadcast: 'clipboardIpScopeBroadcast',
@@ -606,17 +631,23 @@ export const ClipboardIpCard = memo(function ClipboardIpCard({ ipInfo, canCopy, 
 }) {
   const { copied, announcement, copyValue } = useCopiedKey(
     t,
-    `${ipInfo.ip}\0${ipInfo.prefix}`,
+    `${ipInfo.version}\0${ipInfo.ip}\0${ipInfo.prefix ?? ''}\0${ipInfo.scope}`,
   );
-  const rows: CopyableRow[] = [
-    { key: 'network', label: t('clipboardIpNetwork'), value: ipInfo.network },
-    { key: 'netmask', label: t('clipboardIpNetmask'), value: ipInfo.netmask },
-  ];
-  if (ipInfo.broadcast !== null) {
-    rows.push({ key: 'broadcast', label: t('clipboardIpBroadcast'), value: ipInfo.broadcast });
+  const rows: CopyableRow[] = [];
+  if (ipInfo.prefix !== null) {
+    if (ipInfo.network !== null) rows.push({ key: 'network', label: t('clipboardIpNetwork'), value: ipInfo.network });
+    if (ipInfo.netmask !== null) rows.push({ key: 'netmask', label: t('clipboardIpNetmask'), value: ipInfo.netmask });
+    if (ipInfo.broadcast !== null) rows.push({ key: 'broadcast', label: t('clipboardIpBroadcast'), value: ipInfo.broadcast });
+    if (ipInfo.hostRange !== null) rows.push({ key: 'range', label: t('clipboardIpHostRange'), value: ipInfo.hostRange });
+    if (ipInfo.usableHosts !== null) rows.push({ key: 'hosts', label: t('clipboardIpUsableHosts'), value: ipInfo.usableHosts });
+  } else if (ipInfo.version === 4) {
+    if (ipInfo.integer !== null) rows.push({ key: 'integer', label: t('clipboardIpInteger'), value: ipInfo.integer });
+    if (ipInfo.mappedIpv6 !== null) rows.push({ key: 'mapped-v6', label: t('clipboardIpMappedIpv6'), value: ipInfo.mappedIpv6 });
+  } else {
+    rows.push({ key: 'compressed', label: t('clipboardIpCompressed'), value: ipInfo.ip });
+    if (ipInfo.expanded !== null) rows.push({ key: 'expanded', label: t('clipboardIpExpanded'), value: ipInfo.expanded });
+    if (ipInfo.mappedIpv4 !== null) rows.push({ key: 'mapped-v4', label: t('clipboardIpMappedIpv4'), value: ipInfo.mappedIpv4 });
   }
-  rows.push({ key: 'range', label: t('clipboardIpHostRange'), value: ipInfo.hostRange });
-  rows.push({ key: 'hosts', label: t('clipboardIpUsableHosts'), value: ipInfo.usableHosts });
 
   return <div className="clipboard-smart-card clipboard-smart-ip" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">

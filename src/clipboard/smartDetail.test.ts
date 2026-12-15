@@ -9,8 +9,10 @@ import {
   computeNextCronRuns,
   describeCron,
   formatCronRunTime,
+  formatCronRunTimeWithSeconds,
   formatRelativeTime,
   formatSmartJson,
+  formatSmartXml,
   formatUrlQueryParamsJson,
   isOpenableQrLink,
   markdownToPlainText,
@@ -18,6 +20,8 @@ import {
   parseMarkdownBlocks,
   parseSmartJwt,
   parseSmartMarkdown,
+  parseSmartUnit,
+  parseSmartXml,
   parseTableData,
   parseUrlQueryParams,
   resolveSmartDecoded,
@@ -76,7 +80,21 @@ describe('smartDetail', () => {
       expect(ms.iso).toBe('2023-11-14T22:13:20.500Z');
     }
 
-    for (const nonTimestamp of ['2026', '8080', '123456789', '9999999999', '13800138000']) {
+    const us = analyzeSmartDetail('1700000000500123');
+    expect(us?.kind).toBe('timestamp');
+    if (us?.kind === 'timestamp') {
+      expect(us.unit).toBe('microseconds');
+      expect(us.iso).toBe('2023-11-14T22:13:20.500Z');
+    }
+
+    const ns = analyzeSmartDetail('1700000000500123456');
+    expect(ns?.kind).toBe('timestamp');
+    if (ns?.kind === 'timestamp') {
+      expect(ns.unit).toBe('nanoseconds');
+      expect(ns.iso).toBe('2023-11-14T22:13:20.500Z');
+    }
+
+    for (const nonTimestamp of ['2026', '8080', '123456789', '9999999999', '13800138000', '9999999999999999', '9999999999999999999']) {
       expect(analyzeSmartDetail(nonTimestamp)).toBeNull();
     }
   });
@@ -508,10 +526,11 @@ describe('smartDetail', () => {
     }
   });
 
-  it('parses IPv4 CIDR subnets accurately including /31, /32, and /0 while leaving plain IPv4 without cards', () => {
+  it('parses IPv4/IPv6 addresses and CIDR subnets accurately while rejecting malformed inputs', () => {
     const cidr24 = analyzeSmartDetail('192.168.1.42/24');
     expect(cidr24).toEqual({
       kind: 'ip',
+      version: 4,
       ip: '192.168.1.42',
       prefix: 24,
       scope: 'private',
@@ -520,6 +539,70 @@ describe('smartDetail', () => {
       broadcast: '192.168.1.255',
       hostRange: '192.168.1.1 - 192.168.1.254',
       usableHosts: '254',
+      expanded: null,
+      mappedIpv4: null,
+      mappedIpv6: null,
+      integer: null,
+    });
+
+    const bareV4 = analyzeSmartDetail('127.0.0.1');
+    expect(bareV4).toEqual({
+      kind: 'ip',
+      version: 4,
+      ip: '127.0.0.1',
+      prefix: null,
+      scope: 'loopback',
+      network: null,
+      netmask: null,
+      broadcast: null,
+      hostRange: null,
+      usableHosts: null,
+      expanded: null,
+      mappedIpv4: null,
+      mappedIpv6: '::ffff:127.0.0.1',
+      integer: '2130706433',
+    });
+
+    const bareV6 = analyzeSmartDetail('2001:0db8:0000:0000:0000:0000:0000:0001');
+    expect(bareV6).toMatchObject({
+      kind: 'ip',
+      version: 6,
+      ip: '2001:db8::1',
+      prefix: null,
+      scope: 'documentation',
+      expanded: '2001:0db8:0000:0000:0000:0000:0000:0001',
+      mappedIpv4: null,
+    });
+
+    const mappedV6 = analyzeSmartDetail('::ffff:192.168.1.1');
+    expect(mappedV6).toMatchObject({
+      kind: 'ip',
+      version: 6,
+      ip: '::ffff:192.168.1.1',
+      scope: 'private',
+      mappedIpv4: '192.168.1.1',
+    });
+
+    expect(analyzeSmartDetail('::1')).toMatchObject({ kind: 'ip', version: 6, scope: 'loopback' });
+    expect(analyzeSmartDetail('fe80::1')).toMatchObject({ kind: 'ip', version: 6, scope: 'linkLocal' });
+    expect(analyzeSmartDetail('fd00::1')).toMatchObject({ kind: 'ip', version: 6, scope: 'uniqueLocal' });
+
+    const v6Cidr = analyzeSmartDetail('2001:db8::/120');
+    expect(v6Cidr).toMatchObject({
+      kind: 'ip',
+      version: 6,
+      prefix: 120,
+      scope: 'documentation',
+      network: '2001:db8::/120',
+      netmask: null,
+      broadcast: null,
+      hostRange: '2001:db8:: - 2001:db8::ff',
+      usableHosts: '256',
+    });
+    expect(analyzeSmartDetail('2001:db8::/32')).toMatchObject({
+      kind: 'ip',
+      version: 6,
+      usableHosts: '2^96',
     });
 
     const cidr31 = analyzeSmartDetail('10.0.0.0/31');
@@ -564,16 +647,19 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('224.0.0.0/4')).toMatchObject({ kind: 'ip', scope: 'multicast' });
 
     for (const nonCidr of [
-      '127.0.0.1',
-      '192.168.1.1',
       '256.1.1.1/24',
       '192.168.01.1/24',
       '192.168.1.0/33',
       '192.168.1.0/08',
       '192.168.1/24',
       'v1.2.3.4/24',
+      '12:30',
+      '09:30:00',
+      'fe80::1%en0',
+      '2001::db8::1',
+      '2001:db8::/129',
     ]) {
-      expect(analyzeSmartDetail(nonCidr)).toBeNull();
+      expect(analyzeSmartDetail(nonCidr), nonCidr).toBeNull();
     }
   });
 
@@ -879,16 +965,39 @@ describe('smartDetail', () => {
       expect(describeCron(aliased, 'en')).toContain('Jan–Mar');
     }
 
+    const secCron = analyzeSmartDetail('*/10 * * * * *');
+    expect(secCron?.kind).toBe('cron');
+    if (secCron?.kind === 'cron') {
+      expect(describeCron(secCron, 'zh-CN')).toBe('每 10 秒');
+      expect(describeCron(secCron, 'en')).toBe('Every 10 seconds');
+      const secBase = new Date(2026, 10, 25, 8, 50, 12).getTime();
+      expect(computeNextCronRuns(secCron, secBase, 3).map(formatCronRunTimeWithSeconds)).toEqual([
+        '2026-11-25 08:50:20',
+        '2026-11-25 08:50:30',
+        '2026-11-25 08:50:40',
+      ]);
+    }
+
+    const quartzCron = analyzeSmartDetail('0 30 9 ? * MON-FRI');
+    expect(quartzCron?.kind).toBe('cron');
+    if (quartzCron?.kind === 'cron') {
+      expect(describeCron(quartzCron, 'zh-CN')).toBe('工作日 09:30');
+      expect(describeCron(quartzCron, 'en')).toBe('At 09:30, Mon–Fri');
+    }
+
     for (const nonCron of [
       '1 2 3 4 5',
+      '1 2 3 4 5 6',
       '60 * * * *',
+      '60 * * * * *',
       '0 24 * * *',
       '0 0 31 2 *',
       '*/0 * * * *',
-      '0 9 * * * *',
+      '0 0 * ? * ?',
+      '0 0 9 * * * *',
       'hello world * * *',
     ]) {
-      expect(analyzeSmartDetail(nonCron)).toBeNull();
+      expect(analyzeSmartDetail(nonCron), nonCron).toBeNull();
     }
   });
 
@@ -1434,10 +1543,12 @@ describe('smartDetail', () => {
       { name: 'timestamp', raw: '1700000000', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'timestamp' },
       { name: 'datetime', raw: '2026-12-14', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'datetime' },
       { name: 'math', raw: '(128 + 256) * 2', item: 'math', group: 'docsUtilities', expectedMatch: 'math', expectedSmartKind: 'math' },
+      { name: 'unit', raw: '536870912 B', item: 'math', group: 'docsUtilities', expectedMatch: 'math', expectedSmartKind: 'unit' },
       { name: 'urlParams', raw: 'https://example.com/search?q=nami&utm_source=x', item: 'urlParams', group: 'urls', expectedMatch: 'link', expectedSmartKind: 'url' },
       { name: 'inlineImage', raw: 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ccircle%20r%3D%224%22%2F%3E%3C%2Fsvg%3E', item: 'inlineImage', group: 'imagesColors', expectedMatch: 'imageData', expectedSmartKind: 'imageData' },
       { name: 'color', raw: '#3b82f6', item: 'color', group: 'imagesColors', expectedMatch: 'color', expectedSmartKind: 'color' },
       { name: 'json', raw: '{"name":"Nami","ok":true}', item: 'json', group: 'devDebugging', expectedMatch: 'json', expectedSmartKind: 'json' },
+      { name: 'xml', raw: '<plist version="1.0"><dict><key>App</key><string>Nami</string></dict></plist>', item: 'json', group: 'devDebugging', expectedMatch: 'code', expectedSmartKind: 'xml' },
       { name: 'curl', raw: 'curl -X POST https://api.example.com/v1/items -H "Accept: application/json"', item: 'curl', group: 'devDebugging', expectedMatch: 'curl', expectedSmartKind: 'curl' },
       { name: 'decoded', raw: 'First line\\nSecond line\\tThird', item: 'decoded', group: 'devDebugging', expectedMatch: 'plain', expectedSmartKind: 'decoded' },
       { name: 'jwt', raw: jwtSample, item: 'jwt', group: 'devDebugging', expectedMatch: 'token', expectedSmartKind: 'jwt' },
@@ -1501,5 +1612,155 @@ describe('smartDetail', () => {
     expect(parseSmartMarkdown('```ts\nconst x = 1;\n   ```   ')).toEqual({ kind: 'markdown' });
     expect(parseSmartMarkdown('```ts\nconst x = 1;\n``')).toBeNull();
     expect(parseSmartMarkdown(`# Title\n${'- item\n'.repeat(1_505)}`)).toBeNull();
+  });
+
+  it('parses data, duration, temperature, length, and weight units while blocking false positives', () => {
+    expect(parseSmartUnit('536870912 B')).toEqual({
+      kind: 'unit',
+      category: 'data',
+      rows: [
+        { key: 'binary', labelKey: 'clipboardUnitBinary', value: '512 MiB' },
+        { key: 'decimal', labelKey: 'clipboardUnitDecimal', value: '536.87 MB' },
+      ],
+    });
+    expect(parseSmartUnit('2 GiB')).toMatchObject({
+      kind: 'unit',
+      category: 'data',
+      rows: [
+        { key: 'decimal', value: '2.15 GB' },
+        { key: 'bytes', value: '2147483648 B' },
+      ],
+    });
+    expect(parseSmartUnit('PT1H30M')).toEqual({
+      kind: 'unit',
+      category: 'duration',
+      rows: [
+        { key: 'duration', labelKey: 'clipboardUnitDuration', value: '1h 30m' },
+        { key: 'seconds', labelKey: 'clipboardUnitSeconds', value: '5400 s' },
+        { key: 'milliseconds', labelKey: 'clipboardUnitMilliseconds', value: '5400000 ms' },
+      ],
+    });
+    expect(parseSmartUnit('86400s')).toMatchObject({
+      kind: 'unit',
+      category: 'duration',
+      rows: [
+        { key: 'duration', value: '1d' },
+        { key: 'milliseconds', value: '86400000 ms' },
+        { key: 'iso', value: 'P1D' },
+      ],
+    });
+    expect(parseSmartUnit('72 °F')).toEqual({
+      kind: 'unit',
+      category: 'temperature',
+      rows: [
+        { key: 'celsius', labelKey: 'clipboardUnitCelsius', value: '22.22 °C' },
+        { key: 'kelvin', labelKey: 'clipboardUnitKelvin', value: '295.37 K' },
+      ],
+    });
+    expect(parseSmartUnit('-40 °C')).toMatchObject({
+      kind: 'unit',
+      category: 'temperature',
+      rows: [
+        { key: 'fahrenheit', value: '-40 °F' },
+        { key: 'kelvin', value: '233.15 K' },
+      ],
+    });
+    expect(parseSmartUnit('300 K')).toMatchObject({
+      kind: 'unit',
+      category: 'temperature',
+      rows: [
+        { key: 'celsius', value: '26.85 °C' },
+        { key: 'fahrenheit', value: '80.33 °F' },
+      ],
+    });
+    expect(parseSmartUnit('180 cm')).toMatchObject({
+      kind: 'unit',
+      category: 'length',
+      rows: [
+        { key: 'in', value: '70.87 in' },
+        { key: 'ft', value: '5.91 ft' },
+        { key: 'm', value: '1.8 m' },
+      ],
+    });
+    expect(parseSmartUnit('10 m')).toMatchObject({ kind: 'unit', category: 'length' });
+    expect(parseSmartUnit('500g')).toMatchObject({ kind: 'unit', category: 'weight' });
+    expect(parseSmartUnit('15 lb')).toMatchObject({ kind: 'unit', category: 'weight' });
+
+    for (const nonUnit of [
+      '2D',
+      '3D',
+      '4d',
+      '5G',
+      '10K',
+      '10H',
+      '10m',
+      '100C',
+      '100F',
+      '10w',
+      '10b',
+      '-5 GB',
+      '-300 °C',
+      'PT',
+      'P',
+    ]) {
+      expect(analyzeSmartDetail(nonUnit), nonUnit).toBeNull();
+    }
+  });
+
+  it('parses and formats well-formed XML lazily while excluding SVG, HTML, and malformed markup', () => {
+    const rawXml = '<config><server host="localhost">8080</server><feature enabled="true"/><note>a &amp; b</note></config>';
+    expect(analyzeSmartDetail(rawXml)).toEqual({ kind: 'xml' });
+    const prettyXml = formatSmartXml(rawXml, 'pretty');
+    expect(prettyXml).toBe([
+      '<config>',
+      '  <server host="localhost">8080</server>',
+      '  <feature enabled="true"/>',
+      '  <note>a &amp; b</note>',
+      '</config>',
+    ].join('\n'));
+    expect(formatSmartXml(prettyXml!, 'minified')).toBe(rawXml);
+
+    const xmlWithDecl = '<?xml version="1.0" encoding="UTF-8"?><greeting><![CDATA[<hi>]]></greeting>';
+    expect(parseSmartXml(xmlWithDecl)).toEqual({ kind: 'xml' });
+    expect(formatSmartXml(xmlWithDecl, 'pretty')).toBe([
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<greeting>',
+      '  <![CDATA[<hi>]]>',
+      '</greeting>',
+    ].join('\n'));
+
+    // SVG continues to resolve to inlineImage rather than XML.
+    expect(analyzeSmartDetail('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>')?.kind).toBe('imageData');
+
+    // HTML, single flat tags, mismatched tags, and unquoted attributes must stay rejected.
+    for (const nonXml of [
+      '<!DOCTYPE html><html><body><p>Hi</p></body></html>',
+      '<html><body><p>Hi</p></body></html>',
+      '<div class="box"><br><span>Hi</span></div>',
+      '<div class=unquoted><span>Hi</span></div>',
+      '<greeting>hello</greeting>',
+      '<open><child></wrong></open>',
+      '<root><a/></root><extra><b/></extra>',
+    ]) {
+      expect(parseSmartXml(nonXml), nonXml).toBeNull();
+    }
+  });
+
+  it('keeps L1 and L2 aligned across newly extended timestamps, cron, IPv6, units, and XML', () => {
+    const check = (text: string, expectedMatch: string, expectedSmartKind: string) => {
+      expect(recognizeClipboardText(text).match.kind, `L1:${text}`).toBe(expectedMatch);
+      expect(analyzeDetailText(text).smart?.kind, `L2:${text}`).toBe(expectedSmartKind);
+    };
+    check('1700000000500123', 'time', 'timestamp');
+    check('1700000000500123456', 'time', 'timestamp');
+    check('*/10 * * * * *', 'time', 'cron');
+    check('2001:db8::/32', 'ip', 'ip');
+    check('::1', 'ip', 'ip');
+    check('fe80::1', 'ip', 'ip');
+    check('536870912 B', 'math', 'unit');
+    check('PT1H30M', 'math', 'unit');
+    check('-40 °C', 'math', 'unit');
+    check('.5 kg', 'math', 'unit');
+    check('<root><item>ok</item></root>', 'code', 'xml');
   });
 });

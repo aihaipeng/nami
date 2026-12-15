@@ -37,6 +37,7 @@ export type SmartDetailMatchKind =
   | 'color'
   | 'url'
   | 'json'
+  | 'xml'
   | 'timestamp'
   | 'datetime'
   | 'jwt'
@@ -44,6 +45,7 @@ export type SmartDetailMatchKind =
   | 'number'
   | 'cron'
   | 'math'
+  | 'unit'
   | 'id'
   | 'ip'
   | 'curl'
@@ -104,14 +106,14 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.dateTime',
         labelKey: 'smartViewsDateTime',
         subtitleKey: 'smartViewsDateTimeSubtitle',
-        keywords: ['timestamp', 'datetime', 'unix', 'iso', 'time', 'date', '时间戳', '日期'],
+        keywords: ['timestamp', 'datetime', 'unix', 'iso', 'time', 'date', 'microseconds', 'nanoseconds', '时间戳', '日期'],
       },
       {
         id: 'math',
         settingKey: 'smartViews.math',
         labelKey: 'smartViewsMath',
         subtitleKey: 'smartViewsMathSubtitle',
-        keywords: ['math', 'arithmetic', 'expression', '计算', '算式'],
+        keywords: ['math', 'arithmetic', 'expression', 'unit', 'convert', 'bytes', 'gb', 'mb', 'duration', 'temperature', 'length', 'weight', '计算', '算式', '换算', '单位', '容量', '时长'],
       },
     ],
   },
@@ -186,7 +188,7 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.json',
         labelKey: 'smartViewsJson',
         subtitleKey: 'smartViewsJsonSubtitle',
-        keywords: ['json', 'format', 'minify', 'pretty', '格式化', '压缩'],
+        keywords: ['json', 'xml', 'plist', 'soap', 'format', 'minify', 'pretty', '格式化', '压缩'],
       },
       {
         id: 'curl',
@@ -228,14 +230,14 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.identifier',
         labelKey: 'smartViewsIdentifier',
         subtitleKey: 'smartViewsIdentifierSubtitle',
-        keywords: ['uuid', 'ulid', 'snowflake', 'objectid', 'id', '标识符'],
+        keywords: ['uuid', 'ulid', 'objectid', 'id', '标识符'],
       },
       {
         id: 'ipCidr',
         settingKey: 'smartViews.ipCidr',
         labelKey: 'smartViewsIpCidr',
         subtitleKey: 'smartViewsIpCidrSubtitle',
-        keywords: ['ip', 'ipv4', 'cidr', 'subnet', 'network', '子网', '网段'],
+        keywords: ['ip', 'ipv4', 'ipv6', 'cidr', 'subnet', 'network', '子网', '网段'],
       },
     ],
   },
@@ -280,6 +282,7 @@ export const SMART_DETAIL_MATCH_ITEMS: Readonly<Record<SmartDetailMatchKind, Sma
   color: 'color',
   url: 'urlParams',
   json: 'json',
+  xml: 'json',
   timestamp: 'dateTime',
   datetime: 'dateTime',
   jwt: 'jwt',
@@ -287,6 +290,7 @@ export const SMART_DETAIL_MATCH_ITEMS: Readonly<Record<SmartDetailMatchKind, Sma
   number: 'numberBase',
   cron: 'cron',
   math: 'math',
+  unit: 'math',
   id: 'identifier',
   ip: 'ipCidr',
   curl: 'curl',

@@ -35,6 +35,7 @@ import {
   ClipboardMathCard,
   ClipboardNumberCard,
   ClipboardTimestampCard,
+  ClipboardUnitCard,
   ClipboardUrlCard,
 } from './ClipboardSmartDetail';
 import { ClipboardCurlPreview } from './ClipboardCurlPreview';
@@ -72,7 +73,7 @@ import { isTranslatableTextKind } from './contentRecognition';
 import { countUnicodeScalars, splitLargeDetailChunks, truncatePreviewByParagraphBytes } from './previewText';
 import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
-import { analyzeDetailText, buildSmartImageDataSrc, formatSmartJson, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, resolveSmartDecoded, type SmartImageData } from './smartDetail';
+import { analyzeDetailText, buildSmartImageDataSrc, formatSmartJson, formatSmartXml, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, resolveSmartDecoded, type SmartImageData } from './smartDetail';
 import { resolveLanguage } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
 import { isEffectiveLinkPreviewEnabled, isResolvedSmartViewEnabled, resolveSmartViews } from '../shared/smartViews';
@@ -515,13 +516,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
-  const canSwitchJsonView = Boolean(current?.kind === 'text' && smart?.kind === 'json');
+  const structuredFormatKind = current?.kind === 'text' && (smart?.kind === 'json' || smart?.kind === 'xml') ? smart.kind : null;
+  const canSwitchJsonView = structuredFormatKind !== null;
   const activeJsonMode = canSwitchJsonView ? jsonViewMode : 'raw';
   const derivedJsonText = useMemo(
-    () => (canSwitchJsonView && current && activeJsonMode !== 'raw'
-      ? getOrComputeSmartTab(current.id, `json:${activeJsonMode}`, current.text, () => formatSmartJson(current.text, activeJsonMode))
+    () => (canSwitchJsonView && current && structuredFormatKind && activeJsonMode !== 'raw'
+      ? getOrComputeSmartTab(
+        current.id,
+        `${structuredFormatKind}:${activeJsonMode}`,
+        current.text,
+        () => (structuredFormatKind === 'xml'
+          ? formatSmartXml(current.text, activeJsonMode)
+          : formatSmartJson(current.text, activeJsonMode)),
+      )
       : null),
-    [canSwitchJsonView, current?.id, current?.text, activeJsonMode],
+    [canSwitchJsonView, structuredFormatKind, current?.id, current?.text, activeJsonMode],
   );
   const canSwitchDecodedView = Boolean(current?.kind === 'text' && smart?.kind === 'decoded');
   const activeDecodedMode = canSwitchDecodedView ? decodedViewMode : 'raw';
@@ -627,7 +636,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }, [filePreviewEnabled]);
   useEffect(() => {
     const disabled: string[] = [];
-    if (!jsonSmartViewEnabled) disabled.push('json:pretty', 'json:minified');
+    if (!jsonSmartViewEnabled) disabled.push('json:pretty', 'json:minified', 'xml:pretty', 'xml:minified');
     if (!decodedSmartViewEnabled) disabled.push('decoded');
     if (!markdownSmartViewEnabled) disabled.push('markdown');
     if (!tableSmartViewEnabled) disabled.push('table');
@@ -1292,12 +1301,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   // View model rule:
   // - Top segmented tabs: 1:1 whole-content view transforms (Tab cycles; ⌘C / Enter act WYSIWYG on active tab).
   // - Inline smart cards: 1:N structured property / conversion panels (original text stays above; card buttons copy fields).
-  let activeDetailView: 'default' | 'ocr' | 'fileContent' | 'imageDataPreview' | 'jsonPretty' | 'jsonMinified' | 'decoded' | 'markdownPreview' = 'default';
+  let activeDetailView: 'default' | 'ocr' | 'fileContent' | 'imageDataPreview' | 'jsonPretty' | 'jsonMinified' | 'xmlPretty' | 'xmlMinified' | 'decoded' | 'markdownPreview' = 'default';
   if (inImageTextMode) activeDetailView = 'ocr';
   else if (inFileContentMode) activeDetailView = 'fileContent';
   else if (showingImageDataPreview) activeDetailView = 'imageDataPreview';
-  else if (canSwitchJsonView && activeJsonMode === 'pretty') activeDetailView = 'jsonPretty';
-  else if (canSwitchJsonView && activeJsonMode === 'minified') activeDetailView = 'jsonMinified';
+  else if (structuredFormatKind === 'json' && activeJsonMode === 'pretty') activeDetailView = 'jsonPretty';
+  else if (structuredFormatKind === 'json' && activeJsonMode === 'minified') activeDetailView = 'jsonMinified';
+  else if (structuredFormatKind === 'xml' && activeJsonMode === 'pretty') activeDetailView = 'xmlPretty';
+  else if (structuredFormatKind === 'xml' && activeJsonMode === 'minified') activeDetailView = 'xmlMinified';
   else if (showingDecodedView) activeDetailView = 'decoded';
   else if (showingMarkdownPreview) activeDetailView = 'markdownPreview';
   const derivedViewActive = active && !translateActive && activeDetailView !== 'default';
@@ -1414,6 +1425,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (activeDetailView === 'jsonMinified' && derivedJsonText !== null && current) {
       return copyDerivedText(derivedJsonText, current.id, 'copiedJsonMinified');
     }
+    if (activeDetailView === 'xmlPretty' && derivedJsonText !== null && current) {
+      return copyDerivedText(derivedJsonText, current.id, 'copiedXmlPretty');
+    }
+    if (activeDetailView === 'xmlMinified' && derivedJsonText !== null && current) {
+      return copyDerivedText(derivedJsonText, current.id, 'copiedXmlMinified');
+    }
     if (activeDetailView === 'decoded' && derivedDecodedText !== null && current) {
       return copyDerivedText(derivedDecodedText, current.id, 'copiedDecoded');
     }
@@ -1437,6 +1454,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
     if (activeDetailView === 'jsonMinified' && derivedJsonText !== null && current) {
       return pasteDerivedText(derivedJsonText, current.id, 'pastedJsonMinified');
+    }
+    if (activeDetailView === 'xmlPretty' && derivedJsonText !== null && current) {
+      return pasteDerivedText(derivedJsonText, current.id, 'pastedXmlPretty');
+    }
+    if (activeDetailView === 'xmlMinified' && derivedJsonText !== null && current) {
+      return pasteDerivedText(derivedJsonText, current.id, 'pastedXmlMinified');
     }
     if (activeDetailView === 'decoded' && derivedDecodedText !== null && current) {
       return pasteDerivedText(derivedDecodedText, current.id, 'pastedDecoded');
@@ -1536,10 +1559,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       { file: t('clipboardFile'), content: t('clipboardFileContent') },
       selectFileViewMode,
     );
-  } else if (canSwitchJsonView) {
+  } else if (canSwitchJsonView && structuredFormatKind) {
     toolbarMode = renderDetailModeTabs(
-      'json',
-      t('clipboardJsonViewMode'),
+      structuredFormatKind,
+      t(structuredFormatKind === 'xml' ? 'clipboardXmlViewMode' : 'clipboardJsonViewMode'),
       JSON_VIEW_TABS,
       activeJsonMode,
       { raw: t('clipboardDetailRawSource'), pretty: t('clipboardJsonPretty'), minified: t('clipboardJsonMinified') },
@@ -1790,6 +1813,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       {smart?.kind === 'jwt' && <ClipboardJwtCard jwt={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
       {smart?.kind === 'cron' && <ClipboardCronCard cron={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
       {smart?.kind === 'math' && <ClipboardMathCard math={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
+      {smart?.kind === 'unit' && <ClipboardUnitCard unit={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
       {smart?.kind === 'number' && <ClipboardNumberCard number={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
       {smart?.kind === 'id' && <ClipboardIdCard idInfo={smart} locale={language} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
       {smart?.kind === 'ip' && <ClipboardIpCard ipInfo={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
@@ -1847,7 +1871,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <HistoryList
         scrollOnly
         active={active}
-        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${activeJsonMode}:${activeDecodedMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewEnabled}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
+        contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${structuredFormatKind ?? ''}:${activeJsonMode}:${activeDecodedMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewEnabled}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}
         pinnedList={pinned}

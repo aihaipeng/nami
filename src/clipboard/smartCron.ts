@@ -8,6 +8,7 @@ export interface CronField {
 export interface SmartCron {
   kind: 'cron';
   expression: string;
+  second: CronField | null;
   minute: CronField;
   hour: CronField;
   dom: CronField;
@@ -48,8 +49,12 @@ function parseCronField(
   max: number,
   aliases?: Record<string, number>,
   normalizeSevenToZero = false,
+  allowQuestionMark = false,
 ): CronField | null {
   if (!raw || raw.length > 48) return null;
+  if (allowQuestionMark && raw === '?') {
+    return { raw, wildcard: true, values: [], valueSet: new Set<number>() };
+  }
   const wildcard = raw === '*';
   const segments = raw.split(',');
   if (segments.length > 24 || segments.some((seg) => !seg)) return null;
@@ -132,26 +137,43 @@ export function parseSmartCron(trimmed: string): SmartCron | null {
   const c0 = trimmed.charCodeAt(0);
   if (c0 !== 42 && (c0 < 48 || c0 > 57)) return null; // '*' or '0'..'9'
   const fields = trimmed.split(/\s+/);
-  if (fields.length !== 5) return null;
+  if (fields.length !== 5 && fields.length !== 6) return null;
 
-  // Reject 5 plain integers (e.g. "1 2 3 4 5" table rows) with no cron syntax or aliases.
-  if (!fields.some((field) => /[*\/,-]|[A-Za-z]/.test(field))) return null;
-  // Reject multiplication expressions such as "2 * 3 * 4".
-  if (fields[1] === '*' && fields[3] === '*' && /^\d+$/.test(fields[0]) && /^\d+$/.test(fields[2]) && /^\d+$/.test(fields[4])) {
+  // Reject plain integer lists (e.g. "1 2 3 4 5", "1 2 3 4 5 6") with no cron syntax or aliases.
+  if (!fields.some((field) => /[*\/,\-?]|[A-Za-z]/.test(field))) return null;
+  // Reject 5-field multiplication expressions such as "2 * 3 * 4".
+  if (
+    fields.length === 5
+    && fields[1] === '*'
+    && fields[3] === '*'
+    && /^\d+$/.test(fields[0])
+    && /^\d+$/.test(fields[2])
+    && /^\d+$/.test(fields[4])
+  ) {
     return null;
   }
 
-  const minute = parseCronField(fields[0], 0, 59);
-  const hour = parseCronField(fields[1], 0, 23);
-  const dom = parseCronField(fields[2], 1, 31);
-  const month = parseCronField(fields[3], 1, 12, MONTH_ALIASES);
-  const dow = parseCronField(fields[4], 0, 7, DOW_ALIASES, true);
+  const isSixField = fields.length === 6;
+  const offset = isSixField ? 1 : 0;
+  if (isSixField && fields[offset + 2] === '?' && fields[offset + 4] === '?') {
+    return null;
+  }
+
+  const second = isSixField ? parseCronField(fields[0], 0, 59) : null;
+  if (isSixField && !second) return null;
+
+  const minute = parseCronField(fields[offset], 0, 59);
+  const hour = parseCronField(fields[offset + 1], 0, 23);
+  const dom = parseCronField(fields[offset + 2], 1, 31, undefined, false, isSixField);
+  const month = parseCronField(fields[offset + 3], 1, 12, MONTH_ALIASES);
+  const dow = parseCronField(fields[offset + 4], 0, 7, DOW_ALIASES, true, isSixField);
   if (!minute || !hour || !dom || !month || !dow) return null;
   if (!hasReachableCalendarDay(dom, month, dow)) return null;
 
   return {
     kind: 'cron',
     expression: fields.join(' '),
+    second,
     minute,
     hour,
     dom,
@@ -175,9 +197,15 @@ function matchesCronDay(cron: SmartCron, date: Date): boolean {
 
 export function computeNextCronRuns(cron: SmartCron, nowMs = Date.now(), count = 3): Date[] {
   const results: Date[] = [];
+  const hasSeconds = cron.second !== null;
   let cursor = new Date(nowMs);
-  cursor.setSeconds(0, 0);
-  cursor = new Date(cursor.getTime() + 60_000);
+  if (hasSeconds) {
+    cursor.setMilliseconds(0);
+    cursor = new Date(cursor.getTime() + 1_000);
+  } else {
+    cursor.setSeconds(0, 0);
+    cursor = new Date(cursor.getTime() + 60_000);
+  }
   const maxYear = cursor.getFullYear() + 8;
 
   for (let steps = 0; steps < 20_000 && results.length < count; steps += 1) {
@@ -198,8 +226,20 @@ export function computeNextCronRuns(cron: SmartCron, nowMs = Date.now(), count =
       cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), cursor.getHours(), cursor.getMinutes() + 1, 0, 0);
       continue;
     }
+    if (cron.second && !cron.second.valueSet.has(cursor.getSeconds())) {
+      cursor = new Date(
+        cursor.getFullYear(),
+        cursor.getMonth(),
+        cursor.getDate(),
+        cursor.getHours(),
+        cursor.getMinutes(),
+        cursor.getSeconds() + 1,
+        0,
+      );
+      continue;
+    }
     results.push(new Date(cursor.getTime()));
-    cursor = new Date(cursor.getTime() + 60_000);
+    cursor = new Date(cursor.getTime() + (hasSeconds ? 1_000 : 60_000));
   }
   return results;
 }
@@ -207,6 +247,11 @@ export function computeNextCronRuns(cron: SmartCron, nowMs = Date.now(), count =
 export function formatCronRunTime(date: Date): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatCronRunTimeWithSeconds(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${formatCronRunTime(date)}:${pad(date.getSeconds())}`;
 }
 
 function pad2(value: number): string {
@@ -351,8 +396,49 @@ function describeTime(minute: CronField, hour: CronField, locale: 'zh-CN' | 'en'
   return { text: combined.charAt(0).toUpperCase() + combined.slice(1), needsDailyPrefix: false };
 }
 
+function describeTimeWithSecond(
+  second: CronField | null,
+  minute: CronField,
+  hour: CronField,
+  locale: 'zh-CN' | 'en',
+): { text: string; needsDailyPrefix: boolean } {
+  if (!second || (second.values.length === 1 && second.values[0] === 0)) {
+    return describeTime(minute, hour, locale);
+  }
+  const secStep = parseStepOnly(second.raw);
+  if (second.wildcard && minute.wildcard && hour.wildcard) {
+    return { text: locale === 'zh-CN' ? '每秒' : 'Every second', needsDailyPrefix: false };
+  }
+  if (secStep !== null && minute.wildcard && hour.wildcard) {
+    return {
+      text: locale === 'zh-CN' ? `每 ${secStep} 秒` : (secStep === 1 ? 'Every second' : `Every ${secStep} seconds`),
+      needsDailyPrefix: false,
+    };
+  }
+  if (second.values.length === 1 && minute.wildcard && hour.wildcard) {
+    return {
+      text: locale === 'zh-CN' ? `每分钟第 ${second.values[0]} 秒` : `At second ${second.values[0]} of every minute`,
+      needsDailyPrefix: false,
+    };
+  }
+  if (second.values.length === 1 && minute.values.length === 1 && hour.values.length === 1) {
+    const hhmmss = `${pad2(hour.values[0])}:${pad2(minute.values[0])}:${pad2(second.values[0])}`;
+    return { text: locale === 'zh-CN' ? hhmmss : `at ${hhmmss}`, needsDailyPrefix: true };
+  }
+  const base = describeTime(minute, hour, locale);
+  const secSuffix = second.wildcard
+    ? (locale === 'zh-CN' ? '每秒' : 'every second')
+    : secStep !== null
+      ? (locale === 'zh-CN' ? `每 ${secStep} 秒` : (secStep === 1 ? 'every second' : `every ${secStep} seconds`))
+      : (locale === 'zh-CN' ? `第 ${second.raw} 秒` : `second ${second.raw}`);
+  return {
+    text: locale === 'zh-CN' ? `${base.text} ${secSuffix}` : `${base.text}, ${secSuffix}`,
+    needsDailyPrefix: base.needsDailyPrefix,
+  };
+}
+
 export function describeCron(cron: SmartCron, locale: 'zh-CN' | 'en'): string {
-  const time = describeTime(cron.minute, cron.hour, locale);
+  const time = describeTimeWithSecond(cron.second, cron.minute, cron.hour, locale);
   const allDays = cron.dom.wildcard && cron.month.wildcard && cron.dow.wildcard;
 
   if (allDays) {

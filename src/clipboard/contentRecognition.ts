@@ -3,7 +3,8 @@ import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
 import { parseSmartMarkdown } from './smartMarkdown';
 import { parseSmartMath } from './smartMath';
-import { isIpv4OrCidr } from './smartNetwork';
+import { isIpOrCidr, isIpv6OrCidr } from './smartNetwork';
+import { parseSmartUnit } from './smartUnits';
 import { MAX_SMART_TABLE_CHARS, parseSmartTable } from './smartTable';
 import {
   isClipboardFtpUrlTrimmed,
@@ -402,14 +403,21 @@ function isValidTzOffset(token: string): boolean {
 
 function isUnixTimestampText(value: string): boolean {
   const len = value.length;
-  if (len !== 10 && len !== 13) return false;
-  for (let i = 0; i < len; i += 1) {
+  if (len !== 10 && len !== 13 && len !== 16 && len !== 19) return false;
+  const c0 = value.charCodeAt(0);
+  if (c0 < 49 || c0 > 52) return false;
+  for (let i = 1; i < len; i += 1) {
     const ch = value.charCodeAt(i);
     if (ch < 48 || ch > 57) return false;
   }
-  const num = Number(value);
-  const seconds = len === 10 ? num : num / 1000;
-  return seconds >= MIN_UNIX_SECONDS && seconds <= MAX_UNIX_SECONDS;
+  if (len === 10 || len === 13) {
+    const num = Number(value);
+    const seconds = len === 10 ? num : num / 1000;
+    return seconds >= MIN_UNIX_SECONDS && seconds <= MAX_UNIX_SECONDS;
+  }
+  const divisor = len === 16 ? 1_000_000n : 1_000_000_000n;
+  const seconds = BigInt(value) / divisor;
+  return seconds >= BigInt(MIN_UNIX_SECONDS) && seconds <= BigInt(MAX_UNIX_SECONDS);
 }
 
 function isDateTimeText(value: string): boolean {
@@ -1072,14 +1080,14 @@ export function classifyPlainTextKind(
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 4. PEM block / negative math / Markdown list ('-')
+  // 4. PEM block / negative math / negative unit / Markdown list ('-')
   if (c0 === 45) {
     if (isPemBlock(sample)) return 'token';
-    if (!multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
+    if (!multiline && !summaryTruncated && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 5. Numeric, '*', '(', '+' start -> time / number / ip / id / math / base64
+  // 5. Numeric, '*', '(', '+' start -> time / number / ip / id / math / unit / base64
   if ((c0 >= 48 && c0 <= 57) || c0 === 42 || c0 === 40 || c0 === 43) {
     if (!multiline && !summaryTruncated) {
       if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
@@ -1088,9 +1096,9 @@ export function classifyPlainTextKind(
         if (isValidCronExpression(value)) return 'time';
       }
       if (c0 === 48 && isNumericLiteralText(value)) return 'number';
-      if (c0 >= 48 && c0 <= 57 && isIpv4OrCidr(value)) return 'ip';
+      if (c0 >= 48 && c0 <= 57 && isIpOrCidr(value)) return 'ip';
       if (c0 >= 48 && c0 <= 57 && len >= 24 && len <= 52 && parseSmartId(value) !== null) return 'id';
-      if (c0 !== 42 && parseSmartMath(value) !== null) return 'math';
+      if (c0 !== 42 && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
       if (c0 >= 48 && c0 <= 57 && !skipStructured && decodeSmartBase64Text(value) !== null) return 'decoded';
     } else if (c0 >= 48 && c0 <= 57 && !summaryTruncated && !skipStructured && decodeSmartBase64Text(value) !== null) {
       return 'decoded';
@@ -1098,11 +1106,12 @@ export function classifyPlainTextKind(
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 6. CSS selector / at-rule / leading decimal math ('.', '@', ':')
+  // 6. CSS selector / at-rule / leading decimal math & unit / IPv6 '::' ('.', '@', ':')
   if (c0 === 46 || c0 === 64 || c0 === 58) {
+    if (c0 === 58 && !multiline && !summaryTruncated && isIpv6OrCidr(value)) return 'ip';
     if (c0 === 64 && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    if (c0 === 46 && !multiline && !summaryTruncated && parseSmartMath(value) !== null) return 'math';
+    if (c0 === 46 && !multiline && !summaryTruncated && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
@@ -1162,6 +1171,22 @@ export function classifyPlainTextKind(
     // 9f. RFC 2822 weekday date ("Mon, 03 Dec 2026 ...")
     if (!multiline && !summaryTruncated && RFC2822_WEEKDAYS.has(lowerWord) && isDateTimeText(value)) {
       return 'time';
+    }
+
+    // 9f'. ISO 8601 duration ("PT1H30M", "P2DT4H")
+    if (!multiline && !summaryTruncated && (c0 === 80 || c0 === 112) && parseSmartUnit(value) !== null) {
+      return 'math';
+    }
+
+    // 9f''. IPv6 / IPv6 CIDR starting with hex letters ('a'..'f' / 'A'..'F')
+    if (
+      !multiline
+      && !summaryTruncated
+      && ((c0 >= 65 && c0 <= 70) || (c0 >= 97 && c0 <= 102))
+      && value.indexOf(':') !== -1
+      && isIpv6OrCidr(value)
+    ) {
+      return 'ip';
     }
 
     // 9g. Identifiers starting with ASCII letters (UUID / urn:uuid: / ObjectId("...") / hex ObjectId)
