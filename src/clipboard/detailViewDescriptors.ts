@@ -1,6 +1,5 @@
 import type { MessageKey, Translate } from '../shared/i18n';
 import type { FileEntry } from './ClipboardMedia';
-import { resolveEmailProviderLabel } from './emailIcons';
 import { normalizeLinkPreviewData } from './linkPreview';
 import type { TextOpenTargetKind } from './openTarget';
 import { formatLocalTimestamp } from './smartDetail';
@@ -66,14 +65,13 @@ export function formatSize(bytes: number) {
 export function resolveDetailTypeLabel(
   record: ClipboardDetailData | null,
   subtype: ClipboardTextSubtype | null,
-  emailDomain: string | null,
   t: Translate,
 ): string | null {
   if (!record) return null;
   if (record.kind === 'image') return t('clipboardImage');
   if (record.kind === 'files') return t((record.filesTotalCount ?? record.files.length) > 1 ? 'clipboardFiles' : 'clipboardFile');
   if (subtype === 'link') return t('clipboardFormatLink');
-  if (subtype === 'email') return resolveEmailProviderLabel(emailDomain, t.locale) ?? t('clipboardFormatEmail');
+  if (subtype === 'email') return t('clipboardFormatEmail');
   if (subtype === 'color') return t('clipboardFormatColor');
   return t('text');
 }

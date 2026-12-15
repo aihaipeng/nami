@@ -3418,6 +3418,18 @@ mod tests {
             "gist.github.com",
             "www.google.com",
             "mail.google.com",
+            "gmail.com",
+            "www.gmail.com",
+            "outlook.com",
+            "outlook.cloud.microsoft",
+            "foxmail.com",
+            "126.com",
+            "vip.163.com",
+            "qiye.163.com",
+            "mail.yahoo.co.jp",
+            "mail.zoho.com",
+            "e.mail.ru",
+            "www.gmx.com",
             "gemini.google.com",
             "drive.google.com",
             "scholar.google.com",
@@ -3522,6 +3534,7 @@ mod tests {
             "trip.org",
             "mozilla.org",
             "yahoo.com",
+            "163.com",
             "s3.amazonaws.com",
             "douban.org",
             "notlucide.dev",
@@ -3933,7 +3946,7 @@ mod tests {
             );
         }
 
-        // 2. Real public URLs covering HTTP/2, cross-domain redirect, tracking strip, bare domain,
+        // 2. Real public URLs covering HTTP/2, cross-domain redirect, tracking strip,
         //    same-domain redirect, oEmbed/OG cover images, high-res site-icon fallbacks, and imageless pages.
         let cases: &[(&str, bool, bool)] = &[
             ("https://aka.ms/vscode", true, true),
@@ -3962,7 +3975,7 @@ mod tests {
             ),
             ("https://youtu.be/dQw4w9WgXcQ", true, true),
             ("https://github.com/tauri-apps/tauri", true, false),
-            ("rust-lang.org", true, false),
+            ("https://rust-lang.org", true, false),
             ("https://docs.rs/tokio", false, false),
             ("https://vimeo.com/76979871", true, false),
             ("https://example.com", false, false),

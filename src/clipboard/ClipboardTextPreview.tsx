@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Table2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
   Base64TextIcon,
@@ -26,7 +26,7 @@ import {
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
-import { EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
+import { DEFAULT_EMAIL_ICON_SPEC, EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
 import { MAX_INVISIBLE_MARKERS, tokenizeInvisibleCharacters } from './invisibleCharacters';
 import {
   canonicalFaviconHost,
@@ -240,7 +240,7 @@ const LinkRowIcon = memo(function LinkRowIcon({
 
   if (builtinSite) {
     if (builtinSite.kind === 'email') {
-      const emailSpec = EMAIL_ICON_SPECS[builtinSite.provider];
+      const emailSpec = EMAIL_ICON_SPECS[builtinSite.provider] ?? DEFAULT_EMAIL_ICON_SPEC;
       return (
         <span
           className="clipboard-row-icon clipboard-row-icon-brand"
@@ -393,6 +393,14 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
           data-swatch-tone={swatchTone(match.cssColor, match.hasAlpha)}
           style={{ '--swatch-color': match.cssColor } as CSSProperties}
         />
+      </span>
+    );
+  }
+
+  if (textSubtype === 'color') {
+    return (
+      <span className="clipboard-row-icon" data-icon-kind="color" aria-hidden="true">
+        <Pipette className="clipboard-row-icon-svg" />
       </span>
     );
   }

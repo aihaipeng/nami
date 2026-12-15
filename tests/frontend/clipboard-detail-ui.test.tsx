@@ -3414,7 +3414,7 @@ it('merges raw links into one unified URL card with adaptive dividers and preser
   expect(detail.querySelector('.clipboard-smart-url')).toBeNull();
 });
 
-it('displays localized mainstream email provider names in Type metadata and falls back to Email for unknown domains', async () => {
+it('displays unified Email type metadata regardless of email domain', async () => {
   const sampleDate = '2026-12-02T15:30:21Z';
 
   records = [
@@ -3424,7 +3424,7 @@ it('displays localized mainstream email provider names in Type metadata and fall
   ];
   const rendered = direct();
   const typeMeta = () => rendered.container.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
-  await waitFor(() => expect(typeMeta()).toBe('Gmail'));
+  await waitFor(() => expect(typeMeta()).toBe('Email'));
 
   const rerenderDetail = (clipboardDetailId: string, locale: 'en' | 'zh-CN') => rendered.rerender(
     <ClipboardDetail
@@ -3437,13 +3437,16 @@ it('displays localized mainstream email provider names in Type metadata and fall
   );
 
   rerenderDetail('second', 'en');
-  await waitFor(() => expect(typeMeta()).toBe('QQ Mail'));
+  await waitFor(() => expect(typeMeta()).toBe('Email'));
 
   rerenderDetail('third', 'en');
   await waitFor(() => expect(typeMeta()).toBe('Email'));
 
+  rerenderDetail('first', 'zh-CN');
+  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
+
   rerenderDetail('second', 'zh-CN');
-  await waitFor(() => expect(typeMeta()).toBe('QQ 邮箱'));
+  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
 
   rerenderDetail('third', 'zh-CN');
   await waitFor(() => expect(typeMeta()).toBe('邮箱'));

@@ -508,10 +508,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews, snapshot.capabilities.platform) : { recognized: null, smart: null }),
     [current?.kind, current?.text, smartViews, snapshot.capabilities.platform],
   );
-  const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
-    ? (recognizedText?.match.kind === 'link' || recognizedText?.match.kind === 'email' || recognizedText?.match.kind === 'color'
+  const recognizedSubtype: ClipboardTextSubtype | null =
+    recognizedText?.match.kind === 'link'
+    || recognizedText?.match.kind === 'email'
+    || recognizedText?.match.kind === 'color'
       ? recognizedText.match.kind
-      : (current.textSubtype ?? null))
+      : null;
+  const effectiveTextSubtype: ClipboardTextSubtype | null = current?.kind === 'text'
+    ? (current.textSubtype ?? recognizedSubtype)
     : null;
   const isLinkRecord = current?.kind === 'text' && effectiveTextSubtype === 'link';
   const isHttpLinkRecord = isLinkRecord
@@ -1490,8 +1494,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   });
   resetLinkPreviewStateRef.current = resetLinkPreviewState;
   invalidateLinkPreviewEpochRef.current = invalidateLinkPreviewEpoch;
-  const emailDomain = recognizedText?.match.kind === 'email' ? recognizedText.match.domain : null;
-  const detailTypeLabel = resolveDetailTypeLabel(current, effectiveTextSubtype, emailDomain, t);
+  const detailTypeLabel = resolveDetailTypeLabel(current, effectiveTextSubtype, t);
   const isMultiFile = current?.kind === 'files' && totalFilesCount > 1;
   const detailSizeLabel = resolveDetailSizeLabel(current, showingImageText || isMultiFile);
   const copiedTimeLabel = current ? formatCopiedTime(current.date) : null;
