@@ -6013,6 +6013,118 @@ describe('clipboard open target', () => {
     expect(stylesCss).not.toContain('.clipboard-navigation-confirm');
   });
 
+  it('tracks single-target button data-hovered across adjacent buttons, pointer/window/modal resets, and enforces CSS invariants', async () => {
+    bridge.snapshot.capabilities.nativeHistory = false;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    records = [
+      { id: 'first', kind: 'text', text: 'First record', date: '2026-11-30T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
+    ];
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_record_detail') {
+        const targetId = (args as { recordId: string }).recordId;
+        const found = records.find(({ id }) => id === targetId)!;
+        return { ...found, title: found.title ?? '', width: null, height: null, size: null, characterCount: found.text.length, files: [] };
+      }
+      return baseInvoke(name, args);
+    });
+    await mount('clipboard');
+    await waitFor(() => expect(row('first')).toBeTruthy());
+
+    const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
+    await waitFor(() => expect(detailPane.querySelector('.clipboard-detail-text')?.textContent).toBe('First record'));
+
+    const detailActions = detailPane.querySelector<HTMLElement>('.clipboard-detail-toolbar .history-row-actions')!;
+    const pinActionBtn = within(detailActions).getByRole('button', { name: 'Unpin' });
+    const deleteActionBtn = within(detailActions).getByRole('button', { name: 'Delete' });
+    const disabledCheckBtn = within(detailActions).getByRole<HTMLButtonElement>('button', { name: 'Copy' });
+    const inertBtn = document.createElement('button');
+    inertBtn.type = 'button';
+    const inertWrap = document.createElement('div');
+    inertWrap.setAttribute('inert', '');
+    inertWrap.appendChild(inertBtn);
+    document.body.appendChild(inertWrap);
+
+    try {
+      // Moving onto Pin sets data-hovered="true" exclusively on Pin.
+      fireEvent.pointerMove(pinActionBtn, { buttons: 0, clientX: 20, clientY: 20 });
+      expect(pinActionBtn.dataset.hovered).toBe('true');
+      expect(deleteActionBtn.dataset.hovered).toBeUndefined();
+      expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(1);
+
+      // Moving directly to adjacent Delete synchronously clears Pin and marks only Delete.
+      fireEvent.pointerMove(deleteActionBtn, { buttons: 0, clientX: 45, clientY: 20 });
+      expect(pinActionBtn.dataset.hovered).toBeUndefined();
+      expect(deleteActionBtn.dataset.hovered).toBe('true');
+      expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(1);
+
+      // Moving onto non-button space clears data-hovered.
+      fireEvent.pointerMove(detailPane, { buttons: 0, clientX: 100, clientY: 100 });
+      expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(0);
+
+      // mouseleave, blur, pointercancel, visibilitychange(hidden), nami:hover-reset, nami:window-moving, and suppressHover() clear data-hovered.
+      const triggers: Array<() => void> = [
+        () => fireEvent.mouseLeave(document),
+        () => fireEvent(window, new Event('blur')),
+        () => fireEvent(document, new Event('pointercancel')),
+        () => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+          fireEvent(document, new Event('visibilitychange'));
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+        },
+        () => fireEvent(window, new Event('nami:hover-reset')),
+        () => fireEvent(window, new Event('nami:window-moving')),
+        () => suppressHover(),
+      ];
+      let moveX = 120;
+      for (const trigger of triggers) {
+        moveX += 5;
+        fireEvent.pointerMove(pinActionBtn, { buttons: 0, clientX: moveX, clientY: 20 });
+        expect(pinActionBtn.dataset.hovered).toBe('true');
+        trigger();
+        expect(pinActionBtn.dataset.hovered).toBeUndefined();
+        expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(0);
+        // Unlock hoverInactive / windowMoving before next cycle.
+        moveX += 5;
+        fireEvent.pointerMove(document.body, { buttons: 0, clientX: moveX, clientY: 80 });
+      }
+
+      // Disabled, aria-disabled, and [inert] buttons never receive data-hovered="true".
+      disabledCheckBtn.disabled = true;
+      fireEvent.pointerMove(disabledCheckBtn, { buttons: 0, clientX: 10, clientY: 15 });
+      expect(disabledCheckBtn.dataset.hovered).toBeUndefined();
+      disabledCheckBtn.disabled = false;
+      disabledCheckBtn.setAttribute('aria-disabled', 'true');
+      fireEvent.pointerMove(disabledCheckBtn, { buttons: 0, clientX: 11, clientY: 15 });
+      expect(disabledCheckBtn.dataset.hovered).toBeUndefined();
+      disabledCheckBtn.removeAttribute('aria-disabled');
+      fireEvent.pointerMove(inertBtn, { buttons: 0, clientX: 12, clientY: 15 });
+      expect(inertBtn.dataset.hovered).toBeUndefined();
+
+      // Opening and closing an inline modal in ClipboardDetail clears data-hovered.
+      fireEvent.pointerMove(deleteActionBtn, { buttons: 0, clientX: 46, clientY: 20 });
+      expect(deleteActionBtn.dataset.hovered).toBe('true');
+      fireEvent.click(deleteActionBtn);
+      const cancelBtn = await screen.findByRole('button', { name: 'Cancel' });
+      expect(deleteActionBtn.dataset.hovered).toBeUndefined();
+      expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(0);
+      fireEvent.pointerMove(cancelBtn, { buttons: 0, clientX: 60, clientY: 90 });
+      expect(cancelBtn.dataset.hovered).toBe('true');
+      fireEvent.click(cancelBtn);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull());
+      expect(document.querySelectorAll('[data-hovered="true"]')).toHaveLength(0);
+    } finally {
+      inertWrap.remove();
+    }
+
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    expect(stylesCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-row-actions .icon-button[data-hovered=true]:not(:disabled)');
+    expect(stylesCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-row-actions .icon-button.history-delete[data-hovered=true]:not(:disabled)');
+    expect(stylesCss).toMatch(/\.history-symbol\s*\{[^}]*pointer-events:\s*none;/);
+    expect(stylesCss).not.toMatch(/\.history-row-actions\s+\.icon-button[^{]*\{[^}]*transition:[^;]*background-color/);
+  });
+
   it('reconciles pin paste keys and enforces page tail bounds during scrolled in-place pin/unpin/delete patches', async () => {
     let pinKeys = [{ id: 'pinned-old', key: 'B' }];
     records = [

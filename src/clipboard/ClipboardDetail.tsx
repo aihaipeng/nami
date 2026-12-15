@@ -10,6 +10,7 @@ import { HistoryList, scrollViewportPage } from '../shared/HistoryList';
 import { handleTablistKeyDown } from '../shared/tablist';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
@@ -129,6 +130,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [pickingBookmark, setPickingBookmark] = useState(false);
   const [creatingBookmark, setCreatingBookmark] = useState(false);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
+  const inlineModalOpen = Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete || pickingBookmark || creatingBookmark;
+  useEffect(() => {
+    if (!inlineModalOpen) return;
+    suppressHover();
+    return () => { suppressHover(); };
+  }, [inlineModalOpen]);
   const [editRevision, setEditRevision] = useState(0);
   const resetLinkPreviewStateRef = useRef<() => void>(() => {});
   const invalidateLinkPreviewEpochRef = useRef<() => void>(() => {});
@@ -1788,7 +1795,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       {smart?.kind === 'ip' && <ClipboardIpCard ipInfo={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
     </>;
   };
-  return <section ref={panel} tabIndex={-1} inert={Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete || pickingBookmark || creatingBookmark} data-external-inert={externalInertDimmed || undefined} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
+  return <section ref={panel} tabIndex={-1} inert={inlineModalOpen} data-external-inert={externalInertDimmed || undefined} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu], [role=listbox]')) return;
