@@ -290,7 +290,7 @@ fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<Probed
     }
 
     let mut file = std::fs::File::open(path).ok()?;
-    let mut magic = [0u8; 32];
+    let mut magic = [0u8; 64];
     let count = file.read(&mut magic).ok()?;
     let magic = &magic[..count];
     if has_no_ext && clipboard::detect_raster_image_extension(magic).is_none() {
@@ -1543,6 +1543,28 @@ mod tests {
         .unwrap();
         assert_eq!(extless_detail.files[0].text_previewable, None);
         assert_eq!(cache.lookup_local_text(&extless_png), Some(false));
+
+        // Extensionless text file starting with "BM" must stay text-previewable (not misread as BMP).
+        let extless_bm_text = root.join("bm25_notes");
+        std::fs::write(&extless_bm_text, b"BM25 ranking algorithm notes\n").unwrap();
+        let bm_json =
+            serde_json::to_string(&[extless_bm_text.to_string_lossy().to_string()]).unwrap();
+        let bm_detail = enrich_with_preview_options(
+            detail("files", &bm_json),
+            &root,
+            true,
+            None,
+            &[],
+            Some(&cache),
+            false,
+            DetailPreviewOptions {
+                image_file_preview: true,
+                file_preview: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(bm_detail.files[0].text_previewable, Some(true));
+        assert!(!bm_detail.files[0].is_image);
 
         cache.clear_text_probes();
         assert_eq!(cache.lookup_local_text(&txt_path), None);

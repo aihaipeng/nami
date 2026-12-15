@@ -12,6 +12,7 @@
     "test:signing": "python tools/dev.py signing",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:classify": "vitest run src/clipboard/contentRecognition.test.ts src/clipboard/smartDetail.test.ts src/clipboard/emailIcons.test.ts && cargo test --manifest-path src-tauri/Cargo.toml --lib clipboard:: && cargo test --manifest-path src-tauri/Cargo.toml --bin nami office_text_preference && cargo test --manifest-path src-tauri/Cargo.toml --bin nami malformed_file_url_and_corrupt_image_fall_back",
     "tauri": "tauri",
     "check:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml --all-features",

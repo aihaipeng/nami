@@ -156,7 +156,7 @@ unsafe fn extract_plain_text_from_rtf_macos(bytes: &[u8]) -> Option<String> {
         let attr = attr?;
         let text: Option<Retained<NSString>> = msg_send![&*attr, string];
         let text = text?.to_string().replace('\0', "");
-        (!text.trim().is_empty()).then_some(text)
+        has_meaningful_plain_text(&text).then_some(text)
     })
 }
 
@@ -198,6 +198,7 @@ unsafe fn fallback_text_from_formatting(
                 .html
                 .as_deref()
                 .and_then(nami::clipboard::extract_plain_text_from_html)
+                .filter(|value| has_meaningful_plain_text(value))
         })?;
     if limits.exceeds_text(text.len()) || text.len() > MAX_TEXT_BYTES {
         return None;
@@ -260,6 +261,176 @@ unsafe fn read_fallback_url(
     }
 }
 
+const OFFICE_TEXT_PREFERENCE_BUNDLES: [&str; 9] = [
+    "com.microsoft.excel",
+    "com.microsoft.powerpoint",
+    "com.microsoft.word",
+    "com.apple.iwork.numbers",
+    "com.apple.iwork.keynote",
+    "com.apple.iwork.pages",
+    "com.kingsoft.wpsoffice.mac",
+    "com.kingsoft.wpsoffice.mac.global",
+    "org.libreoffice.script",
+];
+
+fn prefers_text_over_image_bundle(bundle_id: Option<&str>) -> bool {
+    bundle_id.is_some_and(|id| {
+        OFFICE_TEXT_PREFERENCE_BUNDLES
+            .iter()
+            .any(|candidate| id.eq_ignore_ascii_case(candidate))
+    })
+}
+
+fn has_meaningful_plain_text(text: &str) -> bool {
+    text.chars().any(|ch| {
+        !ch.is_whitespace()
+            && !matches!(
+                ch,
+                '\u{FFFC}' | '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
+            )
+    })
+}
+
+enum ImageReadOutcome {
+    Missing,
+    SkippedOversized,
+    Accepted(ClipboardPayload),
+}
+
+unsafe fn read_image_payload(
+    board: *mut AnyObject,
+    limits: CaptureSizeLimits,
+) -> Result<ImageReadOutcome, &'static str> {
+    for (kind, extension) in [
+        (ns_string!("public.png"), "png"),
+        (ns_string!("public.tiff"), "tiff"),
+        (ns_string!("org.webmproject.webp"), "webp"),
+        (ns_string!("com.compuserve.gif"), "gif"),
+    ] {
+        match read_pasteboard_data(
+            board,
+            kind,
+            limits.max_image_bytes,
+            MAX_IMAGE_BYTES,
+            limits.skip_over_hard_limit,
+        )? {
+            PasteboardData::Missing => continue,
+            PasteboardData::Skipped => return Ok(ImageReadOutcome::SkippedOversized),
+            PasteboardData::Bytes(bytes) if bytes.is_empty() => continue,
+            PasteboardData::Bytes(bytes) => {
+                if nami::clipboard::detect_raster_image_extension(&bytes) != Some(extension) {
+                    continue;
+                }
+                return Ok(ImageReadOutcome::Accepted(ClipboardPayload::Image {
+                    bytes,
+                    extension: extension.to_owned(),
+                }));
+            }
+        }
+    }
+    Ok(ImageReadOutcome::Missing)
+}
+
+fn push_captured_file_path(
+    files: &mut Vec<String>,
+    total: &mut usize,
+    path: String,
+) -> Result<(), &'static str> {
+    if path.is_empty() || !std::path::Path::new(&path).is_absolute() {
+        return Ok(());
+    }
+    *total = total
+        .checked_add(path.len())
+        .ok_or("clipboard_capture_limit")?;
+    if *total > LIMIT {
+        return Err("clipboard_capture_limit");
+    }
+    files.push(path);
+    Ok(())
+}
+
+unsafe fn read_legacy_filenames_pboard(
+    board: *mut AnyObject,
+    files: &mut Vec<String>,
+    total: &mut usize,
+) -> Result<(), &'static str> {
+    if !has_pasteboard_type(board, "NSFilenamesPboardType") {
+        return Ok(());
+    }
+    let plist: Option<Retained<AnyObject>> =
+        msg_send![board, propertyListForType: ns_string!("NSFilenamesPboardType")];
+    let Some(plist) = plist else {
+        return Ok(());
+    };
+    let is_array: bool = msg_send![&*plist, isKindOfClass: class!(NSArray)];
+    if !is_array {
+        return Ok(());
+    }
+    let count: usize = msg_send![&*plist, count];
+    if count > MAX_FILE_COUNT {
+        return Err("clipboard_capture_limit");
+    }
+    for index in 0..count {
+        let entry: Option<Retained<AnyObject>> = msg_send![&*plist, objectAtIndex: index];
+        let Some(entry) = entry else {
+            continue;
+        };
+        let is_string: bool = msg_send![&*entry, isKindOfClass: class!(NSString)];
+        if !is_string {
+            continue;
+        }
+        let path = (&*(Retained::as_ptr(&entry).cast::<NSString>())).to_string();
+        push_captured_file_path(files, total, path)?;
+    }
+    Ok(())
+}
+
+unsafe fn read_text_payload(
+    board: *mut AnyObject,
+    objects: Option<&Retained<AnyObject>>,
+    limits: CaptureSizeLimits,
+) -> Result<Option<ClipboardPayload>, &'static str> {
+    match read_pasteboard_data(
+        board,
+        ns_string!("public.utf8-plain-text"),
+        limits.max_text_bytes,
+        MAX_TEXT_BYTES,
+        limits.skip_over_hard_limit,
+    )? {
+        PasteboardData::Skipped => Ok(None),
+        PasteboardData::Missing => {
+            let formatting = read_rich_formatting_from_items(objects, limits)?;
+            read_text_fallback(board, formatting, limits)
+        }
+        PasteboardData::Bytes(bytes) => {
+            let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
+            let formatting = read_rich_formatting_from_items(objects, limits)?;
+            if !has_meaningful_plain_text(&text) {
+                read_text_fallback(board, formatting, limits)
+            } else if formatting.valid() {
+                Ok(Some(ClipboardPayload::RichText { text, formatting }))
+            } else {
+                Ok(Some(ClipboardPayload::Text(text)))
+            }
+        }
+    }
+}
+
+unsafe fn read_image_then_text_fallback(
+    board: *mut AnyObject,
+    objects: Option<&Retained<AnyObject>>,
+    limits: CaptureSizeLimits,
+) -> Result<Option<ClipboardPayload>, &'static str> {
+    match read_image_payload(board, limits)? {
+        ImageReadOutcome::SkippedOversized => Ok(None),
+        ImageReadOutcome::Accepted(payload) => Ok(Some(payload)),
+        ImageReadOutcome::Missing => {
+            let formatting = read_rich_formatting_from_items(objects, limits)?;
+            read_text_fallback(board, formatting, limits)
+        }
+    }
+}
+
 #[cfg(any(test, feature = "ui-tests"))]
 unsafe fn read(board: *mut AnyObject) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
     read_version(
@@ -270,11 +441,22 @@ unsafe fn read(board: *mut AnyObject) -> Result<Option<(i64, ClipboardPayload)>,
     )
 }
 
+#[cfg(any(test, feature = "ui-tests"))]
 unsafe fn read_version(
     board: *mut AnyObject,
     initial: i64,
     ignored_type: &impl Fn(&str) -> bool,
     limits: CaptureSizeLimits,
+) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
+    read_version_with_options(board, initial, ignored_type, limits, false)
+}
+
+unsafe fn read_version_with_options(
+    board: *mut AnyObject,
+    initial: i64,
+    ignored_type: &impl Fn(&str) -> bool,
+    limits: CaptureSizeLimits,
+    prefer_text_over_image: bool,
 ) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
     if version(board) != initial {
         return Err("clipboard_changed");
@@ -300,80 +482,57 @@ unsafe fn read_version(
             if let Some(value) = value {
                 let url: Option<Retained<AnyObject>> =
                     msg_send![class!(NSURL), URLWithString: &*value];
-                let url = url.ok_or("clipboard_file_url")?;
+                let Some(url) = url else {
+                    continue;
+                };
                 let is_file: bool = msg_send![&*url, isFileURL];
                 if !is_file {
-                    return Err("clipboard_file_url");
+                    continue;
                 }
                 let path: Option<Retained<NSString>> = msg_send![&*url, path];
-                let path = path.ok_or("clipboard_file_url")?.to_string();
-                total = total
-                    .checked_add(path.len())
-                    .ok_or("clipboard_capture_limit")?;
-                if total > LIMIT || !std::path::Path::new(&path).is_absolute() {
-                    return Err("clipboard_capture_limit");
-                }
-                files.push(path);
+                let Some(path) = path else {
+                    continue;
+                };
+                push_captured_file_path(&mut files, &mut total, path.to_string())?;
             }
         }
     }
+    if files.is_empty() {
+        read_legacy_filenames_pboard(board, &mut files, &mut total)?;
+    }
     let payload = if !files.is_empty() {
         Some(ClipboardPayload::Files(files))
-    } else {
-        let mut image = None;
-        let mut skipped_oversized_image = false;
-        for (kind, extension) in [
-            (ns_string!("public.png"), "png"),
-            (ns_string!("public.tiff"), "tiff"),
-        ] {
-            match read_pasteboard_data(
-                board,
-                kind,
-                limits.max_image_bytes,
-                MAX_IMAGE_BYTES,
-                limits.skip_over_hard_limit,
-            )? {
-                PasteboardData::Missing => continue,
-                PasteboardData::Skipped => {
-                    skipped_oversized_image = true;
-                    break;
-                }
-                PasteboardData::Bytes(bytes) if bytes.is_empty() => continue,
-                PasteboardData::Bytes(bytes) => {
-                    image = Some((bytes, extension.to_owned()));
-                    break;
-                }
-            }
-        }
-        if skipped_oversized_image {
-            None
-        } else if let Some((bytes, extension)) = image {
-            Some(ClipboardPayload::Image { bytes, extension })
-        } else {
-            match read_pasteboard_data(
-                board,
-                ns_string!("public.utf8-plain-text"),
-                limits.max_text_bytes,
-                MAX_TEXT_BYTES,
-                limits.skip_over_hard_limit,
-            )? {
-                PasteboardData::Skipped => None,
-                PasteboardData::Missing => {
+    } else if prefer_text_over_image {
+        match read_pasteboard_data(
+            board,
+            ns_string!("public.utf8-plain-text"),
+            limits.max_text_bytes,
+            MAX_TEXT_BYTES,
+            limits.skip_over_hard_limit,
+        )? {
+            PasteboardData::Skipped => None,
+            PasteboardData::Bytes(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
+                if has_meaningful_plain_text(&text) {
                     let formatting = read_rich_formatting_from_items(objects.as_ref(), limits)?;
-                    read_text_fallback(board, formatting, limits)?
-                }
-                PasteboardData::Bytes(bytes) => {
-                    let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
-                    let formatting = read_rich_formatting_from_items(objects.as_ref(), limits)?;
-                    if text.trim().is_empty() {
-                        read_text_fallback(board, formatting, limits)?
-                    } else if formatting.valid() {
+                    if formatting.valid() {
                         Some(ClipboardPayload::RichText { text, formatting })
                     } else {
                         Some(ClipboardPayload::Text(text))
                     }
+                } else {
+                    read_image_then_text_fallback(board, objects.as_ref(), limits)?
                 }
             }
+            PasteboardData::Missing => {
+                read_image_then_text_fallback(board, objects.as_ref(), limits)?
+            }
+        }
+    } else {
+        match read_image_payload(board, limits)? {
+            ImageReadOutcome::SkippedOversized => None,
+            ImageReadOutcome::Accepted(payload) => Some(payload),
+            ImageReadOutcome::Missing => read_text_payload(board, objects.as_ref(), limits)?,
         }
     };
     if version(board) != initial {
@@ -463,7 +622,15 @@ fn hash_text_edges(bytes: &[u8]) -> u64 {
 }
 
 fn is_priority_non_text_type(kind: &str) -> bool {
-    matches!(kind, "public.file-url" | "public.png" | "public.tiff")
+    matches!(
+        kind,
+        "public.file-url"
+            | "NSFilenamesPboardType"
+            | "public.png"
+            | "public.tiff"
+            | "org.webmproject.webp"
+            | "com.compuserve.gif"
+    )
 }
 
 unsafe fn item_has_non_nil_data(item: *mut AnyObject, kind: &str) -> bool {
@@ -659,7 +826,19 @@ pub fn read_clipboard_filtered(
         ) else {
             return Ok(None);
         };
-        let captured = read_version(board, initial, &ignored_type, limits)?;
+        let resolved_bundle = source_app
+            .as_ref()
+            .and_then(|value| value.get("bundleId"))
+            .and_then(|bundle| bundle.as_str())
+            .or(source_bundle.as_deref());
+        let prefer_text_over_image = prefers_text_over_image_bundle(resolved_bundle);
+        let captured = read_version_with_options(
+            board,
+            initial,
+            &ignored_type,
+            limits,
+            prefer_text_over_image,
+        )?;
         Ok(captured.map(|(version, payload)| ClipboardCapture {
             version,
             payload,
@@ -2158,11 +2337,11 @@ pub fn test_clipboard_history() -> Result<(), String> {
             for payload in [
                 ClipboardPayload::Text("合成 🌊\n\nUnicode".into()),
                 ClipboardPayload::Image {
-                    bytes: vec![1, 2, 3, 255],
+                    bytes: b"\x89PNG\r\n\x1a\n\x01\x02\x03\xff".to_vec(),
                     extension: "png".into(),
                 },
                 ClipboardPayload::Image {
-                    bytes: vec![4, 5, 6],
+                    bytes: b"II*\0\x04\x05\x06".to_vec(),
                     extension: "tiff".into(),
                 },
             ] {
@@ -3542,6 +3721,8 @@ mod tests {
             let _: isize = msg_send![board, clearContents];
             let data: Retained<AnyObject> =
                 msg_send![class!(NSMutableData), dataWithLength: 2 * BYTES_PER_MIB];
+            let raw_ptr: *mut u8 = msg_send![&*data, mutableBytes];
+            std::ptr::copy_nonoverlapping(b"\x89PNG\r\n\x1a\n".as_ptr(), raw_ptr, 8);
             let _: bool = msg_send![board, setData: &*data, forType: ns_string!("public.png")];
 
             // With a 1 MiB user limit, the 2 MiB image is skipped pre-copy.
@@ -3770,5 +3951,477 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn office_text_preference_bundle_and_meaningful_text_helpers() {
+        for bundle in [
+            "com.microsoft.excel",
+            "COM.MICROSOFT.EXCEL",
+            "com.microsoft.powerpoint",
+            "com.microsoft.word",
+            "com.apple.iwork.numbers",
+            "Com.Apple.iWork.Numbers",
+            "com.apple.iwork.keynote",
+            "com.apple.iwork.pages",
+            "com.kingsoft.wpsoffice.mac",
+            "com.kingsoft.wpsoffice.mac.global",
+            "org.libreoffice.script",
+        ] {
+            assert!(prefers_text_over_image_bundle(Some(bundle)), "{bundle}");
+        }
+        for other in [
+            None,
+            Some(""),
+            Some("com.google.Chrome"),
+            Some("com.apple.Safari"),
+            Some("com.tencent.xinWeChat"),
+            Some("com.figma.Desktop"),
+            Some("com.apple.Preview"),
+        ] {
+            assert!(!prefers_text_over_image_bundle(other), "{other:?}");
+        }
+
+        for empty in [
+            "",
+            "   \n\t\r  ",
+            "\u{FFFC}",
+            " \u{FFFC}\n\t",
+            "\u{200B}\u{FEFF}\u{2060}",
+        ] {
+            assert!(!has_meaningful_plain_text(empty), "{empty:?}");
+        }
+        for meaningful in ["A1", "0", "\u{FFFC}Cell A1", "https://example.com"] {
+            assert!(has_meaningful_plain_text(meaningful), "{meaningful:?}");
+        }
+    }
+
+    #[test]
+    fn office_text_preference_read_version_matrix() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.test.office-priority.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let png_bytes = include_bytes!("../../icons/icon.png");
+            let tiff_bytes = packbits_tiff(128, 64, 8, 1);
+            let html_bytes = b"<table><tr><td>A1</td><td>B1</td></tr></table>";
+
+            let write_item = |configure: &dyn Fn(&AnyObject)| {
+                let _: isize = msg_send![board, clearContents];
+                let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                configure(&item);
+                let items: Retained<AnyObject> =
+                    msg_send![class!(NSArray), arrayWithObject: &*item];
+                let _: bool = msg_send![board, writeObjects: &*items];
+            };
+
+            // 1. Office: TIFF + plain text + HTML -> prefers RichText over TIFF.
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let html_data = objc2_foundation::NSData::with_bytes(html_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+                let _: bool =
+                    msg_send![item, setData: &*html_data, forType: ns_string!("public.html")];
+                let _: bool = msg_send![
+                    item,
+                    setString: ns_string!("A1\tB1"),
+                    forType: ns_string!("public.utf8-plain-text")
+                ];
+            });
+            let initial = version(board);
+            assert_eq!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::RichText {
+                    text: "A1\tB1".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(html_bytes.to_vec()),
+                        rtf: None,
+                    },
+                })
+            );
+
+            // 2. Non-Office: exact same TIFF + plain text + HTML -> keeps Image.
+            assert!(matches!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    false,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "tiff"
+            ));
+
+            // 3. Office: PNG + link text -> preserves Text so link classifier handles it.
+            write_item(&|item| {
+                let png_data = objc2_foundation::NSData::with_bytes(png_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*png_data, forType: ns_string!("public.png")];
+                let _: bool = msg_send![
+                    item,
+                    setString: ns_string!("https://example.com/sheet"),
+                    forType: ns_string!("public.utf8-plain-text")
+                ];
+            });
+            let initial = version(board);
+            assert_eq!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Text("https://example.com/sheet".into()))
+            );
+
+            // 4. Office: pure TIFF image (no plain text) -> captures Image.
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+            });
+            let initial = version(board);
+            assert!(matches!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "tiff"
+            ));
+
+            // 5. Office: TIFF + HTML only (no plain text) -> captures Image.
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let html_data = objc2_foundation::NSData::with_bytes(html_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+                let _: bool =
+                    msg_send![item, setData: &*html_data, forType: ns_string!("public.html")];
+            });
+            let initial = version(board);
+            assert!(matches!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "tiff"
+            ));
+
+            // 6. Office: TIFF + U+FFFC object-replacement placeholder -> captures Image.
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+                let _: bool = msg_send![
+                    item,
+                    setString: ns_string!("\u{FFFC}"),
+                    forType: ns_string!("public.utf8-plain-text")
+                ];
+            });
+            let initial = version(board);
+            assert!(matches!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "tiff"
+            ));
+
+            // 7. Office: public.file-url + TIFF + plain text -> Files still wins.
+            let tmp_dir = std::env::temp_dir()
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_owned();
+            let file_url = format!("file://{tmp_dir}");
+            let file_url_ns = NSString::from_str(&file_url);
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let _: bool = msg_send![item, setString: &*file_url_ns, forType: ns_string!("public.file-url")];
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+                let _: bool = msg_send![
+                    item,
+                    setString: ns_string!("fallback.txt"),
+                    forType: ns_string!("public.utf8-plain-text")
+                ];
+            });
+            let initial = version(board);
+            assert!(matches!(
+                read_version_with_options(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    true,
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Files(_))
+            ));
+
+            // 8. Office: oversized plain text + TIFF -> returns Ok(None) without falling back to TIFF.
+            write_item(&|item| {
+                let tiff_data = objc2_foundation::NSData::with_bytes(&tiff_bytes);
+                let _: bool =
+                    msg_send![item, setData: &*tiff_data, forType: ns_string!("public.tiff")];
+                let _: bool = msg_send![
+                    item,
+                    setString: ns_string!("this text exceeds the custom limit"),
+                    forType: ns_string!("public.utf8-plain-text")
+                ];
+            });
+            let initial = version(board);
+            let tiny_text_limit = CaptureSizeLimits {
+                max_text_bytes: Some(8),
+                max_image_bytes: None,
+                skip_over_hard_limit: true,
+            };
+            assert_eq!(
+                read_version_with_options(board, initial, &|_| false, tiny_text_limit, true),
+                Ok(None)
+            );
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
+
+    #[test]
+    fn malformed_file_url_and_corrupt_image_fall_back_and_legacy_filenames_and_webp_gif_capture() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.capture-hardening.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+
+            // 1. Malformed / non-file public.file-url skips cleanly and falls back to plain text.
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![
+                &*item,
+                setString: ns_string!("https://not-a-file.example.com"),
+                forType: ns_string!("public.file-url")
+            ];
+            let _: bool = msg_send![
+                &*item,
+                setString: ns_string!("recovered plain text"),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let array: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*array];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Text("recovered plain text".into()))
+            );
+
+            // 2. Corrupt non-PNG bytes under public.png do not preempt accompanying plain text.
+            let _: isize = msg_send![board, clearContents];
+            let corrupt = objc2_foundation::NSData::with_bytes(b"not actually a png");
+            let _: bool = msg_send![board, setData: &*corrupt, forType: ns_string!("public.png")];
+            let _: bool = msg_send![
+                board,
+                setString: ns_string!("text survives corrupt png"),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Text("text survives corrupt png".into()))
+            );
+
+            // 3. Valid org.webmproject.webp and com.compuserve.gif payloads capture as Image.
+            let _: isize = msg_send![board, clearContents];
+            let webp = objc2_foundation::NSData::with_bytes(b"RIFF\x18\0\0\0WEBPVP8 synthetic");
+            let _: bool =
+                msg_send![board, setData: &*webp, forType: ns_string!("org.webmproject.webp")];
+            let initial = version(board);
+            assert!(matches!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "webp"
+            ));
+
+            let _: isize = msg_send![board, clearContents];
+            let gif = objc2_foundation::NSData::with_bytes(b"GIF89a\x01\0\x01\0synthetic");
+            let _: bool =
+                msg_send![board, setData: &*gif, forType: ns_string!("com.compuserve.gif")];
+            let initial = version(board);
+            assert!(matches!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Image { extension, .. }) if extension == "gif"
+            ));
+
+            // 4. Legacy NSFilenamesPboardType captures valid absolute paths and ignores relative ones.
+            let _: isize = msg_send![board, clearContents];
+            let tmp_dir = std::env::temp_dir()
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_owned();
+            let valid_ns = NSString::from_str(&tmp_dir);
+            let rel_ns = NSString::from_str("relative/ignored.txt");
+            let objs: [*const AnyObject; 2] = [
+                Retained::as_ptr(&valid_ns).cast(),
+                Retained::as_ptr(&rel_ns).cast(),
+            ];
+            let paths_array: Retained<AnyObject> =
+                msg_send![class!(NSArray), arrayWithObjects: objs.as_ptr(), count: 2usize];
+            let types_array: Retained<AnyObject> = msg_send![
+                class!(NSArray),
+                arrayWithObject: ns_string!("NSFilenamesPboardType")
+            ];
+            let _: isize =
+                msg_send![board, declareTypes: &*types_array, owner: std::ptr::null::<AnyObject>()];
+            let _: bool = msg_send![
+                board,
+                setPropertyList: &*paths_array,
+                forType: ns_string!("NSFilenamesPboardType")
+            ];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Files(vec![tmp_dir]))
+            );
+
+            // 5. Zero-width-only plain text is skipped (not stored as blank text) and falls back
+            //    to accompanying public.html or public.url when present.
+            let _: isize = msg_send![board, clearContents];
+            let _: bool = msg_send![
+                board,
+                setString: ns_string!(" \u{200B}\u{FEFF}\u{2060} "),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap(),
+                None
+            );
+
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![
+                &*item,
+                setString: ns_string!("\u{200B}\u{FEFF}"),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let _: bool = msg_send![
+                &*item,
+                setString: ns_string!("https://example.com/from-url-fallback"),
+                forType: ns_string!("public.url")
+            ];
+            let array: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*array];
+            let initial = version(board);
+            assert_eq!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::Text(
+                    "https://example.com/from-url-fallback".into()
+                ))
+            );
+
+            let _: isize = msg_send![board, clearContents];
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            let _: bool = msg_send![
+                &*item,
+                setString: ns_string!("\u{200B}"),
+                forType: ns_string!("public.utf8-plain-text")
+            ];
+            let html = objc2_foundation::NSData::with_bytes(b"<p>Recovered from HTML</p>");
+            let _: bool = msg_send![&*item, setData: &*html, forType: ns_string!("public.html")];
+            let array: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let _: bool = msg_send![board, writeObjects: &*array];
+            let initial = version(board);
+            assert!(matches!(
+                read_version(
+                    board,
+                    initial,
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict()
+                )
+                .unwrap()
+                .map(|(_, p)| p),
+                Some(ClipboardPayload::RichText { text, .. }) if text == "Recovered from HTML"
+            ));
+
+            let _: () = msg_send![board, releaseGlobally];
+        }
     }
 }

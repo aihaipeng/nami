@@ -1584,6 +1584,48 @@ pub fn is_supported_image_extension(extension: &str) -> bool {
     SUPPORTED_IMAGE_EXTENSIONS.contains(&extension)
 }
 
+fn is_valid_bmp_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 18 || !bytes.starts_with(b"BM") {
+        return false;
+    }
+    if bytes[6..10] != [0, 0, 0, 0] {
+        return false;
+    }
+    let pixel_offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]);
+    let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
+    matches!(dib_size, 12 | 40 | 52 | 56 | 108 | 124) && pixel_offset >= 14 + dib_size
+}
+
+fn detect_isobmff_image_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    match &bytes[8..12] {
+        b"avif" | b"avis" => Some("avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" => Some("heic"),
+        b"mif1" | b"msf1" => {
+            // Generic HEIF container: scan compatible brands inside the ftyp box (offset 16..,
+            // 4-byte steps, capped at 64 bytes) to distinguish AVIF from HEIC.
+            let declared_box_len =
+                u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+            let scan_end = if declared_box_len >= 16 {
+                declared_box_len.min(bytes.len()).min(64)
+            } else {
+                bytes.len().min(64)
+            };
+            let mut offset = 16;
+            while offset + 4 <= scan_end {
+                if matches!(&bytes[offset..offset + 4], b"avif" | b"avis") {
+                    return Some("avif");
+                }
+                offset += 4;
+            }
+            Some("heic")
+        }
+        _ => None,
+    }
+}
+
 pub fn detect_raster_image_extension(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
@@ -1593,20 +1635,14 @@ pub fn detect_raster_image_extension(bytes: &[u8]) -> Option<&'static str> {
         Some("jpg")
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         Some("gif")
-    } else if bytes.starts_with(b"BM") {
+    } else if is_valid_bmp_header(bytes) {
         Some("bmp")
     } else if bytes.starts_with(b"\0\0\x01\0") {
         Some("ico")
     } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
         Some("webp")
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        match &bytes[8..12] {
-            b"avif" | b"avis" => Some("avif"),
-            b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" => Some("heic"),
-            _ => None,
-        }
     } else {
-        None
+        detect_isobmff_image_extension(bytes)
     }
 }
 
@@ -2313,7 +2349,7 @@ mod tests {
             ("jpg", b"\xff\xd8\xff\xe0synthetic-jpeg"),
             ("webp", b"RIFF\x18\0\0\0WEBPVP8 synthetic"),
             ("gif", b"GIF89a\x01\0\x01\0synthetic"),
-            ("bmp", b"BM\x1e\0\0\0synthetic"),
+            ("bmp", b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0synthetic"),
             ("ico", b"\0\0\x01\0\x01\0synthetic"),
             ("heic", b"\0\0\0\x18ftypheic\0\0\0\0synthetic"),
             ("avif", b"\0\0\0\x18ftypavif\0\0\0\0synthetic"),
@@ -2336,6 +2372,47 @@ mod tests {
         );
         assert_eq!(image_extension_from_path("origin/00/not-a-hash.jpg"), None);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn bmp_structural_validation_and_isobmff_compatible_brands_prevent_misclassification() {
+        // Plain text starting with "BM" must not be misidentified as BMP.
+        assert_eq!(
+            detect_raster_image_extension(b"BM25 ranking algorithm notes\n"),
+            None
+        );
+        assert_eq!(detect_raster_image_extension(b"BM\x1e\0\0\0short"), None);
+        // Non-zero reserved bytes or invalid DIB size must be rejected.
+        assert_eq!(
+            detect_raster_image_extension(b"BM\x3a\0\0\0\x01\0\0\0\x36\0\0\0\x28\0\0\0"),
+            None
+        );
+        assert_eq!(
+            detect_raster_image_extension(b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x27\0\0\0"),
+            None
+        );
+        // Valid OS/2 (12), BITMAPINFOHEADER (40), and BITMAPV5HEADER (124) BMP headers pass.
+        assert_eq!(
+            detect_raster_image_extension(b"BM\x20\0\0\0\0\0\0\0\x1a\0\0\0\x0c\0\0\0"),
+            Some("bmp")
+        );
+        assert_eq!(
+            detect_raster_image_extension(b"BM\x8e\0\0\0\0\0\0\0\x8a\0\0\0\x7c\0\0\0"),
+            Some("bmp")
+        );
+
+        // ISOBMFF mif1/msf1 with avif/avis compatible brands resolve to avif (web-renderable).
+        let mif1_avif = b"\0\0\0\x1cftypmif1\0\0\0\0miafavifmdat";
+        assert_eq!(detect_raster_image_extension(mif1_avif), Some("avif"));
+        assert_eq!(detect_web_raster_mime(mif1_avif), Some("image/avif"));
+        let msf1_avis = b"\0\0\0\x18ftypmsf1\0\0\0\0avis\0\0\0\0";
+        assert_eq!(detect_raster_image_extension(msf1_avis), Some("avif"));
+        // ISOBMFF mif1 with heic compatible brand stays heic.
+        let mif1_heic = b"\0\0\0\x18ftypmif1\0\0\0\0heic\0\0\0\0";
+        assert_eq!(detect_raster_image_extension(mif1_heic), Some("heic"));
+        // Brand bytes past declared ftyp box_len must not leak into compatible brand scan.
+        let mif1_bounded = b"\0\0\0\x14ftypmif1\0\0\0\0heicavif";
+        assert_eq!(detect_raster_image_extension(mif1_bounded), Some("heic"));
     }
 
     #[cfg(unix)]
