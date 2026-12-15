@@ -751,7 +751,7 @@ fn effective_link_preview_enabled(app: &AppHandle) -> bool {
 pub(crate) async fn load_enlarged_image(
     app: &AppHandle,
     record_id: String,
-    max_pixels: u32,
+    budget: platform::EnlargedDecodeBudget,
 ) -> Result<platform::DecodedEnlargedImage, String> {
     let root = clipboard_runtime::image_root(app)?;
     let verified_cache = std::sync::Arc::clone(&app.state::<AppState>().verified_image_cache);
@@ -770,7 +770,7 @@ pub(crate) async fn load_enlarged_image(
     tauri::async_runtime::spawn_blocking(move || match source {
         PreviewSource::StoredImage { relative } => {
             let path = verified_cache.verify_and_cache_path(&root, &relative)?;
-            platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
+            platform::clipboard_image_enlarge_from_path(&path, budget).map_err(str::to_owned)
         }
         PreviewSource::LocalFile { path } => {
             if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
@@ -787,7 +787,7 @@ pub(crate) async fn load_enlarged_image(
             if metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("clipboard_image_limit".into());
             }
-            platform::clipboard_image_enlarge_from_path(&path, max_pixels).map_err(str::to_owned)
+            platform::clipboard_image_enlarge_from_path(&path, budget).map_err(str::to_owned)
         }
     })
     .await

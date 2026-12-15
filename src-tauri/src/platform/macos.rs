@@ -5,6 +5,7 @@ use objc2::{
     runtime::AnyObject,
     ClassType,
 };
+use objc2_app_kit::{NSEvent, NSEventMask};
 use objc2_foundation::{ns_string, NSArray, NSData, NSPoint, NSRect, NSSize, NSString, NSURL};
 use std::ffi::c_void;
 use std::hash::{Hash, Hasher};
@@ -493,7 +494,13 @@ unsafe extern "C" {
         key_callbacks: *const c_void,
         value_callbacks: *const c_void,
     ) -> *const c_void;
+    fn CFRetain(value: *const c_void) -> *const c_void;
     fn CFRelease(value: *const c_void);
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceSetPurgeable(buffer: *const c_void, new_state: u32, old_state: *mut u32) -> i32;
 }
 
 // libSystem exports the main queue object itself; `dispatch_get_main_queue()`
@@ -1439,16 +1446,33 @@ const ENLARGED_PREVIEW_MIN_CARD: f64 = 120.0;
 const ENLARGED_PREVIEW_SVG_MIN_SIDE: f64 = 360.0;
 const ENLARGED_PREVIEW_BITMAP_UP_TARGET: f64 = 320.0;
 const ENLARGED_PREVIEW_BITMAP_MAX_UPSCALE: f64 = 2.0;
-const ENLARGED_PREVIEW_SCREEN_RATIO: f64 = 0.80;
+const ENLARGED_PREVIEW_SCREEN_RATIO: f64 = 0.88;
+const ENLARGED_PREVIEW_MAX_MAGNIFICATION: f64 = 4.0;
+const ENLARGED_PREVIEW_DRAG_THRESHOLD: f64 = 4.0;
 
 // 0 = none, 1 = light checkerboard, 2 = dark checkerboard
 static ENLARGED_PREVIEW_CHECKERBOARD: std::sync::atomic::AtomicU8 =
     std::sync::atomic::AtomicU8::new(0);
-// 0 = White, 1 = AdaptiveNeutral, 2 = Checkerboard
+// 0 = AdaptiveNeutral, 1 = Checkerboard
 static ENLARGED_PREVIEW_BACKDROP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 // Lock-free stage view pointer for AppKit appearance callbacks (main-thread only).
 static ENLARGED_PREVIEW_STAGE_VIEW: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+static ENLARGED_PREVIEW_ZOOMED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+struct EnlargedDragState {
+    start_screen: NSPoint,
+    start_origin: NSPoint,
+    dragged: bool,
+}
+
+thread_local! {
+    static ENLARGED_LOCAL_MONITOR: std::cell::RefCell<Option<Retained<AnyObject>>> =
+        const { std::cell::RefCell::new(None) };
+    static ENLARGED_DRAG_STATE: std::cell::RefCell<Option<EnlargedDragState>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 thread_local! {
     static CHECKERBOARD_PATTERN_LIGHT: std::cell::RefCell<
@@ -1529,8 +1553,8 @@ unsafe fn apply_enlarged_preview_appearance(
         } else {
             ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
             if !stage_layer.is_null() {
-                let _: () = msg_send![stage_layer, setCornerRadius: 0.0_f64];
-                let _: () = msg_send![stage_layer, setMasksToBounds: false];
+                let _: () = msg_send![stage_layer, setCornerRadius: 6.0_f64];
+                let _: () = msg_send![stage_layer, setMasksToBounds: true];
                 let _: () = msg_send![stage_layer, setBorderWidth: 0.0_f64];
                 let _: () = msg_send![stage_layer, setBorderColor: std::ptr::null::<c_void>()];
             }
@@ -1646,7 +1670,12 @@ objc2::define_class!(
         fn reset_cursor_rects(&self) {
             unsafe {
                 let bounds: NSRect = msg_send![self, bounds];
-                if let Some(cursor) = zoom_out_cursor() {
+                let cursor = if ENLARGED_PREVIEW_ZOOMED.load(Ordering::SeqCst) {
+                    msg_send![class!(NSCursor), openHandCursor]
+                } else {
+                    zoom_out_cursor()
+                };
+                if let Some(cursor) = cursor {
                     let _: () = msg_send![self, addCursorRect: bounds, cursor: &*cursor];
                 }
             }
@@ -1674,6 +1703,179 @@ objc2::define_class!(
     }
 );
 
+fn should_swallow_enlarged_preview_local_click(
+    event_window_ptr: usize,
+    preview_window_ptr: usize,
+    mouse_loc: NSPoint,
+    preview_frame: NSRect,
+) -> bool {
+    if preview_window_ptr == 0 || event_window_ptr == preview_window_ptr {
+        return false;
+    }
+    let inside_preview = mouse_loc.x >= preview_frame.origin.x
+        && mouse_loc.x <= preview_frame.origin.x + preview_frame.size.width
+        && mouse_loc.y >= preview_frame.origin.y
+        && mouse_loc.y <= preview_frame.origin.y + preview_frame.size.height;
+    !inside_preview
+}
+
+fn is_enlarged_preview_pannable(doc_size: NSSize, visible_size: NSSize) -> bool {
+    doc_size.width > visible_size.width + 4.0 || doc_size.height > visible_size.height + 4.0
+}
+
+fn compute_initial_scroll_origin(
+    doc_size: NSSize,
+    visible_size: NSSize,
+    is_flipped: bool,
+) -> NSPoint {
+    if is_flipped {
+        NSPoint::ZERO
+    } else {
+        NSPoint::new(0.0, (doc_size.height - visible_size.height).max(0.0))
+    }
+}
+
+fn compute_step_magnification(current: f64, direction: i8, min_mag: f64) -> f64 {
+    let min = if min_mag.is_finite() && min_mag > 0.05 && min_mag <= 1.0 {
+        min_mag
+    } else {
+        1.0
+    };
+    let base = if current.is_finite() && current >= min {
+        current
+    } else {
+        min
+    };
+    if direction == 0 {
+        return min;
+    }
+    if direction == 2 {
+        return 1.0_f64.clamp(min, ENLARGED_PREVIEW_MAX_MAGNIFICATION);
+    }
+    if direction > 0 {
+        let next = (base * 1.25).min(ENLARGED_PREVIEW_MAX_MAGNIFICATION);
+        if base < 0.99 && (next - 1.0).abs() <= 0.06 {
+            1.0
+        } else {
+            next
+        }
+    } else {
+        let next = (base / 1.25).max(min);
+        if base > 1.01 && (next - 1.0).abs() <= 0.06 {
+            1.0
+        } else if (next - min).abs() <= (min * 0.05).max(0.02) {
+            min
+        } else {
+            next
+        }
+    }
+}
+
+fn compute_wheel_magnification(current: f64, delta_y: f64, precise: bool, min_mag: f64) -> f64 {
+    let min = if min_mag.is_finite() && min_mag > 0.05 && min_mag <= 1.0 {
+        min_mag
+    } else {
+        1.0
+    };
+    let base = if current.is_finite() && current >= min {
+        current
+    } else {
+        min
+    };
+    if !delta_y.is_finite() || delta_y == 0.0 {
+        return base;
+    }
+    let step = if precise {
+        delta_y * 0.01
+    } else {
+        delta_y * 0.08
+    };
+    let factor = (1.0 + step).clamp(0.8, 1.25);
+    let next = (base * factor).clamp(min, ENLARGED_PREVIEW_MAX_MAGNIFICATION);
+    if step < 0.0 && (next - min).abs() <= 0.02 {
+        min
+    } else {
+        next
+    }
+}
+
+fn compute_pan_origin(
+    start_origin: NSPoint,
+    delta_screen: NSPoint,
+    magnification: f64,
+    doc_size: NSSize,
+    visible_size: NSSize,
+    is_flipped: bool,
+) -> NSPoint {
+    let mag = if magnification.is_finite() && magnification > 0.01 {
+        magnification
+    } else {
+        1.0
+    };
+    let raw_x = start_origin.x - delta_screen.x / mag;
+    let raw_y = if is_flipped {
+        start_origin.y + delta_screen.y / mag
+    } else {
+        start_origin.y - delta_screen.y / mag
+    };
+    let max_x = (doc_size.width - visible_size.width).max(0.0);
+    let max_y = (doc_size.height - visible_size.height).max(0.0);
+    NSPoint::new(raw_x.clamp(0.0, max_x), raw_y.clamp(0.0, max_y))
+}
+
+unsafe fn sync_enlarged_zoom_state(
+    window: *mut AnyObject,
+    scroll_view: *mut AnyObject,
+    doc_view: *mut AnyObject,
+) {
+    if scroll_view.is_null() {
+        return;
+    }
+    let pannable = if !doc_view.is_null() {
+        let doc_bounds: NSRect = msg_send![doc_view, bounds];
+        let vis: NSRect = msg_send![scroll_view, documentVisibleRect];
+        is_enlarged_preview_pannable(doc_bounds.size, vis.size)
+    } else {
+        let mag: f64 = msg_send![scroll_view, magnification];
+        mag.is_finite() && mag > 1.01
+    };
+    let prev = ENLARGED_PREVIEW_ZOOMED.swap(pannable, Ordering::SeqCst);
+    if prev != pannable && !window.is_null() {
+        let content: *mut AnyObject = msg_send![window, contentView];
+        if !content.is_null() {
+            let _: () = msg_send![window, invalidateCursorRectsForView: content];
+        }
+    }
+}
+
+unsafe fn apply_enlarged_magnification(
+    window: *mut AnyObject,
+    scroll_view: *mut AnyObject,
+    doc_view: *mut AnyObject,
+    next_mag: f64,
+    centered_at_doc_point: Option<NSPoint>,
+) {
+    if scroll_view.is_null() {
+        return;
+    }
+    let min_mag: f64 = msg_send![scroll_view, minMagnification];
+    let min = if min_mag.is_finite() && min_mag > 0.05 && min_mag <= 1.0 {
+        min_mag
+    } else {
+        1.0
+    };
+    let clamped = next_mag.clamp(min, ENLARGED_PREVIEW_MAX_MAGNIFICATION);
+    let center = centered_at_doc_point.unwrap_or_else(|| {
+        let vis: NSRect = msg_send![scroll_view, documentVisibleRect];
+        NSPoint::new(
+            vis.origin.x + vis.size.width * 0.5,
+            vis.origin.y + vis.size.height * 0.5,
+        )
+    });
+    let _: () = msg_send![scroll_view, setMagnification: clamped, centeredAtPoint: center];
+    sync_enlarged_zoom_state(window, scroll_view, doc_view);
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSWindow)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -1691,13 +1893,112 @@ objc2::define_class!(
             if !event.is_null() {
                 unsafe {
                     let event_type: usize = msg_send![event, type];
-                    // NSEventTypeLeftMouseDown (1): single-click anywhere on the card shrinks back.
+                    let win_obj = (self as *const NamiQrWindow)
+                        .cast::<AnyObject>()
+                        .cast_mut();
+                    let scroll_view = ENLARGED_PREVIEW_SCROLL_VIEW.load(Ordering::SeqCst) as *mut AnyObject;
+                    let doc_view = ENLARGED_PREVIEW_DOC_VIEW.load(Ordering::SeqCst) as *mut AnyObject;
+
+                    // NSEventTypeLeftMouseDown (1): begin click-or-drag tracking.
                     if event_type == 1 {
-                        dismiss_enlarged_qr(false);
+                        let start_screen = NSEvent::mouseLocation();
+                        let start_origin = if !scroll_view.is_null() {
+                            let vis: NSRect = msg_send![scroll_view, documentVisibleRect];
+                            vis.origin
+                        } else {
+                            NSPoint::ZERO
+                        };
+                        ENLARGED_DRAG_STATE.with(|slot| {
+                            *slot.borrow_mut() = Some(EnlargedDragState {
+                                start_screen,
+                                start_origin,
+                                dragged: false,
+                            });
+                        });
                         return;
                     }
+
+                    // NSEventTypeLeftMouseDragged (6): pan enlarged view whenever content exceeds viewport.
+                    if event_type == 6 {
+                        if !scroll_view.is_null() && !doc_view.is_null() {
+                            let doc_bounds: NSRect = msg_send![doc_view, bounds];
+                            let vis: NSRect = msg_send![scroll_view, documentVisibleRect];
+                            if is_enlarged_preview_pannable(doc_bounds.size, vis.size) {
+                                let mag: f64 = msg_send![scroll_view, magnification];
+                                let loc = NSEvent::mouseLocation();
+                                let next_pan = ENLARGED_DRAG_STATE.with(|slot| {
+                                    let mut guard = slot.borrow_mut();
+                                    let state = guard.as_mut()?;
+                                    let dx = loc.x - state.start_screen.x;
+                                    let dy = loc.y - state.start_screen.y;
+                                    if !state.dragged && dx.hypot(dy) > ENLARGED_PREVIEW_DRAG_THRESHOLD {
+                                        state.dragged = true;
+                                    }
+                                    state.dragged.then_some((state.start_origin, NSPoint::new(dx, dy)))
+                                });
+                                if let Some((start_origin, delta_screen)) = next_pan {
+                                    let clip_view: *mut AnyObject = msg_send![scroll_view, contentView];
+                                    if !clip_view.is_null() {
+                                        let is_flipped: bool = msg_send![clip_view, isFlipped];
+                                        let target = compute_pan_origin(
+                                            start_origin,
+                                            delta_screen,
+                                            mag,
+                                            doc_bounds.size,
+                                            vis.size,
+                                            is_flipped,
+                                        );
+                                        let _: () = msg_send![clip_view, scrollToPoint: target];
+                                        let _: () = msg_send![scroll_view, reflectScrolledClipView: clip_view];
+                                    }
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    // NSEventTypeLeftMouseUp (2): single-click without drag closes the preview.
+                    if event_type == 2 {
+                        let dragged = ENLARGED_DRAG_STATE
+                            .with(|slot| slot.borrow_mut().take().is_some_and(|s| s.dragged));
+                        if !dragged {
+                            dismiss_enlarged_qr(false);
+                        }
+                        return;
+                    }
+
+                    // NSEventTypeScrollWheel (22): Cmd+scroll zooms around pointer; plain scroll pans.
+                    if event_type == 22 {
+                        let modifiers: usize = msg_send![event, modifierFlags];
+                        if (modifiers & (1usize << 20)) != 0 && !scroll_view.is_null() {
+                            let delta_y: f64 = msg_send![event, scrollingDeltaY];
+                            let precise: bool = msg_send![event, hasPreciseScrollingDeltas];
+                            let mag: f64 = msg_send![scroll_view, magnification];
+                            let min_mag: f64 = msg_send![scroll_view, minMagnification];
+                            let next_mag = compute_wheel_magnification(mag, delta_y, precise, min_mag);
+                            let pt_in_doc = if !doc_view.is_null() {
+                                let loc_in_win: NSPoint = msg_send![event, locationInWindow];
+                                let pt: NSPoint = msg_send![doc_view, convertPoint: loc_in_win, fromView: std::ptr::null::<AnyObject>()];
+                                Some(pt)
+                            } else {
+                                None
+                            };
+                            apply_enlarged_magnification(win_obj, scroll_view, doc_view, next_mag, pt_in_doc);
+                            return;
+                        }
+                        let _: () = msg_send![super(self), sendEvent: event];
+                        return;
+                    }
+
+                    // NSEventTypeMagnify (30): trackpad pinch-to-zoom.
+                    if event_type == 30 {
+                        let _: () = msg_send![super(self), sendEvent: event];
+                        sync_enlarged_zoom_state(win_obj, scroll_view, doc_view);
+                        return;
+                    }
+
                     // NSEventTypeKeyDown (10): Escape (53) or Space (49) shrinks back;
-                    // swallow unmodified keys so the borderless preview window never emits NSBeep.
+                    // +/=/−/0/1 (with or without Cmd) adjusts zoom; swallow unmodified keys so no NSBeep.
                     if event_type == 10 {
                         let key_code: u16 = msg_send![event, keyCode];
                         if key_code == 53 || key_code == 49 {
@@ -1705,6 +2006,23 @@ objc2::define_class!(
                             return;
                         }
                         let modifiers: usize = msg_send![event, modifierFlags];
+                        let ctrl_or_opt = (modifiers & ((1usize << 18) | (1usize << 19))) != 0;
+                        if !ctrl_or_opt && !scroll_view.is_null() {
+                            let direction = match key_code {
+                                24 | 69 => Some(1),
+                                27 | 78 => Some(-1),
+                                29 | 82 => Some(0),
+                                18 | 83 => Some(2),
+                                _ => None,
+                            };
+                            if let Some(dir) = direction {
+                                let mag: f64 = msg_send![scroll_view, magnification];
+                                let min_mag: f64 = msg_send![scroll_view, minMagnification];
+                                let next_mag = compute_step_magnification(mag, dir, min_mag);
+                                apply_enlarged_magnification(win_obj, scroll_view, doc_view, next_mag, None);
+                                return;
+                            }
+                        }
                         if (modifiers & (1usize << 20)) == 0 {
                             return;
                         }
@@ -1734,7 +2052,10 @@ type EnlargedQrDismissCallback = Box<dyn Fn(bool) + Send + Sync>;
 struct EnlargedQrWindowState {
     window_ptr: usize,
     stage_view_ptr: usize,
+    scroll_view_ptr: usize,
+    doc_view_ptr: usize,
     image_view_ptr: usize,
+    surface_ptr: usize,
     visible: bool,
     closing_internally: bool,
     on_dismiss: Option<EnlargedQrDismissCallback>,
@@ -1742,14 +2063,88 @@ struct EnlargedQrWindowState {
 
 static ENLARGED_QR_WINDOW: OnceLock<Mutex<Option<EnlargedQrWindowState>>> = OnceLock::new();
 static ENLARGED_QR_VISIBLE: AtomicBool = AtomicBool::new(false);
+static ENLARGED_PREVIEW_SCROLL_VIEW: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static ENLARGED_PREVIEW_DOC_VIEW: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn remove_enlarged_local_monitor() {
+    ENLARGED_LOCAL_MONITOR.with(|slot| {
+        if let Some(monitor) = slot.borrow_mut().take() {
+            unsafe { NSEvent::removeMonitor(&monitor) };
+        }
+    });
+}
+
+fn install_enlarged_local_monitor(preview_window_ptr: usize) {
+    remove_enlarged_local_monitor();
+    if preview_window_ptr == 0 {
+        return;
+    }
+    let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        if !enlarged_qr_visible() {
+            return event.as_ptr();
+        }
+        let preview_window = preview_window_ptr as *mut AnyObject;
+        if preview_window.is_null() {
+            return event.as_ptr();
+        }
+        unsafe {
+            let event_window: *mut AnyObject = msg_send![event.as_ptr(), window];
+            let mouse_loc = NSEvent::mouseLocation();
+            let preview_frame: NSRect = msg_send![preview_window, frame];
+            if should_swallow_enlarged_preview_local_click(
+                event_window as usize,
+                preview_window_ptr,
+                mouse_loc,
+                preview_frame,
+            ) {
+                dismiss_enlarged_qr(false);
+                return std::ptr::null_mut();
+            }
+        }
+        event.as_ptr()
+    });
+    let mask =
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler) };
+    ENLARGED_LOCAL_MONITOR.with(|slot| {
+        *slot.borrow_mut() = monitor;
+    });
+}
+
+fn clear_enlarged_interaction_state() {
+    remove_enlarged_local_monitor();
+    ENLARGED_DRAG_STATE.with(|slot| {
+        *slot.borrow_mut() = None;
+    });
+    ENLARGED_PREVIEW_ZOOMED.store(false, Ordering::SeqCst);
+}
 
 pub fn enlarged_qr_visible() -> bool {
     ENLARGED_QR_VISIBLE.load(Ordering::SeqCst)
 }
 
-fn take_enlarged_qr_dismiss_plan(
-    invoke_callback: bool,
-) -> Option<(usize, usize, Option<EnlargedQrDismissCallback>)> {
+const IO_SURFACE_PURGEABLE_EMPTY: u32 = 2;
+
+unsafe fn purge_and_release_io_surface(surface_ptr: usize) {
+    if surface_ptr != 0 {
+        let ptr = surface_ptr as *const c_void;
+        let mut old_state = 0u32;
+        let _ = IOSurfaceSetPurgeable(ptr, IO_SURFACE_PURGEABLE_EMPTY, &mut old_state);
+        CFRelease(ptr);
+    }
+}
+
+struct EnlargedQrDismissPlan {
+    window_ptr: usize,
+    doc_view_ptr: usize,
+    image_view_ptr: usize,
+    surface_ptr: usize,
+    callback: Option<EnlargedQrDismissCallback>,
+}
+
+fn take_enlarged_qr_dismiss_plan(invoke_callback: bool) -> Option<EnlargedQrDismissPlan> {
     let lock = ENLARGED_QR_WINDOW.get()?;
     let mut slot = lock.lock().ok()?;
     let state = slot.as_mut()?;
@@ -1759,13 +2154,46 @@ fn take_enlarged_qr_dismiss_plan(
     state.closing_internally = true;
     state.visible = false;
     ENLARGED_QR_VISIBLE.store(false, Ordering::SeqCst);
+    let surface_ptr = std::mem::take(&mut state.surface_ptr);
     let callback = if invoke_callback {
         state.on_dismiss.take()
     } else {
         state.on_dismiss = None;
         None
     };
-    Some((state.window_ptr, state.image_view_ptr, callback))
+    Some(EnlargedQrDismissPlan {
+        window_ptr: state.window_ptr,
+        doc_view_ptr: state.doc_view_ptr,
+        image_view_ptr: state.image_view_ptr,
+        surface_ptr,
+        callback,
+    })
+}
+
+unsafe fn flush_ca_transaction() {
+    if let Some(tx_cls) = objc2::runtime::AnyClass::get(c"CATransaction") {
+        let _: () = msg_send![tx_cls, flush];
+    }
+}
+
+unsafe fn clear_enlarged_preview_contents(
+    window: *mut AnyObject,
+    doc_view: *mut AnyObject,
+    image_view: *mut AnyObject,
+) {
+    if !image_view.is_null() {
+        let image_layer: *mut AnyObject = msg_send![image_view, layer];
+        if !image_layer.is_null() {
+            let _: () = msg_send![image_layer, setContents: std::ptr::null_mut::<AnyObject>()];
+        }
+        let _: () = msg_send![image_view, setFrame: NSRect::ZERO];
+    }
+    if !doc_view.is_null() {
+        let _: () = msg_send![doc_view, setFrame: NSRect::ZERO];
+    }
+    if !window.is_null() {
+        let _: () = msg_send![window, setContentSize: NSSize::new(1.0, 1.0)];
+    }
 }
 
 fn finish_enlarged_qr_close() {
@@ -1778,23 +2206,31 @@ fn finish_enlarged_qr_close() {
     }
 }
 
+fn perform_enlarged_qr_hide(plan: &EnlargedQrDismissPlan) {
+    clear_enlarged_interaction_state();
+    let window = plan.window_ptr as *mut AnyObject;
+    let doc_view = plan.doc_view_ptr as *mut AnyObject;
+    let image_view = plan.image_view_ptr as *mut AnyObject;
+    objc2::rc::autoreleasepool(|_| unsafe {
+        clear_enlarged_preview_contents(window, doc_view, image_view);
+        let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
+        flush_ca_transaction();
+        purge_and_release_io_surface(plan.surface_ptr);
+    });
+    finish_enlarged_qr_close();
+    super::release_allocator_memory();
+    // Tear down the NSWindow + NSBackingStoreBuffered off the current AppKit call stack.
+    defer_on_main(close_enlarged_qr_if_hidden);
+}
+
 fn dismiss_enlarged_qr(clicked_outside: bool) {
     // Release ENLARGED_QR_WINDOW before calling AppKit orderOut:, because orderOut:
     // synchronously re-enters resignKeyWindow -> dismiss_enlarged_qr on the main thread.
-    let Some((window_ptr, image_view_ptr, callback)) = take_enlarged_qr_dismiss_plan(true) else {
+    let Some(plan) = take_enlarged_qr_dismiss_plan(true) else {
         return;
     };
-    let window = window_ptr as *mut AnyObject;
-    let image_view = image_view_ptr as *mut AnyObject;
-    unsafe {
-        if !image_view.is_null() {
-            let _: () = msg_send![image_view, setImage: std::ptr::null_mut::<AnyObject>()];
-        }
-        let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
-    }
-    finish_enlarged_qr_close();
-    super::release_allocator_memory();
-    if let Some(callback) = callback {
+    perform_enlarged_qr_hide(&plan);
+    if let Some(callback) = plan.callback {
         callback(clicked_outside);
     }
 }
@@ -1803,19 +2239,10 @@ pub fn hide_enlarged_qr() {
     if !is_main_thread() {
         return;
     }
-    let Some((window_ptr, image_view_ptr, _)) = take_enlarged_qr_dismiss_plan(false) else {
+    let Some(plan) = take_enlarged_qr_dismiss_plan(false) else {
         return;
     };
-    let window = window_ptr as *mut AnyObject;
-    let image_view = image_view_ptr as *mut AnyObject;
-    unsafe {
-        if !image_view.is_null() {
-            let _: () = msg_send![image_view, setImage: std::ptr::null_mut::<AnyObject>()];
-        }
-        let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
-    }
-    finish_enlarged_qr_close();
-    super::release_allocator_memory();
+    perform_enlarged_qr_hide(&plan);
 }
 
 #[cfg(feature = "ui-tests")]
@@ -2126,12 +2553,53 @@ fn compute_enlarged_qr_origin(anchor_frame: Option<NSRect>, visible: NSRect, sid
     compute_enlarged_preview_origin(anchor_frame, visible, NSSize::new(side, side))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct EnlargedImageLayout {
+    card_size: NSSize,
+    stage_size: NSSize,
+    doc_size: NSSize,
+    image_frame_in_doc: NSRect,
+    initial_magnification: f64,
+    min_magnification: f64,
+    max_magnification: f64,
+}
+
+fn normalize_screen_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale >= 1.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+fn enlarged_preview_stage_limits(visible: NSRect) -> (f64, f64, f64, f64) {
+    let inset = ENLARGED_PREVIEW_INSET;
+    let max_card_w = (visible.size.width * ENLARGED_PREVIEW_SCREEN_RATIO)
+        .min((visible.size.width - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
+        .max(ENLARGED_PREVIEW_MIN_CARD);
+    let max_card_h = (visible.size.height * ENLARGED_PREVIEW_SCREEN_RATIO)
+        .min((visible.size.height - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
+        .max(ENLARGED_PREVIEW_MIN_CARD);
+    let max_stage_w = (max_card_w - inset * 2.0).max(1.0);
+    let max_stage_h = (max_card_h - inset * 2.0).max(1.0);
+    (max_card_w, max_card_h, max_stage_w, max_stage_h)
+}
+
+unsafe fn screen_for_anchor(anchor_obj: Option<*mut AnyObject>) -> *mut AnyObject {
+    anchor_obj
+        .and_then(|ns| {
+            let s: *mut AnyObject = msg_send![ns, screen];
+            (!s.is_null()).then_some(s)
+        })
+        .unwrap_or_else(|| msg_send![class!(NSScreen), mainScreen])
+}
+
 fn compute_enlarged_image_layout(
     visible: NSRect,
     natural_w: f64,
     natural_h: f64,
     vector: bool,
-) -> (NSSize, NSRect) {
+) -> EnlargedImageLayout {
     let w = if natural_w.is_finite() && natural_w > 0.0 {
         natural_w
     } else {
@@ -2143,124 +2611,240 @@ fn compute_enlarged_image_layout(
         320.0
     };
     let inset = ENLARGED_PREVIEW_INSET;
-    let max_card_w = (visible.size.width * ENLARGED_PREVIEW_SCREEN_RATIO)
-        .min((visible.size.width - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
-        .max(ENLARGED_PREVIEW_MIN_CARD);
-    let max_card_h = (visible.size.height * ENLARGED_PREVIEW_SCREEN_RATIO)
-        .min((visible.size.height - inset * 2.0).max(ENLARGED_PREVIEW_MIN_CARD))
-        .max(ENLARGED_PREVIEW_MIN_CARD);
-    let max_img_w = (max_card_w - inset * 2.0).max(1.0);
-    let max_img_h = (max_card_h - inset * 2.0).max(1.0);
-    let fit_scale = (max_img_w / w).min(max_img_h / h);
-    let desired_scale = if vector {
-        let min_side = w.min(h);
-        if min_side < ENLARGED_PREVIEW_SVG_MIN_SIDE {
-            ENLARGED_PREVIEW_SVG_MIN_SIDE / min_side
+    let (max_card_w, max_card_h, max_stage_w, max_stage_h) = enlarged_preview_stage_limits(visible);
+
+    if vector || w.max(h) < ENLARGED_PREVIEW_BITMAP_UP_TARGET {
+        let fit_scale = (max_stage_w / w).min(max_stage_h / h);
+        let desired_scale = if vector {
+            let min_side = w.min(h);
+            if min_side < ENLARGED_PREVIEW_SVG_MIN_SIDE {
+                ENLARGED_PREVIEW_SVG_MIN_SIDE / min_side
+            } else {
+                1.0
+            }
         } else {
-            1.0
-        }
-    } else {
-        let max_side = w.max(h);
-        if max_side < ENLARGED_PREVIEW_BITMAP_UP_TARGET {
+            let max_side = w.max(h);
             (ENLARGED_PREVIEW_BITMAP_UP_TARGET / max_side).min(ENLARGED_PREVIEW_BITMAP_MAX_UPSCALE)
-        } else {
-            1.0
-        }
-    };
-    let scale = desired_scale.min(fit_scale);
-    let raw_img_w = (w * scale).round().max(1.0);
-    let raw_img_h = (h * scale).round().max(1.0);
-    let card_w = (raw_img_w + inset * 2.0)
+        };
+        let scale = desired_scale.min(fit_scale);
+        let raw_img_w = (w * scale).round().max(1.0);
+        let raw_img_h = (h * scale).round().max(1.0);
+        let card_w = (raw_img_w + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_w)
+            .round();
+        let card_h = (raw_img_h + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_h)
+            .round();
+        let stage_size = NSSize::new(
+            (card_w - inset * 2.0).max(1.0),
+            (card_h - inset * 2.0).max(1.0),
+        );
+        let img_w = raw_img_w.min(stage_size.width);
+        let img_h = raw_img_h.min(stage_size.height);
+        let img_x = ((stage_size.width - img_w) * 0.5).round();
+        let img_y = ((stage_size.height - img_h) * 0.5).round();
+        return EnlargedImageLayout {
+            card_size: NSSize::new(card_w, card_h),
+            stage_size,
+            doc_size: stage_size,
+            image_frame_in_doc: NSRect::new(NSPoint::new(img_x, img_y), NSSize::new(img_w, img_h)),
+            initial_magnification: 1.0,
+            min_magnification: 1.0,
+            max_magnification: ENLARGED_PREVIEW_MAX_MAGNIFICATION,
+        };
+    }
+
+    let full_w = w.round().max(1.0);
+    let full_h = h.round().max(1.0);
+    let overflow_w = full_w > max_stage_w + 0.5;
+    let overflow_h = full_h > max_stage_h + 0.5;
+
+    if overflow_w && overflow_h {
+        // Huge both-axes overflow (e.g. 4K photo): fit screen cleanly at launch while
+        // keeping the documentView at full 1:1 resolution for lossless Cmd+1 / zoom.
+        let fit_scale = (max_stage_w / full_w)
+            .min(max_stage_h / full_h)
+            .clamp(0.05, 1.0);
+        let fit_w = (full_w * fit_scale).round().max(1.0);
+        let fit_h = (full_h * fit_scale).round().max(1.0);
+        let card_w = (fit_w + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_w)
+            .round();
+        let card_h = (fit_h + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_h)
+            .round();
+        let stage_size = NSSize::new(
+            (card_w - inset * 2.0).max(1.0),
+            (card_h - inset * 2.0).max(1.0),
+        );
+        let min_mag = (stage_size.width / full_w)
+            .min(stage_size.height / full_h)
+            .clamp(0.05, 1.0);
+        return EnlargedImageLayout {
+            card_size: NSSize::new(card_w, card_h),
+            stage_size,
+            doc_size: NSSize::new(full_w, full_h),
+            image_frame_in_doc: NSRect::new(NSPoint::ZERO, NSSize::new(full_w, full_h)),
+            initial_magnification: min_mag,
+            min_magnification: min_mag,
+            max_magnification: ENLARGED_PREVIEW_MAX_MAGNIFICATION,
+        };
+    }
+
+    if overflow_w || overflow_h {
+        // Single-axis overflow (tall or ultra-wide screenshot): open at exact 1:1 readable
+        // size with scrollbars/pan, while allowing zoom-out down to fit-screen.
+        let stage_w_cap = max_stage_w.floor().max(1.0);
+        let stage_h_cap = max_stage_h.floor().max(1.0);
+        let card_w = (full_w.min(stage_w_cap) + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_w)
+            .round();
+        let card_h = (full_h.min(stage_h_cap) + inset * 2.0)
+            .max(ENLARGED_PREVIEW_MIN_CARD)
+            .min(max_card_h)
+            .round();
+        let stage_size = NSSize::new(
+            (card_w - inset * 2.0).max(1.0),
+            (card_h - inset * 2.0).max(1.0),
+        );
+        let doc_w = full_w.max(stage_size.width);
+        let doc_h = full_h.max(stage_size.height);
+        let img_x = ((doc_w - full_w) * 0.5).round();
+        let img_y = ((doc_h - full_h) * 0.5).round();
+        let min_mag = (stage_size.width / doc_w)
+            .min(stage_size.height / doc_h)
+            .clamp(0.05, 1.0);
+        return EnlargedImageLayout {
+            card_size: NSSize::new(card_w, card_h),
+            stage_size,
+            doc_size: NSSize::new(doc_w, doc_h),
+            image_frame_in_doc: NSRect::new(
+                NSPoint::new(img_x, img_y),
+                NSSize::new(full_w, full_h),
+            ),
+            initial_magnification: 1.0,
+            min_magnification: min_mag,
+            max_magnification: ENLARGED_PREVIEW_MAX_MAGNIFICATION,
+        };
+    }
+
+    // Standard bitmap (<= 88% screen): exact 1:1 physical Retina clarity with zero scaling.
+    let card_w = (full_w + inset * 2.0)
         .max(ENLARGED_PREVIEW_MIN_CARD)
         .min(max_card_w)
         .round();
-    let card_h = (raw_img_h + inset * 2.0)
+    let card_h = (full_h + inset * 2.0)
         .max(ENLARGED_PREVIEW_MIN_CARD)
         .min(max_card_h)
         .round();
-    let img_w = raw_img_w.min((card_w - inset * 2.0).max(1.0));
-    let img_h = raw_img_h.min((card_h - inset * 2.0).max(1.0));
-    let img_x = ((card_w - img_w) * 0.5).round();
-    let img_y = ((card_h - img_h) * 0.5).round();
-    (
-        NSSize::new(card_w, card_h),
-        NSRect::new(NSPoint::new(img_x, img_y), NSSize::new(img_w, img_h)),
-    )
+    let stage_size = NSSize::new(
+        (card_w - inset * 2.0).max(1.0),
+        (card_h - inset * 2.0).max(1.0),
+    );
+    let img_x = ((stage_size.width - full_w) * 0.5).round().max(0.0);
+    let img_y = ((stage_size.height - full_h) * 0.5).round().max(0.0);
+    EnlargedImageLayout {
+        card_size: NSSize::new(card_w, card_h),
+        stage_size,
+        doc_size: stage_size,
+        image_frame_in_doc: NSRect::new(NSPoint::new(img_x, img_y), NSSize::new(full_w, full_h)),
+        initial_magnification: 1.0,
+        min_magnification: 1.0,
+        max_magnification: ENLARGED_PREVIEW_MAX_MAGNIFICATION,
+    }
 }
 
 fn logical_bitmap_dimensions(pixel_w: f64, pixel_h: f64, scale_factor: f64) -> (f64, f64) {
-    let scale = if scale_factor.is_finite() && scale_factor >= 1.0 {
-        scale_factor
-    } else {
-        1.0
-    };
+    let scale = normalize_screen_scale(scale_factor);
     ((pixel_w / scale).max(1.0), (pixel_h / scale).max(1.0))
 }
 
+fn compute_enlarged_viewport_pixels(visible: NSRect, screen_scale: f64) -> (u32, u32) {
+    let scale = normalize_screen_scale(screen_scale);
+    let (_, _, max_stage_w, max_stage_h) = enlarged_preview_stage_limits(visible);
+    let px_w = (max_stage_w * scale).ceil().max(1.0) as u32;
+    let px_h = (max_stage_h * scale).ceil().max(1.0) as u32;
+    (px_w, px_h)
+}
+
+pub fn enlarged_preview_decode_budget(
+    anchor_window: Option<&tauri::Window>,
+    max_edge: u32,
+) -> super::EnlargedDecodeBudget {
+    if !is_main_thread() {
+        return super::EnlargedDecodeBudget::edge_only(max_edge);
+    }
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let anchor_obj = anchor_window
+            .and_then(|win| win.ns_window().ok())
+            .map(|ns| ns.cast::<AnyObject>());
+        let screen = screen_for_anchor(anchor_obj);
+        if screen.is_null() {
+            return super::EnlargedDecodeBudget::edge_only(max_edge);
+        }
+        let visible: NSRect = msg_send![screen, visibleFrame];
+        let scale: f64 = msg_send![screen, backingScaleFactor];
+        let (viewport_max_width, viewport_max_height) =
+            compute_enlarged_viewport_pixels(visible, scale);
+        super::EnlargedDecodeBudget {
+            max_edge,
+            viewport_max_width,
+            viewport_max_height,
+        }
+    })
+}
+
 fn show_enlarged_window_inner(
-    png_bytes: &[u8],
+    image: &super::EnlargedImageData,
     backdrop: super::EnlargedPreviewBackdrop,
     anchor_window: Option<&tauri::Window>,
-    layout_for_visible: impl FnOnce(Option<NSRect>, f64) -> (NSSize, NSRect, Option<NSPoint>),
+    layout_for_visible: impl FnOnce(Option<NSRect>, f64) -> (EnlargedImageLayout, Option<NSPoint>),
     on_dismiss: impl Fn(bool) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    if png_bytes.is_empty() {
+    let contents_ptr = image.layer_contents_ptr();
+    if contents_ptr.is_null() {
         return Err("invalid_argument".into());
     }
-    unsafe {
-        let data: Retained<AnyObject> =
-            msg_send![class!(NSData), dataWithBytes: png_bytes.as_ptr(), length: png_bytes.len()];
-        let image: Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
-        let image: Option<Retained<AnyObject>> = msg_send![image, initWithData: &*data];
-        let image = image.ok_or("image_enlarge_failed")?;
-
+    objc2::rc::autoreleasepool(|_| unsafe {
+        #[link(name = "QuartzCore", kind = "framework")]
+        unsafe extern "C" {
+            static kCAGravityResizeAspect: *const AnyObject;
+        }
+        let new_surface_ptr = image
+            .io_surface_ptr()
+            .map_or(0usize, |ptr| CFRetain(ptr) as usize);
         let anchor_ns = anchor_window.and_then(|win| win.ns_window().ok());
         let anchor_obj = anchor_ns.map(|ns| ns.cast::<AnyObject>());
         let anchor_level: isize = anchor_obj.map(|ns| msg_send![ns, level]).unwrap_or(0);
         let preview_level = anchor_level.saturating_add(1).max(4);
         let dark = is_dark_appearance(anchor_obj);
-        let screen: *mut AnyObject = anchor_obj
-            .and_then(|ns| {
-                let s: *mut AnyObject = msg_send![ns, screen];
-                (!s.is_null()).then_some(s)
-            })
-            .unwrap_or_else(|| msg_send![class!(NSScreen), mainScreen]);
+        let screen = screen_for_anchor(anchor_obj);
         let (visible, screen_scale) = if !screen.is_null() {
             let rect: NSRect = msg_send![screen, visibleFrame];
             let scale: f64 = msg_send![screen, backingScaleFactor];
-            (
-                Some(rect),
-                if scale.is_finite() && scale >= 1.0 {
-                    scale
-                } else {
-                    1.0
-                },
-            )
+            (Some(rect), normalize_screen_scale(scale))
         } else {
             (None, 1.0)
         };
-        let (card_size, image_frame_in_content, origin) = layout_for_visible(visible, screen_scale);
+        let (layout, origin) = layout_for_visible(visible, screen_scale);
+        let card_size = layout.card_size;
         let inset = ENLARGED_PREVIEW_INSET;
-        let stage_frame = NSRect::new(
-            NSPoint::new(inset, inset),
-            NSSize::new(
-                (card_size.width - inset * 2.0).max(1.0),
-                (card_size.height - inset * 2.0).max(1.0),
-            ),
-        );
-        let image_frame_in_stage = NSRect::new(
-            NSPoint::new(
-                (image_frame_in_content.origin.x - inset).max(0.0),
-                (image_frame_in_content.origin.y - inset).max(0.0),
-            ),
-            image_frame_in_content.size,
-        );
-
+        let stage_frame = NSRect::new(NSPoint::new(inset, inset), layout.stage_size);
+        let stage_bounds = NSRect::new(NSPoint::ZERO, layout.stage_size);
+        let doc_frame = NSRect::new(NSPoint::ZERO, layout.doc_size);
+        let image_frame_in_doc = layout.image_frame_in_doc;
         let mut on_dismiss: Option<EnlargedQrDismissCallback> = Some(Box::new(on_dismiss));
+        let mut replaced_surface_ptr = 0usize;
         let existing = {
             let mut slot =
                 nami::lock_or_recover(ENLARGED_QR_WINDOW.get_or_init(|| Mutex::new(None)));
             slot.as_mut().map(|state| {
+                replaced_surface_ptr = std::mem::replace(&mut state.surface_ptr, new_surface_ptr);
                 state.visible = true;
                 state.closing_internally = false;
                 state.on_dismiss = on_dismiss.take();
@@ -2268,6 +2852,8 @@ fn show_enlarged_window_inner(
                 (
                     state.window_ptr as *mut AnyObject,
                     state.stage_view_ptr as *mut AnyObject,
+                    state.scroll_view_ptr as *mut AnyObject,
+                    state.doc_view_ptr as *mut AnyObject,
                     state.image_view_ptr as *mut AnyObject,
                 )
             })
@@ -2275,7 +2861,9 @@ fn show_enlarged_window_inner(
 
         // Never hold ENLARGED_QR_WINDOW across AppKit calls: setContentView:, setContentSize:,
         // and appearance updates can synchronously invoke NSView / NSWindow delegates.
-        let (window, stage_view, image_view) = if let Some(handles) = existing {
+        let (window, stage_view, scroll_view, doc_view, image_view) = if let Some(handles) =
+            existing
+        {
             handles
         } else {
             let rect = NSRect::new(NSPoint::new(0.0, 0.0), card_size);
@@ -2325,19 +2913,55 @@ fn show_enlarged_window_inner(
             let _: () = msg_send![stage_obj, setWantsLayer: true];
             let _: () = msg_send![content, addSubview: stage_obj];
 
-            let view_alloc: Allocated<AnyObject> = msg_send![class!(NSImageView), alloc];
+            let scroll_alloc: Allocated<AnyObject> = msg_send![class!(NSScrollView), alloc];
+            let scroll: Retained<AnyObject> = msg_send![scroll_alloc, initWithFrame: stage_bounds];
+            let scroll_obj = (&*scroll as *const AnyObject).cast_mut();
+            let _: () = msg_send![scroll_obj, setDrawsBackground: false];
+            let _: () = msg_send![scroll_obj, setBorderType: 0usize];
+            let _: () = msg_send![scroll_obj, setHasVerticalScroller: true];
+            let _: () = msg_send![scroll_obj, setHasHorizontalScroller: true];
+            let _: () = msg_send![scroll_obj, setAutohidesScrollers: true];
+            // NSScrollerStyleOverlay = 1.
+            let _: () = msg_send![scroll_obj, setScrollerStyle: 1isize];
+            let _: () = msg_send![scroll_obj, setAllowsMagnification: true];
+            let _: () = msg_send![scroll_obj, setMinMagnification: 1.0_f64];
+            let _: () =
+                msg_send![scroll_obj, setMaxMagnification: ENLARGED_PREVIEW_MAX_MAGNIFICATION];
+            let clip_view: *mut AnyObject = msg_send![scroll_obj, contentView];
+            if !clip_view.is_null() {
+                let _: () = msg_send![clip_view, setDrawsBackground: false];
+                let _: () = msg_send![clip_view, setCopiesOnScroll: false];
+            }
+
+            let doc_alloc: Allocated<AnyObject> = msg_send![class!(NSView), alloc];
+            let doc: Retained<AnyObject> = msg_send![doc_alloc, initWithFrame: doc_frame];
+            let doc_obj = (&*doc as *const AnyObject).cast_mut();
+
+            // Use a layer-hosting NSView + CALayer.contents directly bound to an IOSurfaceRef
+            // (with CGImageRef fallback only when IOSurface is unavailable) so CoreGraphics never
+            // pins permanent SM=COW buffers in process-global get_cache.image_cache.
+            let view_alloc: Allocated<AnyObject> = msg_send![class!(NSView), alloc];
             let view: Retained<AnyObject> =
-                msg_send![view_alloc, initWithFrame: image_frame_in_stage];
-            let _: () = msg_send![&*view, setEditable: false];
-            // NSImageScaleProportionallyUpOrDown = 3.
-            let _: () = msg_send![&*view, setImageScaling: 3usize];
+                msg_send![view_alloc, initWithFrame: image_frame_in_doc];
+            if let Some(ca_cls) = objc2::runtime::AnyClass::get(c"CALayer") {
+                let ca_layer: Retained<AnyObject> = msg_send![ca_cls, layer];
+                let _: () = msg_send![&*view, setLayer: &*ca_layer];
+            }
             let _: () = msg_send![&*view, setWantsLayer: true];
-            let _: () = msg_send![stage_obj, addSubview: &*view];
+            // NSViewLayerContentsRedrawNever = 0.
+            let _: () = msg_send![&*view, setLayerContentsRedrawPolicy: 0isize];
+            let _: () = msg_send![doc_obj, addSubview: &*view];
+            let _: () = msg_send![scroll_obj, setDocumentView: doc_obj];
+            let _: () = msg_send![stage_obj, addSubview: scroll_obj];
 
             let stage_ptr = stage_obj as usize;
+            let scroll_ptr = scroll_obj as usize;
+            let doc_ptr = doc_obj as usize;
             let view_ptr = (&*view as *const AnyObject) as usize;
             let win_ptr = Retained::into_raw(win) as usize;
             ENLARGED_PREVIEW_STAGE_VIEW.store(stage_ptr, Ordering::SeqCst);
+            ENLARGED_PREVIEW_SCROLL_VIEW.store(scroll_ptr, Ordering::SeqCst);
+            ENLARGED_PREVIEW_DOC_VIEW.store(doc_ptr, Ordering::SeqCst);
             ENLARGED_QR_VISIBLE.store(true, Ordering::SeqCst);
             {
                 let mut slot =
@@ -2345,7 +2969,10 @@ fn show_enlarged_window_inner(
                 *slot = Some(EnlargedQrWindowState {
                     window_ptr: win_ptr,
                     stage_view_ptr: stage_ptr,
+                    scroll_view_ptr: scroll_ptr,
+                    doc_view_ptr: doc_ptr,
                     image_view_ptr: view_ptr,
+                    surface_ptr: new_surface_ptr,
                     visible: true,
                     closing_internally: false,
                     on_dismiss: on_dismiss.take(),
@@ -2354,6 +2981,8 @@ fn show_enlarged_window_inner(
             (
                 win_ptr as *mut AnyObject,
                 stage_ptr as *mut AnyObject,
+                scroll_ptr as *mut AnyObject,
+                doc_ptr as *mut AnyObject,
                 view_ptr as *mut AnyObject,
             )
         };
@@ -2368,15 +2997,24 @@ fn show_enlarged_window_inner(
             },
             Ordering::SeqCst,
         );
+        ENLARGED_DRAG_STATE.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
         let _: () = msg_send![stage_view, setFrame: stage_frame];
+        let _: () = msg_send![scroll_view, setMinMagnification: layout.min_magnification];
+        let _: () = msg_send![scroll_view, setMaxMagnification: layout.max_magnification];
+        let _: () = msg_send![scroll_view, setFrame: stage_bounds];
+        let _: () = msg_send![doc_view, setFrame: doc_frame];
         apply_enlarged_preview_appearance(content, stage_view, backdrop, dark);
 
-        let _: () = msg_send![image_view, setFrame: image_frame_in_stage];
-        let _: () = msg_send![image_view, setImage: &*image];
+        let _: () = msg_send![image_view, setFrame: image_frame_in_doc];
         let image_layer: *mut AnyObject = msg_send![image_view, layer];
         if !image_layer.is_null() {
+            let _: () = msg_send![image_layer, setContents: contents_ptr.cast::<AnyObject>()];
+            let _: () = msg_send![image_layer, setContentsScale: screen_scale];
+            let _: () = msg_send![image_layer, setContentsGravity: kCAGravityResizeAspect];
             let _: () = msg_send![image_layer, setMagnificationFilter: ns_string!("linear")];
-            let _: () = msg_send![image_layer, setMinificationFilter: ns_string!("trilinear")];
+            let _: () = msg_send![image_layer, setMinificationFilter: ns_string!("linear")];
             if backdrop == super::EnlargedPreviewBackdrop::AdaptiveNeutral {
                 let _: () = msg_send![image_layer, setCornerRadius: 6.0_f64];
                 let _: () = msg_send![image_layer, setMasksToBounds: true];
@@ -2385,6 +3023,22 @@ fn show_enlarged_window_inner(
                 let _: () = msg_send![image_layer, setMasksToBounds: false];
             }
         }
+        if replaced_surface_ptr != 0 {
+            flush_ca_transaction();
+            purge_and_release_io_surface(replaced_surface_ptr);
+        }
+        let _: () = msg_send![scroll_view, setMagnification: layout.initial_magnification];
+        let clip_view: *mut AnyObject = msg_send![scroll_view, contentView];
+        if !clip_view.is_null() {
+            let is_flipped: bool = msg_send![clip_view, isFlipped];
+            let doc_bounds: NSRect = msg_send![doc_view, bounds];
+            let vis: NSRect = msg_send![scroll_view, documentVisibleRect];
+            let initial_origin =
+                compute_initial_scroll_origin(doc_bounds.size, vis.size, is_flipped);
+            let _: () = msg_send![clip_view, scrollToPoint: initial_origin];
+            let _: () = msg_send![scroll_view, reflectScrolledClipView: clip_view];
+        }
+        sync_enlarged_zoom_state(window, scroll_view, doc_view);
 
         if let Some(pos) = origin {
             let _: () = msg_send![window, setFrameOrigin: pos];
@@ -2399,16 +3053,17 @@ fn show_enlarged_window_inner(
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
         let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+        install_enlarged_local_monitor(window as usize);
         let content: *mut AnyObject = msg_send![window, contentView];
         if !content.is_null() {
             let _: () = msg_send![window, invalidateCursorRectsForView: content];
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub fn show_enlarged_image(
-    png_bytes: &[u8],
+    image: &super::EnlargedImageData,
     options: super::EnlargedImageOptions,
     anchor_window: Option<&tauri::Window>,
     on_dismiss: impl Fn(bool) + Send + Sync + 'static,
@@ -2420,7 +3075,7 @@ pub fn show_enlarged_image(
             frame
         });
     show_enlarged_window_inner(
-        png_bytes,
+        image,
         options.backdrop,
         anchor_window,
         move |visible, screen_scale| {
@@ -2435,18 +3090,43 @@ pub fn show_enlarged_image(
                     screen_scale,
                 )
             };
-            let (card_size, image_frame) = compute_enlarged_image_layout(
+            let layout = compute_enlarged_image_layout(
                 effective_visible,
                 logical_w,
                 logical_h,
                 options.vector,
             );
-            let origin =
-                visible.map(|vis| compute_enlarged_preview_origin(anchor_frame, vis, card_size));
-            (card_size, image_frame, origin)
+            let origin = visible
+                .map(|vis| compute_enlarged_preview_origin(anchor_frame, vis, layout.card_size));
+            (layout, origin)
         },
         on_dismiss,
     )
+}
+
+unsafe fn destroy_enlarged_window(
+    window: *mut NamiQrWindow,
+    scroll_view: *mut AnyObject,
+    doc_view: *mut AnyObject,
+    image_view: *mut AnyObject,
+    surface_ptr: usize,
+) {
+    clear_enlarged_preview_contents(window.cast(), doc_view, image_view);
+    if !image_view.is_null() {
+        let image_layer: *mut AnyObject = msg_send![image_view, layer];
+        if !image_layer.is_null() {
+            let _: () = msg_send![image_layer, removeFromSuperlayer];
+        }
+    }
+    if !scroll_view.is_null() {
+        let _: () = msg_send![scroll_view, setDocumentView: std::ptr::null_mut::<AnyObject>()];
+    }
+    let _: () = msg_send![window, setContentView: std::ptr::null_mut::<AnyObject>()];
+    let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
+    let _: () = msg_send![window, close];
+    drop(Retained::from_raw(window));
+    flush_ca_transaction();
+    purge_and_release_io_surface(surface_ptr);
 }
 
 pub fn close_enlarged_qr_if_hidden() {
@@ -2461,21 +3141,35 @@ pub fn close_enlarged_qr_if_hidden() {
             }
             ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
             ENLARGED_PREVIEW_STAGE_VIEW.store(0, Ordering::SeqCst);
+            ENLARGED_PREVIEW_SCROLL_VIEW.store(0, Ordering::SeqCst);
+            ENLARGED_PREVIEW_DOC_VIEW.store(0, Ordering::SeqCst);
             slot.take().map(|mut state| {
                 state.closing_internally = true;
                 state.visible = false;
                 state.on_dismiss = None;
                 ENLARGED_QR_VISIBLE.store(false, Ordering::SeqCst);
-                state.window_ptr
+                (
+                    state.window_ptr,
+                    state.scroll_view_ptr,
+                    state.doc_view_ptr,
+                    state.image_view_ptr,
+                    state.surface_ptr,
+                )
             })
         })
     });
-    if let Some(window_ptr) = taken {
-        unsafe {
-            let window = window_ptr as *mut NamiQrWindow;
-            let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
-            drop(Retained::from_raw(window));
-        }
+    if let Some((window_ptr, scroll_ptr, doc_ptr, image_ptr, surface_ptr)) = taken {
+        clear_enlarged_interaction_state();
+        objc2::rc::autoreleasepool(|_| unsafe {
+            destroy_enlarged_window(
+                window_ptr as *mut NamiQrWindow,
+                scroll_ptr as *mut AnyObject,
+                doc_ptr as *mut AnyObject,
+                image_ptr as *mut AnyObject,
+                surface_ptr,
+            );
+        });
+        super::release_allocator_memory();
     }
 }
 
@@ -2483,8 +3177,11 @@ pub fn close_enlarged_qr() {
     if !is_main_thread() {
         return;
     }
+    clear_enlarged_interaction_state();
     ENLARGED_PREVIEW_CHECKERBOARD.store(0, Ordering::SeqCst);
     ENLARGED_PREVIEW_STAGE_VIEW.store(0, Ordering::SeqCst);
+    ENLARGED_PREVIEW_SCROLL_VIEW.store(0, Ordering::SeqCst);
+    ENLARGED_PREVIEW_DOC_VIEW.store(0, Ordering::SeqCst);
     let taken = ENLARGED_QR_WINDOW.get().and_then(|lock| {
         lock.lock().ok().and_then(|mut slot| {
             slot.take().map(|mut state| {
@@ -2492,16 +3189,27 @@ pub fn close_enlarged_qr() {
                 state.visible = false;
                 state.on_dismiss = None;
                 ENLARGED_QR_VISIBLE.store(false, Ordering::SeqCst);
-                state.window_ptr
+                (
+                    state.window_ptr,
+                    state.scroll_view_ptr,
+                    state.doc_view_ptr,
+                    state.image_view_ptr,
+                    state.surface_ptr,
+                )
             })
         })
     });
-    if let Some(window_ptr) = taken {
-        unsafe {
-            let window = window_ptr as *mut NamiQrWindow;
-            let _: () = msg_send![window, orderOut: std::ptr::null_mut::<AnyObject>()];
-            drop(Retained::from_raw(window));
-        }
+    if let Some((window_ptr, scroll_ptr, doc_ptr, image_ptr, surface_ptr)) = taken {
+        objc2::rc::autoreleasepool(|_| unsafe {
+            destroy_enlarged_window(
+                window_ptr as *mut NamiQrWindow,
+                scroll_ptr as *mut AnyObject,
+                doc_ptr as *mut AnyObject,
+                image_ptr as *mut AnyObject,
+                surface_ptr,
+            );
+        });
+        super::release_allocator_memory();
     }
 }
 
@@ -4677,7 +5385,10 @@ mod tests {
             *slot = Some(super::EnlargedQrWindowState {
                 window_ptr: 0,
                 stage_view_ptr: 0,
+                scroll_view_ptr: 0,
+                doc_view_ptr: 0,
                 image_view_ptr: 0,
+                surface_ptr: 0,
                 visible: true,
                 closing_internally: false,
                 on_dismiss: Some(Box::new(move |_| {
@@ -4696,7 +5407,10 @@ mod tests {
         assert!(super::take_enlarged_qr_dismiss_plan(true).is_none());
 
         super::finish_enlarged_qr_close();
-        if let Some((_, _, Some(cb))) = plan {
+        if let Some(super::EnlargedQrDismissPlan {
+            callback: Some(cb), ..
+        }) = plan
+        {
             cb(false);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -4711,50 +5425,154 @@ mod tests {
         let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
 
         // 24x24 vector SVG scales crisply up to 360x360 inside 368x368 card.
-        let (svg_card, svg_img) = super::compute_enlarged_image_layout(visible, 24.0, 24.0, true);
-        assert_eq!(svg_img.size, NSSize::new(360.0, 360.0));
-        assert_eq!(svg_card, NSSize::new(368.0, 368.0));
-        assert_eq!(svg_img.origin, NSPoint::new(4.0, 4.0));
+        let svg = super::compute_enlarged_image_layout(visible, 24.0, 24.0, true);
+        assert_eq!(svg.image_frame_in_doc.size, NSSize::new(360.0, 360.0));
+        assert_eq!(svg.card_size, NSSize::new(368.0, 368.0));
+        assert_eq!(svg.image_frame_in_doc.origin, NSPoint::ZERO);
+        assert_eq!(svg.initial_magnification, 1.0);
 
         // 200x100 rectangular SVG scales min side to 360 -> 720x360.
-        let (wide_svg_card, wide_svg_img) =
-            super::compute_enlarged_image_layout(visible, 200.0, 100.0, true);
-        assert_eq!(wide_svg_img.size, NSSize::new(720.0, 360.0));
-        assert_eq!(wide_svg_card, NSSize::new(728.0, 368.0));
+        let wide_svg = super::compute_enlarged_image_layout(visible, 200.0, 100.0, true);
+        assert_eq!(wide_svg.image_frame_in_doc.size, NSSize::new(720.0, 360.0));
+        assert_eq!(wide_svg.card_size, NSSize::new(728.0, 368.0));
 
         // 24x24 small bitmap upscales at most 2x (48x48) centered in 120x120 minimum card.
-        let (tiny_card, tiny_img) =
-            super::compute_enlarged_image_layout(visible, 24.0, 24.0, false);
-        assert_eq!(tiny_img.size, NSSize::new(48.0, 48.0));
-        assert_eq!(tiny_card, NSSize::new(120.0, 120.0));
-        assert_eq!(tiny_img.origin, NSPoint::new(36.0, 36.0));
+        let tiny = super::compute_enlarged_image_layout(visible, 24.0, 24.0, false);
+        assert_eq!(tiny.image_frame_in_doc.size, NSSize::new(48.0, 48.0));
+        assert_eq!(tiny.card_size, NSSize::new(120.0, 120.0));
+        assert_eq!(tiny.image_frame_in_doc.origin, NSPoint::new(32.0, 32.0));
 
         // 120x80 medium bitmap upscales 2x to 240x160 inside 248x168 card.
-        let (med_card, med_img) = super::compute_enlarged_image_layout(visible, 120.0, 80.0, false);
-        assert_eq!(med_img.size, NSSize::new(240.0, 160.0));
-        assert_eq!(med_card, NSSize::new(248.0, 168.0));
+        let med = super::compute_enlarged_image_layout(visible, 120.0, 80.0, false);
+        assert_eq!(med.image_frame_in_doc.size, NSSize::new(240.0, 160.0));
+        assert_eq!(med.card_size, NSSize::new(248.0, 168.0));
 
-        // 600x400 normal bitmap stays 1:1.
-        let (norm_card, norm_img) =
-            super::compute_enlarged_image_layout(visible, 600.0, 400.0, false);
-        assert_eq!(norm_img.size, NSSize::new(600.0, 400.0));
-        assert_eq!(norm_card, NSSize::new(608.0, 408.0));
+        // 700x450 bitmap (e.g. 1400x900 @2x Retina) opens at exact 1:1 (no fractional 1.5x blur).
+        let norm = super::compute_enlarged_image_layout(visible, 700.0, 450.0, false);
+        assert_eq!(norm.image_frame_in_doc.size, NSSize::new(700.0, 450.0));
+        assert_eq!(norm.card_size, NSSize::new(708.0, 458.0));
+        assert_eq!(norm.initial_magnification, 1.0);
+        assert_eq!(norm.min_magnification, 1.0);
 
-        // 4000x3000 huge photo clamps within 80% of visible screen (1152 x 688) preserving 4:3.
-        let (huge_card, huge_img) =
-            super::compute_enlarged_image_layout(visible, 4000.0, 3000.0, false);
-        assert!(huge_card.width <= visible.size.width * 0.80 + 0.5);
-        assert!(huge_card.height <= visible.size.height * 0.80 + 0.5);
-        assert_eq!(huge_img.size.height, 680.0);
-        assert!((huge_img.size.width / huge_img.size.height - (4.0 / 3.0)).abs() < 0.02);
+        // Tall 600x1800 (1200x3600 @2x) single-axis overflow keeps 1:1 sharpness inside 88% height card.
+        let tall = super::compute_enlarged_image_layout(visible, 600.0, 1800.0, false);
+        assert_eq!(tall.card_size.width, 608.0);
+        assert!(tall.card_size.height <= visible.size.height * 0.88 + 0.5);
+        assert_eq!(tall.doc_size, NSSize::new(600.0, 1800.0));
+        assert_eq!(tall.image_frame_in_doc.size, NSSize::new(600.0, 1800.0));
+        assert_eq!(tall.initial_magnification, 1.0);
+        assert!(tall.min_magnification < 0.5);
 
-        // Ultra-wide 2400x120 clamps width to 80% and centers image inside 120pt min height card.
-        let (banner_card, banner_img) =
-            super::compute_enlarged_image_layout(visible, 2400.0, 120.0, false);
-        assert_eq!(banner_card.width, 1152.0);
-        assert_eq!(banner_card.height, 120.0);
-        assert_eq!(banner_img.size.width, 1144.0);
-        assert!(banner_img.origin.y > 4.0);
+        // Huge 4000x3000 both-axes overflow fits cleanly within 88% card while keeping full 4000x3000 document.
+        let huge = super::compute_enlarged_image_layout(visible, 4000.0, 3000.0, false);
+        assert!(huge.card_size.width <= visible.size.width * 0.88 + 0.5);
+        assert!(huge.card_size.height <= visible.size.height * 0.88 + 0.5);
+        assert!((huge.stage_size.width / huge.stage_size.height - (4.0 / 3.0)).abs() < 0.02);
+        assert_eq!(huge.doc_size, NSSize::new(4000.0, 3000.0));
+        assert_eq!(huge.initial_magnification, huge.min_magnification);
+        assert!(huge.initial_magnification < 0.3);
+
+        // Ultra-wide 2400x120 single-axis overflow clamps card width to 88% (1267) and opens at 1:1.
+        let banner = super::compute_enlarged_image_layout(visible, 2400.0, 120.0, false);
+        assert_eq!(banner.card_size.width, 1267.0);
+        assert_eq!(banner.card_size.height, 128.0);
+        assert_eq!(banner.doc_size, NSSize::new(2400.0, 120.0));
+        assert_eq!(banner.initial_magnification, 1.0);
+        assert!(banner.min_magnification < 0.6);
+    }
+
+    #[test]
+    fn enlarged_preview_zoom_pan_and_local_click_helpers_behave_as_expected() {
+        use super::{NSPoint, NSRect, NSSize};
+
+        // Step magnification: zoom in, clamp at max, zoom out with snap to 1.0 / min_mag, Cmd+1 = 1:1, Cmd+0 = fit.
+        assert_eq!(super::compute_step_magnification(1.0, 1, 1.0), 1.25);
+        assert_eq!(super::compute_step_magnification(3.5, 1, 1.0), 4.0);
+        assert_eq!(super::compute_step_magnification(1.25, -1, 1.0), 1.0);
+        assert_eq!(super::compute_step_magnification(2.5, 0, 0.45), 0.45);
+        assert_eq!(super::compute_step_magnification(0.45, 2, 0.45), 1.0);
+        assert!((super::compute_step_magnification(0.81, 1, 0.45) - 1.0).abs() < 1e-9);
+
+        // Pannable + initial scroll to TOP (non-flipped starts at max_y; flipped starts at 0).
+        assert!(!super::is_enlarged_preview_pannable(
+            NSSize::new(1000.0, 750.0),
+            NSSize::new(998.0, 749.0)
+        ));
+        assert!(super::is_enlarged_preview_pannable(
+            NSSize::new(600.0, 1800.0),
+            NSSize::new(600.0, 749.0)
+        ));
+        assert_eq!(
+            super::compute_initial_scroll_origin(
+                NSSize::new(600.0, 1800.0),
+                NSSize::new(600.0, 749.0),
+                false
+            ),
+            NSPoint::new(0.0, 1051.0)
+        );
+        assert_eq!(
+            super::compute_initial_scroll_origin(
+                NSSize::new(600.0, 1800.0),
+                NSSize::new(600.0, 749.0),
+                true
+            ),
+            NSPoint::ZERO
+        );
+
+        // Pan clamping: non-flipped and flipped views clamp inside [0, doc - visible].
+        let non_flipped = super::compute_pan_origin(
+            NSPoint::new(100.0, 100.0),
+            NSPoint::new(50.0, 50.0),
+            2.0,
+            NSSize::new(400.0, 300.0),
+            NSSize::new(200.0, 150.0),
+            false,
+        );
+        assert_eq!(non_flipped, NSPoint::new(75.0, 75.0));
+
+        let flipped_clamped = super::compute_pan_origin(
+            NSPoint::new(190.0, 140.0),
+            NSPoint::new(-80.0, 80.0),
+            2.0,
+            NSSize::new(400.0, 300.0),
+            NSSize::new(200.0, 150.0),
+            true,
+        );
+        assert_eq!(flipped_clamped, NSPoint::new(200.0, 150.0));
+
+        // Outside click swallowing only triggers when click is outside preview window & frame.
+        let frame = NSRect::new(NSPoint::new(400.0, 300.0), NSSize::new(200.0, 160.0));
+        assert!(!super::should_swallow_enlarged_preview_local_click(
+            100,
+            100,
+            NSPoint::new(50.0, 50.0),
+            frame
+        ));
+        assert!(!super::should_swallow_enlarged_preview_local_click(
+            200,
+            100,
+            NSPoint::new(500.0, 380.0),
+            frame
+        ));
+        assert!(super::should_swallow_enlarged_preview_local_click(
+            200,
+            100,
+            NSPoint::new(350.0, 250.0),
+            frame
+        ));
+
+        // Viewport physical pixel budget scales with active screen backingScaleFactor.
+        let mbp14 = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1512.0, 944.0));
+        let (vp_w_2x, vp_h_2x) = super::compute_enlarged_viewport_pixels(mbp14, 2.0);
+        assert_eq!((vp_w_2x, vp_h_2x), (2646, 1646));
+        let fhd = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1920.0, 1055.0));
+        let (vp_w_1x, vp_h_1x) = super::compute_enlarged_viewport_pixels(fhd, 1.0);
+        assert_eq!((vp_w_1x, vp_h_1x), (1682, 921));
+        // Invalid scale falls back to 1.0 safely.
+        assert_eq!(
+            super::compute_enlarged_viewport_pixels(fhd, f64::NAN),
+            (1682, 921)
+        );
     }
 
     #[test]

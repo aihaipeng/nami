@@ -63,9 +63,112 @@ pub struct EnlargedImageOptions {
     pub backdrop: EnlargedPreviewBackdrop,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnlargedDecodeBudget {
+    pub max_edge: u32,
+    pub viewport_max_width: u32,
+    pub viewport_max_height: u32,
+}
+
+impl EnlargedDecodeBudget {
+    pub const fn edge_only(max_edge: u32) -> Self {
+        Self {
+            max_edge,
+            viewport_max_width: 0,
+            viewport_max_height: 0,
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(value: *const std::ffi::c_void);
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+enum EnlargedImageBacking {
+    IoSurface(*const std::ffi::c_void),
+    CgImage(*const std::ffi::c_void),
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub struct EnlargedImageData {
+    backing: EnlargedImageBacking,
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+// IOSurfaceRef and CGImageRef are immutable once rasterized and safe to send across threads.
+unsafe impl Send for EnlargedImageData {}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+impl EnlargedImageData {
+    pub(crate) unsafe fn from_owned_io_surface(surface: *const std::ffi::c_void) -> Self {
+        Self {
+            backing: EnlargedImageBacking::IoSurface(surface),
+        }
+    }
+
+    pub(crate) unsafe fn from_owned_cg_image(cg_image: *const std::ffi::c_void) -> Self {
+        Self {
+            backing: EnlargedImageBacking::CgImage(cg_image),
+        }
+    }
+
+    pub(crate) fn layer_contents_ptr(&self) -> *const std::ffi::c_void {
+        match self.backing {
+            EnlargedImageBacking::IoSurface(ptr) | EnlargedImageBacking::CgImage(ptr) => ptr,
+        }
+    }
+
+    pub(crate) fn io_surface_ptr(&self) -> Option<*const std::ffi::c_void> {
+        match self.backing {
+            EnlargedImageBacking::IoSurface(ptr) if !ptr.is_null() => Some(ptr),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+impl Drop for EnlargedImageData {
+    fn drop(&mut self) {
+        let ptr = match &mut self.backing {
+            EnlargedImageBacking::IoSurface(ptr) | EnlargedImageBacking::CgImage(ptr) => {
+                std::mem::replace(ptr, std::ptr::null())
+            }
+        };
+        if !ptr.is_null() {
+            unsafe { CFRelease(ptr) };
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+impl std::fmt::Debug for EnlargedImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, present) = match self.backing {
+            EnlargedImageBacking::IoSurface(ptr) => ("io_surface", !ptr.is_null()),
+            EnlargedImageBacking::CgImage(ptr) => ("cg_image", !ptr.is_null()),
+        };
+        f.debug_struct("EnlargedImageData")
+            .field("kind", &kind)
+            .field("present", &present)
+            .finish()
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct EnlargedImageData;
+
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+#[derive(Debug)]
 pub struct DecodedEnlargedImage {
-    pub png_bytes: Vec<u8>,
+    pub image: EnlargedImageData,
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub has_transparency: bool,

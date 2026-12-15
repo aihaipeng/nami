@@ -1014,6 +1014,7 @@ unsafe extern "C" {
     static kCGImageSourceCreateThumbnailFromImageAlways: *const AnyObject;
     static kCGImageSourceThumbnailMaxPixelSize: *const AnyObject;
     static kCGImageSourceCreateThumbnailWithTransform: *const AnyObject;
+    static kCGImageSourceSubsampleFactor: *const AnyObject;
     static kCGImageSourceShouldCache: *const AnyObject;
     static kCGImageSourceShouldCacheImmediately: *const AnyObject;
     static kCGImagePropertyPixelWidth: *const AnyObject;
@@ -1039,11 +1040,16 @@ unsafe extern "C" {
     fn CGImageGetWidth(image: *const std::ffi::c_void) -> usize;
     fn CGImageGetHeight(image: *const std::ffi::c_void) -> usize;
     fn CGImageGetAlphaInfo(image: *const std::ffi::c_void) -> u32;
+    fn CGImageGetColorSpace(image: *const std::ffi::c_void) -> *const std::ffi::c_void;
     fn CGImageCreateWithImageInRect(
         image: *const std::ffi::c_void,
         rect: objc2_foundation::NSRect,
     ) -> *const std::ffi::c_void;
     fn CGColorSpaceCreateDeviceRGB() -> *const std::ffi::c_void;
+    fn CGColorSpaceCreateWithName(name: *const AnyObject) -> *const std::ffi::c_void;
+    fn CGColorSpaceIsWideGamutRGB(space: *const std::ffi::c_void) -> bool;
+    static kCGColorSpaceSRGB: *const AnyObject;
+    static kCGColorSpaceDisplayP3: *const AnyObject;
     fn CGBitmapContextCreate(
         data: *mut std::ffi::c_void,
         width: usize,
@@ -1054,12 +1060,34 @@ unsafe extern "C" {
         bitmap_info: u32,
     ) -> *mut std::ffi::c_void;
     fn CGBitmapContextCreateImage(context: *mut std::ffi::c_void) -> *const std::ffi::c_void;
+    fn CGContextClearRect(context: *mut std::ffi::c_void, rect: objc2_foundation::NSRect);
     fn CGContextSetInterpolationQuality(context: *mut std::ffi::c_void, quality: i32);
     fn CGContextDrawImage(
         context: *mut std::ffi::c_void,
         rect: objc2_foundation::NSRect,
         image: *const std::ffi::c_void,
     );
+}
+
+#[link(name = "IOSurface", kind = "framework")]
+unsafe extern "C" {
+    fn IOSurfaceCreate(properties: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    fn IOSurfaceAlignProperty(property: *const AnyObject, value: usize) -> usize;
+    fn IOSurfaceLock(buffer: *const std::ffi::c_void, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceUnlock(buffer: *const std::ffi::c_void, options: u32, seed: *mut u32) -> i32;
+    fn IOSurfaceGetBaseAddress(buffer: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn IOSurfaceSetValue(
+        buffer: *const std::ffi::c_void,
+        key: *const AnyObject,
+        value: *const std::ffi::c_void,
+    );
+    static kIOSurfaceWidth: *const AnyObject;
+    static kIOSurfaceHeight: *const AnyObject;
+    static kIOSurfaceBytesPerElement: *const AnyObject;
+    static kIOSurfaceBytesPerRow: *const AnyObject;
+    static kIOSurfaceAllocSize: *const AnyObject;
+    static kIOSurfacePixelFormat: *const AnyObject;
+    static kIOSurfaceColorSpace: *const AnyObject;
 }
 
 unsafe extern "C" {
@@ -1074,6 +1102,13 @@ pub fn release_allocator_memory() {
 }
 
 struct ImageHandle(*const std::ffi::c_void);
+impl ImageHandle {
+    fn into_raw(self) -> *const std::ffi::c_void {
+        let ptr = self.0;
+        std::mem::forget(self);
+        ptr
+    }
+}
 impl Drop for ImageHandle {
     fn drop(&mut self) {
         unsafe { CFRelease(self.0) }
@@ -1230,6 +1265,17 @@ unsafe fn ensure_image_source_frame_within_limit(
     Ok((w, h, has_alpha))
 }
 
+fn image_subsample_factor(orig_w: u32, orig_h: u32, target_max_pixels: u32) -> Option<u32> {
+    if orig_w == 0 || orig_h == 0 || target_max_pixels == 0 {
+        return None;
+    }
+    let orig_max = orig_w.max(orig_h);
+    let orig_min = orig_w.min(orig_h);
+    [8u32, 4, 2].into_iter().find(|&factor| {
+        orig_min >= factor.saturating_mul(2) && orig_max >= target_max_pixels.saturating_mul(factor)
+    })
+}
+
 unsafe fn create_thumbnail_cg_image_at_index(
     source: *const std::ffi::c_void,
     index: usize,
@@ -1238,7 +1284,7 @@ unsafe fn create_thumbnail_cg_image_at_index(
     if source.is_null() {
         return Err("clipboard_image_invalid");
     }
-    ensure_image_source_frame_within_limit(source, index)?;
+    let (orig_w, orig_h, _) = ensure_image_source_frame_within_limit(source, index)?;
     let options: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
     let yes: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: true];
     let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
@@ -1249,6 +1295,12 @@ unsafe fn create_thumbnail_cg_image_at_index(
         msg_send![&*options, setObject: &*yes, forKey: kCGImageSourceCreateThumbnailWithTransform];
     let _: () =
         msg_send![&*options, setObject: &*maximum, forKey: kCGImageSourceThumbnailMaxPixelSize];
+    if let Some(factor) = image_subsample_factor(orig_w, orig_h, max_pixels) {
+        let subsample: Retained<AnyObject> =
+            msg_send![class!(NSNumber), numberWithUnsignedInt: factor];
+        let _: () =
+            msg_send![&*options, setObject: &*subsample, forKey: kCGImageSourceSubsampleFactor];
+    }
     let _: () = msg_send![&*options, setObject: &*no, forKey: kCGImageSourceShouldCache];
     let _: () = msg_send![&*options, setObject: &*no, forKey: kCGImageSourceShouldCacheImmediately];
     let image =
@@ -1307,6 +1359,104 @@ unsafe fn render_thumbnail_encoded_from_source(
     encode_cg_image_preview(image.0, cg_image_has_transparency(image.0))
 }
 
+const IO_SURFACE_PIXEL_FORMAT_32BGRA: u32 = 0x4247_5241; // 'BGRA'
+const CG_BITMAP_BGRA_PREMULTIPLIED_LITTLE: u32 = 0x2000 | 2; // kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+
+unsafe fn rasterize_cg_image_to_io_surface(
+    image: *const std::ffi::c_void,
+    width: usize,
+    height: usize,
+) -> Option<ImageHandle> {
+    if image.is_null() || width == 0 || height == 0 {
+        return None;
+    }
+    let bytes_per_element = 4usize;
+    let raw_row = width.checked_mul(bytes_per_element)?;
+    let bytes_per_row = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, raw_row);
+    let raw_alloc = bytes_per_row.checked_mul(height)?;
+    let alloc_size = IOSurfaceAlignProperty(kIOSurfaceAllocSize, raw_alloc);
+    if bytes_per_row == 0 || alloc_size == 0 {
+        return None;
+    }
+
+    let props: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+    let w_num: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithUnsignedLong: width];
+    let h_num: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithUnsignedLong: height];
+    let bpe_num: Retained<AnyObject> =
+        msg_send![class!(NSNumber), numberWithUnsignedLong: bytes_per_element];
+    let bpr_num: Retained<AnyObject> =
+        msg_send![class!(NSNumber), numberWithUnsignedLong: bytes_per_row];
+    let alloc_num: Retained<AnyObject> =
+        msg_send![class!(NSNumber), numberWithUnsignedLong: alloc_size];
+    let fmt_num: Retained<AnyObject> =
+        msg_send![class!(NSNumber), numberWithUnsignedInt: IO_SURFACE_PIXEL_FORMAT_32BGRA];
+    let _: () = msg_send![&*props, setObject: &*w_num, forKey: kIOSurfaceWidth];
+    let _: () = msg_send![&*props, setObject: &*h_num, forKey: kIOSurfaceHeight];
+    let _: () = msg_send![&*props, setObject: &*bpe_num, forKey: kIOSurfaceBytesPerElement];
+    let _: () = msg_send![&*props, setObject: &*bpr_num, forKey: kIOSurfaceBytesPerRow];
+    let _: () = msg_send![&*props, setObject: &*alloc_num, forKey: kIOSurfaceAllocSize];
+    let _: () = msg_send![&*props, setObject: &*fmt_num, forKey: kIOSurfacePixelFormat];
+
+    let surface_ptr = IOSurfaceCreate((&*props as *const AnyObject).cast());
+    if surface_ptr.is_null() {
+        return None;
+    }
+    let surface = ImageHandle(surface_ptr);
+
+    let src_cs = CGImageGetColorSpace(image);
+    let wide_gamut = !src_cs.is_null() && CGColorSpaceIsWideGamutRGB(src_cs);
+    let cs_name = if wide_gamut {
+        kCGColorSpaceDisplayP3
+    } else {
+        kCGColorSpaceSRGB
+    };
+    IOSurfaceSetValue(surface.0, kIOSurfaceColorSpace, cs_name.cast());
+
+    let named_cs = CGColorSpaceCreateWithName(cs_name);
+    let draw_cs = if !named_cs.is_null() {
+        ImageHandle(named_cs)
+    } else {
+        let fallback_cs = CGColorSpaceCreateDeviceRGB();
+        if fallback_cs.is_null() {
+            return None;
+        }
+        ImageHandle(fallback_cs)
+    };
+
+    if IOSurfaceLock(surface.0, 0, std::ptr::null_mut()) != 0 {
+        return None;
+    }
+    let base = IOSurfaceGetBaseAddress(surface.0);
+    let drew = if base.is_null() {
+        false
+    } else {
+        let ctx_ptr = CGBitmapContextCreate(
+            base,
+            width,
+            height,
+            8,
+            bytes_per_row,
+            draw_cs.0,
+            CG_BITMAP_BGRA_PREMULTIPLIED_LITTLE,
+        );
+        if ctx_ptr.is_null() {
+            false
+        } else {
+            let ctx = ImageHandle(ctx_ptr.cast());
+            let rect = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(0.0, 0.0),
+                objc2_foundation::NSSize::new(width as f64, height as f64),
+            );
+            CGContextClearRect(ctx.0.cast_mut(), rect);
+            CGContextDrawImage(ctx.0.cast_mut(), rect, image);
+            drop(ctx);
+            true
+        }
+    };
+    let _ = IOSurfaceUnlock(surface.0, 0, std::ptr::null_mut());
+    drew.then_some(surface)
+}
+
 unsafe fn render_enlarged_from_source(
     source: *const std::ffi::c_void,
     max_pixels: u32,
@@ -1318,9 +1468,22 @@ unsafe fn render_enlarged_from_source(
         return Err("clipboard_image_invalid");
     }
     let has_transparency = cg_image_has_transparency(image.0);
-    let png_bytes = encode_cg_image_png(image.0)?;
+    // Rasterize directly into a purgeable IOSurface so CALayer never hands a CGImageRef to
+    // CoreGraphics::get_cache.image_cache (which permanently pins ~41.5 MB SM=COW blocks).
+    // Falls back to CGImageRef only if IOSurfaceCreate is unavailable (e.g. sandboxed tests).
+    let enlarged = match rasterize_cg_image_to_io_surface(
+        image.0,
+        pixel_width as usize,
+        pixel_height as usize,
+    ) {
+        Some(surface) => {
+            drop(image);
+            super::EnlargedImageData::from_owned_io_surface(surface.into_raw())
+        }
+        None => super::EnlargedImageData::from_owned_cg_image(image.into_raw()),
+    };
     Ok(super::DecodedEnlargedImage {
-        png_bytes,
+        image: enlarged,
         pixel_width,
         pixel_height,
         has_transparency,
@@ -1858,9 +2021,41 @@ pub fn normalize_link_preview_image(
     result
 }
 
+const ENLARGED_DECODE_MAX_TOTAL_PIXELS: u64 = 3_600_000;
+
+fn enlarged_decode_max_pixels(src_w: u32, src_h: u32, budget: super::EnlargedDecodeBudget) -> u32 {
+    if src_w == 0 || src_h == 0 || budget.max_edge == 0 {
+        return budget.max_edge;
+    }
+    let max_dim = src_w.max(src_h);
+    let mut target = max_dim.min(budget.max_edge);
+    // When both axes exceed the active screen's 88% preview viewport (large wallpapers/photos),
+    // decode directly to the viewport's native physical pixel box while leaving single-axis tall
+    // or ultra-wide screenshots at full 1:1 readability (subject to the 3.6 MP ceiling).
+    if budget.viewport_max_width > 0
+        && budget.viewport_max_height > 0
+        && src_w > budget.viewport_max_width
+        && src_h > budget.viewport_max_height
+    {
+        let fit_scale = (f64::from(budget.viewport_max_width) / f64::from(src_w))
+            .min(f64::from(budget.viewport_max_height) / f64::from(src_h));
+        let viewport_target = ((f64::from(max_dim) * fit_scale).round() as u32).clamp(1, target);
+        target = target.min(viewport_target);
+    }
+    let scale = f64::from(target) / f64::from(max_dim);
+    let scaled_total = (f64::from(src_w) * scale) * (f64::from(src_h) * scale);
+    if scaled_total > ENLARGED_DECODE_MAX_TOTAL_PIXELS as f64 {
+        let budget_scale = (ENLARGED_DECODE_MAX_TOTAL_PIXELS as f64
+            / (f64::from(src_w) * f64::from(src_h)))
+        .sqrt();
+        target = ((f64::from(max_dim) * budget_scale).floor() as u32).clamp(1, target);
+    }
+    target
+}
+
 pub fn clipboard_image_enlarge_from_bytes(
     bytes: &[u8],
-    max_pixels: u32,
+    budget: super::EnlargedDecodeBudget,
 ) -> Result<super::DecodedEnlargedImage, &'static str> {
     if bytes.is_empty() || bytes.len() > LIMIT {
         return Err("clipboard_capture_limit");
@@ -1869,14 +2064,15 @@ pub fn clipboard_image_enlarge_from_bytes(
     if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
         return Err("clipboard_image_limit");
     }
+    let effective_max_pixels = enlarged_decode_max_pixels(w, h, budget);
     with_image_source_from_bytes(bytes, |source| unsafe {
-        render_enlarged_from_source(source, max_pixels)
+        render_enlarged_from_source(source, effective_max_pixels)
     })
 }
 
 pub fn clipboard_image_enlarge_from_path(
     path: &std::path::Path,
-    max_pixels: u32,
+    budget: super::EnlargedDecodeBudget,
 ) -> Result<super::DecodedEnlargedImage, &'static str> {
     if path.to_str().is_none() {
         return Err("clipboard_image_invalid");
@@ -1885,8 +2081,9 @@ pub fn clipboard_image_enlarge_from_path(
     if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
         return Err("clipboard_image_limit");
     }
+    let effective_max_pixels = enlarged_decode_max_pixels(w, h, budget);
     with_image_source_from_path(path, |source| unsafe {
-        render_enlarged_from_source(source, max_pixels)
+        render_enlarged_from_source(source, effective_max_pixels)
     })
 }
 
@@ -2433,22 +2630,181 @@ mod tests {
 
     #[test]
     fn enlarge_decode_detects_opaque_vs_transparent() {
+        let budget = crate::platform::EnlargedDecodeBudget::edge_only(2560);
         let opaque_png = make_test_rgba_png(16, 12, 255);
-        let decoded_opaque = clipboard_image_enlarge_from_bytes(&opaque_png, 2560).unwrap();
+        let decoded_opaque = clipboard_image_enlarge_from_bytes(&opaque_png, budget).unwrap();
         assert_eq!(decoded_opaque.pixel_width, 16);
         assert_eq!(decoded_opaque.pixel_height, 12);
         assert!(!decoded_opaque.has_transparency);
-        assert!(decoded_opaque.png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(!decoded_opaque.image.layer_contents_ptr().is_null());
 
         let transparent_png = make_test_rgba_png(16, 12, 0);
         let decoded_transparent =
-            clipboard_image_enlarge_from_bytes(&transparent_png, 2560).unwrap();
+            clipboard_image_enlarge_from_bytes(&transparent_png, budget).unwrap();
         assert_eq!(decoded_transparent.pixel_width, 16);
         assert_eq!(decoded_transparent.pixel_height, 12);
         assert!(decoded_transparent.has_transparency);
+        assert!(!decoded_transparent.image.layer_contents_ptr().is_null());
 
-        assert!(clipboard_image_enlarge_from_bytes(b"not an image", 2560).is_err());
-        assert!(clipboard_image_enlarge_from_bytes(b"", 2560).is_err());
+        assert!(clipboard_image_enlarge_from_bytes(b"not an image", budget).is_err());
+        assert!(clipboard_image_enlarge_from_bytes(b"", budget).is_err());
+    }
+
+    #[test]
+    fn enlarged_decode_max_pixels_respects_viewport_and_3_6mp_ceiling() {
+        let mbp14 = crate::platform::EnlargedDecodeBudget {
+            max_edge: 3840,
+            viewport_max_width: 2606,
+            viewport_max_height: 1606,
+        };
+        let fhd_1x = crate::platform::EnlargedDecodeBudget {
+            max_edge: 3840,
+            viewport_max_width: 1662,
+            viewport_max_height: 901,
+        };
+        let studio_5k = crate::platform::EnlargedDecodeBudget {
+            max_edge: 3840,
+            viewport_max_width: 4450,
+            viewport_max_height: 2435,
+        };
+        // Normal screenshot fits inside viewport -> 1:1 original pixels untouched.
+        assert_eq!(enlarged_decode_max_pixels(1400, 900, mbp14), 1400);
+        // Single-axis tall text screenshot stays 1:1 readable up to the 3.6 MP ceiling.
+        assert_eq!(enlarged_decode_max_pixels(1200, 3000, mbp14), 3000);
+        // Giant 6000x2800 wallpaper on 14" MBP @2x decodes to exact native viewport width (2606)
+        // which also stays under 6000 / 2 = 3000 so ImageIO triggers 1/2 JPEG subsampling.
+        assert_eq!(enlarged_decode_max_pixels(6000, 2800, mbp14), 2606);
+        // Same 6000x2800 wallpaper on 1080p @1x decodes to 1662px (~5 MiB).
+        assert_eq!(enlarged_decode_max_pixels(6000, 2800, fhd_1x), 1662);
+        // Same 6000x2800 wallpaper on 5K monitor is capped by the 3.6 MP ceiling -> 2777x1296.
+        assert_eq!(enlarged_decode_max_pixels(6000, 2800, studio_5k), 2777);
+        // Edge-only budget clamps giant 5000x5000 square by 3.6 MP ceiling -> 1897x1897.
+        let edge_only = crate::platform::EnlargedDecodeBudget::edge_only(3840);
+        assert_eq!(enlarged_decode_max_pixels(5000, 5000, edge_only), 1897);
+        // Explicit smaller edge cap is always respected.
+        assert_eq!(
+            enlarged_decode_max_pixels(
+                4000,
+                4000,
+                crate::platform::EnlargedDecodeBudget::edge_only(1024)
+            ),
+            1024
+        );
+    }
+
+    #[test]
+    fn image_subsample_factor_selects_safe_power_of_two() {
+        assert_eq!(image_subsample_factor(6000, 2800, 2606), Some(2));
+        assert_eq!(image_subsample_factor(6000, 2800, 1024), Some(4));
+        assert_eq!(image_subsample_factor(6000, 2800, 44), Some(8));
+        assert_eq!(image_subsample_factor(6000, 2800, 3001), None);
+        assert_eq!(image_subsample_factor(1400, 900, 1400), None);
+        // Extreme thin strip avoids subsampling below safe short-edge floor.
+        assert_eq!(image_subsample_factor(8000, 6, 44), Some(2));
+        assert_eq!(image_subsample_factor(8000, 3, 44), None);
+        assert_eq!(image_subsample_factor(0, 100, 44), None);
+        assert_eq!(image_subsample_factor(100, 100, 0), None);
+    }
+
+    #[test]
+    fn thumbnail_subsample_preserves_png_and_jpeg_output() {
+        let png = make_test_rgba_png(512, 256, 255);
+        let thumb_png = clipboard_image_preview(&png, 64).expect("subsampled PNG thumb");
+        assert_eq!(
+            crate::platform::image_dimensions(&thumb_png).unwrap(),
+            (64, 32)
+        );
+
+        // Encode the same test image as JPEG and verify 8x subsampling path decodes cleanly.
+        let jpeg = with_image_source_from_bytes(&png, |source| unsafe {
+            let img = create_thumbnail_cg_image(source, 512)?;
+            encode_cg_image_jpeg(img.0, 0.85)
+        })
+        .expect("jpeg encode");
+        let thumb_jpg = clipboard_image_preview(&jpeg, 64).expect("subsampled JPEG thumb");
+        assert_eq!(
+            crate::platform::image_dimensions(&thumb_jpg).unwrap(),
+            (64, 32)
+        );
+    }
+
+    #[test]
+    fn bgra_top_down_rasterization_preserves_orientation_and_alpha() {
+        // Build an 8x8 PNG with top half opaque red, bottom half opaque blue, top-left transparent.
+        let png = objc2::rc::autoreleasepool(|_| unsafe {
+            let alloc: Allocated<AnyObject> = msg_send![class!(NSBitmapImageRep), alloc];
+            let bitmap: Option<Retained<AnyObject>> = msg_send![
+                alloc,
+                initWithBitmapDataPlanes: std::ptr::null_mut::<*mut u8>(),
+                pixelsWide: 8isize,
+                pixelsHigh: 8isize,
+                bitsPerSample: 8isize,
+                samplesPerPixel: 4isize,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: ns_string!("NSCalibratedRGBColorSpace"),
+                bytesPerRow: 32isize,
+                bitsPerPixel: 32isize
+            ];
+            let bitmap = bitmap.unwrap();
+            let ptr: *mut u8 = msg_send![&*bitmap, bitmapData];
+            let slice = std::slice::from_raw_parts_mut(ptr, 8 * 8 * 4);
+            for y in 0..8usize {
+                for x in 0..8usize {
+                    let off = (y * 8 + x) * 4;
+                    if x == 0 && y == 0 {
+                        slice[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    } else if y < 4 {
+                        slice[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+                    } else {
+                        slice[off..off + 4].copy_from_slice(&[0, 0, 255, 255]);
+                    }
+                }
+            }
+            let props: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+            let data: Retained<AnyObject> =
+                msg_send![&*bitmap, representationUsingType: 4usize, properties: &*props];
+            let len: usize = msg_send![&*data, length];
+            let bytes: *const u8 = msg_send![&*data, bytes];
+            std::slice::from_raw_parts(bytes, len).to_vec()
+        });
+
+        let pixels = with_image_source_from_bytes(&png, |source| unsafe {
+            let img = create_thumbnail_cg_image(source, 8)?;
+            let cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            let cs = ImageHandle(cs);
+            let mut bgra = vec![0xAAu8; 8 * 8 * 4];
+            let ctx = CGBitmapContextCreate(
+                bgra.as_mut_ptr().cast(),
+                8,
+                8,
+                8,
+                8 * 4,
+                cs.0,
+                CG_BITMAP_BGRA_PREMULTIPLIED_LITTLE,
+            );
+            assert!(!ctx.is_null());
+            let ctx = ImageHandle(ctx.cast());
+            let rect = objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(0.0, 0.0),
+                objc2_foundation::NSSize::new(8.0, 8.0),
+            );
+            CGContextClearRect(ctx.0.cast_mut(), rect);
+            CGContextDrawImage(ctx.0.cast_mut(), rect, img.0);
+            drop(ctx);
+            Ok(bgra)
+        })
+        .unwrap();
+
+        // Top-left (row 0, col 0) is cleared transparent.
+        assert_eq!(&pixels[0..4], &[0, 0, 0, 0]);
+        // Top row (row 0, col 4) is red in BGRA little-endian -> B~0, G~0, R>200, A=255.
+        let top_px = &pixels[4 * 4..5 * 4];
+        assert!(top_px[2] > 200 && top_px[0] < 30 && top_px[3] == 255);
+        // Bottom row (row 7, col 4) is blue in BGRA little-endian -> B>200, R<30, A=255.
+        let bot_off = (7 * 8 + 4) * 4;
+        let bot_px = &pixels[bot_off..bot_off + 4];
+        assert!(bot_px[0] > 200 && bot_px[2] < 30 && bot_px[3] == 255);
     }
 
     #[test]

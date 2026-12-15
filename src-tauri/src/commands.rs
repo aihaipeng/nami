@@ -3635,7 +3635,18 @@ pub async fn clipboard_image_text_extract(
     crate::clipboard_text::extract_for_detail(&app, record_id).await
 }
 
-const ENLARGED_IMAGE_MAX_PIXELS: u32 = 2560;
+const ENLARGED_IMAGE_MAX_PIXELS: u32 = 3840;
+
+async fn resolve_enlarged_decode_budget(
+    app: &AppHandle,
+    host_window: tauri::Window,
+) -> platform::EnlargedDecodeBudget {
+    on_main(app, move |_| {
+        platform::enlarged_preview_decode_budget(Some(&host_window), ENLARGED_IMAGE_MAX_PIXELS)
+    })
+    .await
+    .unwrap_or_else(|_| platform::EnlargedDecodeBudget::edge_only(ENLARGED_IMAGE_MAX_PIXELS))
+}
 
 #[derive(Clone, Debug)]
 struct EnlargedPreviewTicket {
@@ -3804,8 +3815,9 @@ pub async fn clipboard_image_enlarge(
     let Some(ticket) = begin_enlarged_preview_ticket(&app, Some(&record_id)) else {
         return Ok(());
     };
-    let decoded =
-        crate::media::load_enlarged_image(&app, record_id, ENLARGED_IMAGE_MAX_PIXELS).await?;
+    let host_window = window.window();
+    let budget = resolve_enlarged_decode_budget(&app, host_window.clone()).await;
+    let decoded = crate::media::load_enlarged_image(&app, record_id, budget).await?;
     let options = platform::EnlargedImageOptions {
         natural_width: f64::from(decoded.pixel_width),
         natural_height: f64::from(decoded.pixel_height),
@@ -3816,7 +3828,6 @@ pub async fn clipboard_image_enlarge(
             platform::EnlargedPreviewBackdrop::AdaptiveNeutral
         },
     };
-    let host_window = window.window();
     let dismiss = enlarged_preview_dismiss_callback(app.clone());
     on_main(&app, move |app| {
         if !is_enlarged_preview_ticket_current(&app, &ticket) {
@@ -3825,7 +3836,7 @@ pub async fn clipboard_image_enlarge(
         app.state::<AppState>()
             .enlarged_preview_host
             .store(ENLARGED_PREVIEW_HOST_CLIPBOARD, Ordering::SeqCst);
-        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
+        platform::show_enlarged_image(&decoded.image, options, Some(&host_window), dismiss)
     })
     .await?
 }
@@ -3849,6 +3860,8 @@ pub async fn clipboard_data_image_enlarge(
     let Some(ticket) = begin_enlarged_preview_ticket(&app, None) else {
         return Ok(());
     };
+    let host_window = window.window();
+    let budget = resolve_enlarged_decode_budget(&app, host_window.clone()).await;
     let decoded = tauri::async_runtime::spawn_blocking(move || {
         let bytes =
             crate::media::decode_base64_bounded(&image_base64, nami::clipboard::MAX_IMAGE_BYTES)
@@ -3856,8 +3869,7 @@ pub async fn clipboard_data_image_enlarge(
         if bytes.is_empty() {
             return Err("invalid_argument".to_owned());
         }
-        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
-            .map_err(str::to_owned)
+        platform::clipboard_image_enlarge_from_bytes(&bytes, budget).map_err(str::to_owned)
     })
     .await
     .map_err(|_| "image_enlarge_failed")??;
@@ -3878,7 +3890,6 @@ pub async fn clipboard_data_image_enlarge(
             platform::EnlargedPreviewBackdrop::AdaptiveNeutral
         },
     };
-    let host_window = window.window();
     let dismiss = enlarged_preview_dismiss_callback(app.clone());
     on_main(&app, move |app| {
         if !is_enlarged_preview_ticket_current(&app, &ticket) {
@@ -3887,7 +3898,7 @@ pub async fn clipboard_data_image_enlarge(
         app.state::<AppState>()
             .enlarged_preview_host
             .store(ENLARGED_PREVIEW_HOST_CLIPBOARD, Ordering::SeqCst);
-        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
+        platform::show_enlarged_image(&decoded.image, options, Some(&host_window), dismiss)
     })
     .await?
 }
@@ -3931,9 +3942,10 @@ pub async fn translation_screenshot_enlarge(
     let Some(bytes) = bytes else {
         return Err("not_found".into());
     };
+    let host_window = window.window();
+    let budget = resolve_enlarged_decode_budget(&app, host_window.clone()).await;
     let decoded = tauri::async_runtime::spawn_blocking(move || {
-        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
-            .map_err(str::to_owned)
+        platform::clipboard_image_enlarge_from_bytes(&bytes, budget).map_err(str::to_owned)
     })
     .await
     .map_err(|_| "image_enlarge_failed")??;
@@ -3947,7 +3959,6 @@ pub async fn translation_screenshot_enlarge(
             platform::EnlargedPreviewBackdrop::AdaptiveNeutral
         },
     };
-    let host_window = window.window();
     let dismiss = translation_enlarged_preview_dismiss_callback(app.clone());
     on_main(&app, move |app| {
         let state = app.state::<AppState>();
@@ -3964,7 +3975,7 @@ pub async fn translation_screenshot_enlarge(
         state
             .enlarged_preview_host
             .store(ENLARGED_PREVIEW_HOST_TRANSLATION, Ordering::SeqCst);
-        platform::show_enlarged_image(&decoded.png_bytes, options, Some(&host_window), dismiss)
+        platform::show_enlarged_image(&decoded.image, options, Some(&host_window), dismiss)
     })
     .await?
 }
@@ -4391,9 +4402,7 @@ async fn decode_validated_png_base64(image_base64: String) -> Result<Vec<u8>, St
         if bytes.is_empty() {
             return Err("invalid_argument".to_owned());
         }
-        platform::clipboard_image_enlarge_from_bytes(&bytes, ENLARGED_IMAGE_MAX_PIXELS)
-            .map(|decoded| decoded.png_bytes)
-            .map_err(str::to_owned)
+        platform::clipboard_image_preview(&bytes, ENLARGED_IMAGE_MAX_PIXELS).map_err(str::to_owned)
     })
     .await
     .map_err(|_| "image_decode_failed".to_owned())?
