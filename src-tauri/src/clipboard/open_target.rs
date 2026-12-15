@@ -6,6 +6,24 @@ use reqwest::Url;
 use super::{classify, MAX_FILE_COUNT};
 
 const MAX_LOCAL_PATH_BYTES: usize = 4096;
+const MACOS_ROOT_DIRS: &[&str] = &[
+    "Applications",
+    "Library",
+    "System",
+    "Users",
+    "Volumes",
+    "bin",
+    "cores",
+    "etc",
+    "home",
+    "nix",
+    "opt",
+    "private",
+    "sbin",
+    "tmp",
+    "usr",
+    "var",
+];
 const WINDOWS_RESERVED_DEVICE_NAMES: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -237,6 +255,14 @@ fn is_posix_device_path(value: &str) -> bool {
     value == "/dev" || value.starts_with("/dev/")
 }
 
+fn has_macos_root_dir(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('/') else {
+        return false;
+    };
+    let first_segment = rest.split('/').next().unwrap_or("");
+    MACOS_ROOT_DIRS.contains(&first_segment)
+}
+
 fn is_safe_local_path_str(raw: &str, windows_syntax: bool) -> bool {
     if raw.is_empty() || raw.len() > MAX_LOCAL_PATH_BYTES || raw.contains('\0') {
         return false;
@@ -358,6 +384,9 @@ pub fn parse_local_path_for(
     {
         expand_tilde(unquoted, home_dir, windows_syntax)?
     } else {
+        if !windows_syntax && !has_macos_root_dir(unquoted) {
+            return None;
+        }
         unquoted.to_owned()
     };
     if !is_safe_local_path_str(&candidate, windows_syntax) {
@@ -680,11 +709,34 @@ mod tests {
             parse_local_path_for("~/Desktop/shot.webp", Some("/Users/demo"), false),
             Some(PathBuf::from("/Users/demo/Desktop/shot.webp"))
         );
-        // POSIX rejections: UNC-style double slash, /dev special devices, multiline, file://
+        for (raw, expected) in [
+            ("/Applications/Nami.app", "/Applications/Nami.app"),
+            ("/tmp", "/tmp"),
+            ("/tmp/", "/tmp/"),
+            ("/opt/homebrew/bin", "/opt/homebrew/bin"),
+            ("/private/tmp/a.txt", "/private/tmp/a.txt"),
+        ] {
+            assert_eq!(
+                parse_local_path_for(raw, Some("/Users/demo"), false),
+                Some(PathBuf::from(expected)),
+                "expected POSIX acceptance for {raw:?}"
+            );
+        }
+        // POSIX rejections: UNC-style double slash, /dev special devices, non-macOS roots, multiline, file://
         for rejected in [
             "//server/share/photo.png",
             "/dev/zero",
             "/dev/urandom",
+            "/learn",
+            "/compact",
+            "/help",
+            "/api/v1/users",
+            "/v1/clipboard/sync",
+            "/users/123",
+            "/Users apple",
+            "/tmp foo",
+            "/plan fix/bug",
+            "/",
             r"\\server\share\a.png",
             "file:///tmp/photo.png",
             "/tmp/a.png\n/tmp/b.png",
