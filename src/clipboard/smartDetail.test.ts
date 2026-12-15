@@ -102,7 +102,6 @@ describe('smartDetail', () => {
   it('restricts openable QR links to safe web URLs only', () => {
     expect(isOpenableQrLink('https://example.test/path?q=1')).toBe(true);
     expect(isOpenableQrLink('www.example.test/docs')).toBe(true);
-    expect(isOpenableQrLink('github.com/aihaipeng/nami')).toBe(true);
     expect(isOpenableQrLink('http://localhost:8080')).toBe(true);
     for (const unsafe of [
       'javascript:alert(1)',
@@ -111,6 +110,9 @@ describe('smartDetail', () => {
       'ftp://ftp.example.com/pub',
       'https://user@example.test',
       'http://12345',
+      'github.com/aihaipeng/nami',
+      '4.现有解析器的高频边界补全',
+      'www.1.中文',
       'README.md',
       'plain text',
     ]) {
@@ -152,9 +154,10 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('https://user:pass@example.test/?a=1&b=2')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1&utm_source=a')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/%E4%B8%AD%E6%96%87')).toBeNull();
-    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
+    expect(analyzeSmartDetail('\u200Bwww.github.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
       kind: 'url',
     });
+    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toBeNull();
   });
 
   it('decodes URL query and SPA hash parameters on demand with single-pass decoding, duplicate keys, caps, and safe JSON export', () => {

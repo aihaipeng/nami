@@ -33,8 +33,7 @@ export function mayHaveTextOpenTarget(summary: string, platform?: LocalPathPlatf
     if (leading.length > 0) return true;
     const lower = trimmed.toLowerCase();
     return TRUNCATED_TARGET_PREFIXES.some((prefix) => lower.startsWith(prefix))
-      || trimmed.includes('@')
-      || (!trimmed.startsWith('.') && trimmed.includes('.'));
+      || trimmed.includes('@');
   }
   return parseClipboardLinkTrimmed(trimmed) !== null || parseClipboardEmailTrimmed(trimmed) !== null;
 }

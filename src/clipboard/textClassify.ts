@@ -36,8 +36,27 @@ export interface ParsedClipboardEmail {
 }
 
 const MAX_LINK_OR_EMAIL_UTF16 = 4096;
-const CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
-const EMAIL_LOCAL_PART_RE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+$/;
+const CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+const ZERO_WIDTH_RE = /[\u200b-\u200d\u2060\ufeff]/;
+const NON_ASCII_ALPHA_TLD_RE = /^[\x00-\x7f\p{Alphabetic}]+$/u;
+const EMAIL_LOCAL_PART_RE = /^[A-Za-z0-9_+-]+$/;
+const NON_EMAIL_TLDS = new Set([
+  'aac', 'alpha', 'apk', 'arpa', 'avi', 'avif', 'bak', 'beta', 'bin', 'bmp', 'bz2',
+  'canary', 'cfg', 'cjs', 'class', 'conf', 'corp', 'cpp', 'cs', 'css', 'csv', 'cts',
+  'cxx', 'dart', 'deb', 'dll', 'dmg', 'dng', 'doc', 'docx', 'dylib', 'env', 'eps',
+  'exe', 'fig', 'flac', 'flv', 'gif', 'go', 'graphql', 'gz', 'heic', 'heif', 'home',
+  'hpp', 'htm', 'html', 'icns', 'ico', 'img', 'ini', 'internal', 'intranet', 'invalid',
+  'ipa', 'iso', 'jar', 'java', 'jpeg', 'jpg', 'js', 'json', 'jsonc', 'jsonl', 'jsx',
+  'kt', 'lan', 'less', 'local', 'localdomain', 'localhost', 'lock', 'log', 'lua',
+  'm4a', 'map', 'mjs', 'mkv', 'mov', 'mp3', 'mp4', 'msi', 'mts', 'nightly', 'ogg',
+  'otf', 'pdf', 'php', 'pkg', 'plist', 'png', 'ppt', 'pptx', 'private', 'prod',
+  'proto', 'psd', 'pyc', 'rar', 'raw', 'rb', 'rc', 'rpm', 'rtf', 'sass', 'scala',
+  'scss', 'sketch', 'slack', 'snapshot', 'sql', 'staging', 'svelte', 'svg', 'swift',
+  'tar', 'tgz', 'tif', 'tiff', 'tmp', 'toml', 'ts', 'tsv', 'tsx', 'ttf', 'txt', 'vue',
+  'wasm', 'wav', 'webm', 'webp', 'wmv', 'woff', 'xd', 'xls', 'xlsx', 'xml', 'xz',
+  'yaml', 'yml', 'zig', 'zip', 'zst',
+]);
+const VERSIONED_FILE_COLLIDING_TLDS = new Set(['ai', 'md', 'py', 'rs', 'sh', 'so']);
 const ASCII_DNS_LABEL_RE = /^[A-Za-z0-9-]+$/;
 const ASCII_ALPHA_RE = /^[A-Za-z]+$/;
 const ASCII_DIGITS_RE = /^[0-9]+$/;
@@ -47,7 +66,7 @@ const FORBIDDEN_LINK_FIRST_CHARS = new Set(['(', '[', '{', "'", '"', '‘', '“
 const FORBIDDEN_LINK_LAST_CHARS = new Set([',', ';', "'", '"', '。', '、', '，', '；', '：', '”', '’', '》', '】', '？', '！']);
 
 function isEdgeNoiseCode(code: number): boolean {
-  if (code === 32 || (code >= 9 && code <= 13)) return true;
+  if (code === 32 || (code >= 9 && code <= 13) || code === 0x0085) return true;
   if (code < 0x00a0) return false;
   return code === 0x00a0
     || code === 0x1680
@@ -68,19 +87,6 @@ function isAsciiString(value: string): boolean {
   return true;
 }
 
-/**
- * Curated conflict-free public web TLDs allowed for scheme-less bare domains.
- * Mirrors `BARE_DOMAIN_TLDS` in `src-tauri/src/clipboard/classify.rs`.
- */
-export const BARE_DOMAIN_TLDS = new Set<string>([
-  'ae', 'aero', 'ai', 'asia', 'au', 'biz', 'blog', 'br', 'ca', 'ch', 'cloud', 'cn', 'co', 'com',
-  'coop', 'cz', 'de', 'dev', 'dk', 'edu', 'es', 'eu', 'fi', 'fm', 'fr', 'fyi', 'gg', 'gl', 'gov',
-  'gr', 'hk', 'hu', 'icu', 'il', 'im', 'io', 'jp', 'kr', 'li', 'lol', 'lu', 'ly', 'me', 'moe',
-  'museum', 'mx', 'net', 'news', 'nl', 'nu', 'nz', 'online', 'org', 'pro', 'pt', 'ro', 'ru',
-  'se', 'sg', 'shop', 'site', 'su', 'tech', 'tr', 'tv', 'tw', 'ua', 'uk', 'us', 'vc', 'vip',
-  'wiki', 'ws', 'wtf', 'xyz', 'za',
-]);
-
 export function trimClassifyNoiseBounds(raw: string): { leading: string; trimmed: string; trailing: string } {
   let start = 0;
   let end = raw.length;
@@ -100,6 +106,7 @@ function validSingleTokenBounds(value: string): boolean {
   return Boolean(value)
     && value.length <= MAX_LINK_OR_EMAIL_UTF16
     && !CONTROL_RE.test(value)
+    && !ZERO_WIDTH_RE.test(value)
     && !/\s/.test(value)
     && !value.includes('\\');
 }
@@ -111,6 +118,7 @@ function hasValidLinkSyntax(value: string): boolean {
   }
   let parenDepth = 0;
   let bracketDepth = 0;
+  let braceDepth = 0;
   for (let i = 0; i < value.length; i += 1) {
     const ch = value[i];
     if (ch === '<' || ch === '>' || ch === '"' || ch === '`') return false;
@@ -124,9 +132,14 @@ function hasValidLinkSyntax(value: string): boolean {
     } else if (ch === ']') {
       if (bracketDepth === 0) return false;
       bracketDepth -= 1;
+    } else if (ch === '{') {
+      braceDepth += 1;
+    } else if (ch === '}') {
+      if (braceDepth === 0) return false;
+      braceDepth -= 1;
     }
   }
-  return parenDepth === 0 && bracketDepth === 0;
+  return parenDepth === 0 && bracketDepth === 0 && braceDepth === 0;
 }
 
 function isStrictIpv4Literal(host: string): boolean {
@@ -164,17 +177,15 @@ function isValidPunycodeTld(label: string): boolean {
     && lower.length <= 63
     && lower.startsWith('xn--')
     && isValidAsciiDnsLabel(lower)
-    && /[a-z0-9]/.test(lower.slice(4));
+    && /[a-z]/.test(lower.slice(4));
+}
+
+function isValidAlphaTld(label: string): boolean {
+  return label.length >= 2 && label.length <= 24 && ASCII_ALPHA_RE.test(label);
 }
 
 function isValidAlphaOrPunycodeTld(label: string): boolean {
-  return (label.length >= 2 && label.length <= 24 && ASCII_ALPHA_RE.test(label))
-    || isValidPunycodeTld(label);
-}
-
-function isBareDomainTld(label: string): boolean {
-  const lower = label.toLowerCase();
-  return BARE_DOMAIN_TLDS.has(lower) || isValidPunycodeTld(lower);
+  return isValidAlphaTld(label) || isValidPunycodeTld(label);
 }
 
 function isValidAsciiDomain(host: string): boolean {
@@ -195,10 +206,27 @@ function parsePort(portStr: string): number | null {
 }
 
 function hasInvalidRawHostShape(rawHost: string): boolean {
-  return rawHost.includes('_')
+  if (
+    rawHost.includes('_')
     || rawHost.startsWith('.')
     || rawHost.endsWith('.')
-    || rawHost.includes('..');
+    || rawHost.includes('..')
+    || rawHost.includes('\u3002')
+    || rawHost.includes('\uff0e')
+    || rawHost.includes('\uff61')
+  ) {
+    return true;
+  }
+  if (!rawHost.startsWith('[')) {
+    const lastDot = rawHost.lastIndexOf('.');
+    if (lastDot !== -1) {
+      const rawTld = rawHost.slice(lastDot + 1);
+      if (!isAsciiString(rawTld) && !NON_ASCII_ALPHA_TLD_RE.test(rawTld)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function parseUncredentialedUrl(candidate: string): { url: URL; canonicalHost: string } | null {
@@ -332,44 +360,38 @@ export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | 
     };
   }
 
-  if (value.startsWith('/') || value.startsWith('.')) return null;
+  // Without an explicit `http(s)://` scheme, only strict ASCII `www.` domains are accepted.
+  if (value.length <= 4 || value.slice(0, 4).toLowerCase() !== 'www.') return null;
   const authorityEnd = findAuthorityEnd(value);
   const authority = value.slice(0, authorityEnd);
   const parsedAuthority = splitAuthorityHostPort(authority);
   if (!parsedAuthority) return null;
   const { host: rawHost } = parsedAuthority;
+  const rawTld = rawHost.slice(rawHost.lastIndexOf('.') + 1);
   if (
-    rawHost.startsWith('[')
+    rawHost.length > 253
+    || !isAsciiString(rawHost)
     || hasInvalidRawHostShape(rawHost)
-    || !rawHost.includes('.')
+    || rawHost.slice(0, 4).toLowerCase() !== 'www.'
+    || !rawHost.slice(4).includes('.')
     || looksLikeNumericOrHexIp(rawHost)
+    || !isValidAsciiDomain(rawHost)
+    || !isValidAlphaTld(rawTld)
+    || NON_EMAIL_TLDS.has(rawTld.toLowerCase())
   ) {
     return null;
-  }
-
-  const isWww = rawHost.length > 4 && rawHost.slice(0, 4).toLowerCase() === 'www.';
-  if (isWww && !rawHost.slice(4).includes('.')) return null;
-
-  // Fast-reject non-matching ASCII bare hosts (e.g. JWTs, README.md, v1.2.3) before constructing URL.
-  if (rawHost.length > 253) return null;
-  if (isAsciiString(rawHost)) {
-    if (!isValidAsciiDomain(rawHost)) return null;
-    if (!isWww) {
-      const rawTld = rawHost.slice(rawHost.lastIndexOf('.') + 1);
-      if (!isBareDomainTld(rawTld)) return null;
-    }
   }
 
   const parsed = parseUncredentialedUrl(`https://${value}`);
   if (!parsed) return null;
   const { url, canonicalHost } = parsed;
-  if (!isValidAsciiDomain(canonicalHost)) return null;
-
-  if (isWww) {
-    if (!canonicalHost.startsWith('www.') || !canonicalHost.slice(4).includes('.')) return null;
-  } else {
-    const tld = canonicalHost.slice(canonicalHost.lastIndexOf('.') + 1);
-    if (!isBareDomainTld(tld)) return null;
+  if (
+    !isValidAsciiDomain(canonicalHost)
+    || !canonicalHost.startsWith('www.')
+    || !canonicalHost.slice(4).includes('.')
+    || !isValidAlphaTld(canonicalHost.slice(canonicalHost.lastIndexOf('.') + 1))
+  ) {
+    return null;
   }
 
   return {
@@ -396,7 +418,7 @@ export function parseClipboardLink(raw: string): ParsedClipboardLink | null {
  */
 export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay | null {
   const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
-  if (!trimmed || CONTROL_RE.test(trimmed) || /\s/.test(trimmed)) return null;
+  if (!trimmed || CONTROL_RE.test(trimmed) || ZERO_WIDTH_RE.test(trimmed) || /\s/.test(trimmed)) return null;
   const full = parseClipboardLinkTrimmed(trimmed);
   if (full) {
     return {
@@ -410,6 +432,8 @@ export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay |
     };
   }
   const explicit = explicitLinkScheme(trimmed);
+  const isWww = !explicit && trimmed.length > 4 && trimmed.slice(0, 4).toLowerCase() === 'www.';
+  if (!explicit && !isWww) return null;
   const schemeEnd = explicit ? explicit.end : 0;
   const afterScheme = trimmed.slice(schemeEnd);
   if (!afterScheme || afterScheme[0] === '/') return null;
@@ -418,6 +442,14 @@ export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay |
   if (!authority || authority.includes('@')) return null;
   const parsedAuthority = splitAuthorityHostPort(authority);
   if (!parsedAuthority) return null;
+  if (hasInvalidRawHostShape(parsedAuthority.host)) return null;
+  if (isWww) {
+    const { host } = parsedAuthority;
+    const tld = host.slice(host.lastIndexOf('.') + 1).toLowerCase();
+    if (!isAsciiString(host) || !host.slice(4).includes('.') || NON_EMAIL_TLDS.has(tld)) {
+      return null;
+    }
+  }
   const httpPreviewable = true;
   let canonicalHost: string | null = null;
   try {
@@ -437,6 +469,26 @@ export function extractTruncatedLinkDisplay(raw: string): TruncatedLinkDisplay |
   };
 }
 
+function isNonEmailBareDomain(domain: string): boolean {
+  const lowerDomain = domain.toLowerCase();
+  const lastDot = lowerDomain.lastIndexOf('.');
+  if (lastDot === -1) return true;
+  const tld = lowerDomain.slice(lastDot + 1);
+  if (NON_EMAIL_TLDS.has(tld)) return true;
+  const firstDot = lowerDomain.indexOf('.');
+  const first = lowerDomain.slice(0, firstDot);
+  // Reject Retina asset scale suffixes such as `logo@2x.ai` or `sprite@4x.io`.
+  if (first.length === 2 && first.charCodeAt(0) >= 49 && first.charCodeAt(0) <= 57 && first.charCodeAt(1) === 120) {
+    return true;
+  }
+  // Reject 2-label versioned filenames with colliding ccTLDs such as `draft@v2.md` or `main@v2.rs`.
+  return firstDot === lastDot
+    && first.length >= 2
+    && first.charCodeAt(0) === 118
+    && ASCII_DIGITS_RE.test(first.slice(1))
+    && VERSIONED_FILE_COLLIDING_TLDS.has(tld);
+}
+
 export function parseClipboardEmailTrimmed(value: string): ParsedClipboardEmail | null {
   if (value.length < 5 || value.indexOf('@') <= 0) return null;
   if (!validSingleTokenBounds(value)) return null;
@@ -452,10 +504,11 @@ export function parseClipboardEmailTrimmed(value: string): ParsedClipboardEmail 
   if (at <= 0 || address.indexOf('@', at + 1) !== -1) return null;
   const local = address.slice(0, at);
   const domain = address.slice(at + 1);
+  if (local.startsWith('-') || local.startsWith('+')) return null;
   if (local.length > 64 || domain.length > 253 || !domain.includes('.')) return null;
-  if (prefix && (local.includes('?') || local.includes('#'))) return null;
   if (!local.split('.').every((part) => part.length > 0 && EMAIL_LOCAL_PART_RE.test(part))) return null;
   if (!isValidAsciiDomain(domain)) return null;
+  if (!prefix && isNonEmailBareDomain(domain)) return null;
   return { kind: 'email', prefix, local, domain };
 }
 

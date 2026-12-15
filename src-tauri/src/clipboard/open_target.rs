@@ -495,15 +495,9 @@ mod tests {
             ))
         );
         assert_eq!(
-            text("github.com/aihaipeng/nami"),
-            Some(OpenTarget::Link(
-                Url::parse("https://github.com/aihaipeng/nami").unwrap()
-            ))
-        );
-        assert_eq!(
-            text("a+b?c%0a@example.test"),
+            text("a+b@example.test"),
             Some(OpenTarget::Email(
-                Url::parse("mailto:a%2Bb%3Fc%250a@example.test").unwrap()
+                Url::parse("mailto:a%2Bb@example.test").unwrap()
             ))
         );
         assert_eq!(
@@ -512,9 +506,28 @@ mod tests {
                 Url::parse("mailto:team@example.com").unwrap()
             ))
         );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(
+                text("/Users/demo/icon@2x.png"),
+                Some(OpenTarget::File(PathBuf::from("/Users/demo/icon@2x.png")))
+            );
+            assert_eq!(
+                classify::classify_text_subtype("/Users/demo/icon@2x.png"),
+                None
+            );
+            assert_eq!(
+                classify::classify_text_subtype("~/Desktop/logo@3x.png"),
+                None
+            );
+        }
         for value in [
             "ftp://ftp.example.com/pub",
             "ftps://files.example.org/backup",
+            "github.com/aihaipeng/nami",
+            "4.现有解析器的高频边界补全",
+            "www.1.中文",
+            "MacBook.Pro",
             "example.test",
             "README.md",
             "main.rs",
@@ -535,7 +548,15 @@ mod tests {
             "user@192.168.1.1",
             "a@example.test,b@example.test",
             "a@example.test?subject=x",
+            "a+b?c%0a@example.test",
             "a..b@example.test",
+            "icon@2x.png",
+            "logo@3x.webp",
+            "draft@v2.md",
+            "root@server.local",
+            "logo@2x.ai",
+            "#channel@workspace.slack",
+            "assets/icons/btn@2x.svg",
         ] {
             assert_eq!(text(value), None, "{value}");
         }

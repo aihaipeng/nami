@@ -13,9 +13,9 @@ export interface SmartColor {
   hsl: string;
 }
 
-const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
-const PERCENT_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)%$/;
-const ANGLE_RE = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i;
+const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const PERCENT_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)%$/;
+const ANGLE_RE = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(deg|rad|grad|turn)?$/i;
 const HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const COLOR_FN_RE = /^(rgba?|hsla?|oklch)\(\s*([^()]+)\s*\)$/i;
 
@@ -43,8 +43,6 @@ type ParsedColorAst =
     cVal: number;
     hueCss: string;
     hueDeg: number;
-    lRaw: string;
-    cRaw: string;
     alpha: { css: string; value: number } | null;
   };
 
@@ -101,18 +99,43 @@ function splitColorArgs(inner: string): { channels: string[]; alpha: string | nu
   return { channels, alpha };
 }
 
+function hasInvalidColorChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x80 || (code < 0x20 && code !== 9) || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isYyyymmddDateHex(hex: string): boolean {
+  if (hex.length !== 8 || !/^[0-9]{8}$/.test(hex)) return false;
+  const year = Number(hex.slice(0, 4));
+  const month = Number(hex.slice(4, 6));
+  const day = Number(hex.slice(6, 8));
+  return year >= 1900 && year <= 2199 && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
 function parseCssColorAst(trimmed: string): ParsedColorAst | null {
   if (trimmed.length < 4 || trimmed.length > 96) return null;
   const c0 = trimmed.charCodeAt(0);
   if (c0 !== 35 && (c0 | 32) !== 114 && (c0 | 32) !== 104 && (c0 | 32) !== 111) return null; // #, r, h, o
-  if (trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
+  if (hasInvalidColorChar(trimmed)) return null;
 
   if (c0 === 35) {
     const hexMatch = HEX_RE.exec(trimmed);
     if (!hexMatch) return null;
     const hex = hexMatch[1];
+    // 3-digit all-numeric hex: allow only monochrome shorthand grays (#000..#999)
+    // to avoid false positives on issue/PR/HTTP numbers such as #123 or #404.
+    if (hex.length === 3 && /^[0-9]{3}$/.test(hex) && !(hex[0] === hex[1] && hex[1] === hex[2])) {
+      return null;
+    }
     // Avoid 4-digit numeric references such as #2026 or #8080 unless hex letters appear.
     if (hex.length === 4 && /^[0-9]{4}$/.test(hex)) return null;
+    // Avoid 8-digit YYYYMMDD date tags such as #20261215 while keeping #00000080 / #11223344.
+    if (isYyyymmddDateHex(hex)) return null;
     return { kind: 'hex', lower: hex.toLowerCase() };
   }
 
@@ -165,8 +188,6 @@ function parseCssColorAst(trimmed: string): ParsedColorAst | null {
       cVal,
       hueCss: angle.css,
       hueDeg: angle.deg,
-      lRaw: channels[0],
-      cRaw: channels[1],
       alpha,
     };
   }
@@ -336,7 +357,7 @@ export function parseSmartColor(trimmed: string): SmartColor | null {
   }
   const [r, g, b] = oklchToRgb(ast.lVal, ast.cVal, ast.hueDeg);
   const css = alpha < 1
-    ? `oklch(${ast.lRaw} ${ast.cRaw} ${ast.hueDeg}deg / ${formatAlpha(alpha)})`
-    : `oklch(${ast.lRaw} ${ast.cRaw} ${ast.hueDeg}deg)`;
+    ? `oklch(${ast.lCss} ${ast.cCss} ${ast.hueDeg}deg / ${formatAlpha(alpha)})`
+    : `oklch(${ast.lCss} ${ast.cCss} ${ast.hueDeg}deg)`;
   return buildSmartColor(r, g, b, alpha, css);
 }
