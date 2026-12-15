@@ -206,7 +206,7 @@ pub fn enlarged_qr_visible() -> bool {
 pub fn hide_enlarged_qr() {}
 
 pub fn show_enlarged_image(
-    _: &[u8],
+    _: &super::EnlargedImageData,
     _: super::EnlargedImageOptions,
     _: Option<&tauri::Window>,
     _: impl Fn(bool) + Send + Sync + 'static,
@@ -249,9 +249,16 @@ pub fn normalize_link_preview_image(
     Err(UNAVAILABLE)
 }
 
+pub fn enlarged_preview_decode_budget(
+    _: Option<&tauri::Window>,
+    max_edge: u32,
+) -> super::EnlargedDecodeBudget {
+    super::EnlargedDecodeBudget::edge_only(max_edge)
+}
+
 pub fn clipboard_image_enlarge_from_bytes(
     _: &[u8],
-    _: u32,
+    _: super::EnlargedDecodeBudget,
 ) -> Result<super::DecodedEnlargedImage, &'static str> {
     Err(UNAVAILABLE)
 }
@@ -259,7 +266,7 @@ pub fn clipboard_image_enlarge_from_bytes(
 #[allow(dead_code)]
 pub fn clipboard_image_enlarge_from_path(
     _: &std::path::Path,
-    _: u32,
+    _: super::EnlargedDecodeBudget,
 ) -> Result<super::DecodedEnlargedImage, &'static str> {
     Err(UNAVAILABLE)
 }
