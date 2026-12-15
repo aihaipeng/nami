@@ -1329,6 +1329,10 @@ describe('Settings', () => {
     expect(document.activeElement?.textContent).toBe('English');
     fireEvent.keyDown(listbox, { key: 'ArrowDown' });
     expect(document.activeElement?.textContent).toBe('简体中文');
+    fireEvent.keyDown(listbox, { key: 'ArrowDown' });
+    expect(document.activeElement?.textContent).toBe('English');
+    fireEvent.keyDown(listbox, { key: 'ArrowUp' });
+    expect(document.activeElement?.textContent).toBe('简体中文');
     fireEvent.keyDown(listbox, { key: 'Home' });
     expect(document.activeElement?.textContent).toBe('简体中文');
     fireEvent.keyDown(listbox, { key: 'ArrowUp' });

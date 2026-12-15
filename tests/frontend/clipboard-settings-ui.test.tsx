@@ -169,7 +169,7 @@ describe('clipboard recording settings', () => {
     expect(allRowTitles(clipboardEl)).toEqual([
       'Paste as Plain Text / Path / Image Text', 'Translate', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Delete',
       'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Quick Paste Pinned Items', 'Preview', 'Open Link, Email, or File',
-      'Add / Edit Note', 'Open Group Menu', 'Switch Detail View', 'Switch Type or Bookmark',
+      'Add / Edit Note', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Bookmark',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
       '⌘↵', '⌘T', '⌘I', '⌘D', '⌘⌫',
@@ -373,7 +373,7 @@ describe('clipboard recording settings', () => {
     await user.click(within(captureRegion).getByText('Images', { exact: true }));
     await waitFor(() => expect(image.checked).toBe(false));
     expect(calls('clipboard_recording_type_set')[0][1]).toEqual({ kind: 'image', enabled: false });
-    expect(screen.queryByText('Recording paused. Resume from the menu bar.')).toBeNull();
+    expect(screen.queryByText('Recording paused. Resume from the menu bar')).toBeNull();
     await emit('clipboard_capture_changed', true);
     expect(image.checked).toBe(false);
     await user.click(image);
@@ -390,7 +390,7 @@ describe('clipboard recording settings', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Files' }));
     await waitFor(() => expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Files' }).checked).toBe(false));
     // Unchecking all recording types does not show any inline note or toast.
-    expect(screen.queryByText('No content types selected. New copies won’t be recorded.')).toBeNull();
+    expect(screen.queryByText('No content types selected. New copies won’t be recorded')).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
     image.focus();
     await user.keyboard(' ');
@@ -502,7 +502,7 @@ describe('clipboard recording settings', () => {
     });
     await mount('settings');
     fireEvent.click(await screen.findByRole('button', { name: 'Clipboard' }));
-    expect(screen.queryByText('Recording paused. Resume from the menu bar.')).toBeNull();
+    expect(screen.queryByText('Recording paused. Resume from the menu bar')).toBeNull();
   });
 });
 

@@ -534,7 +534,7 @@ describe('clipboard details', () => {
     first().bookmarkId = 'bm-1';
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
     expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered once deleted.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
@@ -2531,7 +2531,7 @@ it('omits Size metadata on text records including inline SVG and data URIs, refr
 
   // 4) Detail delete confirm mounts scoped inside .clipboard-detail-slot and locks cross-webview editing.
   fireEvent.click(deleteBtn);
-  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   expect(document.querySelector('.clipboard-detail-slot')?.contains(dialog)).toBe(true);
   expect(calls('records_editor_set').at(-1)?.[1]).toEqual({ dirty: false, open: true });
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -2566,7 +2566,7 @@ it('formats byte sizes cleanly, guards loading detail actions, and traps Tab in 
   // 4) Scoped delete confirm traps Tab/Shift+Tab between Cancel and Delete.
   const deleteBtn = within(pane()).getByRole('button', { name: 'Delete' });
   fireEvent.click(deleteBtn);
-  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
   const confirmBtn = within(dialog).getByRole('button', { name: 'Delete' });
   act(() => confirmBtn.focus());
@@ -3588,7 +3588,7 @@ it('dismisses the scoped detail delete confirm when clicking the scrim backdrop 
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
 
-  const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   const layer = dialog.parentElement as HTMLElement;
   expect(layer.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
 
@@ -3852,7 +3852,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
     const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark', pressed: true });
     fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
-    const dialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
     const layer = dialog.parentElement as HTMLElement;
     const beforeUpdates = calls('clipboard_record_update').length;
     fireEvent.pointerDown(layer, { button: 0 });
@@ -4625,7 +4625,7 @@ it('renders record title in detail metadata with decorative app icon, dims inert
 
   // UX-23: Scoped detail delete confirm keeps .clipboard-delete-confirm-layer in .clipboard-detail-slot while dimming inert .clipboard-panel.
   fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
-  const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   expect(deleteDialog.parentElement?.classList.contains('clipboard-delete-confirm-layer')).toBe(true);
   expect(document.querySelector('.clipboard-detail-slot')?.contains(deleteDialog)).toBe(true);
   const leftPanel = document.querySelector<HTMLElement>('.clipboard-panel')!;
@@ -4665,13 +4665,13 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   expect(zeroBtn.getAttribute('aria-pressed')).toBeNull();
   pane().focus();
   fireEvent.keyDown(pane(), { key: 'd', code: 'KeyD', metaKey: true });
-  const shortcutCreateDialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+  const shortcutCreateDialog = await screen.findByRole('dialog', { name: 'Add Bookmark' });
   expect(shortcutCreateDialog.closest('.clipboard-detail-slot')).toBeTruthy();
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Bookmark' })).toBeNull());
 
   fireEvent.click(zeroBtn);
-  const createDialog = await screen.findByRole('dialog', { name: 'Add bookmark' });
+  const createDialog = await screen.findByRole('dialog', { name: 'Add Bookmark' });
   expect(createDialog.closest('.clipboard-detail-slot')).toBeTruthy();
   expect((within(createDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Bookmark 1');
   fireEvent.click(within(createDialog).getAllByRole('radio')[0]); // crimson
@@ -4680,7 +4680,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   });
   await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add bookmark' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Bookmark' })).toBeNull());
   await waitFor(() => {
     const activeAfterCreate = within(pane()).getByRole('button', { name: 'Bookmark', pressed: true });
     expect(activeAfterCreate.classList.contains('record-favorite')).toBe(true);
@@ -4830,7 +4830,7 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   const view = direct();
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
-  const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   expect(alwaysDialog.textContent).toContain('This record cannot be recovered once deleted.');
   expect(calls('clipboard_record_update')).toHaveLength(0);
   fireEvent.click(within(alwaysDialog).getByRole('button', { name: 'Cancel' }));
@@ -4838,7 +4838,7 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
 
   // Confirming deletes the record.
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
-  const confirmAlways = await screen.findByRole('alertdialog', { name: 'Delete this record?' });
+  const confirmAlways = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
   fireEvent.click(within(confirmAlways).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));
 
@@ -5729,11 +5729,54 @@ it('renders ID timestamp cards and CIDR subnet cards with row-level copy while k
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Host Range' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '192.168.1.1 - 192.168.1.254' }));
 
-  // 6) Plain IPv4 without CIDR prefix stays clean with no IP card.
+  // 6) Plain IPv4 shows scope, integer representation, and Mapped IPv6; bare IPv6 shows Mapped IPv4; IPv6 CIDR shows compressed range.
   first().text = '127.0.0.1';
   await emit('clipboard_changed', 6);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('127.0.0.1'));
-  expect(pane().querySelector('.clipboard-smart-ip')).toBeNull();
+  expect(await within(pane()).findByText('Loopback')).toBeTruthy();
+  expect(within(pane()).getByText('2130706433')).toBeTruthy();
+  expect(within(pane()).getByText('Mapped IPv6')).toBeTruthy();
+  expect(within(pane()).getByText('::ffff:127.0.0.1')).toBeTruthy();
+
+  first().text = '::ffff:192.168.1.1';
+  await emit('clipboard_changed', 7);
+  expect(await within(pane()).findByText('Private (RFC 1918)')).toBeTruthy();
+  expect(within(pane()).getByText('Mapped IPv4')).toBeTruthy();
+  expect(within(pane()).getByText('192.168.1.1')).toBeTruthy();
+
+  first().text = '2001:db8::1/120';
+  await emit('clipboard_changed', 8);
+  expect(await within(pane()).findByText('Documentation')).toBeTruthy();
+  expect(within(pane()).getByText('2001:db8::/120')).toBeTruthy();
+  expect(within(pane()).getByText('256')).toBeTruthy();
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Host Range' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '2001:db8:: - 2001:db8::ff' }));
+
+  // 7) 6-field Cron renders schedule + second-precision next run times.
+  first().text = '*/10 * * * * *';
+  await emit('clipboard_changed', 9);
+  expect(await within(pane()).findByText('Every 10 seconds')).toBeTruthy();
+  expect(pane().querySelector('.clipboard-smart-cron .clipboard-smart-section .clipboard-smart-value')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+  // 8) Unit conversion card renders rows and copies converted values cleanly.
+  first().text = '536870912 B';
+  await emit('clipboard_changed', 10);
+  expect(await within(pane()).findByText('512 MiB')).toBeTruthy();
+  expect(within(pane()).getByText('536.87 MB')).toBeTruthy();
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Binary' }));
+  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '512 MiB' }));
+
+  // 9) XML Raw | Pretty | Minified tabs reuse the formatter toggle and emit XML feedback kinds.
+  first().text = '<root><item id="1">ok</item></root>';
+  await emit('clipboard_changed', 11);
+  await waitFor(() => expect(within(pane()).getByRole('tablist', { name: 'XML view' })).toBeTruthy());
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Pretty' }));
+  const prettyXml = '<root>\n  <item id="1">ok</item>\n</root>';
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(prettyXml));
+  const detailCopyCalls = calls('clipboard_text_copy').length;
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy' }));
+  await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(detailCopyCalls + 1));
+  expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: prettyXml, sourceRecordId: 'first' });
+  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedXmlPretty'));
 });
 
 it('cycles Markdown Raw | Preview via Tab, renders safe GFM without remote img loads, and copies/pastes clean plain text', async () => {
@@ -7373,5 +7416,66 @@ it('applies loadDelayMs during rapid switching across stored kind=image records 
     }
   } finally {
     nowSpy.mockRestore();
+  }
+});
+
+it('unifies detail monospace code styling, preview radii/tables, translate metadata height, toolbar alignment, and storage bar radius', () => {
+  const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+  const stylesCss = readFileSync('src/styles.css', 'utf8');
+  const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+
+  expect(clipboardCss).toContain('.clipboard-detail-text[data-content-kind=code],');
+  expect(clipboardCss).toContain('.clipboard-detail[data-translate-view=true] .clipboard-detail-metadata { min-height: calc(10px + 16px * 3 + 5px * 2); }');
+  expect(clipboardCss).toMatch(/\.clipboard-link-preview-stage\s*\{[^}]*border-radius:\s*10px;/);
+  expect(clipboardCss).toMatch(/\.clipboard-link-preview-image\s*\{[^}]*border-radius:\s*10px;/);
+  expect(clipboardCss).toMatch(/\.clipboard-md-code-block\s*\{[^}]*border-radius:\s*8px;/);
+  expect(clipboardCss).toMatch(/\.clipboard-md-table-wrap\s*\{[^}]*border-radius:\s*8px;[^}]*background:\s*hsl\(var\(--foreground\)\s*\/\s*\.02\);/);
+  expect(clipboardCss).toMatch(/\.clipboard-md-table tbody tr:nth-child\(even\) td\s*\{\s*background:\s*hsl\(var\(--foreground\)\s*\/\s*\.018\);/);
+  expect(clipboardCss).toMatch(/\.clipboard-curl-preview\s*\{\s*gap:\s*8px;\s*\}/);
+
+  expect(stylesCss).toMatch(/\.translation-detail-toolbar\s*\{[^}]*padding:\s*10px 10px 0 10px;/);
+  expect(stylesCss).toMatch(/\.history-row\s*\{\s*position:\s*relative;/);
+  expect(stylesCss).not.toContain("'Segoe UI'");
+  expect(settingsCss).toMatch(/\.storage-usage-bar\s*\{[^}]*border-radius:\s*6px;/);
+
+  expect(clipboardCss).toContain('.clipboard-dialog-title-danger');
+  expect(clipboardCss).toMatch(/\.clipboard-delete-confirm\s*\{[^}]*width:\s*min\(312px,/);
+  expect(clipboardCss).toMatch(/\.bookmark-group-dialog\s*\{[^}]*width:\s*min\(312px,/);
+  expect(clipboardCss).toMatch(/\.bookmark-delete-dialog\s*\{[^}]*width:\s*min\(312px,/);
+  expect(clipboardCss).toMatch(/\.clipboard-smart-code\s*\{[^}]*border-radius:\s*6px;[^}]*border:\s*1px solid hsl\(var\(--foreground\)\s*\/\s*\.07\);/);
+  expect(clipboardCss).toMatch(/\.clipboard-curl-headers-toggle\s*\{[^}]*font-size:\s*11px;/);
+  expect(clipboardCss).toMatch(/\.bookmark-picker-option\s*\{[^}]*min-height:\s*29px;[^}]*font-size:\s*12px;/);
+  expect(stylesCss).toMatch(/\.language-popover\s*\{[^}]*animation:\s*record-menu-in 120ms cubic-bezier\(\.2,\s*\.9,\s*\.3,\s*1\);/);
+  expect(stylesCss).toMatch(/\.result-error button,\s*\.translation-status button\s*\{[^}]*min-height:\s*26px;/);
+
+  const styleTag = document.createElement('style');
+  styleTag.textContent = `${stylesCss}\n${clipboardCss}`;
+  const host = document.createElement('div');
+  host.className = 'clipboard-delete-confirm bookmark-dialog';
+  host.innerHTML = [
+    '<strong class="bookmark-dialog-title"><span class="bookmark-dialog-title-icon clipboard-dialog-title-danger"></span><span>Delete Bookmark?</span></strong>',
+    '<p class="dialog-body">Description</p>',
+    '<p class="bookmark-dialog-error">Invalid name</p>',
+  ].join('');
+  document.head.appendChild(styleTag);
+  document.body.appendChild(host);
+  try {
+    const titleEl = host.querySelector<HTMLElement>('.bookmark-dialog-title')!;
+    const titleStyle = window.getComputedStyle(titleEl);
+    expect(titleStyle.display).toBe('flex');
+    expect(titleStyle.alignItems).toBe('center');
+    expect(titleStyle.columnGap || titleStyle.gap).toBe('7px');
+    expect(titleStyle.lineHeight).toBe('17.55px');
+
+    const bodyStyle = window.getComputedStyle(host.querySelector<HTMLElement>('p.dialog-body')!);
+    const errorStyle = window.getComputedStyle(host.querySelector<HTMLElement>('p.bookmark-dialog-error')!);
+    expect(bodyStyle.fontSize).toBe('12px');
+    expect(bodyStyle.marginTop).toBe('6px');
+    expect(errorStyle.fontSize).toBe('11.5px');
+    expect(errorStyle.marginTop).toBe('5px');
+    expect(clipboardCss).toMatch(/\.clipboard-delete-confirm p\.bookmark-dialog-error,\s*\.bookmark-dialog-error\s*\{[^}]*color:\s*hsl\(var\(--destructive-text\)\);/);
+  } finally {
+    host.remove();
+    styleTag.remove();
   }
 });

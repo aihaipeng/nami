@@ -273,7 +273,7 @@ describe('translation reliability', () => {
     bridge.invoke.mockRejectedValueOnce('clipboard_write');
     await act(async () => { fireEvent.keyDown(source(), { key: 'c', code: 'KeyC', metaKey: true }); });
     expect(document.querySelector('.record-feedback')).toBeNull();
-    expect(screen.queryByText('Content was not copied. Try again.')).toBeNull();
+    expect(screen.queryByText('Couldn’t copy content. Try again.')).toBeNull();
     const invoke = bridge.invoke.getMockImplementation()!;
     let fail!: (reason: string) => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => name === 'translation_copy' ? new Promise<void>((_, reject) => { fail = reject; }) : invoke(name, args));
