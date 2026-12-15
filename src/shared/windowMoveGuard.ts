@@ -173,6 +173,10 @@ export function subscribeWindowMove(listener: WindowMoveListener): () => void {
   };
 }
 
+export function getLastPointerPosition(): { x: number; y: number } | null {
+  return lastPointerPos ? { x: lastPointerPos.x, y: lastPointerPos.y } : null;
+}
+
 export function resetWindowMoveGuard() {
   active = false;
   dragPress = false;

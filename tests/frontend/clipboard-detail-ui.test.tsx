@@ -2464,6 +2464,23 @@ it('ignores the first trusted stationary mouseMove after window blur so dismissi
     fireEvent.blur(window);
     expect(move(80, 140, false)).toBe(true);
     expect(onTarget).toHaveBeenCalledTimes(2);
+
+    // rearm(pos) ignores stationary coordinates (even untrusted) and consumes the next trusted jitter.
+    handler!.rearm({ x: 110, y: 220 });
+    expect(move(110, 220, false)).toBe(false);
+    expect(move(110, 220, true)).toBe(false);
+    expect(onTarget).toHaveBeenCalledTimes(2);
+
+    handler!.rearm({ x: 110, y: 220 });
+    expect(move(111, 221, true)).toBe(false);
+    expect(move(120, 230, true)).toBe(true);
+    expect(onTarget).toHaveBeenCalledTimes(3);
+
+    // rearm() without coordinates clears previous coords and waits for a real motion after the first trusted sample.
+    handler!.rearm(null);
+    expect(move(120, 230, true)).toBe(false);
+    expect(move(135, 240, true)).toBe(true);
+    expect(onTarget).toHaveBeenCalledTimes(4);
   } finally {
     unmount();
   }

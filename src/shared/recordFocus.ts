@@ -6,6 +6,7 @@ const unpinnedRowSelector = `.history-unpinned ${rowSelector}`;
 
 export type RecordPointerHandler = ((event: MouseEvent<HTMLElement>, onTarget: () => void) => boolean) & {
   lock: (fallbackPos?: { x: number; y: number } | null) => void;
+  rearm: (pos?: { x: number; y: number } | null) => void;
 };
 
 export function shouldConsumeRearmedPointer(event: { isTrusted?: boolean }) {
@@ -24,8 +25,13 @@ export function useRecordPointer(): RecordPointerHandler {
     const handler = ((event: MouseEvent<HTMLElement>, onTarget: () => void) => {
       const { clientX: x, clientY: y, buttons, currentTarget } = event;
       if (buttons) return false;
-      // After window blur/re-reveal (e.g. dismissing an enlarged preview), WebKit dispatches
-      // a trusted mousemove at the stationary resting cursor; seed coordinates without switching rows.
+      // A list update or overlay dismiss may retarget a mouse event without moving the pointer.
+      if (position.current?.x === x && position.current?.y === y) {
+        rearm.current = false;
+        return false;
+      }
+      // After window blur/re-reveal or overlay dismiss, WebKit dispatches a trusted mousemove
+      // at the stationary resting cursor; seed coordinates without switching rows.
       if (rearm.current) {
         rearm.current = false;
         if (shouldConsumeRearmedPointer(event)) {
@@ -33,8 +39,6 @@ export function useRecordPointer(): RecordPointerHandler {
           return false;
         }
       }
-      // A list update may retarget a mouse event without moving the pointer.
-      if (position.current?.x === x && position.current?.y === y) return false;
       position.current = { x, y };
       const focusedRow = document.activeElement?.closest('.history-row');
       if (focusedRow && focusedRow !== currentTarget && focusedRow.closest('.history-panel') === currentTarget.closest('.history-panel')) {
@@ -59,6 +63,12 @@ export function useRecordPointer(): RecordPointerHandler {
           rearm.current = true;
         }
       }
+    };
+    handler.rearm = (pos?: { x: number; y: number } | null) => {
+      rearm.current = true;
+      position.current = pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)
+        ? { x: pos.x, y: pos.y }
+        : null;
     };
     return handler;
   }, []);
