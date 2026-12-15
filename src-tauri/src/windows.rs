@@ -926,57 +926,35 @@ unsafe fn handle_stage_key_down(event: *mut AnyObject) {
     }
 }
 
-unsafe fn dispatch_webview_out_of_bounds_hover_reset(wk: *mut AnyObject) {
-    if wk.is_null() {
-        return;
-    }
-    let ns_window: *mut AnyObject = objc2::msg_send![wk, window];
-    let window_number: isize = if ns_window.is_null() {
-        0
-    } else {
-        objc2::msg_send![ns_window, windowNumber]
-    };
-    let event: Option<Retained<AnyObject>> = objc2::msg_send![
-        objc2::class!(NSEvent),
-        mouseEventWithType: 5usize,
-        location: NSPoint::new(-10000.0, -10000.0),
-        modifierFlags: 0usize,
-        timestamp: 0.0f64,
-        windowNumber: window_number,
-        context: std::ptr::null_mut::<AnyObject>(),
-        eventNumber: 0isize,
-        clickCount: 0isize,
-        pressure: 0.0_f32
-    ];
-    if let Some(event) = event {
-        if objc2::msg_send![wk, respondsToSelector: objc2::sel!(mouseMoved:)] {
-            let _: () = objc2::msg_send![wk, mouseMoved: &*event];
-        }
-    }
-}
-
 fn reset_webview_hover(view: &tauri::Webview) {
-    let _ = view.with_webview(|webview| unsafe {
-        dispatch_webview_out_of_bounds_hover_reset(webview.inner().cast::<AnyObject>());
-    });
     let _ = view.eval("window.dispatchEvent(new Event('nami:hover-reset'))");
 }
 
-unsafe fn set_webview_hidden(wk: *mut AnyObject, hidden: bool) {
-    if hidden {
-        let was_hidden: bool = objc2::msg_send![wk, isHidden];
-        if !was_hidden {
-            dispatch_webview_out_of_bounds_hover_reset(wk);
-            let _: () = objc2::msg_send![
-                wk,
-                evaluateJavaScript: objc2_foundation::ns_string!(
-                    "window.dispatchEvent(new Event('nami:hover-reset'))"
-                ),
-                completionHandler: std::ptr::null::<AnyObject>()
-            ];
-        }
+unsafe fn dispatch_js_hover_reset(wk: *mut AnyObject) {
+    if wk.is_null() {
+        return;
     }
-    let _: () = objc2::msg_send![wk, setHidden: hidden];
+    let _: () = objc2::msg_send![
+        wk,
+        evaluateJavaScript: objc2_foundation::ns_string!(
+            "window.dispatchEvent(new Event('nami:hover-reset'))"
+        ),
+        completionHandler: std::ptr::null::<AnyObject>()
+    ];
+}
+
+unsafe fn set_webview_hidden(wk: *mut AnyObject, hidden: bool) {
+    let was_hidden: bool = objc2::msg_send![wk, isHidden];
+    if was_hidden == hidden {
+        return;
+    }
+    if hidden {
+        dispatch_js_hover_reset(wk);
+        let _: () = objc2::msg_send![wk, setHidden: true];
+    } else {
+        let _: () = objc2::msg_send![wk, setHidden: false];
+        dispatch_js_hover_reset(wk);
+    }
 }
 
 fn reset_host_webviews_hover(app: &AppHandle, host: &str) {
@@ -1184,8 +1162,6 @@ const DISABLED_WEBKIT_FEATURES: &[&str] = &[
     "CacheAPIEnabled",
     "UsesBackForwardCache",
     "ProcessSwapOnCrossSiteNavigationEnabled",
-    // Prevent queuing multiple full-window layer trees during rapid resize.
-    "AllowMultipleCommitLayerTreePending",
     // Disable unused browser platform APIs / credential / autofill / worker subsystems (prevents SafariPlatformSupport.Helper).
     "WebAuthenticationEnabled",
     "WebAuthenticationASEnabled",
@@ -5679,5 +5655,10 @@ mod stage_layout_tests {
         assert!(!crate::is_allowed_app_navigation(
             &tauri::Url::parse("https://example.com").unwrap()
         ));
+    }
+
+    #[test]
+    fn disabled_webkit_features_do_not_starve_layer_tree_commits() {
+        assert!(!DISABLED_WEBKIT_FEATURES.contains(&"AllowMultipleCommitLayerTreePending"));
     }
 }
