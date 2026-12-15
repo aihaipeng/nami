@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Bookmark, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import { handleDialogEscape, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
@@ -162,12 +162,16 @@ export function BookmarkPickerDialog({
 
   const removeOptionIndex = groups.length;
   const hasActiveOption = activeIndex >= 0 && activeIndex < optionCount;
+  const isRemoveActive = hasRemoveOption && activeIndex === removeOptionIndex;
+  let confirmLabelKey: 'bookmarkPickerRemoveConfirm' | 'bookmarkPickerDone' | 'bookmarkPickerSelect' = 'bookmarkPickerSelect';
+  if (isRemoveActive) confirmLabelKey = 'bookmarkPickerRemoveConfirm';
+  else if (activeIndex >= 0 && groups[activeIndex]?.id === currentBookmarkId) confirmLabelKey = 'bookmarkPickerDone';
 
   const body = <>
     <div className="bookmark-picker-header">
       <strong id={titleId} className="bookmark-dialog-title">
         <span className="bookmark-dialog-title-icon" data-symbol="bookmark" aria-hidden="true">
-          <Bookmark className="bookmark-dialog-title-svg" strokeWidth={2.1} aria-hidden="true" />
+          <HistoryIcon name="bookmark" />
         </span>
         <span>{t('bookmarkPickerTitle')}</span>
       </strong>
@@ -248,12 +252,12 @@ export function BookmarkPickerDialog({
       <button
         type="button"
         data-picker-action="confirm"
-        className="bookmark-dialog-primary"
+        className={isRemoveActive ? 'clipboard-delete-confirm-action' : 'bookmark-dialog-primary'}
         disabled={!hasActiveOption}
         aria-keyshortcuts="Enter"
         onClick={handleConfirm}
       >
-        {t(hasRemoveOption && activeIndex === removeOptionIndex ? 'bookmarkPickerRemoveConfirm' : 'bookmarkPickerSelect')}
+        {t(confirmLabelKey)}
         <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
       </button>
     </div>

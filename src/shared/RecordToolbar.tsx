@@ -303,7 +303,7 @@ export function RecordToolbar({
             if (nextId) highlightOption(nextId, true);
             return;
           }
-          if (!modified && event.key === 'ArrowLeft') {
+          if (!modified && (event.key === 'Backspace' || event.key === 'Delete')) {
             event.preventDefault();
             event.stopPropagation();
             if (!event.repeat && currentBookmark && onDeleteBookmark) {
@@ -410,7 +410,6 @@ export function RecordToolbar({
                 className="history-filter-row-action"
                 data-bookmark-inline-action="edit"
                 aria-label={`${t('editBookmark')}: ${group.name}`}
-                title={t('editBookmark')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -426,7 +425,6 @@ export function RecordToolbar({
                 className="history-filter-row-action history-filter-row-action-delete"
                 data-bookmark-inline-action="delete"
                 aria-label={`${t('deleteBookmark')}: ${group.name}`}
-                title={t('deleteBookmark')}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={(event) => {
                   event.stopPropagation();

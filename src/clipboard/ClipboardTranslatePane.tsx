@@ -211,7 +211,7 @@ export function ClipboardDetailTranslate({
     || Boolean(activeSlotUnsupported)
     || Boolean(notice)
     || !displayedText
-    ? '-'
+    ? '—'
     : characterCount.toLocaleString('en');
   const sourceDisplayLabel = source === 'auto'
     ? (detectedSource ? `${t('autoDetect')} · ${languageName(detectedSource, t)}` : t('autoDetect'))
@@ -333,6 +333,15 @@ export function ClipboardDetailTranslate({
         <button key="source" type="button" role="tab" data-tab="source" aria-selected={currentTab === 'source'} tabIndex={currentTab === 'source' ? 0 : -1} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
       <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
+        <span className="history-action" data-action="translate">
+          <button type="button"
+            className="icon-button"
+            aria-label={t('back')}
+            disabled={!native || busy}
+            onClick={() => { void onExitTranslate(); }}>
+            <Undo2 aria-hidden="true" />
+          </button>
+        </span>
         {renderPaste && <span className="history-action" data-action="paste">
           <button
             type="button"
@@ -353,15 +362,6 @@ export function ClipboardDetailTranslate({
             {doneKey === 'copy' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <HistoryIcon name="doc.on.doc" />}
           </button>
         </span>}
-        <span className="history-action" data-action="translate">
-          <button type="button"
-            className="icon-button"
-            aria-label={t('back')}
-            disabled={!native || busy}
-            onClick={() => { void onExitTranslate(); }}>
-            <Undo2 aria-hidden="true" />
-          </button>
-        </span>
         <span className="history-action" data-action="language">
           <SearchableDropdown
             value={activePickerValue}
@@ -395,7 +395,9 @@ export function ClipboardDetailTranslate({
             searchable={false}
             menuWidth={216}
             triggerTitle={t('switchTranslationEngine')}
-            iconTrigger={<ArrowLeftRight aria-hidden="true" />}
+            iconTrigger={serviceMeta.icon
+              ? <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="clipboard-translate-service-icon" />
+              : <ArrowLeftRight aria-hidden="true" />}
             side="bottom"
             align="end"
             disabled={dropdownsDisabled}

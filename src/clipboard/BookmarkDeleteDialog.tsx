@@ -2,11 +2,12 @@ import { useEffect, useId, useLayoutEffect, useRef, type PointerEvent as ReactPo
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { BookmarkOff } from 'lucide-react';
+import { ActivityBeam } from '../shared/ActivityBeam';
 import type { BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { HistoryIcon } from '../translation/HistoryIcon';
 
 const deleteDialogOutsideSwallower = createOutsideInteractionSwallower();
 
@@ -92,7 +93,10 @@ export function BookmarkDeleteDialog({
     if (!busyRef.current) cancelRef.current();
   }
 
-  const description = (count === 1 ? t('bookmarkDeleteMessageOne') : t('bookmarkDeleteMessage'))
+  let descriptionKey: 'bookmarkDeleteMessageEmpty' | 'bookmarkDeleteMessageOne' | 'bookmarkDeleteMessage' = 'bookmarkDeleteMessage';
+  if (count <= 0) descriptionKey = 'bookmarkDeleteMessageEmpty';
+  else if (count === 1) descriptionKey = 'bookmarkDeleteMessageOne';
+  const description = t(descriptionKey)
     .replace('{name}', group.name)
     .replace('{count}', count.toLocaleString('en'));
 
@@ -114,9 +118,10 @@ export function BookmarkDeleteDialog({
       }}
       onCancel={(event) => { event.preventDefault(); if (!busyRef.current) cancelRef.current(); }}
     >
+      <ActivityBeam label={t('working')} active={busy} />
       <strong id={titleId} className="bookmark-dialog-title">
-        <span className="bookmark-dialog-title-icon" data-symbol="bookmark.slash" aria-hidden="true">
-          <BookmarkOff className="bookmark-dialog-title-svg" strokeWidth={2.1} aria-hidden="true" />
+        <span className="bookmark-dialog-title-icon clipboard-dialog-title-danger" data-symbol="trash" aria-hidden="true">
+          <HistoryIcon name="trash" />
         </span>
         <span>{t('bookmarkDeleteTitle')}</span>
       </strong>

@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { HistoryIcon } from '../translation/HistoryIcon';
 
 // Module-scoped so the gesture swallower survives dialog unmount on scrim pointerdown.
 const deleteConfirmOutsideSwallower = createOutsideInteractionSwallower();
@@ -87,7 +88,12 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
   }
 
   const body = <>
-    <strong id={titleId}>{t('clipboardDeleteMarkedTitle')}</strong>
+    <strong id={titleId} className="bookmark-dialog-title">
+      <span className="bookmark-dialog-title-icon clipboard-dialog-title-danger" data-symbol="trash" aria-hidden="true">
+        <HistoryIcon name="trash" />
+      </span>
+      <span>{t('clipboardDeleteMarkedTitle')}</span>
+    </strong>
     <p id={descriptionId}>{description}</p>
     <div className="clipboard-delete-confirm-actions">
       <button type="button" data-delete-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>{t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span></button>
