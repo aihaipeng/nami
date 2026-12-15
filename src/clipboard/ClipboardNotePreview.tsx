@@ -8,6 +8,7 @@ import {
   resolveListTextDisplay,
 } from './ClipboardTextPreview';
 import { formatListTitle, hasAtLeastUnicodeScalars } from './previewText';
+import type { LocalPathPlatform } from './contentRecognition';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
@@ -19,6 +20,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   mediaActive = active,
   linkPreviewEnabled = true,
   imageFilePreviewEnabled = true,
+  platform,
   t,
 }: {
   record: ClipboardRecord;
@@ -28,13 +30,14 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
   mediaActive?: boolean;
   linkPreviewEnabled?: boolean;
   imageFilePreviewEnabled?: boolean;
+  platform?: LocalPathPlatform;
   t?: Translate;
 }) {
   const summaryDisplay = useMemo(
     () => (record.kind === 'text'
-      ? resolveListTextDisplay(record.text, record.textSubtype, hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS))
+      ? resolveListTextDisplay(record.text, record.textSubtype, hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS), platform)
       : null),
-    [record.kind, record.text, record.textSubtype],
+    [record.kind, record.text, record.textSubtype, platform],
   );
   const effectiveKind = record.kind === 'text'
     ? (record.textSubtype ?? (summaryDisplay?.match.kind !== 'plain' ? summaryDisplay?.match.kind : undefined))

@@ -453,24 +453,71 @@ describe('clipboard L1 text content recognition', () => {
       expect(recognizeClipboardText(num).match.kind, num).toBe('number');
     }
 
-    for (const fp of [
+    const macPaths = [
+      '/Applications/Nami.app',
+      '/Library/Application Support/dev.local.nami/nami.sqlite3',
+      '/System/Library/CoreServices',
       '/Users/demo/My File.png',
+      '/Volumes/Backup/data.zip',
+      '/private/var/folders/x/y',
+      '/tmp',
+      '/tmp/',
+      '/opt/homebrew/bin',
       '/usr/local/bin/nami',
+      '~/Desktop',
       '~/Documents/notes.md',
+    ];
+    const winPaths = [
+      '~\\Pictures\\shot.png',
       'C:\\Users\\demo\\file.txt',
+      'D:/Exports/banner.png',
       '"C:\\Users\\demo\\My File.txt"',
       '\\\\?\\C:\\Users\\demo\\file.txt',
-    ]) {
+    ];
+    for (const fp of [...macPaths, ...winPaths]) {
       expect(recognizeClipboardText(fp).match.kind, fp).toBe('filePath');
+      expect(mayHaveTextOpenTarget(fp), fp).toBe(true);
+    }
+    for (const fp of macPaths) {
+      expect(recognizeClipboardText(fp, false, { platform: 'macos' }).match.kind, `macOS:${fp}`).toBe('filePath');
+      expect(mayHaveTextOpenTarget(fp, 'macos'), `macOS:${fp}`).toBe(true);
+    }
+    for (const winFp of winPaths) {
+      expect(recognizeClipboardText(winFp, false, { platform: 'macos' }).match.kind, `macOS rejects Win:${winFp}`).not.toBe('filePath');
+      expect(mayHaveTextOpenTarget(winFp, 'macos'), `macOS rejects Win:${winFp}`).toBe(false);
+      expect(recognizeClipboardText(winFp, false, { platform: 'windows' }).match.kind, `Windows:${winFp}`).toBe('filePath');
+      expect(mayHaveTextOpenTarget(winFp, 'windows'), `Windows:${winFp}`).toBe(true);
+    }
+    expect(recognizeClipboardText('~/Desktop', false, { platform: 'windows' }).match.kind).toBe('filePath');
+    expect(mayHaveTextOpenTarget('~/Desktop', 'windows')).toBe(true);
+    for (const posixFp of macPaths.filter((p) => p.startsWith('/'))) {
+      expect(recognizeClipboardText(posixFp, false, { platform: 'windows' }).match.kind, `Windows rejects POSIX:${posixFp}`).not.toBe('filePath');
+      expect(mayHaveTextOpenTarget(posixFp, 'windows'), `Windows rejects POSIX:${posixFp}`).toBe(false);
     }
     for (const notFp of [
       '//example.com/path',
       '/dev/null',
+      '/learn',
+      '/compact',
+      '/help',
+      '/commit fix bug',
+      '/plan fix/bug',
+      '/api/v1/users',
+      '/v1/clipboard/sync',
+      '/users/123',
+      '/Users apple',
+      '/tmp foo',
+      '/tmp/[a-z]+/gi',
+      '/',
+      '~',
       '\\\\server\\share\\doc.pdf',
+      'C:\\Temp\\NUL.png',
+      'C:\\Temp\\a.txt:Zone.Identifier',
       '/^[a-z]+$/gi',
       'file:///tmp/test.txt',
     ]) {
       expect(recognizeClipboardText(notFp).match.kind, notFp).not.toBe('filePath');
+      expect(mayHaveTextOpenTarget(notFp), notFp).toBe(false);
     }
 
     for (const ftp of [

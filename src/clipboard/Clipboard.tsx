@@ -103,6 +103,7 @@ const ClipboardRow = memo(function ClipboardRow({
   linkPreviewEnabled,
   imageFilePreviewEnabled,
   primaryModifier,
+  platform,
   t,
   handlersRef,
 }: {
@@ -127,6 +128,7 @@ const ClipboardRow = memo(function ClipboardRow({
   linkPreviewEnabled: boolean;
   imageFilePreviewEnabled: boolean;
   primaryModifier: 'meta' | 'control';
+  platform: ViewProps['snapshot']['capabilities']['platform'];
   t: ViewProps['t'];
   handlersRef: RefObject<ClipboardRowHandlers>;
 }) {
@@ -184,10 +186,10 @@ const ClipboardRow = memo(function ClipboardRow({
       onAuxClick={(event) => handlersRef.current.onAuxClickRow(event)}
     >
       {record.title
-        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageFilePreviewEnabled={imageFilePreviewEnabled} t={t} />
+        ? <ClipboardNotePreview record={record} revealed={revealed} native={native} active={active && visible} mediaActive={active} linkPreviewEnabled={linkPreviewEnabled} imageFilePreviewEnabled={imageFilePreviewEnabled} platform={platform} t={t} />
         : record.kind !== 'text'
           ? <ClipboardMedia record={record} native={native} active={active} maxDisplayHeight={imageHeight} imageFilePreviewEnabled={imageFilePreviewEnabled} t={t} />
-          : <ClipboardTextPreview layout="list" text={record.text} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} className="history-preview history-text-preview" />}
+          : <ClipboardTextPreview layout="list" text={record.text} textSubtype={record.textSubtype} native={native} active={active && visible} linkPreviewEnabled={linkPreviewEnabled} platform={platform} className="history-preview history-text-preview" />}
       {bookmarked && <span className="clipboard-row-bookmark" aria-hidden="true"><HistoryIcon name="bookmark.fill" /></span>}
     </button>
     {quickHint !== undefined && <span className="clipboard-quick-paste-hint" aria-hidden="true">{quickHint}</span>}
@@ -407,7 +409,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (record.kind !== 'text' || !record.text.trim()) return false;
     if (record.textSubtype === 'link' || record.textSubtype === 'email' || record.textSubtype === 'color') return false;
     const summaryTruncated = hasAtLeastUnicodeScalars(record.text, TEXT_SUMMARY_MAX_CHARS);
-    const { match } = resolveListTextDisplay(record.text, record.textSubtype, summaryTruncated);
+    const { match } = resolveListTextDisplay(record.text, record.textSubtype, summaryTruncated, snapshot.capabilities.platform);
     return isTranslatableTextKind(match.kind);
   };
   const selection = snapshot.window.clipboardDetailVisible ? snapshot.window.clipboardDetailId : selected;
@@ -1105,7 +1107,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
   function openContextMenu(record: ClipboardRecord, x: number, y: number) {
     const seq = ++menuSeq.current;
-    if (record.kind !== 'text' || !usableShortcut('openTarget') || !mayHaveTextOpenTarget(record.text)) {
+    if (record.kind !== 'text' || !usableShortcut('openTarget') || !mayHaveTextOpenTarget(record.text, snapshot.capabilities.platform)) {
       setMenu({ id: record.id, x, y, seq, openTargetKind: null });
       return;
     }
@@ -1772,6 +1774,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const showHintsNow = active && showQuickPasteHints && !menuOpen && !editorBlocked && !pendingDelete;
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const primaryModifier = snapshot.capabilities.primaryModifier;
+  const platform = snapshot.capabilities.platform;
   const menuId = menu?.id;
 
   const canRevealNotes = active && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady;
@@ -1809,6 +1812,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       linkPreviewEnabled={linkPreviewEnabled}
       imageFilePreviewEnabled={imageFilePreviewEnabled}
       primaryModifier={primaryModifier}
+      platform={platform}
       t={t}
       handlersRef={rowHandlersRef}
     />;
@@ -1836,6 +1840,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     linkPreviewEnabled,
     imageFilePreviewEnabled,
     primaryModifier,
+    platform,
     t,
   ]);
   const pinnedSource = useMemo(

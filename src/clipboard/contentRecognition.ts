@@ -1,3 +1,5 @@
+import { isLocalFilePathText, type LocalPathPlatform } from './localPath';
+export type { LocalPathPlatform };
 import { isValidCronExpression } from './smartCron';
 import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
@@ -642,17 +644,9 @@ function isMultilineCode(sample: string): boolean {
   return signals >= 2;
 }
 
-// --- Extra visual classifiers (filePath / imageData / number / curl / base64 / table / markdown) ---
+// --- Extra visual classifiers (imageData / number / curl / base64 / table / markdown) ---
 
-const MAX_LOCAL_PATH_CHARS = 4096;
 const MAX_SMART_VISUAL_TEXT_CHARS = 200_000;
-const PATH_CONTROL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
-const REGEX_LITERAL_META_RE = /[\^$[\]()|\\+*?]/;
-const WINDOWS_RESERVED_NAMES = new Set([
-  'CON', 'PRN', 'AUX', 'NUL',
-  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
-  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
-]);
 const HEX_NUM_RE = /^0[xX][0-9a-fA-F](?:_?[0-9a-fA-F]){0,15}$/;
 const BIN_NUM_RE = /^0[bB][01](?:_?[01]){0,63}$/;
 const OCT_NUM_RE = /^0[oO][0-7](?:_?[0-7]){0,21}$/;
@@ -664,60 +658,6 @@ const TRUNCATED_CURL_SIGNAL_RE = /(?:^|\s)(?:-[XHdFGIAebu]|--(?:request|header|d
 const TRUNCATED_FENCE_OPEN_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n\S/;
 const DECODED_BASE64_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
 const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-function isSafeWindowsDrivePath(drivePath: string): boolean {
-  if (drivePath.length < 3 || !/^[A-Za-z]:[\\/]/.test(drivePath)) return false;
-  const rest = drivePath.slice(2);
-  if (rest.includes(':')) return false;
-  for (const segment of rest.split(/[\\/]/)) {
-    if (!segment) continue;
-    const stem = segment.split('.')[0].replace(/[ .]+$/, '').toUpperCase();
-    if (stem && WINDOWS_RESERVED_NAMES.has(stem)) return false;
-  }
-  return true;
-}
-
-function isLocalFilePathText(value: string): boolean {
-  if (value.length < 2 || value.length > MAX_LOCAL_PATH_CHARS + 2 || hasLineBreak(value) || PATH_CONTROL_RE.test(value)) {
-    return false;
-  }
-  let unquoted = value;
-  const first = value[0];
-  const last = value[value.length - 1];
-  if ((first === '"' && last === '"') || (first === '\'' && last === '\'')) {
-    const inner = value.slice(1, -1);
-    if (inner.includes(first)) return false;
-    unquoted = inner.trim();
-  }
-  if (unquoted.length < 2 || unquoted.length > MAX_LOCAL_PATH_CHARS) return false;
-
-  const c0 = unquoted.charCodeAt(0);
-  if (c0 === 126) { // '~'
-    const c1 = unquoted.charCodeAt(1);
-    return c1 === 47 || c1 === 92; // '~/' or '~\'
-  }
-  if (c0 === 47) { // '/'
-    if (unquoted.charCodeAt(1) === 47) return false; // '//'
-    if (unquoted === '/dev' || unquoted.startsWith('/dev/')) return false;
-    // Avoid matching regex literals such as `/^[a-z]+$/gi`.
-    const lastSlash = unquoted.lastIndexOf('/');
-    if (lastSlash > 1 && /^[dgimsuvy]*$/.test(unquoted.slice(lastSlash + 1))) {
-      const body = unquoted.slice(1, lastSlash);
-      if (REGEX_LITERAL_META_RE.test(body)) return false;
-    }
-    return true;
-  }
-  if (c0 === 92) { // '\\'
-    if (unquoted.startsWith('\\\\?\\')) {
-      return isSafeWindowsDrivePath(unquoted.slice(4));
-    }
-    return false; // Reject UNC shares like `\\server\share`.
-  }
-  if (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && unquoted.charCodeAt(1) === 58) {
-    return isSafeWindowsDrivePath(unquoted);
-  }
-  return false;
-}
 
 function isNumericLiteralText(value: string): boolean {
   if (value.length < 3 || value.length > 96 || value.charCodeAt(0) !== 48 || hasLineBreak(value)) {
@@ -991,14 +931,15 @@ function startsWithLocalFilePath(
   sample: string,
   c0: number,
   multiline: boolean,
+  platform?: LocalPathPlatform,
 ): boolean {
   return !multiline
     && (c0 === 47 || c0 === 126 || c0 === 92 || c0 === 34 || c0 === 39
       || (((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) && sample.charCodeAt(1) === 58))
-    && isLocalFilePathText(value);
+    && isLocalFilePathText(value, { platform });
 }
 
-export function hasPriorityNonStructuredPrefix(trimmed: string): boolean {
+export function hasPriorityNonStructuredPrefix(trimmed: string, platform?: LocalPathPlatform): boolean {
   const len = trimmed.length;
   if (len < 2) return false;
 
@@ -1006,7 +947,7 @@ export function hasPriorityNonStructuredPrefix(trimmed: string): boolean {
   const c0 = sample.charCodeAt(0);
   const multiline = sample.indexOf('\n') !== -1;
 
-  if (startsWithLocalFilePath(trimmed, sample, c0, multiline)) {
+  if (startsWithLocalFilePath(trimmed, sample, c0, multiline, platform)) {
     return true;
   }
 
@@ -1040,7 +981,7 @@ export function hasPriorityNonStructuredPrefix(trimmed: string): boolean {
 export function classifyPlainTextKind(
   value: string,
   summaryTruncated = false,
-  options?: { skipJson?: boolean; skipStructured?: boolean; rawTableInput?: string },
+  options?: { skipJson?: boolean; skipStructured?: boolean; rawTableInput?: string; platform?: LocalPathPlatform },
 ): PlainTextVisualKind {
   const rawTableInput = options?.rawTableInput;
   const skipStructured = options?.skipStructured ?? false;
@@ -1052,7 +993,7 @@ export function classifyPlainTextKind(
   const multiline = sample.indexOf('\n') !== -1;
 
   // 0. Local file paths ('/', '~/', '~\', 'C:\', 'C:/', '\\?\C:\', or symmetrically quoted)
-  if (startsWithLocalFilePath(value, sample, c0, multiline)) {
+  if (startsWithLocalFilePath(value, sample, c0, multiline, options?.platform)) {
     return 'filePath';
   }
 
@@ -1229,7 +1170,11 @@ export function isTranslatableTextKind(kind: RecognizedText['kind'] | null | und
   return kind != null && TRANSLATABLE_TEXT_KINDS.has(kind);
 }
 
-export function recognizeClipboardText(raw: string, summaryTruncated = false): TextRecognitionResult {
+export function recognizeClipboardText(
+  raw: string,
+  summaryTruncated = false,
+  options?: { platform?: LocalPathPlatform },
+): TextRecognitionResult {
   const { leading, trimmed, trailing } = trimClassifyNoiseBounds(raw);
   if (!trimmed) return { leading, trimmed, trailing, match: { kind: 'plain' } };
 
@@ -1269,6 +1214,6 @@ export function recognizeClipboardText(raw: string, summaryTruncated = false): T
 
   const color = parseClipboardColorTrimmed(trimmed);
   if (color) return { leading, trimmed, trailing, match: color };
-  const plainKind = classifyPlainTextKind(trimmed, summaryTruncated, { rawTableInput: raw });
+  const plainKind = classifyPlainTextKind(trimmed, summaryTruncated, { rawTableInput: raw, platform: options?.platform });
   return { leading, trimmed, trailing, match: { kind: plainKind } };
 }

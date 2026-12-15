@@ -4357,8 +4357,10 @@ describe('clipboard open target', () => {
       { id: 'mail-row', kind: 'text', text: 'hello+tag@example.test', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
       { id: 'color-row', kind: 'text', text: '#3b82f6', date: '2026-11-15T11:58:30Z', isFavorite: false, isPinned: false },
       { id: 'path-row', kind: 'text', text: '/Users/demo/notes.txt', date: '2026-11-15T11:58:00Z', isFavorite: false, isPinned: false },
-      { id: 'missing-path', kind: 'text', text: '/api/v1/users', date: '2026-11-15T11:57:00Z', isFavorite: false, isPinned: false },
+      { id: 'missing-path', kind: 'text', text: '/Users/demo/missing.txt', date: '2026-11-15T11:57:00Z', isFavorite: false, isPinned: false },
       { id: 'truncated-plain', kind: 'text', text: `https://example.test/${'a'.repeat(235)}`, date: '2026-11-15T11:56:00Z', isFavorite: false, isPinned: false },
+      { id: 'slash-cmd-row', kind: 'text', text: '/learn', date: '2026-11-15T11:55:30Z', isFavorite: false, isPinned: false },
+      { id: 'win-path-row', kind: 'text', text: 'C:\\Users\\demo\\Documents\\report.txt', date: '2026-11-15T11:55:15Z', isFavorite: false, isPinned: false },
       { id: 'plain-row', kind: 'text', text: 'Regular clipboard note', date: '2026-11-15T11:55:00Z', isFavorite: false, isPinned: false },
     ];
     const targetKinds: Record<string, 'link' | 'email' | 'file' | null> = {
@@ -4458,6 +4460,31 @@ describe('clipboard open target', () => {
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 
+    // Slash commands like `/learn` are rejected as paths synchronously: zero probes, keeps Translate (⌘T), omits Open.
+    const callsBeforeSlash = calls('clipboard_open_target').length;
+    fireEvent.contextMenu(row('slash-cmd-row'));
+    const slashMenu = screen.getByRole('menu');
+    expect(menuLayout(slashMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    expect(calls('clipboard_open_target')).toHaveLength(callsBeforeSlash);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+    // Windows-only paths on macOS are rejected synchronously: no filePath icon, zero probes, keeps Translate (⌘T).
+    expect(row('win-path-row').querySelector('[data-icon-kind="filePath"]')).toBeNull();
+    const callsBeforeWin = calls('clipboard_open_target').length;
+    fireEvent.contextMenu(row('win-path-row'));
+    const winMenu = screen.getByRole('menu');
+    expect(menuLayout(winMenu)).toEqual([
+      ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
+      ['Bookmark', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+    ]);
+    expect(calls('clipboard_open_target')).toHaveLength(callsBeforeWin);
+    fireEvent.pointerDown(document.body);
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
     // Plain prose opens synchronously with zero clipboard_open_target probes and includes Translate (⌘T).
     const callsBeforePlain = calls('clipboard_open_target').length;
     fireEvent.contextMenu(row('plain-row'));
@@ -4468,6 +4495,20 @@ describe('clipboard open target', () => {
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);
     expect(calls('clipboard_record_use')).toHaveLength(0);
+  });
+
+  it('scopes plain-text filePath icons to Windows paths when platform is windows', async () => {
+    bridge.snapshot.capabilities.platform = 'windows';
+    bridge.snapshot.capabilities.primaryModifier = 'control';
+    records = [
+      { id: 'win-row', kind: 'text', text: 'C:\\Users\\demo\\Documents\\report.txt', date: '2026-11-15T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'mac-row', kind: 'text', text: '/Users/apple/Work/nami', date: '2026-11-15T11:59:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(row('win-row')).toBeTruthy());
+
+    expect(row('win-row').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('filePath');
+    expect(row('mac-row').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).not.toBe('filePath');
   });
 
   it('exposes Translate menu and ⌘T only for plain, markdown, and table records', async () => {
