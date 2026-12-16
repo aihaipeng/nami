@@ -14,6 +14,7 @@ import { clearDetailLinkPreviewCache, getCachedDetailLinkPreview, putCachedDetai
 import * as contentRecognitionModule from '../../src/clipboard/contentRecognition';
 import * as smartDetailModule from '../../src/clipboard/smartDetail';
 import { formatLocalTimestamp } from '../../src/clipboard/smartDetail';
+import { PREVIEW_MAX_PARAGRAPH_BYTES, PREVIEW_MAX_TOTAL_BYTES } from '../../src/clipboard/previewText';
 import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
@@ -770,6 +771,18 @@ it('displays unified Text type label in the detail metadata footer for both plai
     expect(metadataText).not.toContain('Format');
     expect(typeValue()).toBe('Text');
   });
+});
+
+it('keeps the original view and copy routing when JSON exceeds the formatting budget', async () => {
+  const deep = '['.repeat(128) + '0' + ']'.repeat(128);
+  first().text = deep;
+  bridge.snapshot.capabilities.nativeHistory = true;
+  direct();
+  const pretty = await within(pane()).findByRole('tab', { name: 'Pretty' });
+  fireEvent.click(pretty);
+  expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
+  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(deep);
+  expect(calls('clipboard_detail_derived_set')).toHaveLength(0);
 });
 
 it('renders L2 color, JSON, and timestamp views in details without modifying the stored record', async () => {
@@ -3135,6 +3148,29 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Color');
 });
 
+it.each([
+  ['link', 'https://example.test/padded', 'example.test', '\n'.repeat(PREVIEW_MAX_TOTAL_BYTES)],
+  ['email', 'mailto:team@example.com', 'team', '\u3000'.repeat(Math.ceil(PREVIEW_MAX_PARAGRAPH_BYTES / 3))],
+  ['color', '#0ea5e9', null, ' '.repeat(PREVIEW_MAX_PARAGRAPH_BYTES)],
+] as const)('keeps the %s detail core visible when edge padding exceeds the preview budget', async (kind, core, styled, padding) => {
+  const raw = `${padding}\u200b${core}\u2060${padding}`;
+  first().text = raw;
+  first().characterCount = raw.length;
+  direct();
+  const detail = pane();
+  const preview = () => detail.querySelector('.clipboard-detail-text');
+  await waitFor(() => expect(preview()?.getAttribute('data-content-kind')).toBe(kind));
+  expect(preview()?.textContent?.length).toBe(core.length);
+  expect(preview()?.textContent).toBe(core);
+  expect(preview()?.querySelector('.clipboard-link-host')?.textContent ?? null).toBe(styled);
+  if (kind === 'link') {
+    fireEvent.click(within(detail).getByRole('button', { name: 'Copy Link' }));
+    await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: raw }));
+  }
+  fireEvent.click(within(detail).getByRole('button', { name: /^Copy$/ }));
+  await waitFor(() => expect(calls('clipboard_record_copy').at(-1)?.[1]).toMatchObject({ recordId: 'first' }));
+});
+
 it('detail view skips network link preview for ftp:// and mailto:, previews bare domains, and keeps filenames/package versions as Text', async () => {
   const sampleDate = '2026-12-02T12:00:00Z';
   const original = bridge.invoke.getMockImplementation()!;
@@ -3145,7 +3181,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
     return original(name, args);
   });
 
-  // 1. ftp:// belongs to Text (not Link), never triggers clipboard_link_preview_get, and omits Translate.
+  // 1. ftp:// belongs to Text (not Link), never triggers clipboard_link_preview_get, and supports Translate.
   records[1] = {
     ...first(),
     id: 'first',
@@ -3164,7 +3200,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('ftp://ftp.example.com/pub/release.tar.gz'));
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text');
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('40');
-  expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
+  expect(within(detail).getByRole('button', { name: 'Translate' })).toBeTruthy();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 
@@ -6122,6 +6158,9 @@ it('reports failures on derived smart-card copy, missing-image enlarge, and empt
 it('shows detail toolbar Translate only for plain, markdown, and table text records', async () => {
   const allowedSamples = [
     { id: 'plain', text: 'Background sync paused until verification completes.' },
+    { id: 'instruction', text: 'type your name here' },
+    { id: 'ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
+    { id: 'ftps', text: 'ftps://files.example.org/backup' },
     { id: 'plain-entity', text: '&lt;p&gt;Scheduled maintenance notice&lt;/p&gt;' },
     { id: 'plain-escape', text: 'First line\\nSecond line' },
     { id: 'plain-percent', text: 'Scheduled%20maintenance%20notice' },
@@ -6135,7 +6174,6 @@ it('shows detail toolbar Translate only for plain, markdown, and table text reco
     { id: 'token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
     { id: 'token-jwt', text: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U' },
     { id: 'image-data', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>' },
-    { id: 'ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
     { id: 'file-path', text: '~/Documents/notes.txt' },
     { id: 'time', text: '0 9 * * 1-5' },
     { id: 'number', text: '0xdeadbeef' },
@@ -7015,13 +7053,15 @@ it('zeroes temporary canvas after rasterizeVectorImageForEnlarge and rejects > 6
 });
 
 it('ignores clipboard_link_preview_updated with mismatched originUrl without poisoning cache', async () => {
+  const url = 'https://example.test/url-b';
+  const raw = `\u200b${' '.repeat(PREVIEW_MAX_PARAGRAPH_BYTES)}${url}\u0085\u2060`;
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
     textSubtype: 'link',
-    text: 'https://example.test/url-b',
-    characterCount: 26,
+    text: raw,
+    characterCount: raw.length,
     files: [],
   };
   const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -7063,14 +7103,15 @@ it('ignores clipboard_link_preview_updated with mismatched originUrl without poi
   const matchedImg = 'nami-media://localhost/link-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=2';
   await emit('clipboard_link_preview_updated', {
     recordId: 'first',
-    originUrl: 'https://example.test/url-b',
+    originUrl: raw,
     title: 'URL B Final',
     imageUrl: matchedImg,
     finalUrl: 'https://example.test/url-b/final',
   });
   await waitFor(() => expect(detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image')?.getAttribute('src')).toBe(matchedImg));
   expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('URL B Final');
-  expect(getCachedDetailLinkPreview('0:first:https://example.test/url-b')?.title).toBe('URL B Final');
+  expect(getCachedDetailLinkPreview(`0:first:${url}`)?.title).toBe('URL B Final');
+  expect(getCachedDetailLinkPreview(`0:first:${raw}`)).toBeUndefined();
 });
 
 it('clears stale openTargetKind on text edit, resets same-length card state via editRevision, and avoids duplicate recognizeClipboardText in Decoded tab', async () => {

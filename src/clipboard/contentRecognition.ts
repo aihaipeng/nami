@@ -3,11 +3,11 @@ export type { LocalPathPlatform };
 import { isValidCronExpression } from './smartCron';
 import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
+import { hasImageDataUriPrefix, hasSvgPrefix, parseSmartImageData } from './smartImageData';
 import { parseSmartMarkdown } from './smartMarkdown';
 import { isIpOrCidr, isIpv6OrCidr } from './smartNetwork';
 import { MAX_SMART_TABLE_CHARS, parseSmartTable } from './smartTable';
 import {
-  isClipboardFtpUrlTrimmed,
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
   parseClipboardLinkTrimmed,
@@ -28,7 +28,6 @@ export type PlainTextVisualKind =
   | 'id'
   | 'number'
   | 'filePath'
-  | 'ftp'
   | 'curl'
   | 'imageData';
 
@@ -49,7 +48,6 @@ export type RecognizedText =
   | { kind: 'id' }
   | { kind: 'number' }
   | { kind: 'filePath' }
-  | { kind: 'ftp' }
   | { kind: 'curl' }
   | { kind: 'imageData' };
 
@@ -128,8 +126,9 @@ const RFC2822_WEEKDAYS = new Set(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun
 
 const CLI_FLAG_ARG_RE = /^(?:-[A-Za-z0-9]|--[A-Za-z0-9]|\S*[/@=.~:+])/;
 const CLI_FS_ARG_RE = /^(?:-[A-Za-z]+|[./~])/;
-const CODE_START_RE = /^(?:import\s+(?:type\s+)?[\w*{]|export\s+(?:default\s+|const\s+|let\s+|function\s+|async\s+|class\s+|type\s+|interface\s+|enum\s+)|(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_${[][\w$,\s{}[\]:]*=\s*\S|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|type)\s+[A-Za-z_]|use\s+[A-Za-z_][A-Za-z0-9_]*::|def\s+[A-Za-z_]\w*\s*\(|from\s+[A-Za-z_][\w.]*\s+import\s+|func\s+(?:\([^)]+\)\s+)?[A-Za-z_]\w*\s*\(|#include\s+[<"]|package\s+[a-z_][\w.]*\s*;?|@(?:media|keyframes|supports|layer)\s+)/;
-const SINGLE_LINE_CSS_RE = /^[.#@:[\w][^{\n]{0,80}\{\s*[a-z-]+\s*:\s*[^;\n]+;?\s*\}$/;
+const CODE_START_RE = /^(?:import\s+(?:type\s+)?(?:["'*{]|[\w.]+(?:[ \t]+as[ \t]+\w+)?[ \t]*(?:[,;\r\n]|$|from\s+["']))|export\s+(?:default\s+|const\s+|let\s+|function\s+|async\s+|class\s+|type\s+|interface\s+|enum\s+)|(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(|(?:const|let|var)\s+[A-Za-z_${[][\w$,\s{}[\]:]*=\s*\S|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|type)\s+[A-Za-z_]\w*\s*[=({<:;]|use\s+[A-Za-z_][A-Za-z0-9_]*::|def\s+[A-Za-z_]\w*\s*\(|from\s+[A-Za-z_][\w.]*\s+import\s+|func\s+(?:\([^)]+\)\s+)?[A-Za-z_]\w*\s*\(|#include\s+[<"]|package\s+[a-z_][\w.]*[ \t]*(?:;|\r?\n|$)|@(?:media|keyframes|supports|layer)\s+)/;
+// Whitespace next to the value belongs to the value unless a semicolon separates it.
+const SINGLE_LINE_CSS_RE = /^[.#@:[\w][^{\n]{0,80}\{\s*[a-z-]+\s*:[^;\n]+(?:;\s*)?\}$/;
 const HTML_START_RE = /^(?:<!DOCTYPE\s+[A-Za-z][A-Za-z0-9:-]*|<\?xml\b|<[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]*?)?>)/i;
 const COMMENT_LINE_RE = /^(?:\/\/|\/\*|\*\/|\*\s|#!)/;
 const CODE_KEYWORD_START_RE = /^(?:if|else|for|while|switch|case|return|try|catch|finally|throw|break|continue|class|struct|enum|trait|impl|match|loop|async|await|const|let|var|function|export|import|pub|fn|def|func|package|using|namespace|type|interface)\b/;
@@ -463,10 +462,19 @@ function isTerminalCommand(sample: string, cmd: string, cmdEnd: number): boolean
   }
 
   const next = readWord(sample, argStart);
-  if (cmd === 'git') return CLI_GIT_SUBS.has(next.word) && (next.end === sample.length || !isWordChar(sample.charCodeAt(next.end)));
+  if (cmd === 'git') {
+    if (!CLI_GIT_SUBS.has(next.word)) return false;
+    return next.word !== 'status' || next.end === sample.length || /^ +(?:-|[./~]|[|&>])/.test(sample.slice(next.end));
+  }
   if (CLI_JS_PM.has(cmd)) return CLI_JS_PM_SUBS.has(next.word);
   if (cmd === 'cargo') return CLI_CARGO_SUBS.has(next.word);
-  if (cmd === 'go') return CLI_GO_SUBS.has(next.word);
+  if (cmd === 'go') {
+    if (!CLI_GO_SUBS.has(next.word)) return false;
+    const args = sample.slice(next.end).trimStart();
+    if (!args) return next.word !== 'get';
+    // Bare English words after “go get/test/…” are ambiguous without a flag or module path.
+    return next.word === 'mod' || next.word === 'env' || next.word === 'tool' || CLI_FLAG_ARG_RE.test(args);
+  }
   if (cmd === 'docker') {
     if (next.word === 'compose') {
       if (next.end === sample.length) return true;
@@ -509,12 +517,23 @@ function tryMatchTerminal(sample: string): boolean {
 function isSqlText(sample: string, firstWordLower: string, wordEnd: number): boolean {
   if (!SQL_FIRST_WORDS.has(firstWordLower) || wordEnd >= sample.length) return false;
   const sep = sample.charCodeAt(wordEnd);
-  if (sep !== 32 && sep !== 10 && sep !== 13) return false;
+  if (sep !== 32 && sep !== 10 && sep !== 13 && sep !== 9) return false;
+  if (sep === 9 && hasLineBreak(sample)) return false; // A TSV header can read "select\titem\tfrom\tqty".
   const rest = sample.slice(wordEnd);
-  if (firstWordLower === 'select') return /\bFROM\b/i.test(rest);
-  if (firstWordLower === 'insert') return /^\s+INTO\b/i.test(rest);
-  if (firstWordLower === 'update') return /^\s+\S+\s+SET\b/i.test(rest);
-  if (firstWordLower === 'delete') return /^\s+FROM\b/i.test(rest);
+  if (firstWordLower === 'select') {
+    if (/^\s+\d+(?:\.\d+)?\s*;?$/.test(rest)) return true;
+    const from = /\sFROM\s+(?=[\w"`[(])/i.exec(rest);
+    if (!from) return false;
+    const columns = rest.slice(0, from.index).trim();
+    if (!columns) return false;
+    // Require SQL structure on both sides of FROM, not just punctuation in prose.
+    const source = rest.slice(from.index + from[0].length);
+    if (!/^(?:["`[(]|[\w$]+(?:\.[\w$]+)*(?:\s*;|$|\s+(?:where|join|as|inner|left|right|full|cross|order|group|limit|offset|union|having)\b))/i.test(source)) return false;
+    return /[*(),`"']/.test(columns) || /^(?:(?:distinct|all)\s+)?[\w$.]+(?:\s+as\s+[\w$]+)?$/i.test(columns);
+  }
+  if (firstWordLower === 'insert') return /^\s+INTO\s+\S+\s*(?:\(|VALUES\b|SELECT\b)/i.test(rest);
+  if (firstWordLower === 'update') return /^\s+\S+\s+SET\s+\S+\s*=/i.test(rest);
+  if (firstWordLower === 'delete') return /^\s+FROM\s+\S+(?:\s*;|\s+(?:WHERE|USING)\b)/i.test(rest);
   if (firstWordLower === 'create') return /^\s+(?:OR\s+REPLACE\s+)?(?:TABLE|INDEX|VIEW|FUNCTION|TRIGGER)\b/i.test(rest);
   if (firstWordLower === 'alter') return /^\s+TABLE\b/i.test(rest);
   if (firstWordLower === 'drop') return /^\s+(?:TABLE|INDEX|VIEW)\b/i.test(rest);
@@ -653,11 +672,9 @@ const MAX_SMART_VISUAL_TEXT_CHARS = 200_000;
 const HEX_NUM_RE = /^0[xX][0-9a-fA-F](?:_?[0-9a-fA-F]){0,15}$/;
 const BIN_NUM_RE = /^0[bB][01](?:_?[01]){0,63}$/;
 const OCT_NUM_RE = /^0[oO][0-7](?:_?[0-7]){0,21}$/;
-const IMAGE_DATA_URI_PREFIX_RE = /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i;
-const IMAGE_DATA_BASE64_BODY_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TRUNCATED_CURL_URL_RE = /https?:\/\/[^\s'"`]+/i;
 const TRUNCATED_CURL_SIGNAL_RE = /(?:^|\s)(?:-[XHdFGIAebu]|--(?:request|header|data(?:-(?:raw|binary|ascii|urlencode))?|json|form(?:-string)?|head|get|user(?:-agent)?|referer|cookie|oauth2-bearer))(?:\s|=|$)/;
-const TRUNCATED_FENCE_OPEN_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n\S/;
+const TRUNCATED_FENCE_OPEN_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})(?:[ \t]*[^\s`~]+)?[ \t]*\r?\n\S/;
 
 function isNumericLiteralText(value: string): boolean {
   if (value.length < 3 || value.length > 96 || value.charCodeAt(0) !== 48 || hasLineBreak(value)) {
@@ -668,142 +685,6 @@ function isNumericLiteralText(value: string): boolean {
   if (c1 === 98 || c1 === 66) return BIN_NUM_RE.test(value);
   if (c1 === 111 || c1 === 79) return OCT_NUM_RE.test(value);
   return false;
-}
-
-export function stripLeadingSvgProlog(raw: string): string {
-  let rest = raw.trimStart();
-  while (true) {
-    if (rest.startsWith('<?xml')) {
-      const end = rest.indexOf('?>');
-      if (end === -1) return '';
-      rest = rest.slice(end + 2).trimStart();
-    } else if (/^<!DOCTYPE\s+svg\b/i.test(rest)) {
-      const end = rest.indexOf('>');
-      if (end === -1) return '';
-      rest = rest.slice(end + 1).trimStart();
-    } else if (rest.startsWith('<!--')) {
-      const end = rest.indexOf('-->');
-      if (end === -1) return '';
-      rest = rest.slice(end + 3).trimStart();
-    } else {
-      break;
-    }
-  }
-  return rest;
-}
-
-export function stripTrailingHtmlComments(raw: string): string {
-  let rest = raw.trimEnd();
-  while (rest.endsWith('-->')) {
-    const start = rest.lastIndexOf('<!--');
-    if (start === -1) break;
-    rest = rest.slice(0, start).trimEnd();
-  }
-  return rest;
-}
-
-function scanTagEndRespectingQuotes(markup: string, startLt: number): number {
-  let quote = 0;
-  for (let i = startLt + 1; i < markup.length; i += 1) {
-    const ch = markup.charCodeAt(i);
-    if (quote !== 0) {
-      if (ch === quote) quote = 0;
-    } else if (ch === 34 || ch === 39) {
-      quote = ch;
-    } else if (ch === 62) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** Verifies that `svg` (already stripped of outer prolog/comments) contains a single root `<svg>...</svg>` element. */
-export function hasSingleRootSvgElement(svg: string): boolean {
-  const len = svg.length;
-  let depth = 0;
-  let pos = 0;
-
-  while (pos < len) {
-    const lt = svg.indexOf('<', pos);
-    if (lt === -1) break;
-    if (svg.startsWith('<!--', lt)) {
-      const end = svg.indexOf('-->', lt + 4);
-      if (end === -1) return false;
-      pos = end + 3;
-      continue;
-    }
-    if (svg.startsWith('<![CDATA[', lt)) {
-      const end = svg.indexOf(']]>', lt + 9);
-      if (end === -1) return false;
-      pos = end + 3;
-      continue;
-    }
-    if (svg.startsWith('</', lt)) {
-      const gt = svg.indexOf('>', lt + 2);
-      if (gt === -1) return false;
-      if (svg.slice(lt + 2, gt).trim().toLowerCase() === 'svg') {
-        depth -= 1;
-        if (depth < 0) return false;
-        if (depth === 0) return gt + 1 === len;
-      }
-      pos = gt + 1;
-      continue;
-    }
-    const gt = scanTagEndRespectingQuotes(svg, lt);
-    if (gt === -1) return false;
-    if (svg.slice(lt + 1, lt + 4).toLowerCase() === 'svg') {
-      const afterName = svg.charCodeAt(lt + 4);
-      if (afterName <= 32 || afterName === 62 || afterName === 47) {
-        if (depth === 0 && lt > 0) return false;
-        if (svg.charCodeAt(gt - 1) !== 47) {
-          depth += 1;
-        } else if (depth === 0) {
-          return gt + 1 === len;
-        }
-      }
-    }
-    pos = gt + 1;
-  }
-
-  return false;
-}
-
-function isInlineSvgText(value: string, sample: string, summaryTruncated: boolean): boolean {
-  const head = stripLeadingSvgProlog(sample);
-  if (!/^<svg(?=[\s>])/i.test(head)) return false;
-  if (summaryTruncated) return true;
-  if (value.length > MAX_SMART_VISUAL_TEXT_CHARS || head.indexOf('>') === -1) return false;
-  const tail = stripTrailingHtmlComments(stripLeadingSvgProlog(value));
-  if (tail.length < 11 || tail.slice(-6).toLowerCase() !== '</svg>') return false;
-  return hasSingleRootSvgElement(tail);
-}
-
-function isImageDataUriText(value: string, sample: string, summaryTruncated: boolean): boolean {
-  if (sample.length < 15) return false;
-  const match = IMAGE_DATA_URI_PREFIX_RE.exec(sample);
-  if (!match) return false;
-  const prefix = match[0];
-  const lowerPrefix = prefix.toLowerCase();
-  const isBase64 = lowerPrefix.endsWith(';base64,');
-  const isSvg = lowerPrefix.startsWith('data:image/svg+xml');
-  if (summaryTruncated) {
-    return sample.length > prefix.length;
-  }
-  if (value.length > MAX_SMART_VISUAL_TEXT_CHARS) return false;
-  const payload = value.slice(prefix.length);
-  if (!payload) return false;
-  if (isBase64) {
-    const clean = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload;
-    return clean.length >= 8 && clean.length % 4 !== 1 && IMAGE_DATA_BASE64_BODY_RE.test(clean);
-  }
-  if (!isSvg) return false;
-  let decoded = payload;
-  try {
-    decoded = decodeURIComponent(payload);
-  } catch {
-    // Allow unencoded inline SVG in data:image/svg+xml,...
-  }
-  return isInlineSvgText(decoded, decoded.slice(0, MAX_SAMPLE_CHARS), false);
 }
 
 function isCurlCommandText(value: string, sample: string, summaryTruncated: boolean): boolean {
@@ -818,10 +699,8 @@ function isCurlCommandText(value: string, sample: string, summaryTruncated: bool
 }
 
 function isTableText(value: string, sample: string, summaryTruncated: boolean): boolean {
-  if (sample.indexOf('\t') === -1 || (sample.indexOf('\n') === -1 && sample.indexOf('\r') === -1)) return false;
-  if (!summaryTruncated) {
-    return value.length <= MAX_SMART_TABLE_CHARS && parseSmartTable(value) !== null;
-  }
+  if (!summaryTruncated) return value.length <= MAX_SMART_TABLE_CHARS && parseSmartTable(value) !== null;
+  if (!sample.includes('\t')) return false;
   const lastNl = sample.lastIndexOf('\n');
   if (lastNl === -1) return false;
   const completePrefix = sample.slice(0, lastNl);
@@ -927,7 +806,7 @@ export function classifyPlainTextKind(
     return 'filePath';
   }
 
-  if (len < 3) return 'plain';
+  if (len < 3 && c0 !== 58) return 'plain';
 
   // 1. JSON ('{' or '[') or attribute-selector CSS ('[attr] { ... }')
   if (c0 === 123 || c0 === 91) {
@@ -938,7 +817,7 @@ export function classifyPlainTextKind(
 
   // 2. Inline SVG / HTML / XML ('<')
   if (c0 === 60) {
-    if (isInlineSvgText(value, sample, summaryTruncated)) return 'imageData';
+    if (!skipStructured && (summaryTruncated ? hasSvgPrefix(sample) : parseSmartImageData(value))) return 'imageData';
     if (isHtmlMarkup(sample)) return 'code';
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
@@ -1001,13 +880,8 @@ export function classifyPlainTextKind(
   // 9. ASCII letter start -> O(1) first-word dispatch
   if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
     // 9a. Image data URI ('data:image/...')
-    if ((c0 === 100 || c0 === 68) && isImageDataUriText(value, sample, summaryTruncated)) {
+    if (!skipStructured && (c0 === 100 || c0 === 68) && (summaryTruncated ? hasImageDataUriPrefix(sample) : parseSmartImageData(value))) {
       return 'imageData';
-    }
-
-    // 9a'. FTP / FTPS transfer URL ('ftp://...' or 'ftps://...')
-    if ((c0 === 102 || c0 === 70) && isClipboardFtpUrlTrimmed(value, summaryTruncated)) {
-      return 'ftp';
     }
 
     const { word, end } = readWord(sample, 0);
@@ -1041,7 +915,6 @@ export function classifyPlainTextKind(
       !multiline
       && !summaryTruncated
       && ((c0 >= 65 && c0 <= 70) || (c0 >= 97 && c0 <= 102))
-      && value.indexOf(':') !== -1
       && isIpv6OrCidr(value)
     ) {
       return 'ip';

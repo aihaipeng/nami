@@ -1867,8 +1867,9 @@ mod tests {
         }
 
         assert!(normalize_link_url("https://user:pass@example.com").is_none());
+        assert!(normalize_link_url("github.com/aihaipeng/nami#readme").is_none());
         assert_eq!(
-            normalize_link_url("github.com/aihaipeng/nami#readme")
+            normalize_link_url("https://github.com/aihaipeng/nami#readme")
                 .as_ref()
                 .map(Url::as_str),
             Some("https://github.com/aihaipeng/nami")

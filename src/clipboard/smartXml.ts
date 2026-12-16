@@ -140,9 +140,9 @@ function scanDoctypeEnd(text: string, startLt: number): number {
   return -1;
 }
 
-function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
+function parseXmlDocument(trimmed: string, svgOnly = false): ParsedXmlDocument | null {
   const len = trimmed.length;
-  if (len < 7 || len > MAX_SMART_XML_CHARS) return null;
+  if (len < 6 || len > MAX_SMART_XML_CHARS) return null;
   if (trimmed.charCodeAt(0) !== 60 || trimmed.charCodeAt(len - 1) !== 62) return null;
 
   const prolog: XmlMiscNode[] = [];
@@ -169,7 +169,7 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
         if (chunk.trim().length > 0) return null;
       } else {
         if (!countNode()) return null;
-        stack[stack.length - 1].children.push({ kind: 'text', text: chunk });
+        if (!svgOnly) stack[stack.length - 1].children.push({ kind: 'text', text: chunk });
       }
       pos = end;
       continue;
@@ -184,7 +184,7 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
       const raw = trimmed.slice(pos, end + 3);
       if (!countNode()) return null;
       if (stack.length > 0) {
-        stack[stack.length - 1].children.push({ kind: 'comment', raw });
+        if (!svgOnly) stack[stack.length - 1].children.push({ kind: 'comment', raw });
       } else if (!root) {
         prolog.push({ kind: 'comment', raw });
       } else {
@@ -211,7 +211,7 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
       const raw = trimmed.slice(pos, end + 2);
       if (!countNode()) return null;
       if (stack.length > 0) {
-        stack[stack.length - 1].children.push({ kind: 'pi', raw });
+        if (!svgOnly) stack[stack.length - 1].children.push({ kind: 'pi', raw });
       } else if (!root) {
         prolog.push({ kind: 'pi', raw, isXmlDecl });
       } else {
@@ -227,7 +227,7 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
       const end = trimmed.indexOf(']]>', pos + 9);
       if (end === -1) return null;
       if (!countNode()) return null;
-      stack[stack.length - 1].children.push({ kind: 'cdata', raw: trimmed.slice(pos, end + 3) });
+      if (!svgOnly) stack[stack.length - 1].children.push({ kind: 'cdata', raw: trimmed.slice(pos, end + 3) });
       pos = end + 3;
       continue;
     }
@@ -280,6 +280,11 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
     elementCount += 1;
     if (!countNode()) return null;
 
+    // A preview only needs balanced tags, not an AST retaining every SVG path.
+    if (svgOnly && selfClosing && stack.length > 0) {
+      pos = gt + 1;
+      continue;
+    }
     const element: XmlElementNode = {
       kind: 'element',
       name,
@@ -289,7 +294,8 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
     };
     if (stack.length === 0) {
       root = element;
-    } else {
+      if ((root.name.toLowerCase() === 'svg') !== svgOnly) return null;
+    } else if (!svgOnly) {
       stack[stack.length - 1].children.push(element);
     }
     if (!selfClosing) {
@@ -300,12 +306,14 @@ function parseXmlDocument(trimmed: string): ParsedXmlDocument | null {
   }
 
   if (stack.length !== 0 || !root) return null;
-  const rootLower = root.name.toLowerCase();
-  if (rootLower === 'svg') return null;
-  if (!hasXmlDecl && (hasHtmlDoctype || rootLower === 'html')) return null;
-  if (!hasXmlDecl && elementCount < 2) return null;
+  if (!svgOnly && !hasXmlDecl && (hasHtmlDoctype || root.name.toLowerCase() === 'html' || elementCount < 2)) return null;
 
   return { prolog, root, epilog, hasXmlDecl, elementCount };
+}
+
+export function svgOpenTagEnd(svg: string): number {
+  const doc = parseXmlDocument(svg, true);
+  return doc ? doc.root.openTagRaw.length - 1 : -1;
 }
 
 function hasInlineMixedContent(children: XmlChildNode[]): boolean {

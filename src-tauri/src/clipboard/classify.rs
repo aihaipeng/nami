@@ -6,6 +6,8 @@ pub const TEXT_SUBTYPE_EMAIL: &str = "email";
 pub const TEXT_SUBTYPE_COLOR: &str = "color";
 
 const MAX_LINK_OR_EMAIL_UTF16: usize = 4096;
+// A UTF-16 code unit accounts for at most three bytes in UTF-8.
+pub(super) const MAX_LINK_OR_EMAIL_UTF8_BYTES: usize = MAX_LINK_OR_EMAIL_UTF16 * 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedLink {
@@ -50,10 +52,25 @@ fn is_edge_noise(ch: char) -> bool {
     ch.is_whitespace() || is_zero_width_noise(ch)
 }
 
+// Skip long runs of ASCII padding a cache line at a time. Only space bytes
+// are removed here, so both slice boundaries remain valid UTF-8.
+const SPACE_BLOCK: [u8; 64] = [b' '; 64];
+
+pub fn trim_start_classify_noise(mut raw: &str) -> &str {
+    while raw.as_bytes().starts_with(&SPACE_BLOCK) {
+        raw = &raw[SPACE_BLOCK.len()..];
+    }
+    raw.trim_start_matches(is_edge_noise)
+}
+
 /// Trims leading and trailing whitespace plus invisible copy-noise characters
 /// (BOM and zero-width formatters) without mutating stored text.
 pub fn trim_classify_noise(raw: &str) -> &str {
-    raw.trim_matches(is_edge_noise)
+    let mut rest = trim_start_classify_noise(raw);
+    while rest.as_bytes().ends_with(&SPACE_BLOCK) {
+        rest = &rest[..rest.len() - SPACE_BLOCK.len()];
+    }
+    rest.trim_end_matches(is_edge_noise)
 }
 
 /// Classifies a `kind = "text"` clipboard payload into its mutually exclusive
@@ -289,8 +306,9 @@ fn starts_with_ignore_ascii_case(value: &str, prefix: &str) -> bool {
 
 fn valid_single_token_bounds(value: &str) -> bool {
     !value.is_empty()
-        && value.len() <= MAX_LINK_OR_EMAIL_UTF16 * 4
-        && value.encode_utf16().count() <= MAX_LINK_OR_EMAIL_UTF16
+        && value.len() <= MAX_LINK_OR_EMAIL_UTF8_BYTES
+        && (value.len() <= MAX_LINK_OR_EMAIL_UTF16
+            || value.encode_utf16().count() <= MAX_LINK_OR_EMAIL_UTF16)
         && !value.contains('\\')
         && !value.chars().any(|ch| {
             ch.is_control()
@@ -791,6 +809,9 @@ fn is_non_email_bare_domain(domain: &str) -> bool {
     let Some((first, rest)) = domain.split_once('.') else {
         return true;
     };
+    if rest.contains('.') {
+        return false;
+    }
     // Reject Retina asset scale suffixes such as `logo@2x.ai` or `sprite@4x.io`.
     if first.len() == 2
         && matches!(first.as_bytes()[0], b'1'..=b'9')
@@ -799,8 +820,7 @@ fn is_non_email_bare_domain(domain: &str) -> bool {
         return true;
     }
     // Reject 2-label versioned filenames with colliding ccTLDs such as `draft@v2.md` or `main@v2.rs`.
-    if !rest.contains('.')
-        && first.len() >= 2
+    if first.len() >= 2
         && first.as_bytes()[0].eq_ignore_ascii_case(&b'v')
         && first[1..].bytes().all(|b| b.is_ascii_digit())
         && VERSIONED_FILE_COLLIDING_TLDS.binary_search(&tld).is_ok()
@@ -917,6 +937,22 @@ mod tests {
             classify_text_subtype("https://例子.测试/路径"),
             Some("link")
         );
+    }
+
+    #[test]
+    fn long_padding_keeps_unicode_boundaries_and_the_original_subtype() {
+        let spaces = " ".repeat(128 * 1024);
+        for core in [
+            "https://example.org/中文",
+            "name@example.org",
+            "#aabbcc",
+            "正文",
+            "",
+        ] {
+            let raw = format!("{spaces}\u{feff}\u{3000}{spaces}{core}{spaces}\u{200b}\t{spaces}");
+            assert_eq!(trim_classify_noise(&raw), core);
+            assert_eq!(classify_text_subtype(&raw), classify_text_subtype(core));
+        }
     }
 
     #[test]

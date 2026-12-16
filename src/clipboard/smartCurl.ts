@@ -1,3 +1,4 @@
+import { formatParsedJson } from './smartJsonFormat';
 import { parseClipboardLinkTrimmed, trimClassifyNoiseBounds } from './textClassify';
 
 export type SmartCurl = {
@@ -223,15 +224,14 @@ function extractHttpUrl(candidate: string): string | null {
   return parsed.url.toString();
 }
 
-function tryPrettyJson(body: string): string | null {
+function parseCurlJsonBody(body: string): object | null {
   const trimmed = body.trim();
   if (!trimmed || trimmed.length > MAX_SMART_CURL_CHARS) return null;
   const c0 = trimmed.charCodeAt(0);
   if (c0 !== 123 && c0 !== 91) return null; // '{' or '['
   try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed === null || typeof parsed !== 'object') return null;
-    return JSON.stringify(parsed, null, 2);
+    const parsed: unknown = JSON.parse(trimmed);
+    return parsed !== null && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
   }
@@ -449,9 +449,9 @@ export function parseCurlRequest(raw: string): ParsedCurlRequest | null {
   let body = scanned.body;
   let bodyIsJson = false;
   if (body !== null) {
-    const pretty = tryPrettyJson(body);
-    if (pretty !== null) {
-      body = pretty;
+    const parsed = parseCurlJsonBody(body);
+    if (parsed !== null) {
+      body = formatParsedJson(parsed, body, true) ?? body;
       bodyIsJson = true;
     }
   }

@@ -271,25 +271,27 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   return [Math.round(h * 60) % 360, Math.round(s * 100), Math.round(l * 100)];
 }
 
-function formatAlpha(alpha: number): string {
-  return String(Math.round(alpha * 1000) / 1000);
-}
-
 function toHexByte(value: number): string {
   return clamp(Math.round(value), 0, 255).toString(16).padStart(2, '0').toUpperCase();
 }
 
-function buildSmartColor(r: number, g: number, b: number, alpha: number, cssColor: string): SmartColor {
+function buildSmartColor(
+  r: number,
+  g: number,
+  b: number,
+  alpha: number,
+  cssColor: string,
+  alphaText = String(Math.round(alpha * 1000) / 1000),
+): SmartColor {
   const cr = clamp(Math.round(r), 0, 255);
   const cg = clamp(Math.round(g), 0, 255);
   const cb = clamp(Math.round(b), 0, 255);
   const ca = clamp(alpha, 0, 1);
-  const hasAlpha = ca < 0.9995;
+  const hasAlpha = ca < 1;
   const [h, s, l] = rgbToHsl(cr, cg, cb);
   const hex = hasAlpha
     ? `#${toHexByte(cr)}${toHexByte(cg)}${toHexByte(cb)}${toHexByte(ca * 255)}`
     : `#${toHexByte(cr)}${toHexByte(cg)}${toHexByte(cb)}`;
-  const alphaText = formatAlpha(ca);
   const rgb = hasAlpha ? `rgba(${cr}, ${cg}, ${cb}, ${alphaText})` : `rgb(${cr}, ${cg}, ${cb})`;
   const hsl = hasAlpha ? `hsla(${h}, ${s}%, ${l}%, ${alphaText})` : `hsl(${h}, ${s}%, ${l}%)`;
   return { kind: 'color', cssColor, hasAlpha, hex, rgb, hsl };
@@ -338,26 +340,24 @@ export function parseSmartColor(trimmed: string): SmartColor | null {
     const a = expanded.length === 8 ? parseInt(expanded.slice(6, 8), 16) / 255 : 1;
     return buildSmartColor(r, g, b, a, `#${lower}`);
   }
-  const alpha = ast.alpha ? ast.alpha.value : 1;
+  const alpha = ast.alpha?.value ?? 1;
+  const alphaText = ast.alpha?.css ?? '1';
+  const alphaSuffix = alpha < 1 ? ` / ${alphaText}` : '';
   if (ast.kind === 'rgb') {
     const [r, g, b] = ast.channels;
     if (ast.unit === 'num') {
-      const css = alpha < 1 ? `rgb(${r} ${g} ${b} / ${formatAlpha(alpha)})` : `rgb(${r} ${g} ${b})`;
-      return buildSmartColor(r, g, b, alpha, css);
+      const css = `rgb(${r} ${g} ${b}${alphaSuffix})`;
+      return buildSmartColor(r, g, b, alpha, css, alphaText);
     }
-    const css = alpha < 1 ? `rgb(${r}% ${g}% ${b}% / ${formatAlpha(alpha)})` : `rgb(${r}% ${g}% ${b}%)`;
-    return buildSmartColor((r / 100) * 255, (g / 100) * 255, (b / 100) * 255, alpha, css);
+    const css = `rgb(${r}% ${g}% ${b}%${alphaSuffix})`;
+    return buildSmartColor((r / 100) * 255, (g / 100) * 255, (b / 100) * 255, alpha, css, alphaText);
   }
   if (ast.kind === 'hsl') {
     const [r, g, b] = hslToRgbChannels(ast.hueDeg, ast.sat, ast.light);
-    const css = alpha < 1
-      ? `hsl(${ast.hueDeg}deg ${ast.sat}% ${ast.light}% / ${formatAlpha(alpha)})`
-      : `hsl(${ast.hueDeg}deg ${ast.sat}% ${ast.light}%)`;
-    return buildSmartColor(r, g, b, alpha, css);
+    const css = `hsl(${ast.hueDeg}deg ${ast.sat}% ${ast.light}%${alphaSuffix})`;
+    return buildSmartColor(r, g, b, alpha, css, alphaText);
   }
   const [r, g, b] = oklchToRgb(ast.lVal, ast.cVal, ast.hueDeg);
-  const css = alpha < 1
-    ? `oklch(${ast.lCss} ${ast.cCss} ${ast.hueDeg}deg / ${formatAlpha(alpha)})`
-    : `oklch(${ast.lCss} ${ast.cCss} ${ast.hueDeg}deg)`;
-  return buildSmartColor(r, g, b, alpha, css);
+  const css = `oklch(${ast.lCss} ${ast.cCss} ${ast.hueDeg}deg${alphaSuffix})`;
+  return buildSmartColor(r, g, b, alpha, css, alphaText);
 }

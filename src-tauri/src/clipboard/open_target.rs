@@ -452,16 +452,14 @@ pub fn resolve(
     if kind != "text" {
         return Ok(None);
     }
-    if let Some(path) = resolve_local_file_path(text) {
-        return Ok(Some(OpenTarget::File(path)));
-    }
     let value = classify::trim_classify_noise(text);
     if value.is_empty()
-        || value
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        || value.len() > (MAX_LOCAL_PATH_BYTES + 2).max(classify::MAX_LINK_OR_EMAIL_UTF8_BYTES)
     {
         return Ok(None);
+    }
+    if let Some(path) = resolve_local_file_path(value) {
+        return Ok(Some(OpenTarget::File(path)));
     }
     if let Some(link) = classify::parse_link(value) {
         return Ok(Some(OpenTarget::Link(link.url)));
@@ -560,6 +558,40 @@ mod tests {
         ] {
             assert_eq!(text(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn enforces_text_target_limits_after_trimming_copy_noise() {
+        let prefix = "https://example.com/";
+        let noise = "\u{200b}".repeat(4096);
+        for ch in ['a', '界', '🎉'] {
+            let tail = ch
+                .to_string()
+                .repeat((4096 - prefix.len()) / ch.len_utf16());
+            let link = format!("{prefix}{tail}");
+            assert_eq!(link.encode_utf16().count(), 4096);
+            let padded = format!("{noise}{link}{noise}");
+            assert!(matches!(
+                resolve("text", &padded, None).unwrap(),
+                Some(OpenTarget::Link(_))
+            ));
+            let too_long = format!("{link}a");
+            assert_eq!(resolve("text", &too_long, None).unwrap(), None);
+        }
+
+        let root = if cfg!(windows) { r"C:\Temp\" } else { "/tmp/" };
+        let path = format!("{root}{}", "x".repeat(4096 - root.len()));
+        let quoted = format!("{noise}\"{path}\"{noise}");
+        assert_eq!(
+            resolve("text", &quoted, None).unwrap(),
+            Some(OpenTarget::File(PathBuf::from(&path)))
+        );
+        let too_long = format!("\"{path}a\"");
+        assert_eq!(resolve("text", &too_long, None).unwrap(), None);
+
+        let oversized = "x".repeat(classify::MAX_LINK_OR_EMAIL_UTF8_BYTES + 1);
+        let padded = format!("{noise}{oversized}{noise}");
+        assert_eq!(resolve("text", &padded, None).unwrap(), None);
     }
 
     #[test]

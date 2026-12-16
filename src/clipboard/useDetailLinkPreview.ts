@@ -10,6 +10,7 @@ import {
   type LinkPreviewData,
   type LinkPreviewUpdatedPayload,
 } from './linkPreview';
+import { MAX_LINK_OR_EMAIL_UTF16, trimClassifyNoise } from './textClassify';
 
 const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
 
@@ -19,7 +20,7 @@ export function useDetailLinkPreview({
   linkPreviewEnabled,
   isHttpLinkRecord,
   currentId,
-  currentText,
+  trimmedText,
   translateActive,
 }: {
   active: boolean;
@@ -27,7 +28,7 @@ export function useDetailLinkPreview({
   linkPreviewEnabled: boolean;
   isHttpLinkRecord: boolean;
   currentId: string | null;
-  currentText: string | null;
+  trimmedText: string | null;
   translateActive: boolean;
 }) {
   const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData } | null>(null);
@@ -59,15 +60,15 @@ export function useDetailLinkPreview({
     }
   }, [linkPreviewEnabled, resetLinkPreviewState]);
 
-  const linkPreviewKey = active
+  const canLoadLinkPreview = active
     && native
     && linkPreviewEnabled
     && isHttpLinkRecord
     && currentId !== null
-    && currentText !== null
-    && !translateActive
-    ? `${linkPreviewCacheEpoch}:${currentId}:${currentText}`
-    : null;
+    && !translateActive;
+  const previewUrl = canLoadLinkPreview && trimmedText && trimmedText.length <= MAX_LINK_OR_EMAIL_UTF16
+    ? trimmedText : null;
+  const linkPreviewKey = previewUrl !== null ? `${linkPreviewCacheEpoch}:${currentId}:${previewUrl}` : null;
 
   const activeLinkPreviewTargetRef = useRef<{
     key: string;
@@ -85,7 +86,8 @@ export function useDetailLinkPreview({
       if (disposed || !payload) return;
       const target = activeLinkPreviewTargetRef.current;
       if (!target || payload.recordId !== target.recordId) return;
-      if (payload.originUrl !== undefined && payload.originUrl !== target.url) return;
+      if (payload.originUrl !== undefined
+        && (typeof payload.originUrl !== 'string' || trimClassifyNoise(payload.originUrl) !== target.url)) return;
       if (target.stage2Timer !== null) {
         window.clearTimeout(target.stage2Timer);
         target.stage2Timer = null;
@@ -105,7 +107,7 @@ export function useDetailLinkPreview({
 
   useEffect(() => {
     setLinkPreviewImageFailed(false);
-    if (!linkPreviewKey || currentId === null || currentText === null) {
+    if (!linkPreviewKey || currentId === null || previewUrl === null) {
       activeLinkPreviewTargetRef.current = null;
       setLinkPreview(null);
       setLinkPreviewLoading(false);
@@ -121,7 +123,7 @@ export function useDetailLinkPreview({
     const target = {
       key: linkPreviewKey,
       recordId: currentId,
-      url: currentText,
+      url: previewUrl,
       inFlight: false,
       completedByEvent: false,
       stage2Timer: null as number | null,
@@ -179,7 +181,7 @@ export function useDetailLinkPreview({
         void invoke('clipboard_link_preview_cancel').catch(() => {});
       }
     };
-  }, [linkPreviewKey, currentId]);
+  }, [linkPreviewKey, currentId, previewUrl]);
 
   const activeLinkPreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview.data : null;
   const activeLinkPreviewImage = activeLinkPreview?.imageUrl && !linkPreviewImageFailed ? activeLinkPreview.imageUrl : null;

@@ -515,20 +515,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     && (recognizedText?.match.kind === 'link' ? recognizedText.match.httpPreviewable : true);
   const structuredFormatKind = current?.kind === 'text' && (smart?.kind === 'json' || smart?.kind === 'xml') ? smart.kind : null;
   const canSwitchJsonView = structuredFormatKind !== null;
-  const activeJsonMode = canSwitchJsonView ? jsonViewMode : 'raw';
+  const requestedJsonMode = canSwitchJsonView ? jsonViewMode : 'raw';
   const derivedJsonText = useMemo(
-    () => (canSwitchJsonView && current && structuredFormatKind && activeJsonMode !== 'raw'
+    () => (canSwitchJsonView && current && structuredFormatKind && requestedJsonMode !== 'raw'
       ? getOrComputeSmartTab(
         current.id,
-        `${structuredFormatKind}:${activeJsonMode}`,
+        `${structuredFormatKind}:${requestedJsonMode}`,
         current.text,
         () => (structuredFormatKind === 'xml'
-          ? formatSmartXml(current.text, activeJsonMode)
-          : formatSmartJson(current.text, activeJsonMode)),
+          ? formatSmartXml(current.text, requestedJsonMode)
+          : formatSmartJson(current.text, requestedJsonMode)),
       )
       : null),
-    [canSwitchJsonView, structuredFormatKind, current?.id, current?.text, activeJsonMode],
+    [canSwitchJsonView, structuredFormatKind, current?.id, current?.text, requestedJsonMode],
   );
+  const activeJsonMode = derivedJsonText === null ? 'raw' : requestedJsonMode;
   const canSwitchMarkdownView = Boolean(current?.kind === 'text' && smart?.kind === 'markdown');
   const activeMarkdownMode = canSwitchMarkdownView ? markdownViewMode : 'raw';
   const showingMarkdownPreview = canSwitchMarkdownView && activeMarkdownMode === 'preview';
@@ -1030,7 +1031,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       } else if (canPreviewFileText) {
         selectFileViewMode(inFileContentMode ? 'file' : 'content');
       } else if (canSwitchJsonView) {
-        const nextIdx = (JSON_VIEW_TABS.indexOf(activeJsonMode) + 1) % JSON_VIEW_TABS.length;
+        const nextIdx = (JSON_VIEW_TABS.indexOf(requestedJsonMode) + 1) % JSON_VIEW_TABS.length;
         setJsonViewMode(JSON_VIEW_TABS[nextIdx]);
       } else if (canSwitchMarkdownView) {
         setMarkdownViewMode(showingMarkdownPreview ? 'raw' : 'preview');
@@ -1449,7 +1450,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     linkPreviewEnabled,
     isHttpLinkRecord,
     currentId: current?.id ?? null,
-    currentText: current?.text ?? null,
+    trimmedText: recognizedText?.trimmed ?? null,
     translateActive,
   });
   resetLinkPreviewStateRef.current = resetLinkPreviewState;

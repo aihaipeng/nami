@@ -33,6 +33,7 @@
     { "input": "contact@company.studio", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "user@wp.pl", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "ops@fly.sh", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
+    { "input": "ops@2x.example.com", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "admin@example.rs", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "info@clinic.md", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
     { "input": "mailto:foo@bar.com", "subtype": "email", "openTarget": "email", "httpPreviewable": false },
@@ -189,6 +190,7 @@
     { "input": "logo@2x.ai", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "hero@3x.ai", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "sprite@4x.io", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "logo@2X.ai", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "icon@1x.png", "subtype": null, "openTarget": null, "httpPreviewable": false },
 
     { "input": "report@final.pdf", "subtype": null, "openTarget": null, "httpPreviewable": false },
