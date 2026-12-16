@@ -1957,6 +1957,80 @@ pub fn store_blob_with_status(root: &Path, bytes: &[u8]) -> Result<(String, bool
     Ok((relative, created))
 }
 
+/// A valid link can be surrounded by megabytes of copy noise. Verify the full blob,
+/// but keep only the single bounded token for the preview command.
+pub(crate) fn read_link_blob(root: &Path, relative: &str) -> Option<String> {
+    use std::io::Read;
+    if !valid_blob_name(relative) {
+        return None;
+    }
+    reject_symlinks(root, relative).ok()?;
+    let path = root.join(relative);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_TEXT_BYTES as u64 {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(b"blob\0");
+    let mut buffer = [0u8; 32 * 1024];
+    let mut carry = 0;
+    let mut total = 0;
+    let mut token = String::new();
+    let mut ended = false;
+    loop {
+        let read = file.read(&mut buffer[carry..]).ok()?;
+        if read == 0 {
+            break;
+        }
+        total += read;
+        if total > MAX_TEXT_BYTES {
+            return None;
+        }
+        let end = carry + read;
+        digest.update(&buffer[carry..end]);
+        let chunk = match std::str::from_utf8(&buffer[..end]) {
+            Ok(text) => text,
+            Err(err) if err.error_len().is_none() => {
+                std::str::from_utf8(&buffer[..err.valid_up_to()]).ok()?
+            }
+            Err(_) => return None,
+        };
+        let trimmed = classify::trim_classify_noise(chunk);
+        if !trimmed.is_empty() {
+            if ended
+                || (!token.is_empty() && !chunk.starts_with(trimmed))
+                || token.len() + trimmed.len() > classify::MAX_LINK_OR_EMAIL_UTF8_BYTES
+            {
+                return None;
+            }
+            token.push_str(trimmed);
+            ended = !chunk.ends_with(trimmed);
+        } else if !token.is_empty() && !chunk.is_empty() {
+            ended = true;
+        }
+        let consumed = chunk.len();
+        carry = end - consumed;
+        buffer.copy_within(consumed..end, 0);
+    }
+    if carry != 0 || token.is_empty() || total as u64 != metadata.len() {
+        return None;
+    }
+    let expected = relative.rsplit('/').next()?.strip_suffix(".blob")?;
+    let hash = digest.finish();
+    let matches = hash
+        .as_ref()
+        .iter()
+        .zip(expected.as_bytes().as_chunks::<2>().0)
+        .all(|(&byte, hex)| {
+            std::str::from_utf8(hex)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                == Some(byte)
+        });
+    matches.then_some(token)
+}
+
 pub fn read_blob(root: &Path, relative: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     if !valid_blob_name(relative) {
         return Err("storage_path".into());
@@ -2240,6 +2314,27 @@ mod tests {
         assert_eq!(existing, path);
         assert_eq!(read_image(&directory, &path).unwrap(), bytes);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn preview_token_stream_handles_split_unicode_and_does_not_join_separate_urls() {
+        let root = std::env::temp_dir().join(format!("nami-stream-{}", uuid::Uuid::new_v4()));
+        let link = "https://example.org/路径";
+        for length in [32767, 32766, 32747] {
+            let text = format!(
+                "{}\u{feff}{link}\u{200b}{}",
+                " ".repeat(length),
+                " ".repeat(70000)
+            );
+            let path = store_blob(&root, text.as_bytes()).unwrap();
+            assert_eq!(read_link_blob(&root, &path).as_deref(), Some(link));
+            std::fs::write(root.join(&path), text.replace("org", "com")).unwrap();
+            assert_eq!(read_link_blob(&root, &path), None);
+        }
+        let raw = format!("{link}{}{link}", " ".repeat(70000));
+        let path = store_blob(&root, raw.as_bytes()).unwrap();
+        assert_eq!(read_link_blob(&root, &path), None);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

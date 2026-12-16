@@ -1,5 +1,8 @@
 use super::retention::{check_cleanup, clipboard_cleanup_sequences, persist_limit, CleanupContext};
 use super::{storage_error, HistoryDatabase};
+use crate::clipboard::classify::{
+    MAX_LINK_OR_EMAIL_UTF16 as MAX_LINK_UTF16, MAX_LINK_OR_EMAIL_UTF8_BYTES as MAX_LINK_UTF8_BYTES,
+};
 use crate::clipboard::{
     normalize_bookmark_name, valid_bookmark_color, valid_image_name, BookmarkGroup,
     ClipboardCursor, ClipboardFileRepresentation, ClipboardKeysetPage, ClipboardPage,
@@ -24,6 +27,32 @@ use std::{
 const TEXT_SUMMARY_MAX_CHARS: usize = 256;
 const MAX_SUMMARY_SCAN_BYTES: usize = 16 * 1024;
 const ORDER_GAP: i64 = 1024;
+const MAX_DELETED_LINKS: usize = 1024;
+const MAX_DELETED_LINK_BYTES: usize = 256 * 1024;
+
+fn is_deleted_link_candidate(text: &str, has_text_subtype: bool) -> bool {
+    bounded_preview_link_text(text, has_text_subtype).is_some_and(|text| {
+        !has_text_subtype
+            || ["https://", "http://", "www."].iter().any(|prefix| {
+                text.get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            })
+    })
+}
+
+fn bounded_preview_link_text(text: &str, has_text_subtype: bool) -> Option<&str> {
+    use crate::clipboard::classify::{parse_link, trim_classify_noise};
+
+    let trimmed = trim_classify_noise(text);
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_LINK_UTF8_BYTES
+        || (trimmed.len() > MAX_LINK_UTF16 && trimmed.encode_utf16().count() > MAX_LINK_UTF16)
+    {
+        return None;
+    }
+    (has_text_subtype || parse_link(trimmed).is_some_and(|link| link.http_previewable))
+        .then_some(trimmed)
+}
 
 // Fold at bind time: rusqlite copies the value into SQLite before stepping the
 // statement, so an owned lowercase buffer need not live through FTS indexing.
@@ -2667,6 +2696,39 @@ impl HistoryDatabase {
         Ok(record)
     }
 
+    pub fn clipboard_preview_link(&self, id: &str) -> Result<Option<String>, String> {
+        // The preview IPC only reads the active, fully migrated history database.
+        const SQL: &str = "SELECT c.text, c.text_blob_path FROM clipboard_records r
+             JOIN clipboard_contents c USING(sequence)
+             WHERE r.id=?1 AND r.kind='text' AND r.text_subtype='link' AND octet_length(c.text)<=?2";
+        let row = self
+            .connection
+            .query_row(SQL, params![id, MAX_TEXT_BYTES as i64], |row| {
+                let blob_path: Option<String> = row.get(1)?;
+                if blob_path.is_some() {
+                    return Ok((None, blob_path));
+                }
+                let value = row.get_ref(0)?;
+                let inline = value.as_str().map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(0, value.data_type(), Box::new(error))
+                })?;
+                let trimmed = bounded_preview_link_text(inline, true);
+                Ok((trimmed.map(str::to_owned), None))
+            })
+            .optional()
+            .map_err(storage_error)?;
+        let Some((inline, blob_path)) = row else {
+            return Ok(None);
+        };
+        if let Some(path) = blob_path {
+            return Ok(self
+                .blob_root()
+                .and_then(|root| crate::clipboard::read_link_blob(root, &path))
+                .filter(|text| bounded_preview_link_text(text, true).is_some()));
+        }
+        Ok(inline)
+    }
+
     /// Reads lightweight record metadata without touching `clipboard_contents` or external blobs.
     pub fn clipboard_record_meta(&self, id: &str) -> Result<ClipboardRecordMeta, String> {
         let has_text_subtype = self.schema_flags()?.has_text_subtype;
@@ -3721,7 +3783,10 @@ impl HistoryDatabase {
                     }
                 } else {
                     let same = existing_inline == next_text;
-                    if !same && (!has_text_subtype || old_subtype == "link") {
+                    if !same
+                        && !existing_inline.is_empty()
+                        && (!has_text_subtype || old_subtype == "link")
+                    {
                         removed_link_text = Some(existing_inline);
                     }
                     same
@@ -4090,15 +4155,39 @@ impl HistoryDatabase {
         };
         let removed_link_texts: Vec<String> = {
             let link_sql = if has_text_subtype {
-                "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.bookmark_id=?1 AND r.kind='text' AND r.text_subtype='link' AND octet_length(c.text)<=4096 LIMIT 1024"
+                "SELECT CASE WHEN octet_length(c.text)<=?2 THEN c.text ELSE '' END
+                 FROM clipboard_records r JOIN clipboard_contents c USING(sequence)
+                 WHERE r.bookmark_id=?1 AND r.kind='text' AND r.text_subtype='link'
+                 LIMIT ?3"
             } else {
-                "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.bookmark_id=?1 AND r.kind='text' AND octet_length(c.text)<=4096 LIMIT 1024"
+                "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence)
+                 WHERE r.bookmark_id=?1 AND r.kind='text'
+                   AND octet_length(c.text) BETWEEN 1 AND ?2 LIMIT ?3"
             };
             let mut stmt = tx.prepare(link_sql).map_err(storage_error)?;
+            // An empty string signals an unknown target through the caller's vector.
             let rows = stmt
-                .query_map([id], |row| row.get::<_, String>(0))
+                .query_map(
+                    params![id, MAX_LINK_UTF8_BYTES as i64, MAX_DELETED_LINKS as i64 + 1],
+                    |row| row.get::<_, String>(0),
+                )
                 .map_err(storage_error)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
+            let mut links = Vec::new();
+            let mut collected_bytes = 0;
+            for row in rows {
+                let text = row.map_err(storage_error)?;
+                collected_bytes += text.len();
+                if text.is_empty()
+                    || links.len() == MAX_DELETED_LINKS
+                    || collected_bytes > MAX_DELETED_LINK_BYTES
+                {
+                    links.clear();
+                    links.push(String::new());
+                    break;
+                }
+                links.push(text);
+            }
+            links
         };
         tx.execute(
             "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path)
@@ -5553,59 +5642,47 @@ fn delete_sequences_in_tx(
     has_blobs: bool,
     has_text_subtype: bool,
 ) -> Result<ClipboardCleanupOutcome, String> {
-    const MAX_COLLECTED_DELETED_LINKS: usize = 64;
     let mut images = std::collections::HashSet::new();
     let mut blobs = std::collections::HashSet::new();
     let mut removed_links = Vec::new();
+    let mut collected_bytes = 0;
     let mut removed_links_overflowed = false;
     let mut removed_files = false;
     let mut deleted_pinned = false;
-    if !sequences.is_empty() {
-        let link_sql = if has_text_subtype {
-            "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.sequence = ?1 AND r.kind = 'text' AND r.text_subtype = 'link' AND octet_length(c.text) <= 4096"
-        } else {
-            "SELECT c.text FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.sequence = ?1 AND r.kind = 'text' AND octet_length(c.text) <= 4096"
-        };
-        let mut link_query = transaction
-            .prepare_cached(link_sql)
-            .map_err(storage_error)?;
-        for &seq in sequences {
-            if let Some(text) = link_query
-                .query_row([seq], |row| row.get::<_, String>(0))
-                .optional()
-                .map_err(storage_error)?
-            {
-                if !has_text_subtype && !text.contains("://") {
-                    continue;
-                }
-                if removed_links.len() >= MAX_COLLECTED_DELETED_LINKS {
-                    removed_links.clear();
-                    removed_links_overflowed = true;
-                    break;
-                }
-                removed_links.push(text);
-            }
-        }
-    }
     {
-        let mut image_query = transaction
-            .prepare_cached(
-                "SELECT r.kind, r.is_pinned, r.image_path, f.image_path
-                FROM clipboard_records r
-                LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
-                WHERE r.sequence = ?1",
+        let (subtype_filter, link_text) = if has_text_subtype {
+            (
+                "AND r.text_subtype = 'link'",
+                "CASE WHEN octet_length(c.text) <= ?3 THEN c.text ELSE '' END",
             )
-            .map_err(storage_error)?;
+        } else {
+            ("", "CASE WHEN octet_length(c.text) <= ?3 THEN c.text END")
+        };
+        // The contents lookup is conditional and stops after the first omitted link.
+        let sql = format!(
+            "SELECT r.kind, r.is_pinned, r.image_path, f.image_path,
+                CASE WHEN ?2 AND r.kind = 'text' {subtype_filter} THEN (
+                    SELECT {link_text} FROM clipboard_contents c WHERE c.sequence = r.sequence
+                ) END
+             FROM clipboard_records r
+             LEFT JOIN clipboard_file_representations f ON f.sequence = r.sequence
+             WHERE r.sequence = ?1"
+        );
+        let mut record_query = transaction.prepare_cached(&sql).map_err(storage_error)?;
         for &seq in sequences {
-            if let Some((kind, is_pinned, primary, file_rep)) = image_query
-                .query_row([seq], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, bool>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                    ))
-                })
+            if let Some((kind, is_pinned, primary, file_rep, link)) = record_query
+                .query_row(
+                    params![seq, !removed_links_overflowed, MAX_LINK_UTF8_BYTES as i64],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, bool>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, Option<String>>(4)?,
+                        ))
+                    },
+                )
                 .optional()
                 .map_err(storage_error)?
             {
@@ -5620,6 +5697,21 @@ fn delete_sequences_in_tx(
                 }
                 if let Some(path) = file_rep {
                     images.insert(path);
+                }
+                if let Some(text) = link.filter(|text| {
+                    (has_text_subtype && text.is_empty())
+                        || is_deleted_link_candidate(text, has_text_subtype)
+                }) {
+                    collected_bytes += text.len();
+                    if text.is_empty()
+                        || removed_links.len() == MAX_DELETED_LINKS
+                        || collected_bytes > MAX_DELETED_LINK_BYTES
+                    {
+                        removed_links.clear();
+                        removed_links_overflowed = true;
+                    } else {
+                        removed_links.push(text);
+                    }
                 }
             }
         }
@@ -11543,7 +11635,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_collects_deleted_links_up_to_64_and_marks_overflow() {
+    fn cleanup_collects_deleted_links_up_to_limit_and_marks_overflow() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         for i in 0..3 {
             let rec = record(
@@ -11568,7 +11660,7 @@ mod tests {
         assert!(!out.removed_links_overflowed);
         assert_eq!(out.removed_links.len(), 3);
 
-        for i in 0..65 {
+        for i in 0..=MAX_DELETED_LINKS {
             let rec = record(
                 &format!("link-many-{i}"),
                 &format!("https://example.org/{i}"),
@@ -11587,9 +11679,172 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(overflow_out.removed, 65);
+        assert_eq!(overflow_out.removed, MAX_DELETED_LINKS + 1);
         assert!(overflow_out.removed_links_overflowed);
         assert!(overflow_out.removed_links.is_empty());
+    }
+
+    #[test]
+    fn deleted_link_regression_collects_unicode_links_for_cleanup_and_bookmark_deletion() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group = db.bookmark_group_create("Links", "crimson").unwrap();
+        let prefix = "https://example.com/";
+        let url = format!("{prefix}{}", "界".repeat(4096 - prefix.len()));
+        assert_eq!(url.encode_utf16().count(), 4096);
+        assert!(url.len() > 4096);
+        db.clipboard_insert(&record("cleanup", &url)).unwrap();
+        let preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        let out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.removed, 1);
+        assert_eq!(out.removed_links.len(), 1);
+        assert!(out.removed_links[0] == url);
+
+        db.clipboard_insert(&record("bookmark", &url)).unwrap();
+        db.clipboard_set_bookmark("bookmark", Some(&group.id))
+            .unwrap();
+        let (removed, _, _, links) = db.bookmark_group_delete(&group.id, true, None).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(links.len(), 1);
+        assert!(links[0] == url);
+    }
+
+    #[test]
+    fn deleting_more_than_64_links_still_targets_their_own_cache_entries() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for i in 0..65 {
+            db.clipboard_insert(&record(
+                &format!("link-{i}"),
+                &format!("https://example.net/{i}"),
+            ))
+            .unwrap();
+        }
+        let preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        let out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.removed, 65);
+        assert_eq!(out.removed_links.len(), 65);
+        assert!(!out.removed_links_overflowed);
+    }
+
+    #[test]
+    fn deleted_link_regression_flags_uncollected_oversize_link_text() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let url = format!(
+            "{}https://example.net/path",
+            " ".repeat(MAX_LINK_UTF8_BYTES)
+        );
+        db.clipboard_insert(&record("cleanup", &url)).unwrap();
+        let preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Link, None)
+            .unwrap();
+        let out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Link,
+                false,
+                None,
+                &preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!(out.removed, 1);
+        assert!(out.removed_links.is_empty());
+        assert!(out.removed_links_overflowed);
+
+        db.clipboard_insert(&record("bookmark", &url)).unwrap();
+        let group = db.bookmark_group_create("Links", "crimson").unwrap();
+        db.clipboard_set_bookmark("bookmark", Some(&group.id))
+            .unwrap();
+        let (removed, _, _, links) = db.bookmark_group_delete(&group.id, true, None).unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(links, [String::new()]);
+    }
+
+    #[test]
+    fn clipboard_preview_link_reads_trimmed_inline_and_external_text_only() {
+        let root = std::env::temp_dir().join(format!("nami-preview-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut db = HistoryDatabase::open(&root.join("nami.sqlite3")).unwrap();
+        let link = "https://example.com/路径";
+        let padded = |count| {
+            let spaces = " ".repeat(count);
+            format!("{spaces}\u{feff}{link}\u{200b}{spaces}")
+        };
+        let inline = record("inline", &padded(8 * 1024));
+        db.clipboard_insert(&inline).unwrap();
+        assert_eq!(
+            db.clipboard_preview_link("inline").unwrap().as_deref(),
+            Some(link)
+        );
+
+        let external = record(
+            "external",
+            &padded(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES),
+        );
+        let prepared = prepare_external_blobs(db.blob_root(), &external.text, None).unwrap();
+        assert!(prepared.text_blob_path.is_some());
+        db.clipboard_insert_capture_meta_prepared(&external, None, None, None, Some(&prepared))
+            .unwrap();
+        assert_eq!(
+            db.clipboard_preview_link("external").unwrap().as_deref(),
+            Some(link)
+        );
+        std::fs::remove_file(
+            db.blob_root()
+                .unwrap()
+                .join(prepared.text_blob_path.unwrap()),
+        )
+        .unwrap();
+        assert_eq!(db.clipboard_preview_link("external").unwrap(), None);
+
+        let oversized = record(
+            "oversized",
+            &format!("https://example.org/{}", "界".repeat(4096)),
+        );
+        db.clipboard_insert(&oversized).unwrap();
+        db.connection
+            .execute(
+                "UPDATE clipboard_records SET text_subtype='link' WHERE id='oversized'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(db.clipboard_preview_link("oversized").unwrap(), None);
+
+        let plain = record(
+            "plain",
+            &"x".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 1),
+        );
+        let prepared = prepare_external_blobs(db.blob_root(), &plain.text, None).unwrap();
+        db.clipboard_insert_capture_meta_prepared(&plain, None, None, None, Some(&prepared))
+            .unwrap();
+        std::fs::remove_file(
+            db.blob_root()
+                .unwrap()
+                .join(prepared.text_blob_path.unwrap()),
+        )
+        .unwrap();
+        assert_eq!(db.clipboard_preview_link("plain").unwrap(), None);
+        assert_eq!(db.clipboard_preview_link("missing").unwrap(), None);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     use std::path::Path;

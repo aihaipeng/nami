@@ -5,9 +5,9 @@ pub const TEXT_SUBTYPE_LINK: &str = "link";
 pub const TEXT_SUBTYPE_EMAIL: &str = "email";
 pub const TEXT_SUBTYPE_COLOR: &str = "color";
 
-const MAX_LINK_OR_EMAIL_UTF16: usize = 4096;
+pub(crate) const MAX_LINK_OR_EMAIL_UTF16: usize = 4096;
 // A UTF-16 code unit accounts for at most three bytes in UTF-8.
-pub(super) const MAX_LINK_OR_EMAIL_UTF8_BYTES: usize = MAX_LINK_OR_EMAIL_UTF16 * 3;
+pub(crate) const MAX_LINK_OR_EMAIL_UTF8_BYTES: usize = MAX_LINK_OR_EMAIL_UTF16 * 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedLink {
