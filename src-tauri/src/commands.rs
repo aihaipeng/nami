@@ -5086,6 +5086,7 @@ pub async fn clipboard_link_preview_get(
     window: Webview,
     app: AppHandle,
     record_id: String,
+    request_id: Option<u64>,
 ) -> Result<crate::link_preview::LinkPreviewResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id.is_empty() || record_id.len() > 160 {
@@ -5096,20 +5097,31 @@ pub async fn clipboard_link_preview_get(
     {
         return Ok(crate::link_preview::LinkPreviewResult::default());
     }
-    let record = crate::clipboard_runtime::database_read(&app, move |database| {
-        database.clipboard_record(&record_id)
+    let request = app
+        .state::<AppState>()
+        .link_preview
+        .begin_request(request_id);
+    let id = record_id.clone();
+    let Some(text) = crate::clipboard_runtime::database_read(&app, move |database| {
+        database.clipboard_preview_link(&id)
     })
-    .await?;
-    if record.kind != "text" {
+    .await?
+    else {
         return Ok(crate::link_preview::LinkPreviewResult::default());
-    }
-    Ok(crate::link_preview::load_detail_preview(&app, &record.id, &record.text).await)
+    };
+    Ok(crate::link_preview::load_detail_preview(&app, record_id, text, request).await)
 }
 
 #[tauri::command]
-pub fn clipboard_link_preview_cancel(window: Webview, app: AppHandle) -> Result<(), String> {
+pub fn clipboard_link_preview_cancel(
+    window: Webview,
+    app: AppHandle,
+    request_id: Option<u64>,
+) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    app.state::<AppState>().link_preview.cancel_detail();
+    app.state::<AppState>()
+        .link_preview
+        .cancel_request(request_id);
     Ok(())
 }
 

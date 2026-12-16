@@ -8,11 +8,12 @@ use crate::{
     AppState,
 };
 use cache::{
-    cache_root as cache_root_in, cover_candidate_hash, favicon_cache_filename, favicon_file_exists,
+    cache_root as cache_root_in, cover_candidate_hash, favicon_cache_filename, favicon_cache_state,
     favicon_file_exists_async, meta_url_hash, normalize_downloaded_image, now_secs,
-    preview_image_file_exists_async, read_cached_meta, read_fresh_target_cache, save_cached_meta,
-    spawn_one_time_favicon_cleanup, write_cached_asset, CachedMeta, CoverImageCandidate,
-    LINK_PREVIEW_CACHE_DIRTY,
+    preview_image_file_exists_async, read_cached_meta, read_favicon_bytes_in,
+    read_fresh_target_cache, save_cached_meta, spawn_one_time_favicon_cleanup,
+    touch_detail_cache_lru, touch_favicon_mtime_in, write_cached_asset, CachedMeta,
+    CoverImageCandidate, FaviconCacheState, LINK_PREVIEW_CACHE_DIRTY,
 };
 use html::{
     extract_social_fallback_oembed, is_bot_interstitial, read_and_parse_html_head,
@@ -20,8 +21,7 @@ use html::{
 };
 use http::{
     cross_domain_final_url, get_following_safe_redirects, http_client, prepare_preview_url,
-    read_bounded_bytes, strip_tracking_query_params, FetchErrorKind, FetchPolicy, RedirectOptions,
-    SafeHttpClient,
+    read_bounded_bytes, FetchErrorKind, FetchPolicy, RedirectOptions, SafeHttpClient,
 };
 use reqwest::{header, Url};
 use serde::Serialize;
@@ -38,8 +38,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{watch, Notify, Semaphore};
 
 pub(crate) use cache::{
-    cache_root, favicon_hash, is_builtin_site_host, prune_caches, purge_deleted_link_caches,
-    read_cached_favicon, read_cached_preview_image, take_cache_dirty,
+    cache_root, favicon_hash, prune_caches, purge_deleted_link_caches, read_cached_favicon,
+    read_cached_preview_image, take_cache_dirty,
 };
 #[allow(unused_imports)]
 pub(crate) use cache::{detect_raster_mime, prune_caches_in};
@@ -69,6 +69,8 @@ pub(super) const DNS_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 const FAVICON_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
 const FAVICON_JOB_DEADLINE: Duration = Duration::from_secs(12);
 pub(super) const DETAIL_HTML_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
+const DETAIL_JOB_DEADLINE: Duration = Duration::from_secs(11);
+const COVER_FRESH_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const DETAIL_IMAGE_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 const COVER_JOB_DEADLINE: Duration = Duration::from_secs(15);
 pub(super) const OEMBED_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
@@ -88,8 +90,10 @@ pub(super) const PRUNE_WRITE_INTERVAL: usize = 32;
 pub(super) const ORPHAN_IMAGE_MIN_AGE: Duration = Duration::from_secs(60);
 
 pub(super) const META_CACHE_VERSION: u8 = 5;
-pub(super) const META_SOFT_TTL_SECS: u64 = 60 * 60;
-const META_HARD_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+pub(super) const FAVICON_FRESH_TTL_SECS: u64 = 14 * 24 * 60 * 60;
+pub(super) const LINK_PREVIEW_FRESH_TTL_SECS: u64 = 24 * 60 * 60;
+const BG_REFRESH_FAILURE_COOLDOWN_SECS: u64 = 60 * 60;
+const DETAIL_NETWORK_DWELL: Duration = Duration::from_millis(180);
 pub(super) const NEGATIVE_STRUCTURAL_TTL_SECS: u64 = 20 * 60;
 pub(super) const NEGATIVE_TRANSIENT_TTL_SECS: u64 = 3 * 60;
 const FAVICON_NEGATIVE_TTL_SECS: u64 = 15 * 60;
@@ -140,6 +144,7 @@ pub struct LinkPreviewResult {
     pub final_url: Option<String>,
     #[serde(default)]
     pub image_pending: bool,
+    pub cache_ttl_secs: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -147,6 +152,7 @@ pub struct LinkPreviewResult {
 pub struct FaviconPrefetchResult {
     pub ready: Vec<String>,
     pub missing: Vec<String>,
+    pub ttl_secs: HashMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -154,11 +160,15 @@ pub struct FaviconPrefetchResult {
 struct FaviconUpdatedEvent {
     host: String,
     ready: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    updated: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LinkPreviewUpdatedEvent {
+    request_id: Option<u64>,
+    cache_ttl_secs: u64,
     record_id: String,
     pub origin_url: String,
     title: Option<String>,
@@ -181,12 +191,57 @@ enum FaviconMemoryStatus {
 }
 
 #[derive(Default)]
+struct BoundedCooldowns {
+    until: HashMap<String, u64>,
+    order: VecDeque<String>,
+}
+
+impl BoundedCooldowns {
+    fn is_active(&self, key: &str, now: u64) -> bool {
+        self.until.get(key).is_some_and(|&deadline| now < deadline)
+    }
+
+    fn record(&mut self, key: String, deadline: u64) {
+        if !self.until.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.until.insert(key, deadline);
+        while self.until.len() > MAX_MEMORY_STATUS_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.until.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        if self.until.remove(key).is_some() {
+            self.order.retain(|item| item != key);
+        }
+    }
+
+    fn prune_expired(&mut self, now: u64) {
+        self.until.retain(|_, &mut deadline| now < deadline);
+        let remaining: HashSet<String> = self.until.keys().cloned().collect();
+        self.order.retain(|key| remaining.contains(key));
+    }
+
+    fn clear(&mut self) {
+        self.until.clear();
+        self.order.clear();
+    }
+}
+
+#[derive(Default)]
 struct FaviconQueueState {
     pending: VecDeque<String>,
     queued: HashSet<String>,
+    stale_refresh_hosts: HashSet<String>,
     in_flight: HashSet<String>,
     status: HashMap<String, FaviconMemoryStatus>,
     status_order: VecDeque<String>,
+    stale_refresh_cooldown: BoundedCooldowns,
     epoch: u64,
 }
 
@@ -206,7 +261,56 @@ impl FaviconQueueState {
     }
 }
 
+// A cancelled async future may already have handed a write to the blocking pool.
+// Serialize the final disk commit with invalidation, never with network work or reads.
+#[derive(Debug, Default)]
+struct CacheWrites {
+    epoch: AtomicU64,
+    commit: Mutex<()>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CacheTicket {
+    owner: Arc<CacheWrites>,
+    epoch: u64,
+}
+
+impl CacheWrites {
+    fn ticket(self: &Arc<Self>) -> CacheTicket {
+        CacheTicket {
+            owner: self.clone(),
+            epoch: self.epoch.load(Ordering::Acquire),
+        }
+    }
+
+    fn invalidate(&self) -> std::sync::MutexGuard<'_, ()> {
+        let guard = nami::lock_or_recover(&self.commit);
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        guard
+    }
+}
+
+impl CacheTicket {
+    fn current(&self) -> bool {
+        self.owner.epoch.load(Ordering::Acquire) == self.epoch
+    }
+
+    fn commit(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = nami::lock_or_recover(&self.owner.commit);
+        self.current().then_some(guard)
+    }
+}
+
+pub(crate) struct DetailRequest {
+    generation: u64,
+    request_id: Option<u64>,
+    cancel: tokio::sync::oneshot::Receiver<()>,
+    policy: FetchPolicy,
+}
+
 pub(crate) struct LinkPreviewRuntime {
+    cache_writes: Arc<CacheWrites>,
+    active_request: Mutex<Option<u64>>,
     favicon_state: Arc<Mutex<FaviconQueueState>>,
     favicon_semaphore: Arc<Semaphore>,
     image_decode_semaphore: Arc<Semaphore>,
@@ -218,12 +322,15 @@ pub(crate) struct LinkPreviewRuntime {
     detail_stage2_cancel: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>>,
     bg_refresh_cancel: watch::Sender<u64>,
     detail_refreshing: Mutex<HashSet<String>>,
+    detail_refresh_cooldown: Mutex<BoundedCooldowns>,
 }
 
 impl Default for LinkPreviewRuntime {
     fn default() -> Self {
         let (bg_refresh_cancel, _) = watch::channel(0);
         Self {
+            active_request: Mutex::new(None),
+            cache_writes: Arc::new(CacheWrites::default()),
             favicon_state: Arc::new(Mutex::new(FaviconQueueState::default())),
             favicon_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_FAVICONS)),
             image_decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_IMAGE_DECODES)),
@@ -235,6 +342,7 @@ impl Default for LinkPreviewRuntime {
             detail_stage2_cancel: Mutex::new(None),
             bg_refresh_cancel,
             detail_refreshing: Mutex::new(HashSet::new()),
+            detail_refresh_cooldown: Mutex::new(BoundedCooldowns::default()),
         }
     }
 }
@@ -244,16 +352,16 @@ impl LinkPreviewRuntime {
         self.cancel_detail();
         self.cancel_bg_refreshes();
         let mut state = nami::lock_or_recover(&self.favicon_state);
+        state.epoch = state.epoch.wrapping_add(1);
         state.pending.clear();
         state.queued.clear();
+        state.stale_refresh_hosts.clear();
         drop(state);
         platform::release_allocator_memory();
     }
 
     pub(crate) fn on_link_preview_disabled(&self) {
         self.on_clipboard_hidden();
-        let mut state = nami::lock_or_recover(&self.favicon_state);
-        state.epoch = state.epoch.wrapping_add(1);
     }
 
     pub(crate) fn cancel_bg_refreshes(&self) {
@@ -309,8 +417,36 @@ impl LinkPreviewRuntime {
         }
     }
 
+    pub(crate) fn begin_request(&self, request_id: Option<u64>) -> DetailRequest {
+        let mut active = nami::lock_or_recover(&self.active_request);
+        *active = request_id;
+        let (tx, cancel) = tokio::sync::oneshot::channel();
+        DetailRequest {
+            generation: self.begin_detail_generation(Some(tx)),
+            request_id,
+            cancel,
+            policy: FetchPolicy {
+                writes: self.cache_writes.ticket(),
+                #[cfg(test)]
+                allow_loopback: false,
+                #[cfg(test)]
+                oembed_override: None,
+                #[cfg(test)]
+                dns_override: None,
+            },
+        }
+    }
+
+    pub(crate) fn cancel_request(&self, request_id: Option<u64>) {
+        let mut active = nami::lock_or_recover(&self.active_request);
+        if request_id.is_none() || *active == request_id {
+            *active = None;
+            self.begin_detail_generation(None);
+        }
+    }
+
     pub(crate) fn cancel_detail(&self) {
-        let _ = self.begin_detail_generation(None);
+        self.cancel_request(None);
     }
 
     pub(crate) fn reset_favicon_state(&self) {
@@ -318,11 +454,13 @@ impl LinkPreviewRuntime {
         state.epoch = state.epoch.wrapping_add(1);
         state.pending.clear();
         state.queued.clear();
+        state.stale_refresh_hosts.clear();
         state.status.clear();
         state.status_order.clear();
+        state.stale_refresh_cooldown.clear();
     }
 
-    fn enqueue_favicon_hosts(&self, hosts: Vec<String>) {
+    fn enqueue_favicon_hosts_with_mode(&self, hosts: Vec<String>, is_stale_refresh: bool) {
         if hosts.is_empty() {
             return;
         }
@@ -330,6 +468,13 @@ impl LinkPreviewRuntime {
         for host in hosts {
             if queue.in_flight.contains(&host) {
                 continue;
+            }
+            if is_stale_refresh {
+                if !queue.queued.contains(&host) {
+                    queue.stale_refresh_hosts.insert(host.clone());
+                }
+            } else {
+                queue.stale_refresh_hosts.remove(&host);
             }
             if queue.queued.contains(&host) {
                 // Promote to most-recent (LIFO) so currently visible viewport hosts run first.
@@ -340,6 +485,7 @@ impl LinkPreviewRuntime {
             while queue.pending.len() >= MAX_FAVICON_QUEUE {
                 if let Some(evicted) = queue.pending.pop_front() {
                     queue.queued.remove(&evicted);
+                    queue.stale_refresh_hosts.remove(&evicted);
                 } else {
                     break;
                 }
@@ -351,15 +497,24 @@ impl LinkPreviewRuntime {
         self.favicon_notify.notify_one();
     }
 
+    #[cfg(test)]
+    fn enqueue_favicon_hosts(&self, hosts: Vec<String>) {
+        self.enqueue_favicon_hosts_with_mode(hosts, false);
+    }
+
     pub(crate) fn prune_expired_memory_status(&self) {
         let now = now_secs();
-        let mut queue = nami::lock_or_recover(&self.favicon_state);
-        queue.status.retain(|_, status| match *status {
-            FaviconMemoryStatus::Ready => true,
-            FaviconMemoryStatus::FailedUntil(until) => now < until,
-        });
-        let remaining: HashSet<String> = queue.status.keys().cloned().collect();
-        queue.status_order.retain(|host| remaining.contains(host));
+        {
+            let mut queue = nami::lock_or_recover(&self.favicon_state);
+            queue.status.retain(|_, status| match *status {
+                FaviconMemoryStatus::Ready => true,
+                FaviconMemoryStatus::FailedUntil(until) => now < until,
+            });
+            let remaining: HashSet<String> = queue.status.keys().cloned().collect();
+            queue.status_order.retain(|host| remaining.contains(host));
+            queue.stale_refresh_cooldown.prune_expired(now);
+        }
+        nami::lock_or_recover(&self.detail_refresh_cooldown).prune_expired(now);
     }
 
     #[cfg_attr(
@@ -370,13 +525,16 @@ impl LinkPreviewRuntime {
         let mut queue = nami::lock_or_recover(&self.favicon_state);
         queue.status.clear();
         queue.status_order.clear();
+        queue.stale_refresh_cooldown.clear();
     }
 
     pub(crate) fn clear_all_caches(&self, root: Option<&Path>) -> u64 {
         self.cancel_detail();
         self.cancel_bg_refreshes();
         self.reset_favicon_state();
+        let _guard = self.cache_writes.invalidate();
         nami::lock_or_recover(&self.detail_refreshing).clear();
+        nami::lock_or_recover(&self.detail_refresh_cooldown).clear();
         clear_http_clients();
         LINK_PREVIEW_CACHE_DIRTY.store(false, Ordering::Release);
         let mut removed_bytes = 0u64;
@@ -407,7 +565,6 @@ impl Drop for RefreshingGuard {
 struct Stage1Outcome {
     meta: CachedMeta,
     resolved_url: Option<Url>,
-    image_candidates: Vec<CoverImageCandidate>,
     favicon_candidates: Vec<String>,
     should_persist: bool,
     reused_target_cache: bool,
@@ -416,7 +573,7 @@ struct Stage1Outcome {
 #[cfg(test)]
 pub(crate) fn detail_url_hash_for_text(text: &str) -> Option<String> {
     let mut url = normalize_link_url(text)?;
-    strip_tracking_query_params(&mut url);
+    http::strip_tracking_query_params(&mut url);
     Some(meta_url_hash(&url))
 }
 
@@ -476,9 +633,13 @@ async fn fetch_and_normalize_image(
     if content_type.contains("svg") || content_type.contains("text/html") {
         return Err(FetchErrorKind::Structural("non_raster_image"));
     }
-    let raw = read_bounded_bytes(response, spec.max_download_bytes).await?;
+    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    let limit = spec.max_download_bytes.min(MAX_PORTABLE_IMAGE_BYTES);
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    let limit = spec.max_download_bytes;
+    let raw = read_bounded_bytes(response, limit).await?;
 
-    let _decode_permit = match decode_semaphore {
+    let decode_permit = match decode_semaphore {
         Some(sem) => Some(
             sem.clone()
                 .acquire_owned()
@@ -488,9 +649,8 @@ async fn fetch_and_normalize_image(
         None => None,
     };
     let normalized = tauri::async_runtime::spawn_blocking(move || {
-        let out = normalize_downloaded_image(&raw, spec.max_w, spec.max_h, spec.kind);
-        drop(raw);
-        out
+        let _permit = decode_permit;
+        normalize_downloaded_image(raw, spec.max_w, spec.max_h, spec.kind)
     })
     .await
     .ok()
@@ -607,14 +767,18 @@ async fn fetch_favicon_bytes(
     fetch_direct_favicon_from_origin(&client, origin, decode_semaphore, policy).await
 }
 
-fn emit_favicon_updated(app: &AppHandle, host: String, ready: bool) {
+fn emit_favicon_updated(app: &AppHandle, host: String, ready: bool, updated: bool) {
     if let Some(view) = app
         .get_webview("clipboard")
         .or_else(|| app.get_webview("clipboard-detail"))
     {
         let _ = view.emit(
             "clipboard_favicon_updated",
-            FaviconUpdatedEvent { host, ready },
+            FaviconUpdatedEvent {
+                host,
+                ready,
+                updated,
+            },
         );
     }
 }
@@ -647,18 +811,19 @@ fn detail_stage2_still_valid(app: &AppHandle, generation: u64) -> bool {
         && nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled()
 }
 
-fn pop_next_favicon_job(favicon_state: &Mutex<FaviconQueueState>) -> Option<(String, u64)> {
+fn pop_next_favicon_job(favicon_state: &Mutex<FaviconQueueState>) -> Option<(String, u64, bool)> {
     let mut queue = nami::lock_or_recover(favicon_state);
     let host = queue.pending.pop_back()?;
     queue.queued.remove(&host);
+    let is_stale_refresh = queue.stale_refresh_hosts.remove(&host);
     queue.in_flight.insert(host.clone());
-    Some((host, queue.epoch))
+    Some((host, queue.epoch, is_stale_refresh))
 }
 
 async fn next_favicon_job(
     favicon_state: &Mutex<FaviconQueueState>,
     favicon_notify: &Notify,
-) -> (String, u64) {
+) -> (String, u64, bool) {
     loop {
         let notified = favicon_notify.notified();
         tokio::pin!(notified);
@@ -695,7 +860,8 @@ fn ensure_favicon_worker(app: &AppHandle) {
             let app = app.clone();
             async move {
                 loop {
-                    let (host, epoch) = next_favicon_job(&favicon_state, &notify).await;
+                    let (host, epoch, is_stale_refresh) =
+                        next_favicon_job(&favicon_state, &notify).await;
 
                     let Ok(permit) = semaphore.clone().acquire_owned().await else {
                         break;
@@ -707,11 +873,8 @@ fn ensure_favicon_worker(app: &AppHandle) {
                         let inner_app = task_app.clone();
                         let inner_host = host.clone();
                         let res = crate::clipboard_runtime::catch_unwind_future(async move {
-                            let enabled = nami::lock_or_recover(
-                                &inner_app.state::<AppState>().clipboard_options,
-                            )
-                            .effective_link_preview_enabled();
-                            if !enabled {
+                            let mut cancel = inner_app.state::<AppState>().link_preview.bg_refresh_cancel.subscribe();
+                            if !favicon_write_still_valid(&inner_app,epoch) {
                                 let state = inner_app.state::<AppState>();
                                 nami::lock_or_recover(&state.link_preview.favicon_state)
                                     .in_flight
@@ -719,14 +882,106 @@ fn ensure_favicon_worker(app: &AppHandle) {
                                 return;
                             }
 
+                            let writes = inner_app.state::<AppState>().link_preview.cache_writes.ticket();
                             let proxy = app_proxy(&inner_app);
-                            let result = fetch_favicon_bytes(
-                                &inner_host,
-                                proxy.as_deref(),
-                                Some(&task_decode_sem),
-                                &FetchPolicy::default(),
-                            )
-                            .await;
+                            let policy = FetchPolicy::default();
+                            let result = tokio::select! {
+                                biased;
+                                _ = cancel.changed() => {
+                                    nami::lock_or_recover(&inner_app.state::<AppState>().link_preview.favicon_state).in_flight.remove(&inner_host);
+                                    return;
+                                }
+                                bytes = fetch_favicon_bytes(&inner_host,proxy.as_deref(),Some(&task_decode_sem),&policy) => bytes,
+                            };
+
+                            if is_stale_refresh {
+                                let mut unchanged_ok = false;
+                                let mut updated_ok = false;
+                                if favicon_write_still_valid(&inner_app, epoch) {
+                                    if let (Some(bytes), Some(root), Some(hash)) = (
+                                        result,
+                                        cache_root_in(&inner_app),
+                                        favicon_hash(&inner_host),
+                                    ) {
+                                        let root_for_cmp = root.clone();
+                                        let host_for_cmp = inner_host.clone();
+                                        let bytes_len = bytes.len();
+                                        let same_bytes = tauri::async_runtime::spawn_blocking(
+                                            move || {
+                                                let existing = read_favicon_bytes_in(
+                                                    &root_for_cmp,
+                                                    &host_for_cmp,
+                                                );
+                                                if existing.as_ref().is_some_and(|prev| {
+                                                    prev.len() == bytes_len
+                                                        && prev.as_slice() == bytes.as_slice()
+                                                }) {
+                                                    touch_favicon_mtime_in(
+                                                        &root_for_cmp,
+                                                        &host_for_cmp,
+                                                    );
+                                                    Some(Vec::new())
+                                                } else {
+                                                    Some(bytes)
+                                                }
+                                            },
+                                        )
+                                        .await
+                                        .ok()
+                                        .flatten();
+                                        match same_bytes {
+                                            Some(empty) if empty.is_empty() => {
+                                                unchanged_ok = true;
+                                            }
+                                            Some(new_bytes) => {
+                                                updated_ok = write_cached_asset(
+                                                    &root,
+                                                    "favicons",
+                                                    favicon_cache_filename(&hash),
+                                                    new_bytes,
+                                                    &writes,
+                                                )
+                                                .await;
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+
+                                let should_emit = {
+                                    let state = inner_app.state::<AppState>();
+                                    let mut queue =
+                                        nami::lock_or_recover(&state.link_preview.favicon_state);
+                                    queue.in_flight.remove(&inner_host);
+                                    if queue.epoch == epoch {
+                                        queue.record_status(
+                                            inner_host.clone(),
+                                            FaviconMemoryStatus::Ready,
+                                        );
+                                        if updated_ok {
+                                            queue.stale_refresh_cooldown.remove(&inner_host);
+                                            true
+                                        } else if unchanged_ok {
+                                            queue.stale_refresh_cooldown.remove(&inner_host);
+                                            false
+                                        } else {
+                                            queue.stale_refresh_cooldown.record(
+                                                inner_host.clone(),
+                                                now_secs()
+                                                    .saturating_add(BG_REFRESH_FAILURE_COOLDOWN_SECS),
+                                            );
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                };
+
+                                if should_emit {
+                                    emit_favicon_updated(&inner_app, inner_host, true, true);
+                                }
+                                return;
+                            }
 
                             let saved = if favicon_write_still_valid(&inner_app, epoch) {
                                 match (
@@ -740,6 +995,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
                                             "favicons",
                                             favicon_cache_filename(&hash),
                                             bytes,
+                                            &writes,
                                         )
                                         .await
                                     }
@@ -770,7 +1026,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
                             };
 
                             if should_emit {
-                                emit_favicon_updated(&inner_app, inner_host, saved);
+                                emit_favicon_updated(&inner_app, inner_host, saved, false);
                             }
                         })
                         .await;
@@ -791,7 +1047,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
     });
 }
 
-async fn spawn_resolved_host_favicon_backfill(
+fn spawn_resolved_host_favicon_backfill(
     app: &AppHandle,
     resolved_url: &Url,
     favicon_urls: Vec<String>,
@@ -809,18 +1065,22 @@ async fn spawn_resolved_host_favicon_backfill(
     let Some(host) = resolved_url.host_str().and_then(canonical_favicon_host) else {
         return;
     };
-    if is_builtin_site_host(&host) {
-        return;
-    }
     let Some(root) = cache_root_in(app) else {
         return;
     };
-    if favicon_file_exists_async(&root, &host).await {
+    let Ok(permit) = state
+        .link_preview
+        .favicon_semaphore
+        .clone()
+        .try_acquire_owned()
+    else {
         return;
-    }
+    };
+    let writes = state.link_preview.cache_writes.ticket();
     let epoch = {
         let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
         if queue.in_flight.contains(&host)
+            || queue.queued.contains(&host)
             || matches!(queue.status.get(&host), Some(FaviconMemoryStatus::Ready))
         {
             return;
@@ -830,41 +1090,35 @@ async fn spawn_resolved_host_favicon_backfill(
     };
 
     let task_app = app.clone();
-    let semaphore = state.link_preview.favicon_semaphore.clone();
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
     tauri::async_runtime::spawn(async move {
-        let Ok(_permit) = semaphore.acquire_owned().await else {
-            let state = task_app.state::<AppState>();
-            nami::lock_or_recover(&state.link_preview.favicon_state)
-                .in_flight
-                .remove(&host);
-            return;
-        };
-        if !favicon_write_still_valid(&task_app, epoch) {
-            let state = task_app.state::<AppState>();
-            nami::lock_or_recover(&state.link_preview.favicon_state)
+        let _permit = permit;
+        if favicon_file_exists_async(&root, &host).await
+            || !favicon_write_still_valid(&task_app, epoch)
+        {
+            nami::lock_or_recover(&task_app.state::<AppState>().link_preview.favicon_state)
                 .in_flight
                 .remove(&host);
             return;
         }
-
         let policy = FetchPolicy::default();
+        let mut cancel = task_app
+            .state::<AppState>()
+            .link_preview
+            .bg_refresh_cancel
+            .subscribe();
         let mut fetched_bytes = None;
         if let Ok(client) = http_client(proxy.as_deref(), &policy) {
             for candidate in favicon_urls.into_iter().take(2) {
                 let Ok(url) = Url::parse(&candidate) else {
                     continue;
                 };
-                if let Ok(img) = fetch_and_normalize_image(
-                    &client,
-                    url,
-                    FAVICON_IMAGE_SPEC,
-                    None,
-                    Some(&decode_sem),
-                    &policy,
-                )
-                .await
-                {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel.changed() => break,
+                    res = fetch_and_normalize_image(&client,url,FAVICON_IMAGE_SPEC,None,Some(&decode_sem),&policy) => res,
+                };
+                if let Ok(img) = result {
                     fetched_bytes = Some(img.bytes);
                     break;
                 }
@@ -874,8 +1128,14 @@ async fn spawn_resolved_host_favicon_backfill(
         let saved = if favicon_write_still_valid(&task_app, epoch) {
             match (fetched_bytes, favicon_hash(&host)) {
                 (Some(bytes), Some(hash)) => {
-                    write_cached_asset(&root, "favicons", favicon_cache_filename(&hash), bytes)
-                        .await
+                    write_cached_asset(
+                        &root,
+                        "favicons",
+                        favicon_cache_filename(&hash),
+                        bytes,
+                        &writes,
+                    )
+                    .await
                 }
                 _ => false,
             }
@@ -895,7 +1155,7 @@ async fn spawn_resolved_host_favicon_backfill(
             }
         };
         if should_emit {
-            emit_favicon_updated(&task_app, host, true);
+            emit_favicon_updated(&task_app, host, true, false);
         }
     });
 }
@@ -912,57 +1172,96 @@ pub(crate) fn prefetch_favicons(app: &AppHandle, raw_hosts: Vec<String>) -> Favi
         spawn_one_time_favicon_cleanup(root_for_cleanup);
     }
     let now = now_secs();
+    let mut ttl_secs = HashMap::new();
     let mut ready = Vec::new();
     let mut missing = Vec::new();
-    let mut to_enqueue = Vec::new();
+    let mut to_enqueue_missing = Vec::new();
+    let mut to_enqueue_stale = Vec::new();
     let mut seen = HashSet::new();
 
     for raw in raw_hosts.into_iter().take(MAX_PREFETCH_BATCH_HOSTS) {
         let Some(host) = canonical_favicon_host(&raw) else {
             continue;
         };
-        if is_builtin_site_host(&host) {
-            continue;
-        }
         if !seen.insert(host.clone()) {
             continue;
         }
-        let cached_status = nami::lock_or_recover(&state.link_preview.favicon_state)
-            .status
-            .get(&host)
-            .copied();
-        if matches!(cached_status, Some(FaviconMemoryStatus::FailedUntil(until)) if now < until) {
-            missing.push(host);
-            continue;
-        }
-        if root.as_ref().is_some_and(|r| favicon_file_exists(r, &host)) {
-            if !matches!(cached_status, Some(FaviconMemoryStatus::Ready)) {
-                nami::lock_or_recover(&state.link_preview.favicon_state)
-                    .record_status(host.clone(), FaviconMemoryStatus::Ready);
+        let disk_state = root
+            .as_ref()
+            .map(|r| favicon_cache_state(r, &host, FAVICON_FRESH_TTL_SECS))
+            .unwrap_or(FaviconCacheState::Missing);
+        match disk_state {
+            FaviconCacheState::Fresh(_) | FaviconCacheState::Stale => {
+                let ttl = match disk_state {
+                    FaviconCacheState::Fresh(seconds) => seconds,
+                    _ => BG_REFRESH_FAILURE_COOLDOWN_SECS,
+                };
+                ttl_secs.insert(host.clone(), ttl);
+                let is_stale = disk_state == FaviconCacheState::Stale;
+                let mut queue = nami::lock_or_recover(&state.link_preview.favicon_state);
+                if !matches!(queue.status.get(&host), Some(FaviconMemoryStatus::Ready)) {
+                    queue.record_status(host.clone(), FaviconMemoryStatus::Ready);
+                }
+                if is_stale
+                    && !queue.in_flight.contains(&host)
+                    && !queue.stale_refresh_cooldown.is_active(&host, now)
+                {
+                    to_enqueue_stale.push(host.clone());
+                }
+                drop(queue);
+                ready.push(host);
             }
-            ready.push(host);
-            continue;
+            FaviconCacheState::Missing => {
+                let cached_status = nami::lock_or_recover(&state.link_preview.favicon_state)
+                    .status
+                    .get(&host)
+                    .copied();
+                if let Some(FaviconMemoryStatus::FailedUntil(until)) = cached_status {
+                    if now < until {
+                        ttl_secs.insert(host.clone(), until - now);
+                        missing.push(host);
+                        continue;
+                    }
+                }
+                to_enqueue_missing.push(host);
+            }
         }
-        to_enqueue.push(host);
     }
 
-    if !to_enqueue.is_empty() {
+    if !to_enqueue_stale.is_empty() || !to_enqueue_missing.is_empty() {
         ensure_favicon_worker(app);
-        state.link_preview.enqueue_favicon_hosts(to_enqueue);
+        state
+            .link_preview
+            .enqueue_favicon_hosts_with_mode(to_enqueue_stale, true);
+        state
+            .link_preview
+            .enqueue_favicon_hosts_with_mode(to_enqueue_missing, false);
     }
 
-    FaviconPrefetchResult { ready, missing }
+    FaviconPrefetchResult {
+        ready,
+        missing,
+        ttl_secs,
+    }
 }
 
-async fn fetch_detail_stage1(
-    origin_url: Url,
-    origin_hash: &str,
-    root: &Path,
-    proxy: Option<&str>,
-    policy: &FetchPolicy,
-) -> Stage1Outcome {
-    let fetched_at_secs = now_secs();
-    let make_failed = |err: FetchErrorKind| {
+fn build_cover_candidates(parsed: &mut ParsedHeadMetadata) -> Vec<CoverImageCandidate> {
+    let mut candidates: Vec<CoverImageCandidate> = parsed
+        .image_urls
+        .drain(..)
+        .take(MAX_PRIMARY_COVER_CANDIDATES)
+        .map(CoverImageCandidate::primary)
+        .collect();
+    for fallback_url in parsed.fallback_icon_urls.drain(..) {
+        if !candidates.iter().any(|c| c.url == fallback_url) {
+            candidates.push(CoverImageCandidate::fallback(fallback_url));
+        }
+    }
+    candidates
+}
+
+impl Stage1Outcome {
+    fn failed(err: FetchErrorKind, fetched_at_secs: u64) -> Self {
         let neg_ttl = err.negative_ttl_secs();
         Stage1Outcome {
             meta: CachedMeta {
@@ -973,19 +1272,66 @@ async fn fetch_detail_stage1(
                 ..CachedMeta::default()
             },
             resolved_url: None,
-            image_candidates: Vec::new(),
             favicon_candidates: Vec::new(),
             should_persist: neg_ttl.is_some(),
             reused_target_cache: false,
         }
-    };
+    }
+}
 
+async fn fetch_detail_stage1(
+    origin_url: Url,
+    origin_hash: &str,
+    root: &Path,
+    proxy: Option<&str>,
+    policy: &FetchPolicy,
+) -> Stage1Outcome {
+    fetch_detail_with_cache(origin_url, origin_hash, root, proxy, policy, None).await
+}
+
+async fn fetch_detail_with_cache(
+    origin_url: Url,
+    origin_hash: &str,
+    root: &Path,
+    proxy: Option<&str>,
+    policy: &FetchPolicy,
+    existing: Option<&CachedMeta>,
+) -> Stage1Outcome {
+    tokio::time::timeout(
+        DETAIL_JOB_DEADLINE,
+        fetch_page_head(origin_url, origin_hash, root, proxy, policy, existing),
+    )
+    .await
+    .unwrap_or_else(|_| Stage1Outcome::failed(FetchErrorKind::Transient("timeout"), now_secs()))
+}
+
+async fn fetch_page_head(
+    origin_url: Url,
+    origin_hash: &str,
+    root: &Path,
+    proxy: Option<&str>,
+    policy: &FetchPolicy,
+    existing: Option<&CachedMeta>,
+) -> Stage1Outcome {
+    let fetched_at_secs = now_secs();
+    let make_failed = |err| Stage1Outcome::failed(err, fetched_at_secs);
     let client = match http_client(proxy, policy) {
         Ok(client) => client,
         Err(err) => return make_failed(err),
     };
 
-    let html_opts = RedirectOptions::html(DETAIL_HTML_TOTAL_TIMEOUT, SAFARI_USER_AGENT);
+    let mut html_opts = RedirectOptions::html(DETAIL_HTML_TOTAL_TIMEOUT, SAFARI_USER_AGENT);
+    if let Some(prev) =
+        existing.filter(|m| m.validator.is_some() && m.resolved_url.is_none() && !m.failed)
+    {
+        // An unchanged HTML document does not imply an unchanged image at the same URL.
+        if !prev.has_image
+            || fresh_cover(root, prev.image_hash.as_deref().unwrap_or(origin_hash)).await
+        {
+            html_opts.validator = prev.validator.as_ref();
+        }
+    }
+    let mut validator = None;
 
     let primary =
         get_following_safe_redirects(&client, origin_url.clone(), &html_opts, policy).await;
@@ -998,16 +1344,32 @@ async fn fetch_detail_stage1(
     match primary {
         Ok((resolved, response)) => {
             resolved_url = resolved;
+            if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+                if let Some(previous) = existing {
+                    let mut meta = previous.clone();
+                    meta.fetched_at_secs = fetched_at_secs;
+                    if let Some(next) = http::PageValidator::from_headers(response.headers()) {
+                        meta.validator = Some(next);
+                    }
+                    return Stage1Outcome {
+                        meta,
+                        resolved_url: None,
+                        favicon_candidates: Vec::new(),
+                        should_persist: true,
+                        reused_target_cache: true,
+                    };
+                }
+            }
+            if resolved_url == origin_url {
+                validator = http::PageValidator::from_headers(response.headers());
+            }
 
             // Single-direction read-through cache reuse when redirected to another canonical URL:
             // reuse fresh landing-page metadata/image for this shortlink without ever writing
             // back to the landing page's own cache key (prevents cross-URL cache poisoning).
-            let mut canonical_target = resolved_url.clone();
-            strip_tracking_query_params(&mut canonical_target);
-            let target_hash = meta_url_hash(&canonical_target);
-            if target_hash != origin_hash {
+            if resolved_url != origin_url {
+                let target_hash_read = meta_url_hash(&resolved_url);
                 let root_for_read = root.to_path_buf();
-                let target_hash_read = target_hash.clone();
                 let reused = tauri::async_runtime::spawn_blocking(move || {
                     read_fresh_target_cache(&root_for_read, &target_hash_read, fetched_at_secs)
                 })
@@ -1031,11 +1393,10 @@ async fn fetch_detail_stage1(
                                 .then_some(target_meta.image_hash)
                                 .flatten(),
                             has_image: has_usable_image,
-                            fetched_at_secs,
+                            fetched_at_secs: target_meta.fetched_at_secs,
                             ..CachedMeta::default()
                         },
                         resolved_url: Some(resolved_url),
-                        image_candidates: Vec::new(),
                         favicon_candidates: Vec::new(),
                         should_persist: true,
                         reused_target_cache: true,
@@ -1067,21 +1428,28 @@ async fn fetch_detail_stage1(
         }
     }
 
-    extract_social_fallback_oembed(
-        &client,
-        &origin_url,
-        &mut resolved_url,
-        &mut parsed,
-        &mut primary_err,
-        &mut interstitial,
-        policy,
-    )
-    .await;
+    let defer_cover = html::should_defer_social_cover(&resolved_url, &parsed, policy);
+    if parsed.title.is_none() {
+        validator = None;
+        extract_social_fallback_oembed(
+            &client,
+            &origin_url,
+            &mut resolved_url,
+            &mut parsed,
+            &mut primary_err,
+            &mut interstitial,
+            policy,
+        )
+        .await;
+    }
 
     if let Some(err) = primary_err {
         return make_failed(err);
     }
-    if interstitial || (parsed.title.is_none() && parsed.image_urls.is_empty()) {
+
+    let final_url = cross_domain_final_url(&origin_url, &resolved_url);
+    let image_candidates = build_cover_candidates(&mut parsed);
+    if interstitial || (parsed.title.is_none() && image_candidates.is_empty()) {
         let kind = if interstitial {
             FetchErrorKind::Transient("bot_interstitial")
         } else {
@@ -1090,38 +1458,44 @@ async fn fetch_detail_stage1(
         return make_failed(kind);
     }
 
-    let final_url = cross_domain_final_url(&origin_url, &resolved_url);
-    let mut image_candidates: Vec<CoverImageCandidate> = parsed
-        .image_urls
-        .into_iter()
-        .take(MAX_PRIMARY_COVER_CANDIDATES)
-        .map(CoverImageCandidate::primary)
-        .collect();
-    for fallback_url in parsed.fallback_icon_urls {
-        if !image_candidates.iter().any(|c| c.url == fallback_url) {
-            image_candidates.push(CoverImageCandidate::fallback(fallback_url));
-        }
-    }
     let pending_resolved =
-        (!image_candidates.is_empty()).then(|| resolved_url.as_str().to_string());
+        (defer_cover || !image_candidates.is_empty()).then(|| resolved_url.as_str().to_string());
     Stage1Outcome {
         meta: CachedMeta {
             version: META_CACHE_VERSION,
             title: parsed.title,
+            validator,
+            defer_cover,
             final_url,
             resolved_url: pending_resolved,
-            pending_image_candidates: image_candidates.clone(),
+            pending_image_candidates: image_candidates,
             fetched_at_secs,
             ..CachedMeta::default()
         },
         resolved_url: Some(resolved_url),
-        image_candidates,
         favicon_candidates: parsed.favicon_urls,
         should_persist: true,
         reused_target_cache: false,
     }
 }
 
+async fn fresh_cover(root: &Path, hash: &str) -> bool {
+    let path = root.join("images").join(format!("{hash}.img"));
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::symlink_metadata(path).is_ok_and(|file| {
+            file.is_file()
+                && file.len() > 0
+                && file
+                    .modified()
+                    .and_then(|t| t.elapsed().map_err(std::io::Error::other))
+                    .is_ok_and(|age| age < COVER_FRESH_TTL)
+        })
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
 async fn fetch_and_store_cover_image(
     candidates: &[CoverImageCandidate],
     resolved_url: &Url,
@@ -1130,21 +1504,69 @@ async fn fetch_and_store_cover_image(
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
 ) -> CoverFetchOutcome {
-    if candidates.is_empty() {
-        return CoverFetchOutcome::StructuralFailure;
-    }
+    fetch_cover(
+        candidates,
+        resolved_url,
+        root,
+        proxy,
+        decode_semaphore,
+        policy,
+        false,
+    )
+    .await
+}
+
+async fn fetch_cover(
+    candidates: &[CoverImageCandidate],
+    resolved_url: &Url,
+    root: &Path,
+    proxy: Option<&str>,
+    decode_semaphore: Option<&Arc<Semaphore>>,
+    policy: &FetchPolicy,
+    defer_cover: bool,
+) -> CoverFetchOutcome {
+    let deadline = tokio::time::Instant::now() + COVER_JOB_DEADLINE;
     let Ok(client) = http_client(proxy, policy) else {
         return CoverFetchOutcome::TransientFailure;
     };
+    let mut supplemental = Vec::new();
+    if defer_cover {
+        let mut head = ParsedHeadMetadata::default();
+        let mut resolved = resolved_url.clone();
+        let mut error = None;
+        let mut blocked = false;
+        if tokio::time::timeout_at(
+            deadline,
+            extract_social_fallback_oembed(
+                &client,
+                resolved_url,
+                &mut resolved,
+                &mut head,
+                &mut error,
+                &mut blocked,
+                policy,
+            ),
+        )
+        .await
+        .is_err()
+        {
+            return CoverFetchOutcome::TransientFailure;
+        }
+        supplemental = head
+            .image_urls
+            .into_iter()
+            .map(CoverImageCandidate::primary)
+            .collect();
+    }
     let same_origin_referer = resolved_url
         .host_str()
         .map(|host| format!("{}://{host}/", resolved_url.scheme()));
-    let deadline = tokio::time::Instant::now() + COVER_JOB_DEADLINE;
     let mut saw_primary_transient = false;
     let mut saw_transient = false;
 
-    for candidate in candidates
+    for candidate in supplemental
         .iter()
+        .chain(candidates)
         .take(MAX_PRIMARY_COVER_CANDIDATES + MAX_FALLBACK_ICON_CANDIDATES)
     {
         // Never downgrade a temporarily unreachable primary og:image/twitter:image to a site icon;
@@ -1156,7 +1578,7 @@ async fn fetch_and_store_cover_image(
             continue;
         };
         let img_hash = cover_candidate_hash(candidate);
-        if preview_image_file_exists_async(root, &img_hash).await {
+        if fresh_cover(root, &img_hash).await {
             return CoverFetchOutcome::Saved(img_hash);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -1225,7 +1647,15 @@ async fn fetch_and_store_cover_image(
         {
             continue;
         }
-        if write_cached_asset(root, "images", format!("{img_hash}.img"), img.bytes).await {
+        if write_cached_asset(
+            root,
+            "images",
+            format!("{img_hash}.img"),
+            img.bytes,
+            &policy.writes,
+        )
+        .await
+        {
             return CoverFetchOutcome::Saved(img_hash);
         }
         saw_transient = true;
@@ -1244,6 +1674,7 @@ fn apply_cover_outcome(meta: &mut CachedMeta, outcome: CoverFetchOutcome, now: u
         CoverFetchOutcome::Saved(img_hash) => {
             meta.image_hash = Some(img_hash);
             meta.has_image = true;
+            meta.defer_cover = false;
             meta.resolved_url = None;
             meta.pending_image_candidates.clear();
             meta.image_retry_after_secs = 0;
@@ -1264,6 +1695,7 @@ fn apply_cover_outcome(meta: &mut CachedMeta, outcome: CoverFetchOutcome, now: u
         CoverFetchOutcome::StructuralFailure => {
             meta.has_image = false;
             meta.image_hash = None;
+            meta.defer_cover = false;
             meta.resolved_url = None;
             meta.pending_image_candidates.clear();
             meta.image_retry_after_secs = 0;
@@ -1275,19 +1707,13 @@ fn apply_cover_outcome(meta: &mut CachedMeta, outcome: CoverFetchOutcome, now: u
     }
 }
 
-fn pending_stage2_resume(meta: &CachedMeta, now: u64) -> Option<(Url, Vec<CoverImageCandidate>)> {
-    if meta.failed
-        || meta.has_image
-        || meta.pending_image_candidates.is_empty()
-        || now < meta.image_retry_after_secs
-    {
+fn pending_stage2_resume(meta: &CachedMeta, now: u64) -> Option<Url> {
+    if meta.failed || meta.has_image || now < meta.image_retry_after_secs {
         return None;
     }
-    let resolved = meta
-        .resolved_url
+    meta.resolved_url
         .as_deref()
-        .and_then(|raw| Url::parse(raw).ok())?;
-    Some((resolved, meta.pending_image_candidates.clone()))
+        .and_then(|raw| Url::parse(raw).ok())
 }
 
 struct BgRefreshJob {
@@ -1297,6 +1723,7 @@ struct BgRefreshJob {
     proxy: Option<String>,
     decode_semaphore: Option<Arc<Semaphore>>,
     policy: FetchPolicy,
+    existing: Option<CachedMeta>,
 }
 
 async fn run_cancellable_bg_refresh<F>(
@@ -1314,40 +1741,68 @@ where
         proxy,
         decode_semaphore,
         policy,
+        existing,
     } = job;
-    let aborted = |rx: &watch::Receiver<u64>| !can_commit() || rx.has_changed().unwrap_or(true);
+    let aborted = |rx: &watch::Receiver<u64>| {
+        !policy.writes.current() || !can_commit() || rx.has_changed().unwrap_or(true)
+    };
     if aborted(&cancel_rx) {
         return None;
     }
     let mut stage1 = tokio::select! {
         biased;
         _ = cancel_rx.changed() => return None,
-        res = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => res,
+        res = fetch_detail_with_cache(url, &origin_hash, &root, proxy.as_deref(), &policy, existing.as_ref()) => res,
     };
     if !stage1.should_persist || aborted(&cancel_rx) {
         return None;
     }
-    if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
+    if !stage1.reused_target_cache && stage1.meta.resolved_url.is_some() {
         if let Some(ref resolved) = stage1.resolved_url {
             let outcome = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => return None,
-                res = fetch_and_store_cover_image(
-                    &stage1.image_candidates,
+                res = fetch_cover(
+                    &stage1.meta.pending_image_candidates,
                     resolved,
                     &root,
                     proxy.as_deref(),
                     decode_semaphore.as_ref(),
                     &policy,
+                    stage1.meta.defer_cover,
                 ) => res,
             };
             if aborted(&cancel_rx) {
                 return None;
             }
+            let transient_cover_failure = matches!(outcome, CoverFetchOutcome::TransientFailure);
             apply_cover_outcome(&mut stage1.meta, outcome, now_secs());
+            if transient_cover_failure {
+                if let Some(prev) = existing.as_ref() {
+                    let prev_img_hash = prev.image_hash.as_deref().unwrap_or(&origin_hash);
+                    if prev.has_image && preview_image_file_exists_async(&root, prev_img_hash).await
+                    {
+                        stage1.meta.has_image = true;
+                        stage1.meta.image_hash = prev.image_hash.clone();
+                        stage1.meta.image_retry_after_secs =
+                            now_secs().saturating_add(NEGATIVE_TRANSIENT_TTL_SECS);
+                        stage1.meta.failed = false;
+                        stage1.meta.negative_ttl_secs = 0;
+                    }
+                    if stage1.meta.title.is_none() && prev.title.is_some() {
+                        stage1.meta.title = prev.title.clone();
+                    }
+                }
+            }
         }
     }
     if stage1.meta.title.is_none() && !stage1.meta.has_image {
+        if existing
+            .as_ref()
+            .is_some_and(|prev| prev.title.is_some() || prev.has_image)
+        {
+            return None;
+        }
         stage1.meta.failed = true;
         if stage1.meta.negative_ttl_secs == 0 {
             stage1.meta.negative_ttl_secs = NEGATIVE_TRANSIENT_TTL_SECS;
@@ -1356,7 +1811,7 @@ where
     if aborted(&cancel_rx) {
         return None;
     }
-    save_cached_meta(&root, &origin_hash, &stage1.meta).await;
+    save_cached_meta(&root, &origin_hash, &stage1.meta, &policy.writes).await;
     Some(stage1.meta)
 }
 
@@ -1378,6 +1833,7 @@ async fn refresh_detail_full(
             proxy,
             decode_semaphore,
             policy,
+            existing: None,
         },
         rx,
         || true,
@@ -1400,66 +1856,117 @@ fn should_serve_negative_cache(meta: &CachedMeta, now: u64) -> bool {
         && now.saturating_sub(meta.fetched_at_secs) < effective_negative_ttl(meta)
 }
 
-async fn meta_to_result(
-    meta: &CachedMeta,
-    origin_hash: &str,
-    root: &Path,
-    image_pending: bool,
-) -> LinkPreviewResult {
-    let image_hash = meta.image_hash.as_deref().unwrap_or(origin_hash);
-    let image_url = if meta.has_image && preview_image_file_exists_async(root, image_hash).await {
-        Some(media::media_url(&format!(
-            "/link-preview/{image_hash}?v={}",
-            meta.fetched_at_secs
-        )))
+fn remaining_ttl(meta: &CachedMeta, now: u64) -> u64 {
+    let lifetime = if meta.failed {
+        effective_negative_ttl(meta)
     } else {
-        None
+        LINK_PREVIEW_FRESH_TTL_SECS
     };
+    let Some(age) = now.checked_sub(meta.fetched_at_secs) else {
+        return 0;
+    };
+    let ttl = lifetime.saturating_sub(age);
+    if !meta.failed && meta.resolved_url.is_some() {
+        ttl.min(meta.image_retry_after_secs.saturating_sub(now))
+    } else {
+        ttl
+    }
+}
+
+fn meta_to_result(meta: &CachedMeta, origin_hash: &str, image_pending: bool) -> LinkPreviewResult {
+    let image_hash = meta.image_hash.as_deref().unwrap_or(origin_hash);
     LinkPreviewResult {
         title: meta.title.clone(),
-        image_url,
+        image_url: meta.has_image.then(|| {
+            media::media_url(&format!(
+                "/link-preview/{image_hash}?v={}",
+                meta.fetched_at_secs
+            ))
+        }),
         final_url: meta.final_url.clone(),
         image_pending,
+        cache_ttl_secs: remaining_ttl(meta, now_secs()),
     }
 }
 
 struct Stage2Job {
+    request_id: Option<u64>,
+    policy: FetchPolicy,
     record_id: String,
     origin_url: String,
     origin_hash: String,
     meta: CachedMeta,
     resolved_url: Url,
-    candidates: Vec<CoverImageCandidate>,
     root: PathBuf,
     proxy: Option<String>,
     generation: u64,
 }
 
-fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root: PathBuf) {
+fn is_detail_meta_fresh(fetched_at_secs: u64, now: u64) -> bool {
+    now.checked_sub(fetched_at_secs)
+        .is_some_and(|age| age < LINK_PREVIEW_FRESH_TTL_SECS)
+}
+
+struct DetailRefreshTarget {
+    request_id: Option<u64>,
+    policy: FetchPolicy,
+    record_id: String,
+    origin_url: String,
+    existing: CachedMeta,
+    dwell_generation: u64,
+}
+
+fn spawn_background_refresh(
+    app: &AppHandle,
+    url: Url,
+    origin_hash: String,
+    root: PathBuf,
+    target: DetailRefreshTarget,
+) {
     let state = app.state::<AppState>();
     if !nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled() {
         return;
     }
-    let should_refresh = {
-        let mut set = nami::lock_or_recover(&state.link_preview.detail_refreshing);
-        if set.len() < MAX_PENDING_BG_REFRESHES && !set.contains(&origin_hash) {
-            set.insert(origin_hash.clone());
-            true
-        } else {
-            false
-        }
-    };
-    if !should_refresh {
+    if nami::lock_or_recover(&state.link_preview.detail_refresh_cooldown)
+        .is_active(&origin_hash, now_secs())
+    {
         return;
     }
 
     let bg_app = app.clone();
     let check_app = app.clone();
+    let emit_app = app.clone();
     let proxy = app_proxy(app);
     let bg_sem = state.link_preview.bg_refresh_semaphore.clone();
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
     let mut cancel_rx = state.link_preview.bg_refresh_cancel.subscribe();
+    let cancel_observer = cancel_rx.clone();
     tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            biased;
+            _ = cancel_rx.changed() => return,
+            _ = tokio::time::sleep(DETAIL_NETWORK_DWELL) => {}
+        }
+        let state = bg_app.state::<AppState>();
+        if state.link_preview.detail_generation.load(Ordering::SeqCst) != target.dwell_generation
+            || !nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled()
+            || nami::lock_or_recover(&state.link_preview.detail_refresh_cooldown)
+                .is_active(&origin_hash, now_secs())
+        {
+            return;
+        }
+        let should_refresh = {
+            let mut set = nami::lock_or_recover(&state.link_preview.detail_refreshing);
+            if set.len() < MAX_PENDING_BG_REFRESHES && !set.contains(&origin_hash) {
+                set.insert(origin_hash.clone());
+                true
+            } else {
+                false
+            }
+        };
+        if !should_refresh {
+            return;
+        }
         let _guard = RefreshingGuard {
             app: bg_app,
             key: origin_hash.clone(),
@@ -1473,14 +1980,16 @@ fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root
             },
         };
         let _permit = permit;
-        let _ = run_cancellable_bg_refresh(
+        let writes = target.policy.writes.clone();
+        let outcome = run_cancellable_bg_refresh(
             BgRefreshJob {
                 url,
-                origin_hash,
+                origin_hash: origin_hash.clone(),
                 root,
                 proxy,
                 decode_semaphore: Some(decode_sem),
-                policy: FetchPolicy::default(),
+                policy: target.policy,
+                existing: Some(target.existing),
             },
             cancel_rx,
             move || {
@@ -1489,6 +1998,54 @@ fn spawn_background_refresh(app: &AppHandle, url: Url, origin_hash: String, root
             },
         )
         .await;
+        let still_enabled = nami::lock_or_recover(&emit_app.state::<AppState>().clipboard_options)
+            .effective_link_preview_enabled();
+        match outcome {
+            Some(new_meta) => {
+                nami::lock_or_recover(
+                    &emit_app
+                        .state::<AppState>()
+                        .link_preview
+                        .detail_refresh_cooldown,
+                )
+                .remove(&origin_hash);
+                if writes.current()
+                    && still_enabled
+                    && !cancel_observer.has_changed().unwrap_or(true)
+                {
+                    let result = meta_to_result(&new_meta, &origin_hash, false);
+                    emit_detail_preview_updated(
+                        &emit_app,
+                        LinkPreviewUpdatedEvent {
+                            request_id: target.request_id,
+                            cache_ttl_secs: result.cache_ttl_secs,
+                            record_id: target.record_id,
+                            origin_url: target.origin_url,
+                            title: result.title,
+                            image_url: result.image_url,
+                            final_url: result.final_url,
+                        },
+                    );
+                }
+            }
+            None => {
+                if writes.current()
+                    && still_enabled
+                    && !cancel_observer.has_changed().unwrap_or(true)
+                {
+                    nami::lock_or_recover(
+                        &emit_app
+                            .state::<AppState>()
+                            .link_preview
+                            .detail_refresh_cooldown,
+                    )
+                    .record(
+                        origin_hash,
+                        now_secs().saturating_add(BG_REFRESH_FAILURE_COOLDOWN_SECS),
+                    );
+                }
+            }
+        }
     });
 }
 
@@ -1506,38 +2063,40 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
     tauri::async_runtime::spawn(async move {
         let Stage2Job {
+            request_id,
+            policy,
             record_id,
             origin_url,
             origin_hash,
             mut meta,
             resolved_url,
-            candidates,
             root,
             proxy,
             generation,
         } = job;
-        let bg_policy = FetchPolicy::default();
+
         let image_outcome = tokio::select! {
             _ = s2_rx => return,
-            res = fetch_and_store_cover_image(
-                &candidates,
+            res = fetch_cover(
+                &meta.pending_image_candidates,
                 &resolved_url,
                 &root,
                 proxy.as_deref(),
                 Some(&decode_sem),
-                &bg_policy,
+                &policy,
+                meta.defer_cover,
             ) => res,
         };
 
-        if !detail_stage2_still_valid(&bg_app, generation) {
+        if !detail_stage2_still_valid(&bg_app, generation) || !policy.writes.current() {
             return;
         }
 
         apply_cover_outcome(&mut meta, image_outcome, now_secs());
 
-        save_cached_meta(&root, &origin_hash, &meta).await;
+        save_cached_meta(&root, &origin_hash, &meta, &policy.writes).await;
 
-        if !detail_stage2_still_valid(&bg_app, generation) {
+        if !detail_stage2_still_valid(&bg_app, generation) || !policy.writes.current() {
             return;
         }
         bg_app
@@ -1545,10 +2104,12 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
             .link_preview
             .clear_stage2_cancel_if_generation(generation);
 
-        let result = meta_to_result(&meta, &origin_hash, &root, false).await;
+        let result = meta_to_result(&meta, &origin_hash, false);
         emit_detail_preview_updated(
             &bg_app,
             LinkPreviewUpdatedEvent {
+                request_id,
+                cache_ttl_secs: result.cache_ttl_secs,
                 record_id,
                 origin_url,
                 title: result.title,
@@ -1562,16 +2123,27 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
 
 pub(crate) async fn load_detail_preview(
     app: &AppHandle,
-    record_id: &str,
-    raw_text: &str,
+    record_id: String,
+    raw_text: String,
+    request: DetailRequest,
 ) -> LinkPreviewResult {
     let state = app.state::<AppState>();
-    let enabled = nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled();
-    if !enabled {
+    let runtime = &state.link_preview;
+    let DetailRequest {
+        generation,
+        request_id,
+        mut cancel,
+        policy,
+    } = request;
+    let current = || {
+        runtime.detail_generation.load(Ordering::SeqCst) == generation && policy.writes.current()
+    };
+    if !current()
+        || !nami::lock_or_recover(&state.clipboard_options).effective_link_preview_enabled()
+    {
         return LinkPreviewResult::default();
     }
-    let policy = FetchPolicy::default();
-    let Some(url) = prepare_preview_url(raw_text, &policy) else {
+    let Some(url) = prepare_preview_url(&raw_text, &policy) else {
         return LinkPreviewResult::default();
     };
     let Some(root) = cache_root_in(app) else {
@@ -1580,114 +2152,143 @@ pub(crate) async fn load_detail_preview(
     spawn_one_time_favicon_cleanup(&root);
     let origin_hash = meta_url_hash(&url);
     let now = now_secs();
-
     let root_for_read = root.clone();
     let hash_for_read = origin_hash.clone();
+    // One blocking hop for the entire disk hit, including validation of any shared image.
     let cached = tauri::async_runtime::spawn_blocking(move || {
-        read_cached_meta(&root_for_read, &hash_for_read)
+        let mut meta = read_cached_meta(&root_for_read, &hash_for_read)?;
+        if meta.version != META_CACHE_VERSION || meta.fetched_at_secs > now {
+            return None;
+        }
+        let mut missing = false;
+        if !meta.failed {
+            if meta.has_image {
+                let hash = meta.image_hash.as_deref().unwrap_or(&hash_for_read);
+                missing = !is_valid_hex_hash(hash)
+                    || !cache::preview_image_file_exists(&root_for_read, hash);
+                if missing {
+                    meta.has_image = false;
+                    meta.image_hash = None;
+                    meta.validator = None;
+                }
+            }
+            if !is_detail_meta_fresh(meta.fetched_at_secs, now) {
+                touch_detail_cache_lru(&root_for_read, &hash_for_read);
+            }
+        }
+        Some((meta, missing))
     })
     .await
     .ok()
     .flatten();
-
-    if let Some(meta) = cached {
-        let age = now.saturating_sub(meta.fetched_at_secs);
-        if meta.failed {
-            if should_serve_negative_cache(&meta, now) {
-                return LinkPreviewResult::default();
+    if !current() {
+        return LinkPreviewResult::default();
+    }
+    if let Some((meta, missing)) = cached {
+        if should_serve_negative_cache(&meta, now) {
+            return LinkPreviewResult {
+                cache_ttl_secs: remaining_ttl(&meta, now),
+                ..Default::default()
+            };
+        }
+        if !meta.failed {
+            let mut result = meta_to_result(&meta, &origin_hash, false);
+            if missing
+                || !is_detail_meta_fresh(meta.fetched_at_secs, now)
+                || (meta.has_image
+                    && meta.image_retry_after_secs != 0
+                    && now >= meta.image_retry_after_secs)
+            {
+                result.cache_ttl_secs = 0;
+                spawn_background_refresh(
+                    app,
+                    url,
+                    origin_hash,
+                    root,
+                    DetailRefreshTarget {
+                        record_id,
+                        origin_url: raw_text,
+                        request_id,
+                        policy,
+                        existing: meta,
+                        dwell_generation: generation,
+                    },
+                );
+            } else if let Some(resolved_url) = pending_stage2_resume(&meta, now) {
+                result.image_pending = spawn_detail_stage2(
+                    app,
+                    Stage2Job {
+                        record_id,
+                        origin_url: raw_text,
+                        request_id,
+                        policy,
+                        origin_hash,
+                        meta,
+                        resolved_url,
+                        root,
+                        proxy: app_proxy(app),
+                        generation,
+                    },
+                );
+                result.cache_ttl_secs = 0;
             }
-        } else if meta.version >= META_CACHE_VERSION && age < META_SOFT_TTL_SECS {
-            if let Some((resolved_url, candidates)) = pending_stage2_resume(&meta, now) {
-                let generation = state.link_preview.begin_detail_generation(None);
-                let job = Stage2Job {
-                    record_id: record_id.to_string(),
-                    origin_url: raw_text.to_owned(),
-                    origin_hash: origin_hash.clone(),
-                    meta: meta.clone(),
-                    resolved_url,
-                    candidates,
-                    root: root.clone(),
-                    proxy: app_proxy(app),
-                    generation,
-                };
-                let pending = spawn_detail_stage2(app, job);
-                return meta_to_result(&meta, &origin_hash, &root, pending).await;
-            }
-            return meta_to_result(&meta, &origin_hash, &root, false).await;
-        } else if meta.version >= META_CACHE_VERSION && age < META_HARD_TTL_SECS {
-            let result = meta_to_result(&meta, &origin_hash, &root, false).await;
-            // Bounded soft-stale background refresh: cap pending set & serialize via Semaphore(1)
-            // so rapid scrolling through old link records never spawns a download storm.
-            spawn_background_refresh(app, url, origin_hash, root);
             return result;
         }
     }
-
-    // Single-channel detail fetch: cancel any previous in-flight Stage 1 & Stage 2 tasks.
-    let (s1_tx, s1_rx) = tokio::sync::oneshot::channel::<()>();
-    let generation = state.link_preview.begin_detail_generation(Some(s1_tx));
-
+    tokio::select! {
+        biased;
+        _ = &mut cancel => return LinkPreviewResult::default(),
+        _ = tokio::time::sleep(DETAIL_NETWORK_DWELL) => {}
+    }
+    if !current() {
+        return LinkPreviewResult::default();
+    }
     let proxy = app_proxy(app);
     let stage1 = tokio::select! {
-        _ = s1_rx => None,
-        outcome = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => Some(outcome),
+        biased;
+        _ = cancel => return LinkPreviewResult::default(),
+        outcome = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => outcome,
     };
-    if state.link_preview.detail_generation.load(Ordering::SeqCst) != generation {
+    runtime.clear_stage1_cancel_if_generation(generation);
+    if !current() {
         return LinkPreviewResult::default();
     }
-    state
-        .link_preview
-        .clear_stage1_cancel_if_generation(generation);
-
-    let Some(stage1) = stage1 else {
-        return LinkPreviewResult::default();
-    };
-
     if stage1.should_persist {
-        save_cached_meta(&root, &origin_hash, &stage1.meta).await;
+        save_cached_meta(&root, &origin_hash, &stage1.meta, &policy.writes).await;
     }
-
-    if let Some(ref resolved) = stage1.resolved_url {
+    if !current() || !stage1.should_persist {
+        return LinkPreviewResult::default();
+    }
+    let mut result = meta_to_result(&stage1.meta, &origin_hash, false);
+    if let Some(resolved_url) = stage1.resolved_url {
         if !stage1.favicon_candidates.is_empty() {
             spawn_resolved_host_favicon_backfill(
                 app,
-                resolved,
+                &resolved_url,
                 stage1.favicon_candidates,
                 proxy.clone(),
-            )
-            .await;
+            );
+        }
+        if stage1.meta.resolved_url.is_some() {
+            result.image_pending = spawn_detail_stage2(
+                app,
+                Stage2Job {
+                    record_id,
+                    origin_url: raw_text,
+                    request_id,
+                    policy,
+                    origin_hash,
+                    meta: stage1.meta,
+                    resolved_url,
+                    root,
+                    proxy,
+                    generation,
+                },
+            );
+            result.cache_ttl_secs = 0;
         }
     }
-
-    // Stage 2: fetch & downsample cover image asynchronously so Title renders immediately.
-    if !stage1.reused_target_cache && !stage1.image_candidates.is_empty() {
-        if let Some(resolved_url) = stage1.resolved_url {
-            let job = Stage2Job {
-                record_id: record_id.to_string(),
-                origin_url: raw_text.to_owned(),
-                origin_hash: origin_hash.clone(),
-                meta: stage1.meta.clone(),
-                resolved_url,
-                candidates: stage1.image_candidates,
-                root: root.clone(),
-                proxy,
-                generation,
-            };
-            if spawn_detail_stage2(app, job) {
-                return LinkPreviewResult {
-                    title: stage1.meta.title,
-                    image_url: None,
-                    final_url: stage1.meta.final_url,
-                    image_pending: true,
-                };
-            }
-        }
-    }
-
-    if stage1.meta.failed {
-        return LinkPreviewResult::default();
-    }
-    meta_to_result(&stage1.meta, &origin_hash, &root, false).await
+    result
 }
 
 #[cfg(test)]
@@ -1700,6 +2301,292 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    #[test]
+    #[ignore = "local preview performance matrix"]
+    fn bench_title_only_and_dense_head() {
+        let root = std::env::temp_dir().join(format!("nami-bench-lp-{}", uuid::Uuid::new_v4()));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = 0;
+            for conn in listener.incoming() {
+                let mut stream = conn.unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                if path == "/end" {
+                    break;
+                }
+                requests += 1;
+                if path == "/" {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let body = if path == "/" {
+                    "<head></head>"
+                } else {
+                    "<head><title>Content</title></head>"
+                };
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+            requests
+        });
+        let mut samples = vec![];
+        tauri::async_runtime::block_on(async {
+            for i in 0..30 {
+                let url = Url::parse(&format!("http://{addr}/page{i}")).unwrap();
+                let t = std::time::Instant::now();
+                let outcome = fetch_detail_stage1(
+                    url.clone(),
+                    &meta_url_hash(&url),
+                    &root,
+                    None,
+                    &loopback_policy(),
+                )
+                .await;
+                samples.push(t.elapsed().as_micros());
+                assert_eq!(outcome.meta.title.as_deref(), Some("Content"));
+            }
+        });
+        TcpStream::connect(addr)
+            .unwrap()
+            .write_all(b"GET /end HTTP/1.1\r\n\r\n")
+            .unwrap();
+        samples.sort_unstable();
+        let count = server.join().unwrap();
+        let url = Url::parse("https://example.org/").unwrap();
+        let html = format!(
+            "<head><title>{}</title>{}</head>",
+            "a ".repeat(110000),
+            "<link rel='icon' href='icon.png'>".repeat(8000)
+        );
+        let mut parse = vec![];
+        for _ in 0..30 {
+            let start = std::time::Instant::now();
+            let head = parse_html_head(std::hint::black_box(&html), &url);
+            parse.push(start.elapsed().as_micros());
+            assert_eq!(head.title.unwrap().len(), MAX_TITLE_CHARS);
+        }
+        parse.sort_unstable();
+        eprintln!(
+            "requests={count} title_us_p50={} title_us_p95={} dense_us_p50={} dense_us_p95={}",
+            samples[14], samples[28], parse[14], parse[28]
+        );
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(count, 30);
+    }
+
+    #[test]
+    fn revalidate_direct_page_without_redownloading_unchanged_html() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let (_, headers) = read_mock_http_request(&mut first);
+            assert!(!headers.to_ascii_lowercase().contains("if-none-match:"));
+            let body = "<head><title>Known</title></head>";
+            write!(first,"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            let (mut next, _) = listener.accept().unwrap();
+            let (_, headers) = read_mock_http_request(&mut next);
+            write!(
+                next,
+                "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            headers
+        });
+        let root = std::env::temp_dir().join(format!("nami-conditional-{}", uuid::Uuid::new_v4()));
+        let url = Url::parse(&format!("http://{addr}/post")).unwrap();
+        let origin_hash = meta_url_hash(&url);
+        let mut cached = tauri::async_runtime::block_on(refresh_detail_full(
+            url.clone(),
+            origin_hash.clone(),
+            root.clone(),
+            None,
+            None,
+            loopback_policy(),
+        ));
+        assert_eq!(cached.title.as_deref(), Some("Known"));
+        cached.fetched_at_secs = 1;
+        let (_tx, rx) = watch::channel(0);
+        let outcome = tauri::async_runtime::block_on(run_cancellable_bg_refresh(
+            BgRefreshJob {
+                url,
+                origin_hash,
+                root: root.clone(),
+                proxy: None,
+                decode_semaphore: None,
+                policy: loopback_policy(),
+                existing: Some(cached),
+            },
+            rx,
+            || true,
+        ));
+        let request = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("if-none-match: \"v1\""));
+        let revalidated = outcome.unwrap();
+        assert_eq!(revalidated.title.as_deref(), Some("Known"));
+        assert!(revalidated.fetched_at_secs > 1);
+    }
+
+    #[test]
+    fn dropped_request_does_not_cancel_successor_or_republish_after_clear() {
+        let runtime = LinkPreviewRuntime::default();
+        let mut old = runtime.begin_request(Some(12));
+        let mut active = runtime.begin_request(Some(13));
+        assert!(old.cancel.try_recv().is_ok());
+        runtime.cancel_request(Some(12));
+        assert!(active.cancel.try_recv().is_err());
+        assert_eq!(
+            active.generation,
+            runtime.detail_generation.load(Ordering::SeqCst)
+        );
+        let root = std::env::temp_dir().join(format!("nami-epoch-{}", uuid::Uuid::new_v4()));
+        runtime.clear_all_caches(Some(&root));
+        assert!(active.cancel.try_recv().is_ok());
+        tauri::async_runtime::block_on(async {
+            save_cached_meta(&root, "late", &CachedMeta::default(), &active.policy.writes).await;
+            assert!(
+                !write_cached_asset(
+                    &root,
+                    "images",
+                    "late.img".into(),
+                    vec![1],
+                    &active.policy.writes
+                )
+                .await
+            );
+        });
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn frontend_cache_never_extends_backend_retry_or_expiry() {
+        let mut meta = CachedMeta {
+            fetched_at_secs: 100,
+            ..CachedMeta::default()
+        };
+        assert_eq!(
+            remaining_ttl(&meta, 100 + LINK_PREVIEW_FRESH_TTL_SECS - 2),
+            2
+        );
+        assert_eq!(remaining_ttl(&meta, 100 + LINK_PREVIEW_FRESH_TTL_SECS), 0);
+        meta.failed = true;
+        meta.negative_ttl_secs = 30;
+        assert_eq!(remaining_ttl(&meta, 129), 1);
+        meta.failed = false;
+        meta.resolved_url = Some("https://example.org/".into());
+        meta.image_retry_after_secs = 140;
+        assert_eq!(remaining_ttl(&meta, 129), 11);
+        assert_eq!(remaining_ttl(&meta, 140), 0);
+    }
+
+    #[test]
+    fn signed_candidate_stays_in_memory_until_the_cover_is_ready() {
+        let root = std::env::temp_dir().join(format!("nami-signed-{}", uuid::Uuid::new_v4()));
+        let policy = FetchPolicy::default();
+        let mut meta = CachedMeta {
+            title: Some("Page".into()),
+            pending_image_candidates: vec![CoverImageCandidate::primary(
+                "https://cdn.example.org/cover?signature=private".into(),
+            )],
+            resolved_url: Some("https://example.org/".into()),
+            ..Default::default()
+        };
+        tauri::async_runtime::block_on(async {
+            save_cached_meta(&root, "item", &meta, &policy.writes).await;
+            assert!(read_cached_meta(&root, "item").is_none());
+            assert_eq!(meta.pending_image_candidates.len(), 1);
+            apply_cover_outcome(
+                &mut meta,
+                CoverFetchOutcome::Saved("a".repeat(64)),
+                now_secs(),
+            );
+            save_cached_meta(&root, "item", &meta, &policy.writes).await;
+            let stored = read_cached_meta(&root, "item").unwrap();
+            assert!(stored.pending_image_candidates.is_empty());
+            assert_eq!(stored.title.as_deref(), Some("Page"));
+        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn titled_social_page_defers_oembed_to_cover_stage() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let root = std::env::temp_dir().join(format!("nami-social-{}", uuid::Uuid::new_v4()));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let seen = hits.clone();
+        let server = std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let mut stream = conn.unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                if path == "/end" {
+                    break;
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let (ct, body) = match path.as_str() {
+                    "/video" => (
+                        "text/html",
+                        b"<head><title>Immediate</title></head>".to_vec(),
+                    ),
+                    "/oembed" => (
+                        "application/json",
+                        br#"{"thumbnail_url":"/cover.png"}"#.to_vec(),
+                    ),
+                    "/cover.png" => ("image/png", make_rgba_png(200, 120, 255)),
+                    _ => panic!("unexpected request"),
+                };
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let policy = FetchPolicy {
+            oembed_override: Some(format!("http://{addr}/oembed")),
+            ..loopback_policy()
+        };
+        let url = Url::parse(&format!("http://{addr}/video")).unwrap();
+        let stage = tauri::async_runtime::block_on(fetch_detail_stage1(
+            url.clone(),
+            &meta_url_hash(&url),
+            &root,
+            None,
+            &policy,
+        ));
+        let first = hits.load(Ordering::SeqCst);
+        let result = tauri::async_runtime::block_on(fetch_cover(
+            &stage.meta.pending_image_candidates,
+            &url,
+            &root,
+            None,
+            None,
+            &policy,
+            stage.meta.defer_cover,
+        ));
+        TcpStream::connect(addr)
+            .unwrap()
+            .write_all(b"GET /end HTTP/1.1\r\n\r\n")
+            .unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(stage.meta.title.as_deref(), Some("Immediate"));
+        assert_eq!(first, 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert!(matches!(result, CoverFetchOutcome::Saved(_)));
+    }
+
+    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[test]
+    fn portable_rejects_pixel_bombs_before_webview_decode() {
+        let mut image = make_rgba_png(128, 128, 255);
+        image[16..20].copy_from_slice(&20000u32.to_be_bytes());
+        image[20..24].copy_from_slice(&20000u32.to_be_bytes());
+        assert!(
+            normalize_downloaded_image(image, 960, Some(480), LinkPreviewImageKind::Cover)
+                .is_none()
+        );
+    }
 
     fn tiny_png() -> &'static [u8] {
         include_bytes!("../../icons/icon.png")
@@ -2586,7 +3473,7 @@ mod tests {
             assert!(!s4.meta.failed);
             assert_eq!(s4.meta.title.as_deref(), Some("Demo OEmbed Video"));
             assert_eq!(
-                s4.image_candidates,
+                s4.meta.pending_image_candidates,
                 vec![CoverImageCandidate::primary(format!("{base}/thumb.png"))]
             );
         });
@@ -2801,7 +3688,7 @@ mod tests {
                     .await;
             assert_eq!(stage1.meta.title.as_deref(), Some("Fast Title"));
             assert_eq!(
-                stage1.image_candidates,
+                stage1.meta.pending_image_candidates,
                 vec![CoverImageCandidate::primary(format!(
                     "{base}/never-waited-in-stage1.png"
                 ))]
@@ -3008,12 +3895,13 @@ mod tests {
         // Simulated cancel: disk meta still exposes pending Stage 2 resume immediately.
         let mut persisted = read_cached_meta(&root, &page_hash).unwrap();
         let now = now_secs();
-        let (resume_url, resume_candidates) = pending_stage2_resume(&persisted, now).unwrap();
+        let resume_url = pending_stage2_resume(&persisted, now).unwrap();
+        let resume_candidates = &persisted.pending_image_candidates;
         assert_eq!(resume_url, page_url);
 
         // 2. First Stage 2 attempt hits transient 503 -> keeps candidates with 3-min cooldown.
         let transient_outcome = tauri::async_runtime::block_on(fetch_and_store_cover_image(
-            &resume_candidates,
+            resume_candidates,
             &resume_url,
             &root,
             None,
@@ -3032,10 +3920,10 @@ mod tests {
         assert!(pending_stage2_resume(&persisted, now + 10).is_none());
 
         // 3. After cooldown expires, Stage 2 resumes and saves the cover image, clearing pending state.
-        let (retry_url, retry_candidates) =
+        let retry_url =
             pending_stage2_resume(&persisted, now + NEGATIVE_TRANSIENT_TTL_SECS).unwrap();
         let saved_outcome = tauri::async_runtime::block_on(fetch_and_store_cover_image(
-            &retry_candidates,
+            &persisted.pending_image_candidates,
             &retry_url,
             &root,
             None,
@@ -3201,20 +4089,21 @@ mod tests {
         ));
         assert_eq!(wiki_stage1.meta.title.as_deref(), Some("Wikipedia Page"));
         assert_eq!(
-            wiki_stage1.image_candidates,
+            wiki_stage1.meta.pending_image_candidates,
             vec![CoverImageCandidate::fallback(format!(
                 "{base}/touch-160.png"
             ))]
         );
         let wiki_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
-            &wiki_stage1.image_candidates,
+            &wiki_stage1.meta.pending_image_candidates,
             &wiki_url,
             &root,
             None,
             None,
             &policy,
         ));
-        let expected_fallback_hash = cover_candidate_hash(&wiki_stage1.image_candidates[0]);
+        let expected_fallback_hash =
+            cover_candidate_hash(&wiki_stage1.meta.pending_image_candidates[0]);
         assert_eq!(
             wiki_cover,
             CoverFetchOutcome::Saved(expected_fallback_hash.clone())
@@ -3231,7 +4120,7 @@ mod tests {
             &policy,
         ));
         let small_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
-            &small_stage1.image_candidates,
+            &small_stage1.meta.pending_image_candidates,
             &small_url,
             &root,
             None,
@@ -3298,6 +4187,7 @@ mod tests {
                 proxy: None,
                 decode_semaphore: None,
                 policy: policy.clone(),
+                existing: None,
             },
             rx,
             || false,
@@ -3338,6 +4228,7 @@ mod tests {
                     proxy: None,
                     decode_semaphore: None,
                     policy: policy_for_task,
+                    existing: None,
                 },
                 rx,
                 || true,
@@ -3402,231 +4293,17 @@ mod tests {
         write_atomic_file(&fav_dir, "legacy.png", b"old-png-bytes").unwrap();
         let current_name = favicon_cache_filename("current");
         write_atomic_file(&fav_dir, &current_name, b"v2-bytes").unwrap();
+        let github_name = favicon_cache_filename(&favicon_hash("github.com").unwrap());
+        write_atomic_file(&fav_dir, &github_name, b"github-v2-bytes").unwrap();
 
         let (removed, reclaimed) = prune_caches_in(&root);
         assert_eq!(removed, 1);
         assert_eq!(reclaimed, b"old-png-bytes".len() as u64);
         assert!(!fav_dir.join("legacy.png").exists());
         assert!(fav_dir.join(&current_name).exists());
+        assert!(fav_dir.join(&github_name).exists());
 
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn builtin_site_hosts_match_expected_and_exclude_user_hosted_subdomains() {
-        for host in [
-            "github.com",
-            "gist.github.com",
-            "www.google.com",
-            "mail.google.com",
-            "gmail.com",
-            "www.gmail.com",
-            "outlook.com",
-            "outlook.cloud.microsoft",
-            "foxmail.com",
-            "126.com",
-            "vip.163.com",
-            "qiye.163.com",
-            "mail.yahoo.co.jp",
-            "mail.zoho.com",
-            "e.mail.ru",
-            "www.gmx.com",
-            "gemini.google.com",
-            "drive.google.com",
-            "scholar.google.com",
-            "scholar.google.com.hk",
-            "b23.tv",
-            "www.bilibili.com",
-            "mp.weixin.qq.com",
-            "xhslink.com",
-            "chatgpt.com",
-            "claude.ai",
-            "www.notion.so",
-            "x.com",
-            "youtube.com",
-            "en.wikipedia.org",
-            "team.atlassian.net",
-            "lucide.dev",
-            "www.lucide.dev",
-            "studio.lucide.dev",
-            "lab.lucide.dev",
-            "openrouter.ai",
-            "www.openrouter.ai",
-            "status.openrouter.ai",
-            "mcp.openrouter.ai",
-            "openrouter.com",
-            "www.openrouter.com",
-            "openrouter.dev",
-            "wallhaven.cc",
-            "www.wallhaven.cc",
-            "whvn.cc",
-            "w.wallhaven.cc",
-            "th.wallhaven.cc",
-            "alpha.wallhaven.cc",
-            "pinterest.com",
-            "jp.pinterest.com",
-            "pin.it",
-            "dribbble.com",
-            "drbl.in",
-            "behance.net",
-            "be.net",
-            "www.nytimes.com",
-            "cn.nytimes.com",
-            "nyti.ms",
-            "www.theguardian.com",
-            "amp.theguardian.com",
-            "developer.mozilla.org",
-            "mdn.io",
-            "arxiv.org",
-            "export.arxiv.org",
-            "www.canva.com",
-            "www.canva.cn",
-            "www.baidu.com",
-            "baike.baidu.com",
-            "tieba.baidu.com",
-            "cn.bing.com",
-            "www.amazon.com",
-            "www.amazon.cn",
-            "www.amazon.co.jp",
-            "amzn.to",
-            "amzn.asia",
-            "a.co",
-            "www.netflix.com",
-            "movie.douban.com",
-            "douban.fm",
-            "www.facebook.com",
-            "m.facebook.com",
-            "fb.watch",
-            "sspai.com",
-            "www.sspai.com",
-            "cn.tradingview.com",
-            "finance.yahoo.com",
-            "hk.finance.yahoo.com",
-            "tw.stock.yahoo.com",
-            "www.airbnb.com",
-            "www.airbnb.cn",
-            "abnb.me",
-            "hotels.ctrip.com",
-            "hk.trip.com",
-            "www.zcool.com.cn",
-            "www.coursera.org",
-            "forum.freecodecamp.org",
-            "roadmap.sh",
-            "www.roadmap.sh",
-        ] {
-            assert!(
-                is_builtin_site_host(host),
-                "expected builtin match for {host}"
-            );
-        }
-
-        for host in [
-            "alice.github.io",
-            "demo.gitlab.io",
-            "my-site.vercel.app",
-            "docs.pages.dev",
-            "api.workers.dev",
-            "team.notion.site",
-            "demo.canva.site",
-            "canva.site",
-            "lucide.so",
-            "gu.com",
-            "sspai.net",
-            "trip.org",
-            "mozilla.org",
-            "yahoo.com",
-            "163.com",
-            "s3.amazonaws.com",
-            "douban.org",
-            "notlucide.dev",
-            "notopenrouter.ai",
-            "notwallhaven.cc",
-            "notamazon.com",
-            "docs.rs",
-            "notgithub.com",
-            "example.com",
-        ] {
-            assert!(
-                !is_builtin_site_host(host),
-                "user-hosted or unrelated domain must not match builtin: {host}"
-            );
-        }
-    }
-
-    #[test]
-    fn prune_builtin_favicon_files_removes_stale_builtin_cache_and_keeps_others() {
-        let root = std::env::temp_dir().join(format!(
-            "nami-builtin-favicon-prune-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let fav_dir = root.join("favicons");
-        let stale_entries = [
-            ("github.com", b"gh-cached-favicon".as_slice()),
-            ("www.bilibili.com", b"bili-cached-favicon".as_slice()),
-            ("wallhaven.cc", b"wh-cached-favicon".as_slice()),
-            ("drive.google.com", b"drive-cached-favicon".as_slice()),
-            ("movie.douban.com", b"douban-cached-favicon".as_slice()),
-            ("finance.yahoo.com", b"yahoo-fin-cached-favicon".as_slice()),
-        ];
-        let mut stale_names = Vec::with_capacity(stale_entries.len());
-        let mut expected_reclaimed = 0u64;
-        for (host, bytes) in stale_entries {
-            let name = favicon_cache_filename(&favicon_hash(host).unwrap());
-            write_atomic_file(&fav_dir, &name, bytes).unwrap();
-            expected_reclaimed += bytes.len() as u64;
-            stale_names.push(name);
-        }
-        let other_name = favicon_cache_filename(&favicon_hash("docs.rs").unwrap());
-        write_atomic_file(&fav_dir, &other_name, b"other-cached-favicon").unwrap();
-
-        let (removed, reclaimed) = prune_caches_in(&root);
-        assert_eq!(removed, stale_names.len());
-        assert_eq!(reclaimed, expected_reclaimed);
-        for name in &stale_names {
-            assert!(!fav_dir.join(name).exists());
-        }
-        assert!(fav_dir.join(&other_name).exists());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn builtin_site_host_lookup_p50_p95_is_sub_microsecond() {
-        let probe_hosts = [
-            "github.com",
-            "drive.google.com",
-            "mail.google.com",
-            "movie.douban.com",
-            "alice.github.io",
-            "finance.yahoo.com",
-            "demo.canva.site",
-            "docs.rs",
-            "sspai.com",
-            "lucide.so",
-        ];
-        let mut samples_ns = Vec::with_capacity(400);
-        for _ in 0..400 {
-            let start = std::time::Instant::now();
-            let mut hits = 0usize;
-            for _ in 0..100 {
-                for host in &probe_hosts {
-                    if is_builtin_site_host(std::hint::black_box(host)) {
-                        hits += 1;
-                    }
-                }
-            }
-            let elapsed_ns = start.elapsed().as_nanos() / (100 * probe_hosts.len() as u128);
-            assert_eq!(hits, 600);
-            samples_ns.push(elapsed_ns);
-        }
-        samples_ns.sort_unstable();
-        let p50 = samples_ns[samples_ns.len() / 2];
-        let p95 = samples_ns[(samples_ns.len() * 95) / 100];
-        eprintln!("is_builtin_site_host lookup latency: p50={p50}ns p95={p95}ns");
-        assert!(
-            p95 < 5_000,
-            "unexpectedly slow builtin host lookup: p95={p95}ns"
-        );
     }
 
     #[test]
@@ -3677,7 +4354,7 @@ mod tests {
             )
             .await
             .expect("worker must pick up job enqueued before polling notified");
-            assert_eq!(job, ("before-poll.example.com".to_string(), 0));
+            assert_eq!(job, ("before-poll.example.com".to_string(), 0, false));
 
             // Case 2: Worker pins and enables `notified` before popping empty queue, then
             // producer enqueues + notifies before worker polls `notified.await`.
@@ -3691,7 +4368,10 @@ mod tests {
                 .await
                 .expect("pinned+enabled notified future must not miss wakeup");
             let raced = pop_next_favicon_job(&runtime.favicon_state);
-            assert_eq!(raced, Some(("race-window.example.com".to_string(), 0)));
+            assert_eq!(
+                raced,
+                Some(("race-window.example.com".to_string(), 0, false))
+            );
 
             // Case 3: Spawned worker task receives job enqueued immediately before poll.
             let worker_state = runtime.favicon_state.clone();
@@ -3703,7 +4383,10 @@ mod tests {
                 .await
                 .expect("spawned favicon worker must not hang")
                 .unwrap();
-            assert_eq!(spawned_job, ("spawned-worker.example.com".to_string(), 0));
+            assert_eq!(
+                spawned_job,
+                ("spawned-worker.example.com".to_string(), 0, false)
+            );
         });
     }
 
@@ -3997,10 +4680,10 @@ mod tests {
             ));
             let cover = if let (Some(resolved), false) = (
                 stage1.resolved_url.as_ref(),
-                stage1.image_candidates.is_empty(),
+                stage1.meta.pending_image_candidates.is_empty(),
             ) {
                 Some(tauri::async_runtime::block_on(fetch_and_store_cover_image(
-                    &stage1.image_candidates,
+                    &stage1.meta.pending_image_candidates,
                     resolved,
                     &root,
                     None,
@@ -4012,7 +4695,10 @@ mod tests {
             };
             eprintln!(
                 "[LIVE] {raw}\n  title={:?}\n  final_url={:?}\n  candidates={:?}\n  cover={:?}",
-                stage1.meta.title, stage1.meta.final_url, stage1.image_candidates, cover
+                stage1.meta.title,
+                stage1.meta.final_url,
+                stage1.meta.pending_image_candidates,
+                cover
             );
             assert!(
                 !stage1.meta.failed && stage1.meta.title.is_some(),
@@ -4157,6 +4843,8 @@ mod tests {
     #[test]
     fn link_preview_updated_event_serializes_origin_url() {
         let payload = LinkPreviewUpdatedEvent {
+            request_id: Some(42),
+            cache_ttl_secs: 30,
             record_id: "rec-1".into(),
             origin_url: "https://example.com/post".into(),
             title: Some("Example".into()),
@@ -4164,6 +4852,8 @@ mod tests {
             final_url: Some("https://example.org/final".into()),
         };
         let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["requestId"], 42);
+        assert_eq!(json["cacheTtlSecs"], 30);
         assert_eq!(json["recordId"], "rec-1");
         assert_eq!(json["originUrl"], "https://example.com/post");
         assert_eq!(json["title"], "Example");
@@ -4215,5 +4905,318 @@ mod tests {
         assert_eq!(detect_raster_mime(b"BM\x00\x00"), None);
         assert_eq!(detect_raster_mime(b"\x00\x00\x00\x1cftypavif"), None);
         assert_eq!(detect_raster_mime(b"<svg></svg>"), None);
+    }
+
+    #[test]
+    fn preview_host_accepts_public_links_and_skips_sensitive_private_or_non_links() {
+        let host = |raw: &str| {
+            prepare_preview_url(raw, &FetchPolicy::default())?
+                .host_str()
+                .and_then(canonical_favicon_host)
+        };
+        assert_eq!(host("https://example.com/post?token=private"), None);
+        assert_eq!(
+            host("https://GitHub.COM/aihaipeng/nami?tab=readme"),
+            Some("github.com".into())
+        );
+        assert_eq!(
+            host("https://youtu.be/dQw4w9WgXcQ"),
+            Some("youtube.com".into())
+        );
+        assert_eq!(host("plain text"), None);
+        assert_eq!(host("ftp://ftp.example.com/a"), None);
+        assert_eq!(host("mailto:team@example.com"), None);
+        assert_eq!(host("http://localhost:3000/app"), None);
+        assert_eq!(host("http://192.168.1.1/login"), None);
+    }
+
+    #[test]
+    fn favicon_cache_state_and_detail_lru_touch_handle_fresh_and_stale_files() {
+        let root =
+            std::env::temp_dir().join(format!("nami-lp-lru-freshness-{}", uuid::Uuid::new_v4()));
+        let host = "example.org";
+        assert_eq!(
+            favicon_cache_state(&root, host, FAVICON_FRESH_TTL_SECS),
+            FaviconCacheState::Missing
+        );
+
+        let fav_name = favicon_cache_filename(&favicon_hash(host).unwrap());
+        let fav_path = root.join("favicons").join(&fav_name);
+        write_atomic_file(&root.join("favicons"), &fav_name, tiny_png()).unwrap();
+        assert_eq!(
+            favicon_cache_state(&root, host, FAVICON_FRESH_TTL_SECS),
+            FaviconCacheState::Fresh(FAVICON_FRESH_TTL_SECS)
+        );
+
+        let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fav_path)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+        let expected = FAVICON_FRESH_TTL_SECS - 48 * 60 * 60;
+        assert!(matches!(
+            favicon_cache_state(&root, host, FAVICON_FRESH_TTL_SECS),
+            FaviconCacheState::Fresh(remaining) if remaining.abs_diff(expected) <= 1
+        ));
+
+        let fourteen_days_ago =
+            std::time::SystemTime::now() - Duration::from_secs(FAVICON_FRESH_TTL_SECS);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&fav_path)
+            .unwrap()
+            .set_modified(fourteen_days_ago)
+            .unwrap();
+        assert_eq!(
+            favicon_cache_state(&root, host, FAVICON_FRESH_TTL_SECS),
+            FaviconCacheState::Stale
+        );
+
+        touch_favicon_mtime_in(&root, host);
+        assert_eq!(
+            favicon_cache_state(&root, host, FAVICON_FRESH_TTL_SECS),
+            FaviconCacheState::Fresh(FAVICON_FRESH_TTL_SECS)
+        );
+
+        let origin_hash = "b".repeat(64);
+        let img_hash = "c".repeat(64);
+        let meta_path = root.join("meta").join(format!("{origin_hash}.json"));
+        let img_path = root.join("images").join(format!("{img_hash}.img"));
+        write_atomic_file(&root.join("meta"), &format!("{origin_hash}.json"), b"{}").unwrap();
+        write_atomic_file(&root.join("images"), &format!("{img_hash}.img"), b"img").unwrap();
+        for p in [&meta_path, &img_path] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(two_days_ago)
+                .unwrap();
+        }
+        let modified = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+        let image_time = modified(&img_path);
+        touch_detail_cache_lru(&root, &origin_hash);
+        assert_eq!(modified(&img_path), image_time);
+        assert!(modified(&meta_path).elapsed().unwrap() < Duration::from_secs(60));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stale_bg_refresh_never_overwrites_valid_cached_meta_or_cover_on_failure() {
+        let root =
+            std::env::temp_dir().join(format!("nami-lp-stale-preserve-{}", uuid::Uuid::new_v4()));
+        let policy = loopback_policy();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            // Request 1: 503 failure -> Stage 1 fails.
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_mock_http_request(&mut stream);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+            // Request 2: empty HTML with no title and a 503 cover image.
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_mock_http_request(&mut stream);
+                let body = "<html><head><meta property=\"og:image\" content=\"/cover-503.png\"></head></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = read_mock_http_request(&mut stream);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        let url1 = Url::parse(&format!("http://{addr}/page1")).unwrap();
+        let hash1 = meta_url_hash(&url1);
+        let img_hash = "d".repeat(64);
+        write_atomic_file(&root.join("images"), &format!("{img_hash}.img"), tiny_png()).unwrap();
+        let existing1 = CachedMeta {
+            version: META_CACHE_VERSION,
+            title: Some("Saved Title".into()),
+            image_hash: Some(img_hash.clone()),
+            has_image: true,
+            fetched_at_secs: 100,
+            ..CachedMeta::default()
+        };
+        write_cached_meta(&root, &hash1, &existing1);
+
+        let (_tx1, rx1) = watch::channel(0);
+        let outcome1 = tauri::async_runtime::block_on(run_cancellable_bg_refresh(
+            BgRefreshJob {
+                url: url1,
+                origin_hash: hash1.clone(),
+                root: root.clone(),
+                proxy: None,
+                decode_semaphore: None,
+                policy: policy.clone(),
+                existing: Some(existing1),
+            },
+            rx1,
+            || true,
+        ));
+        assert!(outcome1.is_none());
+        let persisted1 = read_cached_meta(&root, &hash1).unwrap();
+        assert_eq!(persisted1.title.as_deref(), Some("Saved Title"));
+        assert!(persisted1.has_image);
+
+        let url2 = Url::parse(&format!("http://{addr}/page2")).unwrap();
+        let hash2 = meta_url_hash(&url2);
+        let existing2 = CachedMeta {
+            version: META_CACHE_VERSION,
+            title: Some("Original Title".into()),
+            image_hash: Some(img_hash),
+            has_image: true,
+            fetched_at_secs: 100,
+            ..CachedMeta::default()
+        };
+        write_cached_meta(&root, &hash2, &existing2);
+        let (_tx2, rx2) = watch::channel(0);
+        let outcome2 = tauri::async_runtime::block_on(run_cancellable_bg_refresh(
+            BgRefreshJob {
+                url: url2,
+                origin_hash: hash2,
+                root: root.clone(),
+                proxy: None,
+                decode_semaphore: None,
+                policy,
+                existing: Some(existing2),
+            },
+            rx2,
+            || true,
+        ));
+        let restored = outcome2.expect("transient cover failure should preserve existing snapshot");
+        assert_eq!(restored.title.as_deref(), Some("Original Title"));
+        assert!(restored.has_image);
+        assert!(!restored.failed);
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn detail_meta_freshness_survives_restart_but_not_expiry_or_clock_rollback() {
+        let started = 1_700_000_000;
+        assert!(is_detail_meta_fresh(started - 5, started + 10));
+        assert!(is_detail_meta_fresh(started, started));
+        assert!(is_detail_meta_fresh(
+            started,
+            started + LINK_PREVIEW_FRESH_TTL_SECS - 1
+        ));
+        assert!(!is_detail_meta_fresh(
+            started,
+            started + LINK_PREVIEW_FRESH_TTL_SECS
+        ));
+        assert!(!is_detail_meta_fresh(started + 1, started));
+    }
+
+    #[test]
+    fn title_only_never_borrows_a_homepage_cover() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let root = std::env::temp_dir().join(format!("nami-title-{}", uuid::Uuid::new_v4()));
+        let server = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for conn in listener.incoming() {
+                let mut stream = conn.unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                if path == "/end" {
+                    break;
+                }
+                let body = if path == "/" {
+                    "<head><title>Home</title><meta property='og:image' content='/brand.png'></head>"
+                } else {
+                    "<head><title>Dashboard</title></head>"
+                };
+                paths.push(path);
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            }
+            paths
+        });
+        let view = |path: &str| {
+            let url = Url::parse(&format!("http://{addr}{path}")).unwrap();
+            tauri::async_runtime::block_on(fetch_detail_stage1(
+                url.clone(),
+                &meta_url_hash(&url),
+                &root,
+                None,
+                &loopback_policy(),
+            ))
+        };
+        let article = view("/dashboard");
+        let explicit = view("/");
+        TcpStream::connect(addr)
+            .unwrap()
+            .write_all(b"GET /end HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let paths = server.join().unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(paths, ["/dashboard", "/"]);
+        assert_eq!(article.meta.title.as_deref(), Some("Dashboard"));
+        assert!(article.meta.pending_image_candidates.is_empty());
+        assert_eq!(explicit.meta.title.as_deref(), Some("Home"));
+        assert_eq!(explicit.meta.pending_image_candidates.len(), 1);
+    }
+
+    #[test]
+    fn expired_cover_at_same_url_is_replaced_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let resource = CoverImageCandidate::primary(format!("http://{addr}/cover.png"));
+        let hash = cover_candidate_hash(&resource);
+        let root = std::env::temp_dir().join(format!("nami-stale-{}", uuid::Uuid::new_v4()));
+        let path = root.join("images").join(format!("{hash}.img"));
+        write_atomic_file(&root.join("images"), &format!("{hash}.img"), b"old").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 86400))
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            let mut hits = 0;
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let (path, _) = read_mock_http_request(&mut stream);
+                if path == "/end" {
+                    break;
+                }
+                hits += 1;
+                let bytes = make_rgba_png(200, 120, 255);
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();
+                stream.write_all(&bytes).unwrap();
+            }
+            hits
+        });
+        for _ in 0..2 {
+            let out = tauri::async_runtime::block_on(fetch_and_store_cover_image(
+                std::slice::from_ref(&resource),
+                &Url::parse(&format!("http://{addr}/post")).unwrap(),
+                &root,
+                None,
+                None,
+                &loopback_policy(),
+            ));
+            assert_eq!(out, CoverFetchOutcome::Saved(hash.clone()));
+        }
+        TcpStream::connect(addr)
+            .unwrap()
+            .write_all(b"GET /end HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(server.join().unwrap(), 1);
+        assert!(detect_raster_mime(&bytes).is_some());
     }
 }

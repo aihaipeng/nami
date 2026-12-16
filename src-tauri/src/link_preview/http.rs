@@ -16,7 +16,6 @@ use std::{
 use tokio::sync::Semaphore;
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[
-    "token",
     "access_token",
     "id_token",
     "refresh_token",
@@ -31,11 +30,6 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "password",
     "passwd",
     "pwd",
-    "sig",
-    "signature",
-    "x_amz_signature",
-    "x_amz_credential",
-    "x_amz_security_token",
     "session",
     "session_id",
     "sessionid",
@@ -50,8 +44,38 @@ const SENSITIVE_QUERY_KEYS: &[&str] = &[
     "verify_token",
     "magic_token",
     "oauth_token",
+    "oauth_verifier",
     "private_token",
     "passphrase",
+    "saml_response",
+    "samlresponse",
+    "client_assertion",
+    "access_key",
+    "access_key_id",
+    "secret_key",
+    "csrf",
+    "xsrf",
+];
+
+// These query fields can be required to download a signed image.
+const IMAGE_SIGNATURE_QUERY_KEYS: &[&str] = &[
+    "token",
+    "sig",
+    "signature",
+    "hmac",
+    "key_pair_id",
+    "awsaccess_key_id",
+    "awsaccesskeyid",
+    "google_access_id",
+    "x_amz_signature",
+    "x_amz_credential",
+    "x_amz_security_token",
+    "x_goog_signature",
+    "x_goog_credential",
+    "x_goog_security_token",
+    "hdnea",
+    "hdnts",
+    "__token__",
 ];
 
 const SENSITIVE_QUERY_SUFFIXES: &[&str] = &[
@@ -65,8 +89,7 @@ const SENSITIVE_QUERY_SUFFIXES: &[&str] = &[
     "_credential",
 ];
 
-/// Mirrors `TRACKING_PARAMS` in `src/clipboard/smartDetail.ts` so preview requests and cache keys
-/// stay privacy-preserving and deduplicated without altering stored clipboard text.
+// Keep common tracking keys aligned with the clipboard URL cleanup.
 const TRACKING_QUERY_KEYS: &[&str] = &[
     "fbclid",
     "gclid",
@@ -76,12 +99,20 @@ const TRACKING_QUERY_KEYS: &[&str] = &[
     "msclkid",
     "twclid",
     "ttclid",
+    "srsltid",
+    "gad_source",
+    "gad_campaignid",
     "yclid",
     "li_fat_id",
     "mc_cid",
     "mc_eid",
+    "mkt_unsubscribe",
+    "mkt_tok",
     "igshid",
     "igsh",
+    "mibextid",
+    "_branch_match_id",
+    "_branch_referrer",
     "si",
     "spm",
     "spm_id_from",
@@ -101,7 +132,6 @@ const TRACKING_QUERY_KEYS: &[&str] = &[
     "ref_url",
     "_hsenc",
     "_hsmi",
-    "mkt_tok",
     "oly_anon_id",
     "oly_enc_id",
     "rb_clickid",
@@ -144,6 +174,7 @@ impl FetchErrorKind {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct FetchPolicy {
+    pub(super) writes: super::CacheTicket,
     #[cfg(test)]
     pub(super) allow_loopback: bool,
     #[cfg(test)]
@@ -164,6 +195,27 @@ fn policy_allow_loopback(policy: &FetchPolicy) -> bool {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum PageValidator {
+    Etag(String),
+    Modified(String),
+}
+
+impl PageValidator {
+    pub(super) fn from_headers(headers: &header::HeaderMap) -> Option<Self> {
+        let read = |key| {
+            headers
+                .get(key)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.is_empty() && v.len() <= 256)
+                .map(str::to_owned)
+        };
+        read(header::ETAG)
+            .map(Self::Etag)
+            .or_else(|| read(header::LAST_MODIFIED).map(Self::Modified))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RedirectOptions<'a> {
     pub(super) max_redirects: usize,
@@ -171,6 +223,7 @@ pub(super) struct RedirectOptions<'a> {
     pub(super) user_agent: &'a str,
     pub(super) accept: &'a str,
     pub(super) referer: Option<&'a str>,
+    pub(super) validator: Option<&'a PageValidator>,
     pub(super) check_sensitive_query: bool,
 }
 
@@ -178,6 +231,7 @@ impl<'a> RedirectOptions<'a> {
     pub(super) fn html(total_timeout: Duration, user_agent: &'a str) -> Self {
         Self {
             max_redirects: MAX_REDIRECTS,
+            validator: None,
             total_timeout,
             user_agent,
             accept: HTML_ACCEPT,
@@ -189,6 +243,7 @@ impl<'a> RedirectOptions<'a> {
     pub(super) fn image(total_timeout: Duration, referer: Option<&'a str>) -> Self {
         Self {
             max_redirects: MAX_REDIRECTS,
+            validator: None,
             total_timeout,
             user_agent: SAFARI_USER_AGENT,
             accept: IMAGE_ACCEPT,
@@ -200,11 +255,12 @@ impl<'a> RedirectOptions<'a> {
     pub(super) fn json(total_timeout: Duration) -> Self {
         Self {
             max_redirects: MAX_REDIRECTS,
+            validator: None,
             total_timeout,
             user_agent: SAFARI_USER_AGENT,
             accept: JSON_ACCEPT,
             referer: None,
-            check_sensitive_query: false,
+            check_sensitive_query: true,
         }
     }
 }
@@ -403,34 +459,65 @@ pub(crate) fn is_valid_hex_hash(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn is_tracking_query_key(raw_key: &str) -> bool {
-    let lower = raw_key.trim().to_ascii_lowercase();
-    lower.starts_with("utm_") || TRACKING_QUERY_KEYS.contains(&lower.as_str())
+fn normalize_query_key(key: &str) -> String {
+    key.trim()
+        .chars()
+        .map(|ch| {
+            if ch == '-' || ch.is_whitespace() {
+                '_'
+            } else {
+                ch.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+fn is_tracking_query_key(key: &str) -> bool {
+    let key = normalize_query_key(key.split_once('[').map_or(key, |(name, _)| name));
+    key.starts_with("utm_") || TRACKING_QUERY_KEYS.contains(&key.as_str())
+}
+
+fn is_image_signature_query_key(key: &str) -> bool {
+    IMAGE_SIGNATURE_QUERY_KEYS.contains(&normalize_query_key(key).as_str())
+}
+
+fn is_sensitive_query_key(key: &str) -> bool {
+    key.split(['[', ']']).any(|part| {
+        let key = normalize_query_key(part);
+        SENSITIVE_QUERY_KEYS.contains(&key.as_str())
+            || (!key.contains('_')
+                && SENSITIVE_QUERY_KEYS
+                    .iter()
+                    .any(|known| known.bytes().filter(|&byte| byte != b'_').eq(key.bytes())))
+            || IMAGE_SIGNATURE_QUERY_KEYS.contains(&key.as_str())
+            || SENSITIVE_QUERY_SUFFIXES
+                .iter()
+                .any(|suffix| key.ends_with(suffix))
+    })
 }
 
 pub(super) fn strip_tracking_query_params(url: &mut Url) {
     let Some(query) = url.query() else {
         return;
     };
-    if query.is_empty() {
-        return;
-    }
-    let pairs: Vec<(String, String)> = url
+    let Some(first_tracking) = url
         .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    if !pairs.iter().any(|(k, _)| is_tracking_query_key(k)) {
+        .position(|(key, _)| is_tracking_query_key(&key))
+    else {
         return;
+    };
+    let mut cleaned = String::with_capacity(query.len());
+    let raw_pairs = query.split('&').filter(|pair| !pair.is_empty());
+    for (index, (raw, (key, _))) in raw_pairs.zip(url.query_pairs()).enumerate() {
+        if index >= first_tracking && is_tracking_query_key(&key) {
+            continue;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push('&');
+        }
+        cleaned.push_str(raw);
     }
-    let kept: Vec<(String, String)> = pairs
-        .into_iter()
-        .filter(|(k, _)| !is_tracking_query_key(k))
-        .collect();
-    if kept.is_empty() {
-        url.set_query(None);
-    } else {
-        url.query_pairs_mut().clear().extend_pairs(kept);
-    }
+    url.set_query((!cleaned.is_empty()).then_some(&cleaned));
 }
 
 pub(crate) fn normalize_link_url(raw: &str) -> Option<Url> {
@@ -445,35 +532,39 @@ pub(crate) fn normalize_link_url(raw: &str) -> Option<Url> {
 
 pub(super) fn prepare_preview_url(raw: &str, policy: &FetchPolicy) -> Option<Url> {
     let mut url = normalize_link_url(raw)?;
-    if validate_url_host(&url, policy).is_err() || has_sensitive_query_params(&url) {
-        return None;
-    }
-    strip_tracking_query_params(&mut url);
+    prepare_request_url(&mut url, true, policy).ok()?;
     Some(url)
 }
 
 pub(super) fn has_sensitive_query_params(url: &Url) -> bool {
-    let Some(query) = url.query() else {
-        return false;
-    };
-    for pair in query.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let raw_key = pair.split_once('=').map_or(pair, |(key, _)| key);
-        let key = raw_key.trim().to_ascii_lowercase().replace('-', "_");
-        if key.is_empty() {
-            continue;
-        }
-        if SENSITIVE_QUERY_KEYS.contains(&key.as_str())
-            || SENSITIVE_QUERY_SUFFIXES
-                .iter()
-                .any(|suffix| key.ends_with(suffix))
-        {
-            return true;
+    url.query_pairs()
+        .any(|(key, _)| is_sensitive_query_key(&key))
+}
+
+fn prepare_request_url(
+    url: &mut Url,
+    check_sensitive_query: bool,
+    policy: &FetchPolicy,
+) -> Result<(), FetchErrorKind> {
+    validate_url_host(url, policy).map_err(FetchErrorKind::Blocked)?;
+    url.set_fragment(None);
+    let mut signed = false;
+    for (key, _) in url.query_pairs() {
+        if !check_sensitive_query && is_image_signature_query_key(&key) {
+            signed = true;
+        } else if is_sensitive_query_key(&key) {
+            return Err(FetchErrorKind::Blocked("sensitive_query"));
         }
     }
-    false
+    // The full query can be covered by a signature, including ordering and escapes.
+    if !signed {
+        strip_tracking_query_params(url);
+    }
+    Ok(())
+}
+
+pub(super) fn prepare_image_url(url: &mut Url, policy: &FetchPolicy) -> Result<(), FetchErrorKind> {
+    prepare_request_url(url, false, policy)
 }
 
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
@@ -496,6 +587,9 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     if a == 192 && b == 0 && (c == 0 || c == 2) {
         return false;
     }
+    if a == 192 && b == 88 && c == 99 {
+        return false;
+    }
     if a == 198 && (b & 0xfe) == 18 {
         return false;
     }
@@ -506,26 +600,22 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_public_ipv6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return false;
-    }
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_public_ipv4(mapped);
     }
     let seg = ip.segments();
-    // Deprecated IPv4-compatible addresses ::/96.
-    if seg[..6] == [0; 6] {
-        return false;
+    // The well-known NAT64 prefix is safe only when the embedded IPv4 target is public.
+    if seg[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let octets = ip.octets();
+        return is_public_ipv4(Ipv4Addr::new(
+            octets[12], octets[13], octets[14], octets[15],
+        ));
     }
-    // Unique local (fc00::/7), link-local (fe80::/10), site-local (fec0::/10).
-    if (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 || (seg[0] & 0xffc0) == 0xfec0 {
-        return false;
-    }
-    // Documentation prefix 2001:db8::/32.
-    if seg[0] == 0x2001 && seg[1] == 0x0db8 {
-        return false;
-    }
-    true
+    // Global unicast, excluding documentation and legacy transition ranges.
+    seg[0] & 0xe000 == 0x2000
+        && seg[0] != 0x2002
+        && !(seg[0] == 0x2001 && matches!(seg[1], 0 | 0x0db8))
+        && !(seg[0] == 0x3fff && seg[1] & 0xf000 == 0)
 }
 
 pub(crate) fn is_public_ip(ip: IpAddr) -> bool {
@@ -765,13 +855,9 @@ pub(super) fn validate_redirect_step(
     let mut next = current
         .join(trimmed)
         .map_err(|_| FetchErrorKind::Structural("redirect_invalid"))?;
-    next.set_fragment(None);
-    validate_url_host(&next, policy).map_err(FetchErrorKind::Blocked)?;
+    prepare_request_url(&mut next, check_sensitive_query, policy)?;
     if seen_https && next.scheme() == "http" {
         return Err(FetchErrorKind::Blocked("https_downgrade"));
-    }
-    if check_sensitive_query && has_sensitive_query_params(&next) {
-        return Err(FetchErrorKind::Blocked("sensitive_query"));
     }
     if visited.contains(next.as_str()) {
         return Err(FetchErrorKind::Structural("redirect_loop"));
@@ -788,15 +874,11 @@ pub(super) async fn get_following_safe_redirects(
     let deadline = tokio::time::Instant::now() + opts.total_timeout;
     let run = async {
         let mut current = initial_url;
-        current.set_fragment(None);
+        prepare_request_url(&mut current, opts.check_sensitive_query, policy)?;
         let mut visited: HashSet<String> = HashSet::with_capacity(opts.max_redirects + 1);
         let mut seen_https = false;
 
         for hop in 0..=opts.max_redirects {
-            validate_url_host(&current, policy).map_err(FetchErrorKind::Blocked)?;
-            if opts.check_sensitive_query && has_sensitive_query_params(&current) {
-                return Err(FetchErrorKind::Blocked("sensitive_query"));
-            }
             if !policy_allow_loopback(policy) && client.explicit_proxy {
                 verify_target_host_dns(&current, policy).await?;
             }
@@ -816,7 +898,16 @@ pub(super) async fn get_following_safe_redirects(
                 .header(header::ACCEPT, opts.accept)
                 .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
             if hop == 0 {
-                if let Some(referer) = opts.referer {
+                // Never send a site's validator to a redirect destination.
+                if let Some(validator) = opts.validator {
+                    req = match validator {
+                        PageValidator::Etag(tag) => req.header(header::IF_NONE_MATCH, tag),
+                        PageValidator::Modified(date) => {
+                            req.header(header::IF_MODIFIED_SINCE, date)
+                        }
+                    };
+                }
+                if let Some(referer) = opts.referer.and_then(origin_referer) {
                     req = req.header(header::REFERER, referer);
                 }
             }
@@ -854,7 +945,9 @@ pub(super) async fn get_following_safe_redirects(
                 continue;
             }
 
-            if status == StatusCode::OK {
+            if status == StatusCode::OK
+                || (status == StatusCode::NOT_MODIFIED && hop == 0 && opts.validator.is_some())
+            {
                 return Ok((current, response));
             }
             if status == StatusCode::FORBIDDEN {
@@ -871,6 +964,20 @@ pub(super) async fn get_following_safe_redirects(
     tokio::time::timeout(opts.total_timeout, run)
         .await
         .map_err(|_| FetchErrorKind::Transient("timeout"))?
+}
+
+fn origin_referer(raw: &str) -> Option<String> {
+    let mut url = Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
 }
 
 pub(super) async fn read_bounded_bytes(
@@ -922,4 +1029,119 @@ pub(super) fn cross_domain_final_url(origin: &Url, resolved: &Url) -> Option<Str
     cleaned.set_fragment(None);
     strip_tracking_query_params(&mut cleaned);
     Some(cleaned.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_long_clipboard_links_with_unicode_paths() {
+        let policy = FetchPolicy::default();
+        for count in [1_000, 2_900] {
+            let raw = format!("https://example.com/{}", "界".repeat(count));
+            let expected = normalize_link_url(&raw).unwrap();
+            assert!(expected.as_str().len() > 8 * 1024);
+            let preview = prepare_preview_url(&raw, &policy).unwrap();
+            assert_eq!(preview, expected);
+            let start = Url::parse("https://example.com/").unwrap();
+            assert_eq!(
+                validate_redirect_step(
+                    &start,
+                    expected.as_str(),
+                    true,
+                    &HashSet::new(),
+                    true,
+                    &policy,
+                ),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn detects_decoded_sensitive_query_keys() {
+        let origin = Url::parse("https://example.org/").unwrap();
+        let policy = FetchPolicy::default();
+        for key in [
+            "%74oken",
+            "%20Access%2DToken%20",
+            "client+secret",
+            "accessToken",
+            "auth%5Btoken%5D",
+        ] {
+            let url = Url::parse(&format!("https://example.com/?{key}=sample")).unwrap();
+            assert!(has_sensitive_query_params(&url), "{key}");
+            assert!(
+                prepare_preview_url(url.as_str(), &policy).is_none(),
+                "{key}"
+            );
+            assert!(cross_domain_final_url(&origin, &url).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn redirect_filters_tracking_without_reserializing_other_params() {
+        let current = Url::parse("https://example.com/start").unwrap();
+        let resolved = validate_redirect_step(
+            &current,
+            "/article?tag=a%20b&flag&%55TM_Source=share&tag=%2f",
+            true,
+            &HashSet::new(),
+            true,
+            &FetchPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolved.as_str(),
+            "https://example.com/article?tag=a%20b&flag&tag=%2f"
+        );
+
+        let visited = HashSet::from([current.to_string()]);
+        assert_eq!(
+            validate_redirect_step(
+                &current,
+                "?%75tm_medium=share",
+                true,
+                &visited,
+                true,
+                &FetchPolicy::default(),
+            ),
+            Err(FetchErrorKind::Structural("redirect_loop"))
+        );
+    }
+
+    #[test]
+    fn preserves_signed_asset_queries_but_rejects_other_sensitive_image_keys() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let policy = FetchPolicy::default();
+        let signed = "https://cdn.example.com/image.png?X-Amz-Signature=abc&X-Amz-Credential=a%2fb&utm_source=x&x=a%20b";
+        let redirect = |location, strict| {
+            validate_redirect_step(&base, location, true, &HashSet::new(), strict, &policy)
+        };
+        let resolved = redirect(signed, false).unwrap();
+        assert_eq!(resolved.as_str(), signed);
+        assert!(has_sensitive_query_params(&resolved));
+        assert_eq!(
+            redirect(signed, true),
+            Err(FetchErrorKind::Blocked("sensitive_query"))
+        );
+        assert_eq!(
+            redirect("/image.png?signature=abc&access%5ftoken=sample", false),
+            Err(FetchErrorKind::Blocked("sensitive_query"))
+        );
+        assert_eq!(
+            origin_referer("https://example.com:8443/path?token=sample#fragment").as_deref(),
+            Some("https://example.com:8443/")
+        );
+    }
+
+    #[test]
+    fn rejects_non_public_ipv6_destinations() {
+        for host in ["64:ff9b:1::1", "64:ff9b::192.168.0.1", "2002::1", "3fff::1"] {
+            let ip = host.parse::<IpAddr>().unwrap();
+            assert!(!is_public_ip(ip), "{host}");
+        }
+        assert!(is_public_ip("64:ff9b::8.8.8.8".parse().unwrap()));
+    }
 }

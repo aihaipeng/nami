@@ -2,10 +2,10 @@ use super::{
     http::{
         canonical_favicon_host, is_valid_hex_hash, normalize_link_url, strip_tracking_query_params,
     },
-    FAVICON_CACHE_SUFFIX, MAX_FAVICON_CACHE_BYTES, MAX_FAVICON_CACHE_FILES, MAX_IMAGE_CACHE_BYTES,
-    MAX_IMAGE_CACHE_FILES, MAX_META_CACHE_BYTES, MAX_META_CACHE_FILES, MAX_PER_LINK_CACHE_PURGE,
-    MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES, META_CACHE_VERSION, META_SOFT_TTL_SECS, ORPHAN_IMAGE_MIN_AGE,
-    PRUNE_WRITE_INTERVAL,
+    FAVICON_CACHE_SUFFIX, LINK_PREVIEW_FRESH_TTL_SECS, MAX_FAVICON_CACHE_BYTES,
+    MAX_FAVICON_CACHE_FILES, MAX_IMAGE_CACHE_BYTES, MAX_IMAGE_CACHE_FILES, MAX_META_CACHE_BYTES,
+    MAX_META_CACHE_FILES, MAX_PER_LINK_CACHE_PURGE, MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES,
+    META_CACHE_VERSION, ORPHAN_IMAGE_MIN_AGE, PRUNE_WRITE_INTERVAL,
 };
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 use super::{FAVICON_TARGET_PIXELS, MAX_PORTABLE_IMAGE_BYTES};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -22,11 +23,12 @@ use std::{
 use tauri::{AppHandle, Manager};
 
 static CACHE_WRITE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SCHEDULED_PRUNE_COUNT: AtomicUsize = AtomicUsize::new(0);
 pub(super) static LINK_PREVIEW_CACHE_DIRTY: AtomicBool = AtomicBool::new(false);
 static LINK_PREVIEW_PRUNE_RUNNING: AtomicBool = AtomicBool::new(false);
 static LEGACY_FAVICON_PRUNED: AtomicBool = AtomicBool::new(false);
-
-include!(concat!(env!("OUT_DIR"), "/builtin_site_hosts.rs"));
+const MAX_META_FILE_BYTES: usize = 64 * 1024;
+const ORPHAN_SCAN_PRUNE_INTERVAL: usize = 8;
 
 pub(crate) fn take_cache_dirty() -> bool {
     LINK_PREVIEW_CACHE_DIRTY.swap(false, Ordering::AcqRel)
@@ -66,6 +68,10 @@ pub(super) struct CachedMeta {
     #[serde(default)]
     pub(super) version: u8,
     pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) validator: Option<super::http::PageValidator>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) defer_cover: bool,
     #[serde(default)]
     pub(super) final_url: Option<String>,
     #[serde(default)]
@@ -249,7 +255,7 @@ fn detect_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 pub(super) fn normalize_downloaded_image(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     max_w: u32,
     max_h: Option<u32>,
     kind: LinkPreviewImageKind,
@@ -260,7 +266,7 @@ pub(super) fn normalize_downloaded_image(
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     {
         let normalized =
-            crate::platform::normalize_link_preview_image(bytes, max_w, max_h, kind).ok()?;
+            crate::platform::normalize_link_preview_image(&bytes, max_w, max_h, kind).ok()?;
         Some(NormalizedImageBytes {
             bytes: normalized.bytes,
             source_max_dim: normalized.source_max_dim,
@@ -274,14 +280,24 @@ pub(super) fn normalize_downloaded_image(
         if bytes.len() > MAX_PORTABLE_IMAGE_BYTES {
             return None;
         }
-        detect_raster_mime(bytes)?;
-        let (width, height) = detect_raster_dimensions(bytes)
-            .unwrap_or((FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS));
-        if matches!(kind, LinkPreviewImageKind::Cover) && (width < 32 || height < 32) {
+        let mime = detect_raster_mime(&bytes)?;
+        let (width, height) = match detect_raster_dimensions(&bytes) {
+            Some(size) => size,
+            None if mime == "image/x-icon" && matches!(kind, LinkPreviewImageKind::Favicon) => {
+                (FAVICON_TARGET_PIXELS, FAVICON_TARGET_PIXELS)
+            }
+            None => return None,
+        };
+        if u64::from(width) * u64::from(height) > 64 * 1024 * 1024
+            || (matches!(kind, LinkPreviewImageKind::Cover)
+                && (width < 32
+                    || height < 32
+                    || width.max(height) > width.min(height).saturating_mul(12)))
+        {
             return None;
         }
         Some(NormalizedImageBytes {
-            bytes: bytes.to_vec(),
+            bytes,
             source_max_dim: width.max(height),
             width,
             height,
@@ -297,14 +313,14 @@ pub(super) fn write_atomic_file(
     ensure_private_dir(directory)?;
     let target = directory.join(filename);
     let temp = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&temp, bytes)?;
-    if std::fs::rename(&temp, &target).is_err() {
+    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, &target));
+    if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    Ok(())
+    result
 }
 
-fn maybe_schedule_throttled_prune(root: &Path) {
+pub(super) fn maybe_schedule_throttled_prune(root: &Path) {
     struct PruneGuard;
     impl Drop for PruneGuard {
         fn drop(&mut self) {
@@ -318,39 +334,74 @@ fn maybe_schedule_throttled_prune(root: &Path) {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     {
+        let count = SCHEDULED_PRUNE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        let force_orphan_scan = count.is_multiple_of(ORPHAN_SCAN_PRUNE_INTERVAL);
         let root_buf = root.to_path_buf();
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = PruneGuard;
-            let _ = prune_caches_in_throttled(&root_buf);
+            let _ = prune_caches_in_with_ages(
+                &root_buf,
+                ORPHAN_IMAGE_MIN_AGE,
+                ORPHAN_IMAGE_MIN_AGE,
+                force_orphan_scan,
+            );
         });
     }
 }
 
 pub(super) fn read_cached_meta(root: &Path, url_hash: &str) -> Option<CachedMeta> {
     let path = root.join("meta").join(format!("{url_hash}.json"));
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > 64 * 1024 {
-        return None;
+    read_meta_file(&path).ok().flatten()
+}
+
+fn read_meta_file(path: &Path) -> std::io::Result<Option<CachedMeta>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_META_FILE_BYTES as u64 {
+        return Ok(None);
     }
-    let bytes = std::fs::read(&path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let mut bytes = Vec::with_capacity(meta.len() as usize + 1);
+    std::fs::File::open(path)?
+        .take(MAX_META_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_META_FILE_BYTES {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice(&bytes).ok())
 }
 
 pub(super) fn write_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
-        if write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes).is_ok() {
+        if bytes.len() <= MAX_META_FILE_BYTES
+            && write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes).is_ok()
+        {
             LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
             maybe_schedule_throttled_prune(root);
         }
     }
 }
 
-pub(super) async fn save_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
+pub(super) async fn save_cached_meta(
+    root: &Path,
+    url_hash: &str,
+    meta: &CachedMeta,
+    ticket: &super::CacheTicket,
+) {
+    let ticket = ticket.clone();
     let root = root.to_path_buf();
     let url_hash = url_hash.to_string();
+    // Signed CDN links are usable in-flight, but must not become plaintext resume tokens.
+    if meta.pending_image_candidates.iter().any(|candidate| {
+        candidate.url.contains('?')
+            && Url::parse(&candidate.url)
+                .is_ok_and(|url| super::http::has_sensitive_query_params(&url))
+    }) {
+        return;
+    }
     let meta = meta.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
-        write_cached_meta(&root, &url_hash, &meta);
+        if let Some(_guard) = ticket.commit() {
+            write_cached_meta(&root, &url_hash, &meta);
+        };
     })
     .await;
 }
@@ -360,10 +411,15 @@ pub(super) async fn write_cached_asset(
     subdir: &str,
     filename: String,
     bytes: Vec<u8>,
+    ticket: &super::CacheTicket,
 ) -> bool {
+    let ticket = ticket.clone();
     let dir = root.join(subdir);
     let root_for_prune = root.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
+        let Some(_guard) = ticket.commit() else {
+            return false;
+        };
         let ok = write_atomic_file(&dir, &filename, &bytes).is_ok();
         if ok {
             LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
@@ -382,12 +438,17 @@ pub(super) fn read_fresh_target_cache(
 ) -> Option<CachedMeta> {
     let cached = read_cached_meta(root, target_hash)?;
     if cached.failed
-        || cached.version < META_CACHE_VERSION
+        || cached.version != META_CACHE_VERSION
+        || cached
+            .image_hash
+            .as_deref()
+            .is_some_and(|hash| !is_valid_hex_hash(hash))
+        || cached.resolved_url.is_some()
         || !cached.pending_image_candidates.is_empty()
     {
         return None;
     }
-    if now.saturating_sub(cached.fetched_at_secs) >= META_SOFT_TTL_SECS {
+    if !super::is_detail_meta_fresh(cached.fetched_at_secs, now) {
         return None;
     }
     Some(cached)
@@ -402,9 +463,6 @@ pub(crate) fn read_cached_favicon(
     raw_host: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
     let canonical = canonical_favicon_host(raw_host)?;
-    if is_builtin_site_host(&canonical) {
-        return None;
-    }
     let root = cache_root(app)?;
     let hash = favicon_hash_for_canonical(&canonical);
     read_cached_image_file(&root.join("favicons").join(favicon_cache_filename(&hash)))
@@ -434,6 +492,83 @@ fn read_cached_image_file(path: &Path) -> Option<(Vec<u8>, &'static str)> {
 
 fn is_non_empty_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FaviconCacheState {
+    Missing,
+    Fresh(u64),
+    Stale,
+}
+
+pub(super) fn favicon_cache_state(root: &Path, host: &str, max_age_secs: u64) -> FaviconCacheState {
+    let Some(hash) = favicon_hash(host) else {
+        return FaviconCacheState::Missing;
+    };
+    let path = root.join("favicons").join(favicon_cache_filename(&hash));
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
+        return FaviconCacheState::Missing;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return FaviconCacheState::Missing;
+    }
+    match meta
+        .modified()
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+    {
+        Some(age) if age.as_secs() < max_age_secs => {
+            FaviconCacheState::Fresh(max_age_secs - age.as_secs())
+        }
+        _ => FaviconCacheState::Stale,
+    }
+}
+
+pub(super) fn read_favicon_bytes_in(root: &Path, host: &str) -> Option<Vec<u8>> {
+    let hash = favicon_hash(host)?;
+    let path = root.join("favicons").join(favicon_cache_filename(&hash));
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES as u64 {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+pub(super) fn touch_file_mtime(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+pub(super) fn touch_file_mtime_if_stale(path: &Path, min_age: Duration) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let stale = meta
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= min_age);
+    if stale {
+        touch_file_mtime(path);
+    }
+}
+
+pub(super) fn touch_favicon_mtime_in(root: &Path, host: &str) {
+    if let Some(hash) = favicon_hash(host) {
+        touch_file_mtime(&root.join("favicons").join(favicon_cache_filename(&hash)));
+    }
+}
+
+pub(super) fn touch_detail_cache_lru(root: &Path, origin_hash: &str) {
+    let min_age = Duration::from_secs(LINK_PREVIEW_FRESH_TTL_SECS);
+    touch_file_mtime_if_stale(
+        &root.join("meta").join(format!("{origin_hash}.json")),
+        min_age,
+    );
 }
 
 pub(super) fn favicon_file_exists(root: &Path, host: &str) -> bool {
@@ -478,36 +613,12 @@ fn prune_legacy_favicon_files(directory: &Path) -> (usize, u64) {
     (removed, removed_bytes)
 }
 
-fn prune_builtin_favicon_files(directory: &Path) -> (usize, u64) {
-    if !directory.is_dir() {
-        return (0, 0);
-    }
-    let mut removed = 0usize;
-    let mut removed_bytes = 0u64;
-    for host in BUILTIN_SITE_CLEANUP_HOSTS {
-        let hash = favicon_hash_for_canonical(host);
-        let path = directory.join(favicon_cache_filename(&hash));
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-            removed_bytes = removed_bytes.saturating_add(meta.len());
-        }
-    }
-    (removed, removed_bytes)
-}
-
 pub(super) fn spawn_one_time_favicon_cleanup(root: &Path) {
     if !LEGACY_FAVICON_PRUNED.swap(true, Ordering::AcqRel) {
         let favicons_dir = root.join("favicons");
         tauri::async_runtime::spawn_blocking(move || {
             let (legacy_removed, _) = prune_legacy_favicon_files(&favicons_dir);
-            let (builtin_removed, _) = prune_builtin_favicon_files(&favicons_dir);
-            if legacy_removed + builtin_removed > 0 {
+            if legacy_removed > 0 {
                 LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
             }
         });
@@ -539,7 +650,13 @@ pub(crate) async fn purge_deleted_link_caches(
     let Some(root) = cache_root(app) else {
         return;
     };
+    let writes = app
+        .state::<crate::AppState>()
+        .link_preview
+        .cache_writes
+        .clone();
     let _ = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = writes.invalidate();
         purge_deleted_link_caches_in(&root, &removed_links, overflowed);
     })
     .await;
@@ -550,44 +667,152 @@ pub(super) fn purge_deleted_link_caches_in(
     removed_links: &[String],
     overflowed: bool,
 ) {
-    if overflowed || removed_links.len() > MAX_PER_LINK_CACHE_PURGE {
+    // Bookmark deletion can only pass the target list, with an empty entry on overflow.
+    if overflowed || removed_links.iter().any(String::is_empty) {
         if media::clear_dir_regular_files(&root.join("meta")) > 0 {
             LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
         }
-    } else {
+        return;
+    }
+    if removed_links.len() <= MAX_PER_LINK_CACHE_PURGE {
         for text in removed_links {
             remove_detail_cache_for_text_in(root, text);
         }
+        return;
     }
+
+    let targets: HashSet<_> = removed_links
+        .iter()
+        .flat_map(|text| detail_cache_hashes(text))
+        .collect();
+    let mut removed = false;
+    for (bucket, extension) in [("meta", "json"), ("images", "png")] {
+        let Ok(entries) = std::fs::read_dir(root.join(bucket)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let path = Path::new(&name);
+            if path.extension().is_some_and(|ext| ext == extension)
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| targets.contains(stem))
+            {
+                removed |= std::fs::remove_file(entry.path()).is_ok();
+            }
+        }
+    }
+    if removed {
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+    }
+}
+
+fn detail_cache_hashes(text: &str) -> impl Iterator<Item = String> {
+    normalize_link_url(text).into_iter().flat_map(|mut url| {
+        let raw_hash = meta_url_hash(&url);
+        strip_tracking_query_params(&mut url);
+        let canonical_hash = meta_url_hash(&url);
+        let legacy_hash = (raw_hash != canonical_hash).then_some(raw_hash);
+        [Some(canonical_hash), legacy_hash].into_iter().flatten()
+    })
 }
 
 pub(super) fn remove_detail_cache_for_text_in(root: &Path, text: &str) {
-    let Some(raw_url) = normalize_link_url(text) else {
-        return;
-    };
-    let raw_hash = meta_url_hash(&raw_url);
-    let mut canonical = raw_url;
-    strip_tracking_query_params(&mut canonical);
-    let canonical_hash = meta_url_hash(&canonical);
-
     // Delete meta entries for this URL (canonical + legacy raw hash) and any legacy per-URL PNG.
     // Shared deduplicated `images/{image_hash}.img` files are reclaimed safely by `prune_caches_in`
     // so deleting one record never breaks sibling records referencing the same cover image.
-    let _ = std::fs::remove_file(root.join("meta").join(format!("{canonical_hash}.json")));
-    let _ = std::fs::remove_file(root.join("images").join(format!("{canonical_hash}.png")));
-    if raw_hash != canonical_hash {
-        let _ = std::fs::remove_file(root.join("meta").join(format!("{raw_hash}.json")));
-        let _ = std::fs::remove_file(root.join("images").join(format!("{raw_hash}.png")));
+    let mut removed = false;
+    for hash in detail_cache_hashes(text) {
+        removed |= std::fs::remove_file(root.join("meta").join(format!("{hash}.json"))).is_ok();
+        removed |= std::fs::remove_file(root.join("images").join(format!("{hash}.png"))).is_ok();
+    }
+    if removed {
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
     }
 }
 
-fn is_older_than(modified: SystemTime, min_age: Duration) -> bool {
-    if min_age.is_zero() {
-        return true;
+fn is_older_than(now: SystemTime, modified: SystemTime, min_age: Duration) -> bool {
+    min_age.is_zero() || now.duration_since(modified).is_ok_and(|age| age >= min_age)
+}
+
+#[derive(Default)]
+struct CacheBucket {
+    files: Vec<(SystemTime, u64, PathBuf)>,
+    bytes: u64,
+    removed: usize,
+    removed_bytes: u64,
+}
+
+impl CacheBucket {
+    fn scan(directory: &Path, now: SystemTime, min_tmp_age: Duration) -> Self {
+        let mut bucket = Self::default();
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return bucket;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+            if name.starts_with('.') && name.ends_with(".tmp") {
+                if is_older_than(now, modified, min_tmp_age)
+                    && std::fs::remove_file(entry.path()).is_ok()
+                {
+                    bucket.removed += 1;
+                    bucket.removed_bytes = bucket.removed_bytes.saturating_add(meta.len());
+                }
+                continue;
+            }
+            bucket.bytes = bucket.bytes.saturating_add(meta.len());
+            bucket.files.push((modified, meta.len(), entry.path()));
+        }
+        bucket
     }
-    SystemTime::now()
-        .duration_since(modified)
-        .is_ok_and(|age| age >= min_age)
+
+    fn prune_orphans(&mut self, referenced: &HashSet<String>, now: SystemTime, min_age: Duration) {
+        self.files.retain(|(modified, size, path)| {
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or_default();
+            if is_older_than(now, *modified, min_age)
+                && !referenced.contains(stem)
+                && std::fs::remove_file(path).is_ok()
+            {
+                self.removed += 1;
+                self.removed_bytes = self.removed_bytes.saturating_add(*size);
+                self.bytes = self.bytes.saturating_sub(*size);
+                return false;
+            }
+            true
+        });
+    }
+
+    fn trim(mut self, max_files: usize, max_bytes: u64) -> (usize, u64) {
+        let mut remaining_files = self.files.len();
+        if remaining_files > max_files || self.bytes > max_bytes {
+            self.files
+                .sort_unstable_by_key(|(modified, _, _)| *modified);
+            for (_, size, path) in self.files {
+                if remaining_files <= max_files && self.bytes <= max_bytes {
+                    break;
+                }
+                if std::fs::remove_file(path).is_ok() {
+                    self.removed += 1;
+                    self.removed_bytes = self.removed_bytes.saturating_add(size);
+                    remaining_files -= 1;
+                    self.bytes = self.bytes.saturating_sub(size);
+                }
+            }
+        }
+        (self.removed, self.removed_bytes)
+    }
 }
 
 pub(super) fn prune_bucket(
@@ -598,86 +823,31 @@ pub(super) fn prune_bucket(
     referenced_stems: Option<&HashSet<String>>,
     min_orphan_age: Duration,
 ) -> (usize, u64) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return (0, 0);
-    };
-    let mut files = Vec::new();
-    let mut total_bytes = 0u64;
-    let mut removed = 0usize;
-    let mut removed_bytes = 0u64;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') && name.ends_with(".tmp") {
-            if is_older_than(modified, min_tmp_age) && std::fs::remove_file(&path).is_ok() {
-                removed += 1;
-                removed_bytes = removed_bytes.saturating_add(meta.len());
-            }
-            continue;
-        }
-        if let Some(referenced) = referenced_stems {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default();
-            if !referenced.contains(stem) && is_older_than(modified, min_orphan_age) {
-                if std::fs::remove_file(&path).is_ok() {
-                    removed += 1;
-                    removed_bytes = removed_bytes.saturating_add(meta.len());
-                }
-                continue;
-            }
-        }
-        total_bytes = total_bytes.saturating_add(meta.len());
-        files.push((modified, meta.len(), path));
+    let now = SystemTime::now();
+    let mut bucket = CacheBucket::scan(directory, now, min_tmp_age);
+    if let Some(referenced) = referenced_stems {
+        bucket.prune_orphans(referenced, now, min_orphan_age);
     }
-
-    if files.len() <= max_files && total_bytes <= max_bytes {
-        return (removed, removed_bytes);
-    }
-
-    files.sort_by_key(|(modified, _, _)| *modified);
-    let mut remaining_files = files.len();
-    for (_, size, path) in files {
-        if remaining_files <= max_files && total_bytes <= max_bytes {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-            removed_bytes = removed_bytes.saturating_add(size);
-            remaining_files = remaining_files.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(size);
-        }
-    }
-    (removed, removed_bytes)
+    bucket.trim(max_files, max_bytes)
 }
 
-fn collect_referenced_image_hashes(meta_dir: &Path) -> HashSet<String> {
+fn collect_referenced_image_hashes(meta_dir: &Path) -> std::io::Result<HashSet<String>> {
     let mut referenced = HashSet::new();
-    let Ok(entries) = std::fs::read_dir(meta_dir) else {
-        return referenced;
+    let entries = match std::fs::read_dir(meta_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(referenced),
+        Err(error) => return Err(error),
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(file_meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !file_meta.is_file() || file_meta.len() > 64 * 1024 {
+    for entry in entries {
+        let path = entry?.path();
+        if !path.extension().is_some_and(|ext| ext == "json") {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(parsed) = serde_json::from_slice::<CachedMeta>(&bytes) else {
-            continue;
+        let parsed = match read_meta_file(&path) {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
         };
         if let Some(hash) = parsed.image_hash {
             if is_valid_hex_hash(&hash) {
@@ -691,32 +861,7 @@ fn collect_referenced_image_hashes(meta_dir: &Path) -> HashSet<String> {
             }
         }
     }
-    referenced
-}
-
-fn dir_regular_file_stats(directory: &Path) -> (usize, u64) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return (0, 0);
-    };
-    let mut count = 0usize;
-    let mut bytes = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with('.') && name.ends_with(".tmp") {
-            continue;
-        }
-        count += 1;
-        bytes = bytes.saturating_add(meta.len());
-    }
-    (count, bytes)
+    Ok(referenced)
 }
 
 pub(super) fn prune_caches_in_with_ages(
@@ -736,7 +881,6 @@ pub(super) fn prune_caches_in_with_ages(
     );
     let favicons_dir = root.join("favicons");
     let (legacy_f_count, legacy_f_bytes) = prune_legacy_favicon_files(&favicons_dir);
-    let (builtin_f_count, builtin_f_bytes) = prune_builtin_favicon_files(&favicons_dir);
     let (f_count, f_bytes) = prune_bucket(
         &favicons_dir,
         MAX_FAVICON_CACHE_FILES,
@@ -745,34 +889,37 @@ pub(super) fn prune_caches_in_with_ages(
         None,
         min_orphan_age,
     );
-    let f_count = f_count + legacy_f_count + builtin_f_count;
-    let f_bytes = f_bytes
-        .saturating_add(legacy_f_bytes)
-        .saturating_add(builtin_f_bytes);
-    let images_dir = root.join("images");
-    let (img_files, img_bytes) = dir_regular_file_stats(&images_dir);
-    let should_scan_orphans = img_files > 0
-        && (force_orphan_scan
-            || m_count > 0
-            || img_files >= MAX_IMAGE_CACHE_FILES * 4 / 5
-            || img_bytes >= MAX_IMAGE_CACHE_BYTES * 4 / 5);
-    let referenced_images = should_scan_orphans.then(|| collect_referenced_image_hashes(&meta_dir));
-    let (i_count, i_bytes) = prune_bucket(
-        &images_dir,
-        MAX_IMAGE_CACHE_FILES,
-        MAX_IMAGE_CACHE_BYTES,
-        min_tmp_age,
-        referenced_images.as_ref(),
-        min_orphan_age,
-    );
+    let f_count = f_count + legacy_f_count;
+    let f_bytes = f_bytes.saturating_add(legacy_f_bytes);
+    let now = SystemTime::now();
+    let mut images = CacheBucket::scan(&root.join("images"), now, min_tmp_age);
+    if force_orphan_scan
+        && images
+            .files
+            .iter()
+            .any(|(modified, _, _)| !is_older_than(now, *modified, min_orphan_age))
+    {
+        // A protected young file can outlive the dirty flag. Revisit on the next idle tick.
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+    }
+    if (force_orphan_scan
+        || m_count > 0
+        || images.files.len() >= MAX_IMAGE_CACHE_FILES * 4 / 5
+        || images.bytes >= MAX_IMAGE_CACHE_BYTES * 4 / 5)
+        && images
+            .files
+            .iter()
+            .any(|(modified, _, _)| is_older_than(now, *modified, min_orphan_age))
+    {
+        if let Ok(referenced) = collect_referenced_image_hashes(&meta_dir) {
+            images.prune_orphans(&referenced, now, min_orphan_age);
+        }
+    }
+    let (i_count, i_bytes) = images.trim(MAX_IMAGE_CACHE_FILES, MAX_IMAGE_CACHE_BYTES);
     (
         m_count + f_count + i_count,
         m_bytes.saturating_add(f_bytes).saturating_add(i_bytes),
     )
-}
-
-fn prune_caches_in_throttled(root: &Path) -> (usize, u64) {
-    prune_caches_in_with_ages(root, ORPHAN_IMAGE_MIN_AGE, ORPHAN_IMAGE_MIN_AGE, false)
 }
 
 pub(crate) fn prune_caches_in(root: &Path) -> (usize, u64) {
@@ -784,4 +931,118 @@ pub(crate) fn prune_caches(app: &AppHandle) -> (usize, u64) {
         return (0, 0);
     };
     prune_caches_in(&root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("nami-link-cache-{}", uuid::Uuid::new_v4())))
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn atomic_write_reports_failed_rename_and_cleans_tmp_file() {
+        let root = TempRoot::new();
+        let target = root.0.join("occupied");
+        std::fs::create_dir_all(&target).unwrap();
+
+        assert!(write_atomic_file(&root.0, "occupied", b"cache").is_err());
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn meta_write_stops_at_the_read_limit() {
+        let root = TempRoot::new();
+        let mut meta = CachedMeta {
+            title: Some(String::new()),
+            ..CachedMeta::default()
+        };
+        let overhead = serde_json::to_vec(&meta).unwrap().len();
+        meta.title = Some("a".repeat(64 * 1024 - overhead));
+        write_cached_meta(&root.0, "boundary", &meta);
+        assert_eq!(
+            read_cached_meta(&root.0, "boundary").unwrap().title,
+            meta.title
+        );
+
+        meta.title.as_mut().unwrap().push('a');
+        write_cached_meta(&root.0, "boundary", &meta);
+        assert_eq!(
+            read_cached_meta(&root.0, "boundary")
+                .unwrap()
+                .title
+                .unwrap()
+                .len(),
+            64 * 1024 - overhead
+        );
+    }
+
+    #[test]
+    fn complete_large_purge_is_targeted_and_true_overflow_clears_metadata() {
+        let root = TempRoot::new();
+        let meta_dir = root.0.join("meta");
+        let mut removed = vec!["https://example.com/removed?utm_source=test#fragment".to_owned()];
+        removed.extend((0..64).map(|i| format!("https://example.com/removed/{i}")));
+        let mut raw_url = normalize_link_url(&removed[0]).unwrap();
+        let raw_hash = meta_url_hash(&raw_url);
+        strip_tracking_query_params(&mut raw_url);
+        let canonical_hash = meta_url_hash(&raw_url);
+        let keeper = meta_url_hash(&Url::parse("https://example.com/keeper").unwrap());
+        for hash in [&raw_hash, &canonical_hash, &keeper] {
+            write_atomic_file(&meta_dir, &format!("{hash}.json"), b"meta").unwrap();
+        }
+        let images = root.0.join("images");
+        write_atomic_file(&images, &format!("{canonical_hash}.png"), b"legacy").unwrap();
+        write_atomic_file(&images, &format!("{canonical_hash}.img"), b"shared").unwrap();
+
+        purge_deleted_link_caches_in(&root.0, &removed, false);
+        assert!(meta_dir.join(format!("{keeper}.json")).is_file());
+        assert!(!meta_dir.join(format!("{canonical_hash}.json")).exists());
+        assert!(!meta_dir.join(format!("{raw_hash}.json")).exists());
+        assert!(!images.join(format!("{canonical_hash}.png")).exists());
+        assert!(images.join(format!("{canonical_hash}.img")).is_file());
+
+        write_atomic_file(&meta_dir, &format!("{canonical_hash}.json"), b"meta").unwrap();
+        purge_deleted_link_caches_in(&root.0, &removed[..1], true);
+        assert!(!meta_dir.join(format!("{canonical_hash}.json")).exists());
+        assert!(!meta_dir.join(format!("{keeper}.json")).exists());
+
+        write_atomic_file(&meta_dir, &format!("{keeper}.json"), b"meta").unwrap();
+        purge_deleted_link_caches_in(&root.0, &[String::new()], false);
+        assert!(!meta_dir.join(format!("{keeper}.json")).exists());
+    }
+
+    #[test]
+    fn orphan_scan_counts_only_published_metadata_references() {
+        let root = TempRoot::new();
+        let meta_dir = root.0.join("meta");
+        let images = root.0.join("images");
+        let orphan = "a".repeat(64);
+        let retained = "b".repeat(64);
+        for (hash, filename) in [(&orphan, "backup.json.bak"), (&retained, "published.json")] {
+            let meta = CachedMeta {
+                image_hash: Some(hash.clone()),
+                ..CachedMeta::default()
+            };
+            write_atomic_file(&meta_dir, filename, &serde_json::to_vec(&meta).unwrap()).unwrap();
+            write_atomic_file(&images, &format!("{hash}.img"), b"image").unwrap();
+        }
+
+        let result = prune_caches_in_with_ages(&root.0, Duration::ZERO, Duration::ZERO, true);
+        assert_eq!(result, (1, 5));
+        assert!(!preview_image_file_exists(&root.0, &orphan));
+        assert!(preview_image_file_exists(&root.0, &retained));
+    }
 }
