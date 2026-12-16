@@ -1114,7 +1114,8 @@ impl HistoryDatabase {
             HashSet::new()
         };
 
-        let has_target_blobs = self.schema_flags()?.has_external_blobs;
+        let schema = self.schema_flags()?;
+        let has_target_blobs = schema.has_external_blobs;
         let target_blob_root = has_target_blobs.then(|| self.blob_root.clone()).flatten();
         let tx = self
             .connection
@@ -1227,6 +1228,11 @@ impl HistoryDatabase {
             }
         }
 
+        let folded = if backup_has_column(backup, "clipboard_contents", "padded_folded")? {
+            "COALESCE(c.padded_folded,c.search_folded)"
+        } else {
+            "c.search_folded"
+        };
         let mut imported_clipboard = 0usize;
         let has_dir_paths = backup_has_column(backup, "clipboard_contents", "directory_paths")?;
         let has_pin_paste_key = backup_has_column(backup, "clipboard_records", "pin_paste_key")?;
@@ -1256,7 +1262,7 @@ impl HistoryDatabase {
         {
             let sql = format!(
                 "SELECT r.sequence, r.id, r.kind, r.summary, r.title, r.date, r.created_at, r.is_favorite, r.is_pinned, r.source_app_id, r.image_path, r.fingerprint,
-                        c.text, c.search_folded, {dir_paths_col},
+                        c.text, {folded}, {dir_paths_col},
                         f.paths, f.image_path,
                         t.search_folded,
                         o.original_text, o.search_folded,
@@ -1460,7 +1466,23 @@ impl HistoryDatabase {
                 )
                 .map_err(storage_error)?;
                 let sequence = tx.last_insert_rowid();
-                if has_target_blobs {
+                let padded = text_blob_path
+                    .as_deref()
+                    .filter(|_| schema.has_padded_folded && kind == "text")
+                    .and_then(|path| {
+                        super::clipboard::padded_core(&search_folded).map(|core| (path, core))
+                    });
+                if let Some((path, core)) = padded {
+                    super::clipboard::insert_padded_text(
+                        &tx,
+                        sequence,
+                        &core,
+                        &search_folded,
+                        path,
+                        text_blob_bytes,
+                        directory_paths.as_deref(),
+                    )?;
+                } else if has_target_blobs {
                     tx.execute(
                         "INSERT INTO clipboard_contents(sequence, text, search_folded, directory_paths, text_blob_path, text_blob_bytes) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
                         params![sequence, stored_text, search_folded, directory_paths, text_blob_path, text_blob_bytes],

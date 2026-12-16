@@ -1162,6 +1162,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     let root = match image_root(&app) {
                         Ok(root) => root,
                         Err(error) => {
+                            drop(capture);
                             drop(_write);
                             retry_capture(&app, error, &mut retry_state).await;
                             continue;
@@ -1507,7 +1508,7 @@ fn persist_capture_with(
         capture,
         types,
         |record, representation, formatting, directory_paths, _| {
-            insert(record, representation, formatting, directory_paths)
+            insert(record, representation, formatting.as_ref(), directory_paths)
         },
     )
 }
@@ -1520,7 +1521,7 @@ fn persist_capture_with_blobs(
     insert: impl FnOnce(
         &ClipboardRecord,
         Option<&ClipboardFileRepresentation>,
-        Option<&ClipboardTextFormatting>,
+        Option<ClipboardTextFormatting>,
         Option<&[String]>,
         Option<&nami::database::PreparedExternalBlobs>,
     ) -> Result<(), String>,
@@ -1606,7 +1607,7 @@ fn persist_capture_with_blobs(
     let saved = insert(
         &record,
         representation.as_ref(),
-        formatting.as_ref(),
+        formatting,
         directory_paths.as_deref(),
         prepared_blobs.as_ref(),
     );
@@ -2048,6 +2049,201 @@ mod tests {
             }
             other => panic!("expected dragged image file, got {other:?}"),
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepared_capture_preserves_external_formats_dedup_and_failure_cleanup() {
+        let root = std::env::temp_dir().join(format!("nami-formats-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        let blobs = db.blob_root().unwrap().to_owned();
+        let large = clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 1;
+        for (i, (html, rtf)) in [(large, large), (large, 12), (12, large)]
+            .into_iter()
+            .enumerate()
+        {
+            let rich = ClipboardTextFormatting {
+                html: Some(vec![b'h'; html]),
+                rtf: Some(vec![b'r'; rtf]),
+            };
+            let capture = |formatting| platform::ClipboardCapture {
+                payload: platform::ClipboardPayload::RichText {
+                    text: "same body".into(),
+                    formatting,
+                },
+                ..synthetic_capture(1)
+            };
+            let mut saved_id = None;
+            for _ in 0..2 {
+                persist_capture_with_blobs(
+                    &root,
+                    Some(&blobs),
+                    capture(rich.clone()),
+                    RecordingTypes::default(),
+                    |r, rep, fmt, dirs, prep| {
+                        assert_eq!(r.fingerprint, rich.fingerprint("same body"));
+                        let meta =
+                            db.clipboard_insert_capture_meta_prepared(r, rep, fmt, dirs, prep)?;
+                        if let Some(id) = &saved_id {
+                            assert_eq!(&meta.id, id);
+                        }
+                        saved_id = Some(meta.id);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+            let reader = HistoryDatabase::open_read_only(&path).unwrap();
+            assert_eq!(
+                reader
+                    .clipboard_page("", false, None, 10)
+                    .unwrap()
+                    .total_records,
+                i + 1
+            );
+            assert_eq!(
+                reader
+                    .clipboard_text_formatting(&saved_id.unwrap())
+                    .unwrap(),
+                Some(rich)
+            );
+            let fresh = vec![b'z'; large];
+            let hash = clipboard::fingerprint("blob", &fresh);
+            let fresh_path = blobs.join(&hash[..2]).join(format!("{hash}.blob"));
+            let shared = vec![b'h'; large];
+            let shared_path = blobs.join(clipboard::store_blob(&blobs, &shared).unwrap());
+            assert!(persist_capture_with_blobs(
+                &root,
+                Some(&blobs),
+                capture(ClipboardTextFormatting {
+                    html: Some(shared),
+                    rtf: Some(fresh)
+                }),
+                RecordingTypes::default(),
+                |_, _, _, _, _| {
+                    assert!(fresh_path.exists());
+                    Err("storage_unavailable".into())
+                }
+            )
+            .is_err());
+            assert!(!fresh_path.exists());
+            assert!(shared_path.exists());
+        }
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "isolated capture, exact search and retention soak; run one profile per process"]
+    fn benchmark_clipboard_capture_soak() {
+        use clipboard::{ClipboardSearchMode, ClipboardSearchOptions, HistoryPolicy};
+        use std::time::Instant;
+
+        let case = std::env::var("NAMI_CAPTURE_PROFILE").unwrap_or_else(|_| "mixed".into());
+        let rounds =
+            std::env::var("NAMI_CAPTURE_ROUNDS").map_or(64, |v| v.parse::<usize>().unwrap());
+        assert!((3..=2048).contains(&rounds));
+        let root = std::env::temp_dir().join(format!("nami-soak-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        let reader = HistoryDatabase::open_read_only(&path).unwrap();
+        let blobs = db.blob_root().unwrap().to_owned();
+        let policy = HistoryPolicy {
+            limit: 16,
+            ..Default::default()
+        };
+        let mut save = Vec::new();
+        let mut search = Vec::new();
+        for i in 0..=rounds {
+            let mut text = match case.as_str() {
+                "small" => "Short daily note".into(),
+                "ascii" => "Abc def ".repeat(125_000),
+                "large" => "Abc def ".repeat(1_875_000),
+                "spaces" => " ".repeat(15_000_000),
+                "rich" => "a".repeat(4_000_000),
+                "mixed" => "剪贴板 İΣ ETA 中文 测试 Abc def 1234\n".repeat(20_000),
+                _ => panic!("unknown capture profile"),
+            };
+            let needle = format!("endmark{i:06}");
+            text.replace_range(text.len() - needle.len().., &needle);
+            let payload = if case == "rich" {
+                platform::ClipboardPayload::RichText {
+                    text,
+                    formatting: ClipboardTextFormatting {
+                        html: Some(vec![b'h'; 4_000_000]),
+                        rtf: Some(vec![b'r'; 4_000_000]),
+                    },
+                }
+            } else {
+                platform::ClipboardPayload::Text(text)
+            };
+            let capture = platform::ClipboardCapture {
+                version: i as i64,
+                payload,
+                source_app: None,
+            };
+            let start = Instant::now();
+            assert!(persist_capture_with_blobs(
+                &root,
+                Some(&blobs),
+                capture,
+                RecordingTypes::default(),
+                |r, rep, fmt, dirs, prep| {
+                    db.clipboard_insert_capture_meta_prepared(r, rep, fmt, dirs, prep)
+                        .map(|_| ())
+                }
+            )
+            .unwrap());
+            let saved = start.elapsed();
+            let start = Instant::now();
+            let page = reader
+                .clipboard_page_with_search(
+                    &needle,
+                    false,
+                    None,
+                    None,
+                    50,
+                    ClipboardSearchOptions {
+                        mode: ClipboardSearchMode::Exact,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let searched = start.elapsed();
+            assert_eq!(page.total_records, 1);
+            assert_eq!(page.records[0].has_rich_text, case == "rich");
+            if i > 0 {
+                save.push(saved.as_secs_f64() * 1000.);
+                search.push(searched.as_secs_f64() * 1000.);
+            }
+            let (removed, _, _, paths) = db
+                .clipboard_cleanup_with_media_and_blobs(Some(policy), 0, None, None)
+                .unwrap();
+            assert_eq!(removed, usize::from(i >= policy.limit as usize));
+            for rel in paths {
+                clipboard::remove_blob(&blobs, &rel).unwrap();
+            }
+        }
+        for (phase, mut times) in [("save", save), ("search", search)] {
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{case} {phase} n={rounds} p50={:.4} p95={:.4} ms",
+                times[(rounds - 1) / 2],
+                times[(rounds * 95).div_ceil(100) - 1]
+            );
+        }
+        assert_eq!(
+            reader
+                .clipboard_page("", false, None, 50)
+                .unwrap()
+                .total_records,
+            (rounds + 1).min(16)
+        );
+        drop(reader);
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 

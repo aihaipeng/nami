@@ -25,6 +25,61 @@ const TEXT_SUMMARY_MAX_CHARS: usize = 256;
 const MAX_SUMMARY_SCAN_BYTES: usize = 16 * 1024;
 const ORDER_GAP: i64 = 1024;
 
+// Fold at bind time: rusqlite copies the value into SQLite before stepping the
+// statement, so an owned lowercase buffer need not live through FTS indexing.
+struct SearchProjection<'a>(&'a str);
+
+impl rusqlite::ToSql for SearchProjection<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        let text = self.0;
+        if text
+            .bytes()
+            .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+        {
+            Ok(text.into())
+        } else {
+            Ok(text.to_lowercase().into())
+        }
+    }
+}
+
+// Exact queries are trimmed. Keep the full folded value for regex and fuzzy
+// scans, but avoid millions of identical trigram positions for outer spaces.
+pub(super) fn padded_core(text: &str) -> Option<&str> {
+    // Bound the extra copy of the searchable core, even for multi-MiB inputs.
+    const MAX_CORE_BYTES: usize = 4096;
+    const BLOCK: [u8; 64] = [b' '; 64];
+    let mut core = text;
+    while core.as_bytes().starts_with(&BLOCK) {
+        core = &core[BLOCK.len()..];
+    }
+    while core.as_bytes().ends_with(&BLOCK) {
+        core = &core[..core.len() - BLOCK.len()];
+    }
+    if text.len() - core.len() < crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES {
+        return None;
+    }
+    let core = core.trim_matches(' ');
+    (core.len() <= MAX_CORE_BYTES).then_some(core)
+}
+
+pub(super) fn insert_padded_text(
+    db: &Connection,
+    sequence: i64,
+    core: &dyn rusqlite::ToSql,
+    full: &dyn rusqlite::ToSql,
+    path: &str,
+    bytes: i64,
+    dirs: Option<&str>,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO clipboard_contents(sequence,text,search_folded,padded_folded,text_blob_path,text_blob_bytes,directory_paths)
+         VALUES(?1,'',?2,?3,?4,?5,?6)",
+        params![sequence, core, full, path, bytes, dirs],
+    ).map_err(storage_error)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum LineIndent {
     Spaces(u8),
@@ -1020,7 +1075,7 @@ fn save_ocr(
          WHERE r.id=?1 AND (r.kind='image' OR (?2 IS NULL AND r.kind='files' AND json_array_length(c.text)=1))
          AND (?2 IS NULL OR (r.fingerprint=?2 AND NOT EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL)))
          ON CONFLICT(sequence) DO UPDATE SET search_folded=excluded.search_folded,original_text=excluded.original_text",
-        params![id, fingerprint, text.to_lowercase(), text],
+        params![id, fingerprint, SearchProjection(text), text],
     ).map_err(storage_error)?;
     Ok(updated != 0)
 }
@@ -1529,23 +1584,53 @@ struct ClipboardSearch<'a> {
 
 impl ClipboardSearch<'_> {
     // These identifiers and expressions are internal SQL, never user input.
-    fn projections(&self) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    fn projections(
+        &self,
+        padded: bool,
+    ) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+        let body = match (padded, self.options.mode) {
+            (true, ClipboardSearchMode::Regex) => "CASE WHEN EXISTS (SELECT 1 FROM clipboard_records b WHERE b.sequence=p.sequence AND b.kind='text') THEN COALESCE(NULLIF(p.text,''),p.padded_folded,p.search_folded) ELSE p.search_folded END",
+            (true, ClipboardSearchMode::Fuzzy) => "COALESCE(p.padded_folded,p.search_folded)",
+            (_, ClipboardSearchMode::Fuzzy) => "p.search_folded",
+            _ => "CASE WHEN EXISTS (SELECT 1 FROM clipboard_records b WHERE b.sequence=p.sequence AND b.kind='text') THEN COALESCE(NULLIF(p.text,''),p.search_folded) ELSE p.search_folded END",
+        };
         [
-            (self.options.body, "clipboard_contents", "clipboard_search", "CASE WHEN EXISTS (SELECT 1 FROM clipboard_records b WHERE b.sequence=p.sequence AND b.kind='text') THEN COALESCE(NULLIF(p.text,''),p.search_folded) ELSE p.search_folded END"),
-            (self.options.note, "clipboard_titles", "clipboard_title_search", "(SELECT n.title FROM clipboard_records n WHERE n.sequence=p.sequence)"),
-            (self.options.image_text, "clipboard_ocr", "clipboard_ocr_search", "COALESCE(p.original_text,p.search_folded)"),
-        ].into_iter().filter_map(|(enabled, table, index, original)| enabled.then_some((table, index, original)))
+            (
+                self.options.body,
+                "clipboard_contents",
+                "clipboard_search",
+                body,
+            ),
+            (
+                self.options.note,
+                "clipboard_titles",
+                "clipboard_title_search",
+                "(SELECT n.title FROM clipboard_records n WHERE n.sequence=p.sequence)",
+            ),
+            (
+                self.options.image_text,
+                "clipboard_ocr",
+                "clipboard_ocr_search",
+                "COALESCE(p.original_text,p.search_folded)",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, table, index, original)| enabled.then_some((table, index, original)))
     }
 
-    fn predicate(&self, original: &str) -> String {
+    fn predicate(&self, table: &str, original: &str) -> String {
         match self.options.mode {
             // UTF-8 is self-synchronizing, so byte-level BLOB instr matches exact codepoint
             // substrings while letting SQLite use SIMD memchr instead of scalar UTF-8 counting.
             ClipboardSearchMode::Exact => {
                 "instr(CAST(p.search_folded AS BLOB),CAST(:needle AS BLOB))>0".into()
             }
-            ClipboardSearchMode::Fuzzy => format!("{ADVANCED_MATCH}(p.search_folded)"),
-            ClipboardSearchMode::Regex => format!("{ADVANCED_MATCH}({original})"),
+            ClipboardSearchMode::Fuzzy if table != "clipboard_contents" => {
+                format!("{ADVANCED_MATCH}(p.search_folded)")
+            }
+            ClipboardSearchMode::Fuzzy | ClipboardSearchMode::Regex => {
+                format!("{ADVANCED_MATCH}({original})")
+            }
             ClipboardSearchMode::Mixed => unreachable!(),
         }
     }
@@ -2072,26 +2157,30 @@ impl HistoryDatabase {
         let matched = format!("\"{}\"", needle.replace('"', "\"\""));
         let candidates = if indexed {
             search
-                .projections()
+                .projections(schema.has_padded_folded)
                 .map(|(_, index, _)| {
-                    format!("SELECT rowid FROM {index} WHERE {index} MATCH :match")
+                    format!("SELECT rowid AS sequence FROM {index} WHERE {index} MATCH :match")
                 })
                 .collect::<Vec<_>>()
                 .join(" UNION ALL ")
         } else {
             String::new()
         };
-        let broad = if indexed {
-            let mut probe = self
+        // Keep probe, count and page on one WAL snapshot. Reuse only complete
+        // candidate sets; a full probe still takes the broad search path.
+        let _snapshot = (indexed && self.connection.is_autocommit())
+            .then(|| self.connection.unchecked_transaction())
+            .transpose()
+            .map_err(storage_error)?;
+        let hits: Option<String> = if indexed {
+            let sql = format!("SELECT CASE WHEN count(*) < 1024 THEN json_group_array(sequence) END FROM ({candidates} LIMIT 1024)");
+            let hits: Option<String> = self
                 .connection
-                .prepare_cached(&format!("{candidates} LIMIT 1024"))
+                .prepare_cached(&sql)
+                .map_err(storage_error)?
+                .query_row([&matched], |row| row.get(0))
                 .map_err(storage_error)?;
-            let mut rows = probe.query([&matched]).map_err(storage_error)?;
-            let mut count = 0;
-            while rows.next().map_err(storage_error)?.is_some() {
-                count += 1;
-            }
-            if count == 0 {
+            if hits.as_deref() == Some("[]") {
                 if let Some(flag) = exact_fts_empty {
                     flag.set(true);
                 }
@@ -2107,23 +2196,28 @@ impl HistoryDatabase {
                     ..Default::default()
                 });
             }
-            count == 1024
+            hits
         } else {
-            false
+            None
         };
+        let broad = indexed && hits.is_none();
+        const HIT_IDS: &str = "SELECT value AS sequence FROM json_each(:hits)";
         let mut filter = String::new();
         if !needle.is_empty() {
-            if indexed && !broad {
-                filter.push_str(&format!(" AND sequence IN ({candidates})"));
+            if hits.is_some() {
+                filter.push_str(&format!(" AND sequence IN ({HIT_IDS})"));
             } else {
-                let literals = search.projections().map(|(table, _, original)| format!("EXISTS (SELECT 1 FROM {table} p WHERE p.sequence=clipboard_records.sequence AND {})", search.predicate(original))).collect::<Vec<_>>().join(" OR ");
+                let literals = search.projections(schema.has_padded_folded).map(|(table, _, original)| {
+                    let predicate = search.predicate(table, original);
+                    format!("EXISTS (SELECT 1 FROM {table} p WHERE p.sequence=clipboard_records.sequence AND {predicate})")
+                }).collect::<Vec<_>>().join(" OR ");
                 filter.push_str(&format!(" AND ({literals})"));
             }
         }
         let image_text_match = if !needle.is_empty() && search.options.image_text {
             format!(
                 "EXISTS (SELECT 1 FROM clipboard_ocr p WHERE p.sequence=r.sequence AND {})",
-                search.predicate("COALESCE(p.original_text,p.search_folded)")
+                search.predicate("clipboard_ocr", "COALESCE(p.original_text,p.search_folded)")
             )
         } else {
             "0".into()
@@ -2189,8 +2283,8 @@ impl HistoryDatabase {
             if needs_needle_in_page {
                 filters.push((":needle", &needle));
             }
-            if indexed && !broad {
-                filters.push((":match", &matched));
+            if let Some(ids) = &hits {
+                filters.push((":hits", ids));
             }
         }
         let total_records = if needle.is_empty() && unfiltered && !self.read_only {
@@ -2199,25 +2293,29 @@ impl HistoryDatabase {
             // Avoid a second full body scan for Mixed's pinned section. Without body search,
             // keep scanning just the enabled (potentially sparse) note/OCR projections.
             let count_from_pins = short_literal && pinned == Some(true) && search.options.body;
-            let matches = (!needle.is_empty() && !search.advanced && !count_from_pins).then(|| {
-                search
-                    .projections()
-                    .map(|(table, index, original)| {
-                        if indexed {
-                            format!(
-                                "SELECT rowid AS sequence FROM {index} WHERE {index} MATCH :match"
-                            )
-                        } else {
-                            let predicate = search.predicate(original);
+            let matches = if hits.is_some() {
+                Some(HIT_IDS.to_owned())
+            } else if broad {
+                Some(candidates)
+            } else if !needle.is_empty() && !search.advanced && !count_from_pins {
+                Some(
+                    search
+                        .projections(schema.has_padded_folded)
+                        .map(|(table, _, original)| {
+                            let predicate = search.predicate(table, original);
                             format!("SELECT p.sequence FROM {table} p WHERE {predicate}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" UNION ALL ")
-            });
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" UNION ALL "),
+                )
+            } else {
+                None
+            };
             let mut count_filters = base_filters;
             if !needle.is_empty() && !search.advanced {
-                if indexed {
+                if let Some(ids) = &hits {
+                    count_filters.push((":hits", ids));
+                } else if broad {
                     count_filters.push((":match", &matched));
                 } else {
                     count_filters.push((":needle", &needle));
@@ -2660,14 +2758,14 @@ impl HistoryDatabase {
         &mut self,
         record: &ClipboardRecord,
         representation: Option<&ClipboardFileRepresentation>,
-        formatting: Option<&ClipboardTextFormatting>,
+        formatting: Option<ClipboardTextFormatting>,
         directory_paths: Option<&[String]>,
         prepared_blobs: Option<&PreparedExternalBlobs>,
     ) -> Result<ClipboardRecordMeta, String> {
         self.insert_clipboard_record_meta(
             record,
             representation,
-            formatting,
+            formatting.map(Cow::Owned),
             directory_paths,
             true,
             false,
@@ -2910,7 +3008,7 @@ impl HistoryDatabase {
         let meta = self.insert_clipboard_record_meta(
             record,
             representation,
-            formatting,
+            formatting.map(Cow::Borrowed),
             directory_paths,
             deduplicate,
             preserve_duplicate_source,
@@ -2929,7 +3027,7 @@ impl HistoryDatabase {
         &mut self,
         record: &ClipboardRecord,
         representation: Option<&ClipboardFileRepresentation>,
-        formatting: Option<&ClipboardTextFormatting>,
+        mut formatting: Option<Cow<'_, ClipboardTextFormatting>>,
         directory_paths: Option<&[String]>,
         deduplicate: bool,
         preserve_duplicate_source: bool,
@@ -2939,7 +3037,7 @@ impl HistoryDatabase {
         if record.id.is_empty()
             || !["text", "image", "files"].contains(&record.kind.as_str())
             || record.text.len() > MAX_TEXT_BYTES
-            || formatting.is_some_and(|value| {
+            || formatting.as_deref().is_some_and(|value| {
                 record.kind != "text" || record.text.trim().is_empty() || !value.valid()
             })
             || directory_paths.is_some_and(|dirs| record.kind != "files" && !dirs.is_empty())
@@ -3003,16 +3101,34 @@ impl HistoryDatabase {
         let schema = self.schema_flags()?;
         let has_blobs = schema.has_external_blobs;
         let blob_root = has_blobs.then_some(self.blob_root.as_deref()).flatten();
-        let html = formatting.and_then(|value| value.html.as_deref());
-        let rtf = formatting.and_then(|value| value.rtf.as_deref());
         // Persist external blobs before opening `BEGIN IMMEDIATE` so SHA-256 and `fsync`
         // never hold the SQLite write lock. Clean up newly created files if the tx fails.
         let owned_prepared = if prepared_blobs.is_none() {
-            Some(prepare_external_blobs(blob_root, &record.text, formatting)?)
+            Some(prepare_external_blobs(
+                blob_root,
+                &record.text,
+                formatting.as_deref(),
+            )?)
         } else {
             None
         };
         let blobs = prepared_blobs.unwrap_or_else(|| owned_prepared.as_ref().unwrap());
+        // Live captures own their buffers. The fingerprint and durable blobs are
+        // complete; keep only inline bytes while SQLite builds the body index.
+        if has_blobs {
+            if let Some(Cow::Owned(rich)) = &mut formatting {
+                if blobs.html_blob_path.is_some() {
+                    rich.html = None;
+                }
+                if blobs.rtf_blob_path.is_some() {
+                    rich.rtf = None;
+                }
+            }
+        }
+        let html = formatting
+            .as_deref()
+            .and_then(|value| value.html.as_deref());
+        let rtf = formatting.as_deref().and_then(|value| value.rtf.as_deref());
         let stored_text = if blobs.text_blob_path.is_some() {
             ""
         } else {
@@ -3133,7 +3249,7 @@ impl HistoryDatabase {
                     transaction
                         .execute(
                             "UPDATE clipboard_contents SET search_folded=?2 WHERE sequence=?1 AND search_folded<>?2",
-                            params![sequence, search_text.to_lowercase()],
+                            params![sequence, SearchProjection(&search_text)],
                         )
                         .map_err(storage_error)?;
                 } else if record.kind == "files" && has_dir_paths {
@@ -3168,7 +3284,20 @@ impl HistoryDatabase {
                     transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
                 }
                 let sequence = transaction.last_insert_rowid();
-                if has_blobs && has_dir_paths {
+                let padded = text_blob_path
+                    .filter(|_| schema.has_padded_folded && record.kind == "text")
+                    .and_then(|path| padded_core(&search_text).map(|core| (path, core)));
+                if let Some((path, core)) = padded {
+                    insert_padded_text(
+                        &transaction,
+                        sequence,
+                        &SearchProjection(core),
+                        &SearchProjection(&search_text),
+                        path,
+                        text_blob_bytes,
+                        None,
+                    )?;
+                } else if has_blobs && has_dir_paths {
                     let dirs_json = directory_paths_json
                         .as_ref()
                         .and_then(|value| value.as_deref());
@@ -3178,7 +3307,7 @@ impl HistoryDatabase {
                             params![
                                 sequence,
                                 stored_text,
-                                search_text.to_lowercase(),
+                                SearchProjection(&search_text),
                                 dirs_json,
                                 text_blob_path,
                                 text_blob_bytes
@@ -3192,14 +3321,14 @@ impl HistoryDatabase {
                     transaction
                         .execute(
                             "INSERT INTO clipboard_contents(sequence,text,search_folded,directory_paths) VALUES(?1,?2,?3,?4)",
-                            params![sequence, record.text, search_text.to_lowercase(), dirs_json],
+                            params![sequence, record.text, SearchProjection(&search_text), dirs_json],
                         )
                         .map_err(storage_error)?;
                 } else {
                     transaction
                         .execute(
                             "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
-                            params![sequence, record.text, search_text.to_lowercase()],
+                            params![sequence, record.text, SearchProjection(&search_text)],
                         )
                         .map_err(storage_error)?;
                 }
@@ -3635,13 +3764,27 @@ impl HistoryDatabase {
                         [sequence],
                     )
                     .map_err(storage_error)?;
-                    if has_blobs {
+                    let padded = text_blob_path
+                        .as_deref()
+                        .filter(|_| schema.has_padded_folded)
+                        .and_then(|path| padded_core(next_text).map(|core| (path, core)));
+                    if let Some((path, core)) = padded {
+                        insert_padded_text(
+                            &tx,
+                            sequence,
+                            &SearchProjection(core),
+                            &SearchProjection(next_text),
+                            path,
+                            *text_blob_bytes,
+                            None,
+                        )?;
+                    } else if has_blobs {
                         tx.execute(
                             "INSERT INTO clipboard_contents(sequence,text,search_folded,text_blob_path,text_blob_bytes) VALUES(?1,?2,?3,?4,?5)",
                             params![
                                 sequence,
                                 *stored_text,
-                                next_text.to_lowercase(),
+                                SearchProjection(next_text),
                                 text_blob_path.as_deref(),
                                 *text_blob_bytes
                             ],
@@ -3650,7 +3793,7 @@ impl HistoryDatabase {
                     } else {
                         tx.execute(
                             "INSERT INTO clipboard_contents(sequence,text,search_folded) VALUES(?1,?2,?3)",
-                            params![sequence, next_text, next_text.to_lowercase()],
+                            params![sequence, next_text, SearchProjection(next_text)],
                         )
                         .map_err(storage_error)?;
                     }
@@ -5110,6 +5253,11 @@ struct StorageCleanupRow {
 }
 
 fn storage_row_bytes_expr(schema: super::SchemaFlags) -> String {
+    let padded_bytes = if schema.has_padded_folded {
+        "+ COALESCE(octet_length(c.padded_folded),0)"
+    } else {
+        ""
+    };
     let dir_paths_expr = if schema.has_directory_paths {
         "COALESCE(octet_length(c.directory_paths), 0)"
     } else {
@@ -5142,6 +5290,7 @@ fn storage_row_bytes_expr(schema: super::SchemaFlags) -> String {
         + octet_length(r.date) + octet_length(r.title) + octet_length(r.fingerprint)
         + COALESCE(octet_length(r.image_path), 0)
         + COALESCE(octet_length(c.text) + octet_length(c.search_folded), 0)
+        {padded_bytes}
         + {text_blob_expr}
         + {dir_paths_expr}
         + COALESCE(octet_length(t.search_folded), 0)
@@ -7027,7 +7176,7 @@ mod tests {
                 .clipboard_insert_capture_meta_prepared(
                     &rec,
                     None,
-                    kept.as_ref(),
+                    kept.clone(),
                     None,
                     Some(&prepared),
                 )
@@ -11060,6 +11209,129 @@ mod tests {
         assert!(db.clipboard_record("t-pin").is_err());
         assert!(db.clipboard_record("t-ord").is_err());
         assert!(db.bookmark_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn padded_external_search_survives_upgrade_backup_and_edit() {
+        use crate::database::{finalize_backup_snapshot, BackupImportMode};
+        let root = std::env::temp_dir().join(format!("nami-pad-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        db.clipboard_insert(&record("old", "old text")).unwrap();
+        if has_column(&db.connection, "clipboard_contents", "padded_folded").unwrap() {
+            db.connection
+                .execute_batch("ALTER TABLE clipboard_contents DROP COLUMN padded_folded")
+                .unwrap();
+        }
+        db.connection
+            .pragma_update(None, "user_version", 24)
+            .unwrap();
+        drop(db);
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        assert_eq!(db.clipboard_record("old").unwrap().text, "old text");
+        let text = format!("{}İΣ Hello  world{}", " ".repeat(120_000), " ".repeat(3000));
+        db.clipboard_insert(&record("pad", &text)).unwrap();
+        let check = |db: &HistoryDatabase| {
+            assert_eq!(db.clipboard_record("pad").unwrap().text, text);
+            for (query, mode, expected) in [
+                ("Hello  world", ClipboardSearchMode::Exact, 1),
+                ("Hello world", ClipboardSearchMode::Exact, 0),
+                ("İΣ", ClipboardSearchMode::Exact, 1),
+                ("H w", ClipboardSearchMode::Fuzzy, 1),
+                (
+                    r"^ +i\x{307}ς hello  world {3000}$",
+                    ClipboardSearchMode::Regex,
+                    1,
+                ),
+                (r"^i", ClipboardSearchMode::Regex, 0),
+            ] {
+                let result = db
+                    .clipboard_page_with_search(
+                        query,
+                        false,
+                        None,
+                        None,
+                        10,
+                        ClipboardSearchOptions {
+                            mode,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(result.total_records, expected, "{query}");
+            }
+            let indexed: i64 = db.connection.query_row("SELECT octet_length(search_folded) FROM clipboard_contents c JOIN clipboard_records r USING(sequence) WHERE r.id='pad'", [], |r| r.get(0)).unwrap();
+            assert!(indexed < 64, "indexed {indexed} bytes");
+            assert!(db.clipboard_storage_bytes().unwrap() >= (text.len() * 2) as u64);
+            db.quick_check().unwrap();
+        };
+        check(&db);
+        let backup = root.join("archive.sqlite3");
+        db.vacuum_into(&backup).unwrap();
+        let images = root.join("resources/clipboard-images");
+        finalize_backup_snapshot(&backup, &images).unwrap();
+        let dest = root.join("restore");
+        std::fs::create_dir(&dest).unwrap();
+        let mut restored = HistoryDatabase::open(&dest.join("history.sqlite3")).unwrap();
+        restored
+            .import_backup(
+                &backup,
+                &dest.join("resources/clipboard-images"),
+                BackupImportMode::Replace,
+            )
+            .unwrap();
+        check(&restored);
+        restored.clipboard_edit("pad", "", Some("small")).unwrap();
+        restored.clipboard_edit("pad", "", Some(&text)).unwrap();
+        check(&restored);
+        restored.clipboard_update("pad", "delete").unwrap();
+        assert_eq!(
+            restored
+                .clipboard_page("hello", false, None, 10)
+                .unwrap()
+                .total_records,
+            0
+        );
+        drop(restored);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_search_projection_roundtrips_edit_and_exact_counts() {
+        let root = std::env::temp_dir().join(format!("nami-search-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&path).unwrap();
+        let exact = ClipboardSearchOptions {
+            mode: ClipboardSearchMode::Exact,
+            ..Default::default()
+        };
+        let text = format!("{}İΣ ΟΣ aBcD 海浪尾", "abc ".repeat(32_000));
+        db.clipboard_insert(&record("large", &text)).unwrap();
+        db.clipboard_edit("large", "ABCD", None).unwrap();
+        db.clipboard_insert(&record("near", "abc and bcd")).unwrap();
+        let reader = HistoryDatabase::open_read_only(&path).unwrap();
+        let count = |q| {
+            reader
+                .clipboard_page_with_search(q, false, None, None, 1, exact)
+                .unwrap()
+                .total_records
+        };
+        for q in ["ABCD", "海浪", "浪", "海浪尾", "i\u{307}ς", "ος"] {
+            assert_eq!(count(q), 1, "{q}");
+        }
+        assert_eq!(reader.clipboard_record("large").unwrap().text, text);
+        let replacement = format!("{}newtail", "lower ".repeat(20_000));
+        db.clipboard_edit("large", "", Some(&replacement)).unwrap();
+        assert_eq!(count("abcd"), 0);
+        assert_eq!(count("newtail"), 1);
+        db.clipboard_update("large", "delete").unwrap();
+        assert_eq!(count("newtail"), 0);
+        drop(reader);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

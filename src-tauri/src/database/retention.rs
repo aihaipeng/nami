@@ -132,6 +132,12 @@ pub(super) fn clipboard_storage_overflow_sequences(
         .map_err(storage_error)?;
     let has_blobs =
         super::clipboard::has_column(connection, "clipboard_contents", "text_blob_bytes")?;
+    let padded_bytes =
+        if super::clipboard::has_column(connection, "clipboard_contents", "padded_folded")? {
+            "+ COALESCE(octet_length(c.padded_folded),0)"
+        } else {
+            ""
+        };
     let blob_expr = if has_blobs {
         "+ COALESCE(c.text_blob_bytes, 0) + COALESCE(fmt.html_blob_bytes, 0) + COALESCE(fmt.rtf_blob_bytes, 0)"
     } else {
@@ -149,6 +155,7 @@ pub(super) fn clipboard_storage_overflow_sequences(
                 + COALESCE(octet_length(o.search_folded) + COALESCE(octet_length(o.original_text), 0), 0)
                 + COALESCE(octet_length(f.paths) + octet_length(f.image_path), 0)
                 + COALESCE(COALESCE(length(fmt.html), 0) + COALESCE(length(fmt.rtf), 0), 0)
+                {padded_bytes}
                 {blob_expr}
             ) AS db_bytes,
             r.image_path,
