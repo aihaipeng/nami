@@ -6,14 +6,13 @@ import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
-import { BuiltinBrandIcon } from '../../src/clipboard/BrandIcons';
-import { resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/builtinSite';
 import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { ClipboardTextPreview } from '../../src/clipboard/ClipboardTextPreview';
 import { countUnicodeScalars, formatListTitle } from '../../src/clipboard/previewText';
 import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
+import { applyFaviconUpdate, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
 import { isEditableOutsideTarget } from '../../src/shared/FloatingPanel';
 import { suppressHover } from '../../src/shared/windowMoveGuard';
@@ -4962,8 +4961,10 @@ describe('clipboard open target', () => {
     expect(linkPreview.dataset.contentKind).toBe('link');
     expect(linkPreview.textContent).toBe('https://github.com/aihaipeng/nami');
     const linkIcon = linkEntry.querySelector<HTMLElement>('.clipboard-row-icon')!;
-    expect(linkIcon.dataset.iconKind).toBe('brand');
-    await waitFor(() => expect(linkIcon.querySelector('[data-brand="github"]')).toBeTruthy());
+    expect(linkIcon.dataset.iconKind).toBe('link');
+    expect(linkIcon.querySelector('.clipboard-link-svg')).toBeTruthy();
+    await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
+    expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['github.com'] });
     expect(linkPreview.querySelector('.clipboard-link-muted')?.textContent).toBe('https://');
     expect(linkPreview.querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
     expect(linkPreview.querySelector('.clipboard-link-rest')?.textContent).toBe('/aihaipeng/nami');
@@ -5081,172 +5082,107 @@ describe('clipboard open target', () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(5));
 
-    // Only the deduplicated public non-brand host is prefetched.
+    // All deduplicated public HTTP/HTTPS hosts are prefetched, and loading keeps the default link icon (zero blank placeholder).
     await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
-    expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['docs.rs'] });
-    expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('favicon-loading');
+    expect((calls('clipboard_link_favicons_prefetch')[0][1] as { hosts: string[] }).hosts.slice().sort()).toEqual(['docs.rs', 'github.com']);
+    expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+    expect(row('remote-a').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
+    expect(row('brand-gh').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+    expect(row('brand-gh').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
     expect(row('local-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
     expect(row('local-url').querySelector('.clipboard-row-icon.clipboard-row-icon-link .clipboard-link-svg[data-icon="web-url"]')).toBeTruthy();
     expect(row('local-url').querySelector('.clipboard-link-svg.lucide-link-2')).toBeNull();
     expect(row('local-url').querySelector('.clipboard-row-icon-tinted')).toBeNull();
     expect(row('local-url').querySelectorAll('.clipboard-link-svg linearGradient')).toHaveLength(0);
-    expect(row('brand-gh').querySelector('.clipboard-row-icon-brand .clipboard-brand-svg[data-brand="github"]')).toBeTruthy();
-    expect(row('brand-gh').querySelector('.clipboard-row-icon-brand-framed')).toBeNull();
-    expect(row('brand-gh').querySelector('.clipboard-row-icon-tinted')).toBeNull();
     expect(row('lan-url').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
     expect(row('lan-url').querySelector('.clipboard-row-icon.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
 
     await emit('clipboard_favicon_updated', { host: 'docs.rs', ready: true });
+    await emit('clipboard_favicon_updated', { host: 'github.com', ready: true });
     await waitFor(() => expect(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/docs.rs'));
     expect(row('remote-b').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/docs.rs');
+    await waitFor(() => expect(row('brand-gh').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe('nami-media://localhost/favicon/github.com'));
 
     // Image error falls back cleanly to the bare chain link SVG icon.
     fireEvent.error(row('remote-a').querySelector<HTMLImageElement>('.clipboard-favicon-img')!);
     await waitFor(() => expect(row('remote-a').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
     expect(row('remote-a').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
 
-    // Disabling link previews keeps built-in site icons active while reverting remote favicons to the generic chain link icon.
+    // Disabling link previews reverts all remote favicons (including mainstream sites) to the generic chain link icon.
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: false });
     await waitFor(() => expect(row('remote-b').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link'));
-    expect(row('brand-gh').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('brand');
-    expect(row('brand-gh').querySelector('.clipboard-row-icon-brand .clipboard-brand-svg[data-brand="github"]')).toBeTruthy();
+    expect(row('brand-gh').querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+    expect(row('brand-gh').querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
   });
 
-  it('renders built-in site icons regardless of link preview setting, prioritizes exact subdomains, and excludes user-hosted subdomains', async () => {
+  it('shows default link icons for all URLs when link preview is disabled, keeps email icons, and fetches favicons once enabled', async () => {
     bridge.snapshot.clipboardControls.linkPreviewEnabled = false;
-    const brandCases: ReadonlyArray<readonly [string, string, string]> = [
-      ['site-bili', 'https://b23.tv/BV1xx411c7mD', 'bilibili'],
-      ['site-linear', 'https://linear.app/features', 'linear'],
-      ['site-lucide', 'https://studio.lucide.dev/edit', 'lucide'],
-      ['site-openrouter', 'https://openrouter.ai/models', 'openrouter'],
-      ['site-wallhaven', 'https://whvn.cc/y86myg', 'wallhaven'],
-      ['site-gemini', 'https://gemini.google.com/app', 'gemini'],
-      ['site-drive', 'https://drive.google.com/file/d/demo/view', 'googledrive'],
-      ['site-scholar', 'https://scholar.google.com/citations?user=demo', 'googlescholar'],
-      ['site-google', 'https://www.google.com/search?q=nami', 'google'],
-      ['site-canva', 'https://www.canva.com/design/demo/edit', 'canva'],
-      ['site-amazon', 'https://amzn.to/demo123', 'amazon'],
-      ['site-nytimes', 'https://cn.nytimes.com/technology/demo/', 'nytimes'],
+    records = [
+      { id: 'url-gh', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'url-bili', kind: 'text', text: 'https://b23.tv/BV1xx411c7mD', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
+      { id: 'url-gmail', kind: 'text', text: 'https://mail.google.com/mail/u/0/#inbox', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'email-addr', kind: 'text', text: 'alice@gmail.com', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
     ];
-    const emailSiteCases: ReadonlyArray<readonly [string, string, string]> = [
-      ['site-gmail', 'https://mail.google.com/mail/u/0/#inbox', 'gmail'],
-      ['site-yahoo-finance', 'https://finance.yahoo.com/quote/AAPL', 'yahoo'],
-    ];
-    const nonBuiltinCases: ReadonlyArray<readonly [string, string]> = [
-      ['unrelated-lucide-so', 'https://lucide.so/'],
-      ['unrelated-gu-com', 'https://gu.com/'],
-      ['unrelated-sspai-net', 'https://sspai.net/'],
-      ['hosted-canva-site', 'https://demo.canva.site/portfolio'],
-      ['hosted-gh', 'https://alice.github.io/blog'],
-      ['hosted-notion', 'https://team.notion.site/roadmap'],
-    ];
-    const linkEntries: ReadonlyArray<readonly [string, string]> = [
-      ...brandCases.map(([id, text]) => [id, text] as const),
-      ...emailSiteCases.map(([id, text]) => [id, text] as const),
-      ...nonBuiltinCases,
-    ];
-    records = linkEntries.map(([id, text], index) => ({
-      id,
-      kind: 'text',
-      text,
-      date: `2026-11-24T00:${String(linkEntries.length - index).padStart(2, '0')}:00Z`,
-      isFavorite: false,
-      isPinned: false,
-    }));
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(linkEntries.length));
+    await waitFor(() => expect(listRows()).toHaveLength(4));
 
-    // Built-in sites render offline with zero favicon prefetch calls and zero square frame backgrounds.
     expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(0);
-    for (const [id, , brand] of brandCases) {
-      expect(row(id).querySelector(`.clipboard-brand-svg[data-brand="${brand}"]`)).toBeTruthy();
-    }
-    for (const [id, brand] of [
-      ['site-linear', 'linear'],
-      ['site-openrouter', 'openrouter'],
-      ['site-wallhaven', 'wallhaven'],
-      ['site-nytimes', 'nytimes'],
-    ] as const) {
-      expect(row(id).querySelector(`.clipboard-brand-svg[data-brand="${brand}"] path`)?.getAttribute('fill')).toBe('currentColor');
-    }
-    expect(
-      Array.from(row('site-amazon').querySelectorAll('.clipboard-brand-svg[data-brand="amazon"] path')).some(
-        (el) => el.getAttribute('fill') === 'currentColor',
-      ),
-    ).toBe(true);
-    expect(row('site-canva').querySelector('.clipboard-brand-svg[data-brand="canva"] linearGradient')).toBeTruthy();
-    for (const [id, , provider] of emailSiteCases) {
-      expect(row(id).querySelector(`.clipboard-row-icon-brand[data-brand="${provider}"] img.clipboard-email-img`)).toBeTruthy();
-    }
-    for (const [id] of nonBuiltinCases) {
+    for (const id of ['url-gh', 'url-bili', 'url-gmail']) {
       expect(row(id).querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('link');
+      expect(row(id).querySelector('.clipboard-row-icon-link .clipboard-link-svg')).toBeTruthy();
     }
+    expect(row('email-addr').querySelector('.clipboard-row-icon-email[data-email-provider="gmail"] img.clipboard-email-img')).toBeTruthy();
 
-    // Enabling link previews fetches favicons ONLY for user-hosted/non-builtin domains.
     await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, linkPreviewEnabled: true });
     await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
     const prefetched = ((calls('clipboard_link_favicons_prefetch')[0][1] as { hosts: string[] }).hosts).slice().sort();
-    expect(prefetched).toEqual([
-      'alice.github.io',
-      'demo.canva.site',
-      'gu.com',
-      'lucide.so',
-      'sspai.net',
-      'team.notion.site',
-    ]);
+    expect(prefetched).toEqual(['b23.tv', 'github.com', 'mail.google.com']);
   });
 
-  it('resolves and renders all 24 newly added built-in site brand icons plus Yahoo Finance reuse', () => {
-    const cases: ReadonlyArray<readonly [string, BuiltinBrandId, 'currentColor' | 'gradient' | 'color']> = [
-      ['drive.google.com', 'googledrive', 'color'],
-      ['scholar.google.com.hk', 'googlescholar', 'color'],
-      ['pin.it', 'pinterest', 'color'],
-      ['drbl.in', 'dribbble', 'color'],
-      ['be.net', 'behance', 'color'],
-      ['nyti.ms', 'nytimes', 'currentColor'],
-      ['amp.theguardian.com', 'theguardian', 'currentColor'],
-      ['developer.mozilla.org', 'mdn', 'currentColor'],
-      ['mdn.io', 'mdn', 'currentColor'],
-      ['export.arxiv.org', 'arxiv', 'color'],
-      ['www.canva.cn', 'canva', 'gradient'],
-      ['tieba.baidu.com', 'baidu', 'color'],
-      ['cn.bing.com', 'bing', 'gradient'],
-      ['amzn.asia', 'amazon', 'currentColor'],
-      ['www.netflix.com', 'netflix', 'gradient'],
-      ['movie.douban.com', 'douban', 'color'],
-      ['fb.watch', 'facebook', 'color'],
-      ['sspai.com', 'sspai', 'color'],
-      ['cn.tradingview.com', 'tradingview', 'currentColor'],
-      ['abnb.me', 'airbnb', 'color'],
-      ['hotels.ctrip.com', 'ctrip', 'color'],
-      ['hk.trip.com', 'ctrip', 'color'],
-      ['www.zcool.com.cn', 'zcool', 'color'],
-      ['www.coursera.org', 'coursera', 'color'],
-      ['forum.freecodecamp.org', 'freecodecamp', 'currentColor'],
-      ['roadmap.sh', 'roadmap', 'currentColor'],
+  it('keeps ready favicon status across 3s window hibernate and busts image URL when stale refresh updates icon', async () => {
+    records = [
+      { id: 'url-docs', kind: 'text', text: 'https://docs.rs/tauri/latest/tauri/', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
     ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    await waitFor(() => expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1));
 
-    for (const [host, brand, mode] of cases) {
-      expect(resolveBuiltinSite(host)).toEqual({ kind: 'brand', id: brand });
-      const { container, unmount } = render(<BuiltinBrandIcon brand={brand} />);
-      const svg = container.querySelector<SVGSVGElement>(`.clipboard-brand-svg[data-brand="${brand}"]`);
-      expect(svg).toBeTruthy();
-      expect(svg!.querySelectorAll('path, circle, ellipse').length).toBeGreaterThan(0);
-      if (mode === 'currentColor') {
-        const fills = Array.from(svg!.querySelectorAll('path, circle, ellipse')).map((el) => el.getAttribute('fill'));
-        expect(fills).toContain('currentColor');
-      } else if (mode === 'gradient') {
-        expect(svg!.querySelectorAll('linearGradient').length).toBeGreaterThan(0);
-      }
-      unmount();
+    await emit('clipboard_favicon_updated', { host: 'docs.rs', ready: true });
+    await waitFor(() => expect(row('url-docs').querySelector<HTMLImageElement>('.clipboard-favicon-img')).toBeTruthy());
+    const baseSrc = row('url-docs').querySelector<HTMLImageElement>('.clipboard-favicon-img')!.getAttribute('src')!;
+    expect(baseSrc.startsWith('nami-media://localhost/favicon/docs.rs')).toBe(true);
+
+    // Stale background refresh with updated icon bumps host revision without clearing ready status.
+    await emit('clipboard_favicon_updated', { host: 'docs.rs', ready: true, updated: true });
+    await waitFor(() => {
+      const nextSrc = row('url-docs').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src') ?? '';
+      expect(nextSrc).not.toBe(baseSrc);
+      expect(nextSrc).toMatch(/\?v=\d+-1$/);
+    });
+    const updatedSrc = row('url-docs').querySelector<HTMLImageElement>('.clipboard-favicon-img')!.getAttribute('src')!;
+
+    // Hiding the clipboard for >3s hibernates offscreen caches while preserving ready favicons on reopen.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      bridge.snapshot = {
+        ...bridge.snapshot,
+        window: { ...bridge.snapshot.window, clipboardVisible: false },
+      };
+      await emit('window_state', bridge.snapshot.window);
+      await act(async () => { vi.advanceTimersByTime(3_100); });
+
+      bridge.snapshot = {
+        ...bridge.snapshot,
+        window: { ...bridge.snapshot.window, clipboardVisible: true },
+      };
+      await emit('window_state', bridge.snapshot.window);
+      await act(async () => { vi.advanceTimersByTime(60); });
+    } finally {
+      vi.useRealTimers();
     }
 
-    for (const host of ['finance.yahoo.com', 'hk.finance.yahoo.com', 'tw.stock.yahoo.com']) {
-      expect(resolveBuiltinSite(host)).toEqual({ kind: 'email', provider: 'yahoo' });
-    }
-    for (const host of ['demo.canva.site', 'gu.com', 'sspai.net', 'trip.org', 'mozilla.org', 's3.amazonaws.com', 'douban.org']) {
-      expect(resolveBuiltinSite(host)).toBeNull();
-    }
+    await waitFor(() => expect(row('url-docs').querySelector<HTMLImageElement>('.clipboard-favicon-img')?.getAttribute('src')).toBe(updatedSrc));
+    expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(1);
   });
 
   it('shares a single IntersectionObserver instance across multiple link rows', async () => {
@@ -6431,9 +6367,8 @@ describe('clipboard open target', () => {
     expect(row('padded-gap-plain').querySelector('.clipboard-link-host')).toBeNull();
     expect(row('padded-gap-plain').querySelector('.history-text-preview')?.textContent).toBe('https://a.com');
 
-    // Backend-verified >256-char Link keeps host highlight and fetches favicon despite unbalanced truncated tail.
+    // Backend-verified links keep their host highlight even when the missing suffix prevents favicon prefetch.
     expect(row('truncated-link').querySelector('.clipboard-link-host')?.textContent).toBe('docs.example.com');
-    await waitFor(() => expect(prefetchedHosts).toContain('docs.example.com'));
 
     expect(row('truncated-host').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('link');
     expect(prefetchedHosts).not.toContain('example.co');
@@ -6446,9 +6381,10 @@ describe('clipboard open target', () => {
     expect(prefetchedHosts).not.toContain('multiline.example.com');
     expect(prefetchedHosts).not.toContain('a.com');
 
-    // www.github.com uses built-in GitHub brand icon; bare github.com stays Text; mailto: uses modern email icon;
+    // www.github.com prefetches its remote favicon (falling back to link icon on missing); bare github.com stays Text; mailto: uses modern email icon;
     // backend color subtype without parsed swatch falls back to Pipette color icon; README.md & react@19.3.1 stay Text.
-    expect(row('www-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('brand');
+    await waitFor(() => expect(prefetchedHosts).toEqual(['www.github.com']));
+    await waitFor(() => expect(row('www-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('link'));
     expect(row('www-gh').querySelector('.clipboard-link-host')?.textContent).toBe('www.github.com');
     expect(row('bare-gh').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('bare-gh').querySelector('.clipboard-link-host')).toBeNull();
@@ -6524,13 +6460,20 @@ describe('clipboard open target', () => {
   it('resets favicon session cache with bumped epoch on clipboard_cache_cleared and hibernates favicon cache after 20s hidden', async () => {
     records = [
       { id: 'link-docs', kind: 'text', textSubtype: 'link', text: 'https://docs.rs/tauri/latest/tauri/', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'link-missing', kind: 'text', textSubtype: 'link', text: 'https://missing.example.org/post', date: '2026-12-02T11:59:00Z', isFavorite: false, isPinned: false },
     ];
     let prefetchCount = 0;
+    const prefetchedBatches: string[][] = [];
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => {
       if (name === 'clipboard_link_favicons_prefetch') {
         prefetchCount += 1;
-        return { ready: ['docs.rs'], missing: [] };
+        const hosts = (args as { hosts: string[] }).hosts;
+        prefetchedBatches.push(hosts);
+        return {
+          ready: hosts.filter((h) => h === 'docs.rs'),
+          missing: hosts.filter((h) => h !== 'docs.rs'),
+        };
       }
       return original(name, args);
     });
@@ -6549,7 +6492,7 @@ describe('clipboard open target', () => {
       expect(nextSrc).toContain('?v=');
     });
 
-    // Hiding the clipboard panel for 20s clears the session favicon cache; reopening triggers a fresh prefetch.
+    // Both cached icons and negative entries survive a short hibernation.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       bridge.snapshot = {
@@ -6565,7 +6508,16 @@ describe('clipboard open target', () => {
       };
       await emit('window_state', bridge.snapshot.window);
       await act(async () => { vi.advanceTimersByTime(120); });
-      await waitFor(() => expect(prefetchCount).toBeGreaterThanOrEqual(3));
+      expect(prefetchCount).toBe(2);
+      expect(row('link-docs').querySelector('img.clipboard-favicon-img')).not.toBeNull();
+
+      await emit('window_state', { ...bridge.snapshot.window, clipboardVisible: false });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000); });
+      await emit('window_state', { ...bridge.snapshot.window, clipboardVisible: true });
+      await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+      expect(prefetchCount).toBe(3);
+      expect(prefetchedBatches[2]).toEqual(['missing.example.org']);
+      expect(row('link-docs').querySelector('img.clipboard-favicon-img')).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -8575,5 +8527,140 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     await flushFrames();
     expect(calls('clipboard_details_select')).toHaveLength(selectBeforeDetailButton + 1);
     expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'rec-b' });
+  });
+});
+
+describe('list favicon lifecycle', () => {
+  const url = 'https://docs.example.org/page';
+  const faviconCommand = 'clipboard_link_favicons_prefetch';
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  afterEach(() => vi.useRealTimers());
+
+  it('prefetches ordinary search and tracking links while withholding sensitive and incomplete URLs', async () => {
+    vi.useFakeTimers();
+    const texts = [
+      'https://search.example.org/?q=docs&utm_source=mail',
+      'https://private.example.org/?q=docs&X-Amz-Credential=example',
+      'https://encoded.example.org/?%61ccess%5ftoken=example',
+      'https://nested.example.org/?account%5BclientSecret%5D=example',
+      `https://truncated.example.org/?q=${'x'.repeat(256)}&token=example`.slice(0, 256),
+      `https://path.example.org/${'x'.repeat(256)}?token=example`.slice(0, 256),
+    ];
+    render(<>
+      {texts.map((text) => <ClipboardTextPreview key={text} text={text} layout="list" className="history-preview" textSubtype="link" native />)}
+      <ClipboardNotePreview record={{ id: 'note', kind: 'text', text: 'https://noted.example.org/?session_id=example', date: '', title: 'Note', isFavorite: false, isPinned: false }} revealed={false} native />
+      <ClipboardTextPreview text="https://hidden.example.org/?q=docs" layout="list" className="history-preview" native active={false} />
+      <ClipboardTextPreview text="https://disabled.example.org/?q=docs" layout="list" className="history-preview" native linkPreviewEnabled={false} />
+    </>);
+    await advance(50);
+    expect(calls(faviconCommand).map(([, args]) => args)).toEqual([{ hosts: ['search.example.org'] }]);
+  });
+
+  it('unqueues favicons when rows leave the viewport before dispatch', async () => {
+    vi.useFakeTimers();
+    let intersect!: (visible: boolean) => void;
+    class Observer {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        intersect = (isIntersecting) => this.callback(
+          [{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver,
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('IntersectionObserver', Observer);
+    try {
+      render(<ClipboardTextPreview text={url} layout="list" className="history-preview" native />);
+      await advance(50);
+      expect(calls(faviconCommand)).toHaveLength(0);
+      act(() => intersect(true));
+      act(() => intersect(false));
+      await advance(50);
+      expect(calls(faviconCommand)).toHaveLength(0);
+      act(() => intersect(true));
+      await advance(50);
+      expect(calls(faviconCommand)).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reuses a ready icon for fourteen days before checking it again', async () => {
+    vi.useFakeTimers();
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => name === faviconCommand
+      ? { ready: ['docs.example.org'], missing: [] } : original(name, args));
+    const row = (active: boolean) => <ClipboardTextPreview text={url} layout="list" className="history-preview" native active={active} />;
+    const { rerender } = render(row(true));
+    await advance(50);
+    expect(calls(faviconCommand)).toHaveLength(1);
+    rerender(row(false));
+    await advance(13 * 24 * 60 * 60_000);
+    rerender(row(true));
+    await advance(50);
+    expect(calls(faviconCommand)).toHaveLength(1);
+    rerender(row(false));
+    await advance(24 * 60 * 60_000);
+    rerender(row(true));
+    await advance(50);
+    expect(calls(faviconCommand)).toHaveLength(2);
+  });
+
+  it('honors the remaining disk lifetime instead of restarting the fourteen-day clock', async () => {
+    vi.useFakeTimers();
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => name === faviconCommand
+      ? { ready: ['docs.example.org'], missing: [], ttlSecs: { 'docs.example.org': 60 } } : original(name, args));
+    const row = (active: boolean) => <ClipboardTextPreview text={url} layout="list" className="history-preview" native active={active} />;
+    const { rerender } = render(row(true));
+    await advance(50);
+    expect(calls(faviconCommand)).toHaveLength(1);
+    rerender(row(false));
+    await advance(60_000);
+    rerender(row(true));
+    await advance(50);
+    expect(calls(faviconCommand)).toHaveLength(2);
+  });
+
+  it('limits favicon batches and recovers when the backend drops a queued host', async () => {
+    vi.useFakeTimers();
+    const urls = Array.from({ length: 26 }, (_, index) => `https://host-${index}.example.org/path`);
+    render(<>{urls.map((text) => <ClipboardTextPreview key={text} text={text} layout="list" className="history-preview" native />)}</>);
+    await advance(50);
+    const batches = () => calls(faviconCommand).map(([, args]) => (args as { hosts: string[] }).hosts);
+    expect(batches()).toHaveLength(1);
+    expect(batches()[0]).toHaveLength(24);
+    await advance(100_000);
+    expect(batches().length).toBeGreaterThan(1);
+    expect(batches().every((hosts) => hosts.length <= 24)).toBe(true);
+    expect(batches().slice(1).flat()).toContain('host-0.example.org');
+    expect(batches().slice(1).flat()).toContain('host-25.example.org');
+  });
+
+  it('ignores a late favicon IPC result after a newer event and recovers an errored asset with a new URL', async () => {
+    vi.useFakeTimers();
+    const original = bridge.invoke.getMockImplementation()!;
+    let finish!: (result: unknown) => void;
+    bridge.invoke.mockImplementation(async (name, args) => name === faviconCommand
+      ? new Promise((resolve) => { finish = resolve; })
+      : original(name, args));
+    const host = 'docs.example.org';
+    const { container } = render(<ClipboardTextPreview text={url} layout="list" className="history-preview" native />);
+    const icon = () => container.querySelector<HTMLImageElement>('img.clipboard-favicon-img');
+    await advance(50);
+    act(() => applyFaviconUpdate(host, true));
+    const firstSrc = icon()?.getAttribute('src');
+    expect(firstSrc).toBeTruthy();
+    await act(async () => finish({ ready: [], missing: [host] }));
+    expect(icon()?.getAttribute('src')).toBe(firstSrc);
+    fireEvent.error(icon()!);
+    expect(icon()).toBeNull();
+    act(() => applyFaviconUpdate(host, true, true));
+    expect(icon()?.getAttribute('src')).toContain('?v=');
+    expect(icon()?.getAttribute('src')).not.toBe(firstSrc);
+    act(() => resetFaviconSessionCache(true));
+    act(() => applyFaviconUpdate(host, true, true));
+    expect(icon()).toBeNull();
   });
 });

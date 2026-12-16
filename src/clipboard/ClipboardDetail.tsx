@@ -41,7 +41,6 @@ import { ClipboardTablePreview } from './ClipboardTablePreview';
 import { ClipboardUrlParamsPreview } from './ClipboardUrlParamsPreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { LinkPreviewCover } from './LinkPreviewCover';
-import { clearDetailLinkPreviewCache } from './linkPreview';
 import { useDetailLinkPreview } from './useDetailLinkPreview';
 import { useDetailRecordCaches } from './useDetailRecordCaches';
 import {
@@ -86,6 +85,8 @@ const QR_PREVIEW_DWELL_MS = 150;
 const FILE_IMAGE_OVERVIEW_HEIGHT = 240;
 const RAPID_SWITCH_THRESHOLD_MS = 120;
 const RAPID_IMAGE_LOAD_DELAY_MS = 70;
+// Link previews outlive the detail component when the pane hibernates.
+let lastExternalCacheClearEpoch = 0;
 
 type ClipboardChangedPayload =
   | number
@@ -133,7 +134,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return () => { suppressHover(); };
   }, [inlineModalOpen]);
   const [editRevision, setEditRevision] = useState(0);
-  const resetLinkPreviewStateRef = useRef<() => void>(() => {});
+  const invalidateLinkPreviewRecordRef = useRef<(recordId: string) => void>(() => {});
   const invalidateLinkPreviewEpochRef = useRef<() => void>(() => {});
   const smartViews = useMemo(
     () => resolveSmartViews(snapshot.clipboardControls.smartViews),
@@ -187,6 +188,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     clearAllDetailCaches,
   } = useDetailRecordCaches((recordId) => {
     setFileTextPreviewError((prev) => (prev?.recordId === recordId ? null : prev));
+    invalidateLinkPreviewRecordRef.current(recordId);
   });
   const retainedActionsRef = useRef<{
     openTargetKind: TextOpenTargetKind | null;
@@ -243,14 +245,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       clearAllDetailCaches();
       resetDetailPreviewState();
       setFileTextPreviewError(null);
-      resetLinkPreviewStateRef.current();
     }
   }, [active, snapshot.window.recordsSession]);
-  const lastExternalCacheClearEpochRef = useRef(cacheClearEpoch);
   useEffect(() => {
-    if (cacheClearEpoch === undefined) return;
-    if (lastExternalCacheClearEpochRef.current === cacheClearEpoch) return;
-    lastExternalCacheClearEpochRef.current = cacheClearEpoch;
+    if (cacheClearEpoch === undefined || lastExternalCacheClearEpoch === cacheClearEpoch) return;
+    lastExternalCacheClearEpoch = cacheClearEpoch;
     clearAllDetailCaches();
     imageOcrRequestRef.current += 1;
     setImageOcr(null);
@@ -324,7 +323,6 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         clearSmartTabCache();
         paletteCacheRef.current.clear();
         paletteRecord.current = null;
-        clearDetailLinkPreviewCache();
         setFileTextPreviewError(null);
         invalidateLinkPreviewEpochRef.current();
         void loadDetailRef.current?.(true);
@@ -1442,7 +1440,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     activeLinkPreviewFinalUrl,
     linkPreviewLoading,
     markLinkPreviewImageFailed,
-    resetLinkPreviewState,
+    invalidateLinkPreviewRecord,
     invalidateLinkPreviewEpoch,
   } = useDetailLinkPreview({
     active,
@@ -1453,7 +1451,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     trimmedText: recognizedText?.trimmed ?? null,
     translateActive,
   });
-  resetLinkPreviewStateRef.current = resetLinkPreviewState;
+  invalidateLinkPreviewRecordRef.current = invalidateLinkPreviewRecord;
   invalidateLinkPreviewEpochRef.current = invalidateLinkPreviewEpoch;
   const detailTypeLabel = resolveDetailTypeLabel(current, effectiveTextSubtype, t);
   const isMultiFile = current?.kind === 'files' && totalFilesCount > 1;

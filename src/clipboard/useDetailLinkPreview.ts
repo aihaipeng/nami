@@ -3,8 +3,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
   clearDetailLinkPreviewCache,
+  DETAIL_RETRY_TTL_SECS,
   getCachedDetailLinkPreview,
-  LINK_PREVIEW_DWELL_MS,
+  LINK_PREVIEW_LOADING_DELAY_MS,
   normalizeLinkPreviewData,
   putCachedDetailLinkPreview,
   type LinkPreviewData,
@@ -12,7 +13,11 @@ import {
 } from './linkPreview';
 import { MAX_LINK_OR_EMAIL_UTF16, trimClassifyNoise } from './textClassify';
 
-const LINK_PREVIEW_STAGE2_TIMEOUT_MS = 12_000;
+const RAPID_LINK_SWITCH_MS = 48;
+const LINK_PREVIEW_FIRST_STAGE_TIMEOUT_MS = 12_000;
+// Leave time for the event to reach the webview after the backend's 15-second deadline.
+const LINK_PREVIEW_COVER_TIMEOUT_MS = 16_000;
+let nextRequestId = Date.now() * 1000;
 
 export function useDetailLinkPreview({
   active,
@@ -31,172 +36,176 @@ export function useDetailLinkPreview({
   trimmedText: string | null;
   translateActive: boolean;
 }) {
-  const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData } | null>(null);
-  const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
-  const [linkPreviewImageFailed, setLinkPreviewImageFailed] = useState(false);
+  const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData; imageFailed?: boolean } | null>(null);
+  const [loadingKey, setLoadingKey] = useState<string | null>(null);
   const [linkPreviewCacheEpoch, setLinkPreviewCacheEpoch] = useState(0);
-
-  const resetLinkPreviewState = useCallback(() => {
-    setLinkPreview(null);
-    setLinkPreviewLoading(false);
-    setLinkPreviewImageFailed(false);
-  }, []);
+  const request = useRef<{
+    recordId: string;
+    onUpdate: (payload: LinkPreviewUpdatedPayload) => void;
+    stop: () => void;
+    cacheable: boolean;
+  } | null>(null);
+  const lastMiss = useRef(-Infinity);
+  const listenerReady = useRef<Promise<void> | null>(null);
 
   const invalidateLinkPreviewEpoch = useCallback(() => {
-    setLinkPreview(null);
-    setLinkPreviewLoading(false);
-    setLinkPreviewImageFailed(false);
+    request.current?.stop();
+    clearDetailLinkPreviewCache();
     setLinkPreviewCacheEpoch((value) => value + 1);
   }, []);
 
-  const markLinkPreviewImageFailed = useCallback(() => {
-    setLinkPreviewImageFailed(true);
+  const invalidateLinkPreviewRecord = useCallback((recordId: string) => {
+    if (request.current?.recordId === recordId) request.current.cacheable = false;
   }, []);
 
   useEffect(() => {
-    if (!linkPreviewEnabled) {
-      clearDetailLinkPreviewCache();
-      resetLinkPreviewState();
-    }
-  }, [linkPreviewEnabled, resetLinkPreviewState]);
+    if (!linkPreviewEnabled) clearDetailLinkPreviewCache();
+  }, [linkPreviewEnabled]);
 
-  const canLoadLinkPreview = active
-    && native
-    && linkPreviewEnabled
-    && isHttpLinkRecord
-    && currentId !== null
-    && !translateActive;
-  const previewUrl = canLoadLinkPreview && trimmedText && trimmedText.length <= MAX_LINK_OR_EMAIL_UTF16
-    ? trimmedText : null;
+  const previewUrl = active && native && linkPreviewEnabled && isHttpLinkRecord && currentId !== null
+    && !translateActive && trimmedText && trimmedText.length <= MAX_LINK_OR_EMAIL_UTF16 ? trimmedText : null;
   const linkPreviewKey = previewUrl !== null ? `${linkPreviewCacheEpoch}:${currentId}:${previewUrl}` : null;
-
-  const activeLinkPreviewTargetRef = useRef<{
-    key: string;
-    recordId: string;
-    url: string;
-    inFlight: boolean;
-    completedByEvent: boolean;
-    stage2Timer: number | null;
-  } | null>(null);
+  const canListen = linkPreviewKey !== null;
 
   useEffect(() => {
-    if (!active || !native) return;
+    if (!canListen) return;
     let disposed = false;
     const subscription = listen<LinkPreviewUpdatedPayload>('clipboard_link_preview_updated', ({ payload }) => {
-      if (disposed || !payload) return;
-      const target = activeLinkPreviewTargetRef.current;
-      if (!target || payload.recordId !== target.recordId) return;
-      if (payload.originUrl !== undefined
-        && (typeof payload.originUrl !== 'string' || trimClassifyNoise(payload.originUrl) !== target.url)) return;
-      if (target.stage2Timer !== null) {
-        window.clearTimeout(target.stage2Timer);
-        target.stage2Timer = null;
-      }
-      target.inFlight = false;
-      target.completedByEvent = true;
-      const normalized = normalizeLinkPreviewData(payload, false);
-      putCachedDetailLinkPreview(target.key, normalized);
-      setLinkPreview({ key: target.key, data: normalized });
-      setLinkPreviewLoading(false);
+      if (!disposed && payload) request.current?.onUpdate(payload);
     });
+    listenerReady.current = subscription.then(() => {}, () => {});
     return () => {
       disposed = true;
+      listenerReady.current = null;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [active, native]);
+  }, [canListen]);
 
   useEffect(() => {
-    setLinkPreviewImageFailed(false);
-    if (!linkPreviewKey || currentId === null || previewUrl === null) {
-      activeLinkPreviewTargetRef.current = null;
+    setLoadingKey(null);
+    if (linkPreviewKey === null || currentId === null || previewUrl === null) {
       setLinkPreview(null);
-      setLinkPreviewLoading(false);
       return;
     }
     const cached = getCachedDetailLinkPreview(linkPreviewKey);
     if (cached) {
-      activeLinkPreviewTargetRef.current = null;
       setLinkPreview({ key: linkPreviewKey, data: cached });
-      setLinkPreviewLoading(false);
       return;
     }
-    const target = {
-      key: linkPreviewKey,
-      recordId: currentId,
-      url: previewUrl,
-      inFlight: false,
-      completedByEvent: false,
-      stage2Timer: null as number | null,
-    };
-    activeLinkPreviewTargetRef.current = target;
     setLinkPreview(null);
-    setLinkPreviewLoading(false);
-    let disposed = false;
     const recordId = currentId;
-    const keyAtStart = linkPreviewKey;
-    const timer = window.setTimeout(() => {
-      if (disposed) return;
-      target.inFlight = true;
-      setLinkPreviewLoading(true);
-      void invoke<LinkPreviewData>('clipboard_link_preview_get', { recordId })
-        .then((result) => {
-          if (disposed || target.completedByEvent) return;
-          const imagePending = Boolean(result?.imagePending);
-          const normalized = normalizeLinkPreviewData(result, imagePending);
-          setLinkPreview({ key: keyAtStart, data: normalized });
-          if (!imagePending) {
-            target.inFlight = false;
-            putCachedDetailLinkPreview(keyAtStart, normalized);
-            setLinkPreviewLoading(false);
-          } else {
-            target.stage2Timer = window.setTimeout(() => {
-              target.stage2Timer = null;
-              if (disposed || target.completedByEvent || activeLinkPreviewTargetRef.current !== target) return;
-              target.inFlight = false;
-              setLinkPreview((prev) => (prev && prev.key === keyAtStart ? { key: keyAtStart, data: { ...prev.data, imagePending: false } } : prev));
-              setLinkPreviewLoading(false);
-            }, LINK_PREVIEW_STAGE2_TIMEOUT_MS);
-          }
-        })
-        .catch(() => {
-          if (!disposed && !target.completedByEvent) {
-            target.inFlight = false;
-            setLinkPreview(null);
-            setLinkPreviewLoading(false);
-          }
-        });
-    }, LINK_PREVIEW_DWELL_MS);
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      if (target.stage2Timer !== null) {
-        window.clearTimeout(target.stage2Timer);
-        target.stage2Timer = null;
-      }
-      if (activeLinkPreviewTargetRef.current === target) {
-        activeLinkPreviewTargetRef.current = null;
-      }
-      if (target.inFlight) {
-        target.inFlight = false;
-        void invoke('clipboard_link_preview_cancel').catch(() => {});
+    const key = linkPreviewKey;
+    const requestId = ++nextRequestId;
+    let phase: 'waiting' | 'first' | 'cover' | 'done' | 'stopped' = 'waiting';
+    let coverPending: LinkPreviewData | undefined;
+    let sendTimer: number | undefined;
+    let loadingTimer: number | undefined;
+    let deadline: number | undefined;
+    const clearTimers = () => {
+      window.clearTimeout(sendTimer);
+      window.clearTimeout(loadingTimer);
+      window.clearTimeout(deadline);
+    };
+    const publish = (data: LinkPreviewData) => {
+      setLinkPreview((prev) => ({
+        key,
+        data,
+        imageFailed: prev?.key === key && prev.data.imageUrl === data.imageUrl && prev.imageFailed,
+      }));
+    };
+    const finish = (data: LinkPreviewData) => {
+      clearTimers();
+      phase = 'done';
+      if (target.cacheable) putCachedDetailLinkPreview(key, data);
+      publish(data);
+      setLoadingKey(null);
+    };
+    const cancel = () => { void invoke('clipboard_link_preview_cancel', { requestId }).catch(() => {}); };
+    const target = {
+      recordId,
+      cacheable: true,
+      stop: () => {
+        clearTimers();
+        if (phase === 'first' || phase === 'cover') cancel();
+        phase = 'stopped';
+        if (request.current === target) request.current = null;
+      },
+      onUpdate: (payload: LinkPreviewUpdatedPayload) => {
+        if (phase === 'waiting' || phase === 'stopped' || payload.recordId !== recordId) return;
+        if (payload.requestId !== undefined && payload.requestId !== requestId) return;
+        if (payload.originUrl !== undefined
+          && (typeof payload.originUrl !== 'string' || trimClassifyNoise(payload.originUrl) !== previewUrl)) return;
+        finish(normalizeLinkPreviewData(payload));
+      },
+    };
+    request.current = target;
+
+    const timeout = () => {
+      const started = phase !== 'waiting';
+      const data = normalizeLinkPreviewData({
+        ...coverPending,
+        cacheTtlSecs: Math.min(coverPending?.cacheTtlSecs ?? DETAIL_RETRY_TTL_SECS, DETAIL_RETRY_TTL_SECS),
+      });
+      finish(data);
+      if (started) cancel();
+      phase = 'stopped';
+    };
+    loadingTimer = window.setTimeout(() => setLoadingKey(key), LINK_PREVIEW_LOADING_DELAY_MS);
+    deadline = window.setTimeout(timeout, LINK_PREVIEW_FIRST_STAGE_TIMEOUT_MS);
+    const send = async () => {
+      await listenerReady.current;
+      if (phase !== 'waiting') return;
+      phase = 'first';
+      try {
+        const result = await invoke<LinkPreviewData>('clipboard_link_preview_get', { recordId, requestId });
+        if (phase !== 'first') return;
+        const data = normalizeLinkPreviewData(result, Boolean(result?.imagePending));
+        if (data.imagePending) {
+          clearTimers();
+          phase = 'cover';
+          coverPending = data;
+          publish(data);
+          setLoadingKey(key);
+          deadline = window.setTimeout(timeout, LINK_PREVIEW_COVER_TIMEOUT_MS);
+        } else {
+          finish(data);
+        }
+      } catch {
+        if (phase === 'first') {
+          finish(normalizeLinkPreviewData({ cacheTtlSecs: DETAIL_RETRY_TTL_SECS }));
+          phase = 'stopped';
+        }
       }
     };
+    // The first miss and all cache hits stay immediate; skip intermediate keyboard selections.
+    const now = performance.now();
+    if (now - lastMiss.current < RAPID_LINK_SWITCH_MS) {
+      sendTimer = window.setTimeout(() => void send(), RAPID_LINK_SWITCH_MS);
+    } else {
+      void send();
+    }
+    lastMiss.current = now;
+    return target.stop;
   }, [linkPreviewKey, currentId, previewUrl]);
 
-  const activeLinkPreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview.data : null;
-  const activeLinkPreviewImage = activeLinkPreview?.imageUrl && !linkPreviewImageFailed ? activeLinkPreview.imageUrl : null;
-  const activeLinkPreviewTitle = activeLinkPreview?.title ?? null;
-  const activeLinkPreviewFinalUrl = activeLinkPreview?.finalUrl ?? null;
+  const activePreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview : null;
+  const activeLinkPreview = activePreview?.data ?? null;
+  const activeLinkPreviewImage = activePreview?.imageFailed ? null : activeLinkPreview?.imageUrl ?? null;
+  const markLinkPreviewImageFailed = useCallback(() => {
+    if (!activeLinkPreviewImage) return;
+    setLinkPreview((prev) => prev?.key === linkPreviewKey && prev.data.imageUrl === activeLinkPreviewImage
+      ? { ...prev, imageFailed: true } : prev);
+  }, [linkPreviewKey, activeLinkPreviewImage]);
 
   return {
     linkPreviewKey,
     activeLinkPreview,
     activeLinkPreviewImage,
-    activeLinkPreviewTitle,
-    activeLinkPreviewFinalUrl,
-    linkPreviewLoading,
+    activeLinkPreviewTitle: activeLinkPreview?.title ?? null,
+    activeLinkPreviewFinalUrl: activeLinkPreview?.finalUrl ?? null,
+    linkPreviewLoading: loadingKey !== null && loadingKey === linkPreviewKey,
     markLinkPreviewImageFailed,
-    resetLinkPreviewState,
     invalidateLinkPreviewEpoch,
+    invalidateLinkPreviewRecord,
   };
 }

@@ -5,7 +5,7 @@ import { mergeWindow, reloadWindow, ORDINARY_LIMIT, ORDINARY_PAGE_SIZE, type Ban
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
-import { resetFaviconSessionCache } from './linkPreview';
+import { hibernateFaviconSessionCache } from './linkPreview';
 import { classifyClipboardTextSubtype } from './textClassify';
 
 export type ClipboardTextSubtype = 'link' | 'email' | 'color';
@@ -441,6 +441,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       if (hiddenDirty.current) void fetchPage(false, false);
       return;
     }
+    hibernateFaviconSessionCache();
     const timer = window.setTimeout(() => {
       if (panelActiveRef.current) return;
       hibernating.current = true;
@@ -461,7 +462,6 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       pages.current.clear();
       invalidPages.current.clear();
       hibernateMediaCaches();
-      resetFaviconSessionCache(false);
       if (keepCurrent) pages.current.set(key, retained);
       if (!keepCurrent || defaultPage.current?.page.records !== retained.records) defaultPage.current = null;
       latest.current = retained;

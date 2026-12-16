@@ -23,12 +23,12 @@ import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
-import { clearMediaSessionCache, ClipboardMedia, IMAGE_HIBERNATE_MS, invalidateAllFilesPreviews, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
+import { clearMediaSessionCache, ClipboardMedia, invalidateAllFilesPreviews, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
 import { ClipboardNotePreview } from './ClipboardNotePreview';
 import { ClipboardTextPreview, resolveListTextDisplay } from './ClipboardTextPreview';
 import { isTranslatableTextKind } from './contentRecognition';
 import { hasAtLeastUnicodeScalars } from './previewText';
-import { applyFaviconUpdate, resetFaviconSessionCache } from './linkPreview';
+import { applyFaviconUpdate, clearDetailLinkPreviewCache, resetFaviconSessionCache } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
@@ -290,6 +290,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (prevLinkPreviewEnabled.current !== linkPreviewEnabled) {
       prevLinkPreviewEnabled.current = linkPreviewEnabled;
       resetFaviconSessionCache(true);
+      clearDetailLinkPreviewCache();
     }
   }, [linkPreviewEnabled]);
   useEffect(() => {
@@ -303,8 +304,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     let disposed = false;
     let removeFavicon: (() => void) | undefined;
     let removeCacheCleared: (() => void) | undefined;
-    void listen<{ host: string; ready: boolean }>('clipboard_favicon_updated', ({ payload }) => {
-      if (!disposed && payload?.host) applyFaviconUpdate(payload.host, Boolean(payload.ready));
+    void listen<{ host: string; ready: boolean; updated?: boolean }>('clipboard_favicon_updated', ({ payload }) => {
+      if (!disposed && prevLinkPreviewEnabled.current && payload?.host) {
+        applyFaviconUpdate(payload.host, Boolean(payload.ready), Boolean(payload.updated));
+      }
     }).then((unlisten) => {
       if (disposed) unlisten();
       else removeFavicon = unlisten;
@@ -312,6 +315,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     void listen('clipboard_cache_cleared', () => {
       if (disposed) return;
       resetFaviconSessionCache(true);
+      clearDetailLinkPreviewCache();
       clearMediaSessionCache();
     }).then((unlisten) => {
       if (disposed) unlisten();
@@ -323,13 +327,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       removeCacheCleared?.();
     };
   }, [native]);
-  useEffect(() => {
-    if (active) return;
-    const timer = window.setTimeout(() => {
-      resetFaviconSessionCache(false);
-    }, IMAGE_HIBERNATE_MS);
-    return () => window.clearTimeout(timer);
-  }, [active]);
   const cancelHoverSelect = useCallback(() => {
     if (pendingHoverSelectFrame.current !== null) {
       window.cancelAnimationFrame(pendingHoverSelectFrame.current);
