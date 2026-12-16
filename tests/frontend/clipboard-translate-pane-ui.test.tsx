@@ -2034,18 +2034,18 @@ describe('clipboard detail translate view', () => {
     await act(async () => { resolveCollapseRun?.({ translations: ['Late collapse'], errors: [null], sourceLanguage: 'fr', detections: [] }); });
   });
 
-  it('attaches structured table metadata only for table clipboard records across batch and single-slot runs and preserves round-trip table recognition', async () => {
-    const csvText = 'Plan,Price,Notes\n"Starter, Basic",$9,"Email, chat"\nPro,$29,24/7 support';
+  it('attaches structured table metadata only for TSV table clipboard records across batch and single-slot runs and preserves round-trip table recognition', async () => {
+    const tsvText = 'Plan\tPrice\tNotes\nStarter, Basic\t$9\tEmail, chat\nPro\t$29\t24/7 support';
     const trailingEmptyTsvText = 'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t';
-    const markdownText = '## Release Notes\n\n- **Faster startup** on Apple Silicon.';
-    const translatedCsvZh = '方案,价格,备注\n"入门版, 基础",$9,"邮件, 在线客服"\n专业版,$29,全天候支持';
-    const translatedCsvJa = 'プラン,価格,備考\n"スターター, ベーシック",$9,"メール, チャット"\nプロ,$29,24時間サポート';
+    const markdownText = '## Release Notes\n\n- **Faster startup** — [Docs](https://example.com).';
+    const translatedFirstTsvZh = '方案\t价格\t备注\n入门版, 基础\t$9\t邮件, 在线客服\n专业版\t$29\t全天候支持';
+    const translatedFirstTsvJa = 'プラン\t価格\t備考\nスターター, ベーシック\t$9\tメール, チャット\nプロ\t$29\t24時間サポート';
     const translatedTsvZh = '姓名\t电话\t城市\t备注\n爱丽丝\t13800138000\t东京\tVIP\n\t13900139000\t大阪\t';
     const translatedTsvJa = '名前\t電話\t都市\t備考\nアリス\t13800138000\t東京\tVIP\n\t13900139000\t大阪\t';
 
     records = [
-      { id: 'csv', kind: 'text', title: '', text: csvText, date: '2026-11-12T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: csvText.length, files: [] },
-      { id: 'tsv', kind: 'text', title: '', text: trailingEmptyTsvText, date: '2026-11-12T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: trailingEmptyTsvText.length, files: [] },
+      { id: 'tsv1', kind: 'text', title: '', text: tsvText, date: '2026-11-12T10:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: tsvText.length, files: [] },
+      { id: 'tsv2', kind: 'text', title: '', text: trailingEmptyTsvText, date: '2026-11-12T09:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: trailingEmptyTsvText.length, files: [] },
       { id: 'md', kind: 'text', title: '', text: markdownText, date: '2026-11-12T08:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: markdownText.length, files: [] },
       { id: 'plain', kind: 'text', title: '', text: 'Plain sentence', date: '2026-11-12T07:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false, width: null, height: null, size: null, characterCount: 14, files: [] },
     ];
@@ -2055,7 +2055,7 @@ describe('clipboard detail translate view', () => {
       if (name === 'translation_run') {
         const req = args as { text: string; source: string; targets: string[]; retryEngine?: string };
         const byTarget: Record<string, Record<string, string>> = {
-          [csvText]: { 'zh-CN': translatedCsvZh, ja: translatedCsvJa },
+          [tsvText]: { 'zh-CN': translatedFirstTsvZh, ja: translatedFirstTsvJa },
           [trailingEmptyTsvText]: { 'zh-CN': translatedTsvZh, ja: translatedTsvJa },
         };
         const map = byTarget[req.text];
@@ -2079,20 +2079,20 @@ describe('clipboard detail translate view', () => {
     });
 
     await mount('clipboard');
-    await waitFor(() => expect(listRow('csv')).toBeTruthy());
+    await waitFor(() => expect(listRow('tsv1')).toBeTruthy());
 
-    // 1. CSV record attaches parsed CSV table rows and displays serialized CSV output.
+    // 1. TSV record attaches parsed TSV table rows and displays serialized TSV output.
     const translatedTextNode = () => translateView().querySelector('.clipboard-detail-text')?.textContent;
-    clickRowMenu('csv', 'Translate');
-    await waitFor(() => expect(translatedTextNode()).toBe(translatedCsvZh));
-    const csvBatchArgs = calls('translation_run').at(-1)?.[1] as Record<string, unknown>;
-    expect(csvBatchArgs).toEqual({
-      text: csvText,
+    clickRowMenu('tsv1', 'Translate');
+    await waitFor(() => expect(translatedTextNode()).toBe(translatedFirstTsvZh));
+    const tsvBatchArgs = calls('translation_run').at(-1)?.[1] as Record<string, unknown>;
+    expect(tsvBatchArgs).toEqual({
+      text: tsvText,
       source: 'auto',
       targets: ['en', 'zh-CN'],
       scope: 'clipboard',
       table: {
-        format: 'csv',
+        format: 'tsv',
         rows: [
           ['Plan', 'Price', 'Notes'],
           ['Starter, Basic', '$9', 'Email, chat'],
@@ -2100,20 +2100,20 @@ describe('clipboard detail translate view', () => {
         ],
       },
     });
-    expect(parseSmartTable(translatedCsvZh)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 3 });
+    expect(parseSmartTable(translatedFirstTsvZh)).toEqual({ kind: 'table', format: 'tsv', rowCount: 3, colCount: 3 });
 
     // Single-slot target language switch keeps attaching table metadata.
     const user = userEvent.setup();
     await user.click(within(translateView()).getByRole('button', { name: 'Secondary language: Chinese (Simplified)' }));
     await user.click(within(await screen.findByRole('listbox')).getByRole('option', { name: /Japanese/i }));
-    await waitFor(() => expect(translatedTextNode()).toBe(translatedCsvJa));
+    await waitFor(() => expect(translatedTextNode()).toBe(translatedFirstTsvJa));
     expect(calls('translation_run').at(-1)?.[1]).toMatchObject({
-      text: csvText,
+      text: tsvText,
       scope: 'clipboard',
       lane: 'secondary',
       targets: ['ja'],
       table: {
-        format: 'csv',
+        format: 'tsv',
         rows: [
           ['Plan', 'Price', 'Notes'],
           ['Starter, Basic', '$9', 'Email, chat'],
@@ -2123,7 +2123,7 @@ describe('clipboard detail translate view', () => {
     });
 
     // 2. Trailing-empty-cell Excel TSV is recognized via analyzeDetailText and preserves empty trailing columns.
-    clickRowMenu('tsv', 'Translate');
+    clickRowMenu('tsv2', 'Translate');
     await waitFor(() => expect(translatedTextNode()).toBe(translatedTsvJa));
     expect(calls('translation_run').at(-1)?.[1]).toMatchObject({
       text: trailingEmptyTsvText,

@@ -20,11 +20,9 @@ import {
   parseMarkdownBlocks,
   parseSmartJwt,
   parseSmartMarkdown,
-  parseSmartUnit,
   parseSmartXml,
   parseTableData,
   parseUrlQueryParams,
-  resolveSmartDecoded,
 } from './smartDetail';
 
 describe('smartDetail', () => {
@@ -64,7 +62,7 @@ describe('smartDetail', () => {
     expect(formatSmartJson(oversized, 'minified')).toBeNull();
   });
 
-  it('recognizes Unix timestamps in seconds and milliseconds without matching ordinary numbers', () => {
+  it('recognizes Unix timestamps in seconds and milliseconds within 2015–2035 without matching ordinary numbers', () => {
     const sec = analyzeSmartDetail('1700000000');
     expect(sec?.kind).toBe('timestamp');
     if (sec?.kind === 'timestamp') {
@@ -80,22 +78,19 @@ describe('smartDetail', () => {
       expect(ms.iso).toBe('2023-11-14T22:13:20.500Z');
     }
 
-    const us = analyzeSmartDetail('1700000000500123');
-    expect(us?.kind).toBe('timestamp');
-    if (us?.kind === 'timestamp') {
-      expect(us.unit).toBe('microseconds');
-      expect(us.iso).toBe('2023-11-14T22:13:20.500Z');
-    }
-
-    const ns = analyzeSmartDetail('1700000000500123456');
-    expect(ns?.kind).toBe('timestamp');
-    if (ns?.kind === 'timestamp') {
-      expect(ns.unit).toBe('nanoseconds');
-      expect(ns.iso).toBe('2023-11-14T22:13:20.500Z');
-    }
-
-    for (const nonTimestamp of ['2026', '8080', '123456789', '9999999999', '13800138000', '9999999999999999', '9999999999999999999']) {
-      expect(analyzeSmartDetail(nonTimestamp)).toBeNull();
+    for (const nonTimestamp of [
+      '2026',
+      '8080',
+      '123456789',
+      '1262304000', // 2010-01-01 (out of 2015–2035 bounds)
+      '2524608000', // 2050-01-01 (out of 2015–2035 bounds)
+      '13800138000',
+      '1700000000500123', // 16 digits removed
+      '1700000000500123456', // 19 digits removed
+      '4000123456789012', // 16-digit card number
+      '9999999999',
+    ]) {
+      expect(analyzeSmartDetail(nonTimestamp), nonTimestamp).toBeNull();
     }
   });
 
@@ -278,152 +273,38 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail(`${toBase64Url({ foo: 'bar' })}.${toBase64Url({ x: 1 })}.sig`)).toBeNull();
   });
 
-  it('decodes escaped strings, percent-encoded fragments, and Base64 text lazily without false positives', () => {
-    const stringifySpy = vi.spyOn(JSON, 'stringify');
-    try {
-      const unicode = analyzeSmartDetail('\\u4f60\\u597d\\u4e16\\u754c');
-      expect(unicode).toEqual({ kind: 'decoded', encoding: 'escape' });
-      expect(stringifySpy).not.toHaveBeenCalled();
-      expect(resolveSmartDecoded('\\u4f60\\u597d\\u4e16\\u754c', 'escape')).toEqual({
-        encoding: 'escape',
-        text: '你好世界',
-        jsonPretty: null,
-      });
-
-      const quotedJsonRaw = '"{\\"ok\\":true,\\n\\"n\\":1}"';
-      const quotedJson = analyzeSmartDetail(quotedJsonRaw);
-      expect(quotedJson).toEqual({ kind: 'decoded', encoding: 'escape' });
-      const resolvedQuotedJson = resolveSmartDecoded(quotedJsonRaw, 'escape');
-      expect(resolvedQuotedJson).toEqual({
-        encoding: 'escape',
-        text: '{"ok":true,\n"n":1}',
-        jsonPretty: '{\n  "ok": true,\n  "n": 1\n}',
-      });
-
-      const logEscapeRaw = 'line1\\nline2\\t\\"ok\\"';
-      expect(analyzeSmartDetail(logEscapeRaw)).toEqual({ kind: 'decoded', encoding: 'escape' });
-      expect(resolveSmartDecoded(logEscapeRaw, 'escape')).toEqual({
-        encoding: 'escape',
-        text: 'line1\nline2\t"ok"',
-        jsonPretty: null,
-      });
-
-      for (const nonEscape of ['C:\\Users\\new\\test', '\\\\server\\share\\file', '/^\\d+\\s+\\w+$/', 'foo\\\\bar\\\\baz']) {
-        expect(analyzeSmartDetail(nonEscape)).toBeNull();
-      }
-
-      const pctRaw = '%E4%B8%AD%E6%96%87%20Nami';
-      expect(analyzeSmartDetail(pctRaw)).toEqual({ kind: 'decoded', encoding: 'url' });
-      expect(resolveSmartDecoded(pctRaw, 'url')).toEqual({
-        encoding: 'url',
-        text: '中文 Nami',
-        jsonPretty: null,
-      });
-      expect(analyzeSmartDetail('50% off, 20% discount')).toBeNull();
-
-      const b64Raw = 'SGVsbG8gV29ybGQ=';
-      expect(analyzeSmartDetail(b64Raw)).toEqual({ kind: 'decoded', encoding: 'base64' });
-      expect(resolveSmartDecoded(b64Raw, 'base64')).toEqual({
-        encoding: 'base64',
-        text: 'Hello World',
-        jsonPretty: null,
-      });
-
-      stringifySpy.mockClear();
-      const b64JsonRaw = 'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9';
-      expect(analyzeSmartDetail(b64JsonRaw)).toEqual({ kind: 'decoded', encoding: 'base64' });
-      expect(stringifySpy).not.toHaveBeenCalled();
-      expect(resolveSmartDecoded(b64JsonRaw, 'base64')).toEqual({
-        encoding: 'base64',
-        text: '{"user":"nami","role":"admin"}',
-        jsonPretty: '{\n  "user": "nami",\n  "role": "admin"\n}',
-      });
-
-      // Preserves leading/trailing zero-width noise trimming identically across Phase 1 and Phase 2.
-      const noisyUnicode = '\u200B\\u4f60\\u597d\uFEFF';
-      expect(analyzeDetailText(noisyUnicode).smart).toEqual({ kind: 'decoded', encoding: 'escape' });
-      expect(resolveSmartDecoded(noisyUnicode, 'escape')).toEqual({
-        encoding: 'escape',
-        text: '你好',
-        jsonPretty: null,
-      });
-    } finally {
-      stringifySpy.mockRestore();
-    }
-
-    for (const nonB64 of [
-      'ClipboardSmartDetail',
-      'a1b2c3d4e5f60718293a4b5c6d7e8f90',
-      'my-feature-branch-name',
-      'hello_world_test_case',
-      '/////wAAAQID',
+  it('rejects removed decoded, math, and unit heuristic categories cleanly without false positives', () => {
+    for (const rejected of [
+      '\\u4f60\\u597d\\u4e16\\u754c',
+      '"{\\"ok\\":true,\\n\\"n\\":1}"',
+      'line1\\nline2\\t\\"ok\\"',
+      '%E4%B8%AD%E6%96%87%20Nami',
+      'hello%20world',
+      'SGVsbG8gV29ybGQ=',
+      'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9',
+      '&lt;div class=&quot;card&quot;&gt;Tom &amp; Jerry&lt;/div&gt;',
+      '/Users/apple/My%20Documents/report.pdf',
+      '"C:\\\\Users\\\\Alice\\\\file.txt"',
+      '/Users/apple/AT&amp;T.txt',
+      'curl -s https://example.com/my%20file.zip',
+      '(1920 * 1080) / 1024',
+      '2 * 3 * 4',
+      '12/25',
+      '2026/12',
+      '3/4',
+      '2025-2026',
+      '8080-8090',
+      '7B',
+      '8B',
+      '16g',
+      '5g',
+      '536870912 B',
+      'PT1H30M',
+      'p2d',
+      'P3D',
+      '72 °F',
     ]) {
-      expect(analyzeSmartDetail(nonB64)).toBeNull();
-    }
-  });
-
-  it('decodes HTML entities (named, decimal, hex, and embedded JSON) while avoiding noisy normal HTML false positives', () => {
-    const escapedMarkupRaw = '&lt;div class=&quot;card&quot;&gt;Tom &amp; Jerry&lt;/div&gt;';
-    expect(analyzeSmartDetail(escapedMarkupRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(escapedMarkupRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: '<div class="card">Tom & Jerry</div>',
-      jsonPretty: null,
-    });
-
-    const numericChineseRaw = '&#x4E2D;&#25991; &#x1F600; can&#39;t';
-    expect(analyzeSmartDetail(numericChineseRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(numericChineseRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: "中文 😀 can't",
-      jsonPretty: null,
-    });
-
-    const escapedJsonRaw = '{&quot;id&quot;:1,&quot;ok&quot;:true,&quot;msg&quot;:&quot;A &amp; B&quot;}';
-    expect(analyzeSmartDetail(escapedJsonRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(escapedJsonRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: '{"id":1,"ok":true,"msg":"A & B"}',
-      jsonPretty: '{\n  "id": 1,\n  "ok": true,\n  "msg": "A & B"\n}',
-    });
-
-    const plainTypographyRaw = 'Tom &amp; Jerry &mdash; &copy; 2026 &euro;10';
-    expect(analyzeSmartDetail(plainTypographyRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(plainTypographyRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: 'Tom & Jerry — © 2026 €10',
-      jsonPretty: null,
-    });
-
-    const htmlWithNumericCjkRaw = '<p>&#x4E2D;&#x6587;</p>';
-    expect(analyzeSmartDetail(htmlWithNumericCjkRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(htmlWithNumericCjkRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: '<p>中文</p>',
-      jsonPretty: null,
-    });
-
-    const htmlWithEscapedCodeBlockRaw = '<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>';
-    expect(analyzeSmartDetail(htmlWithEscapedCodeBlockRaw)).toEqual({ kind: 'decoded', encoding: 'html' });
-    expect(resolveSmartDecoded(htmlWithEscapedCodeBlockRaw, 'html')).toEqual({
-      encoding: 'html',
-      text: '<pre><script>alert(1)</script></pre>',
-      jsonPretty: null,
-    });
-
-    // Reject noisy normal HTML markup with routine &amp;/&nbsp;/&copy;, prototype keys, and invalid code points.
-    for (const nonHtmlEntity of [
-      '<a href="https://example.test?a=1&amp;b=2">Open</a>',
-      '<div class="footer">&copy; 2026 Nami &nbsp; All rights reserved</div>',
-      '<!DOCTYPE html><html><body><p>A &amp; B</p></body></html>',
-      '<p>He said &quot;hello&quot; &amp; left</p>',
-      'if (a && b) { return c; }',
-      'foo &unknownEntity; bar',
-      '&constructor; &toString; &__proto__;',
-      '&#0; &#xD800; &#99999999;',
-      'line 1\nline 2 &amp; still plain prose\nline 3',
-    ]) {
-      expect(analyzeSmartDetail(nonHtmlEntity)).toBeNull();
+      expect(analyzeSmartDetail(rejected), rejected).toBeNull();
     }
   });
 
@@ -494,16 +375,6 @@ describe('smartDetail', () => {
       uuidEquivalent: '01563e3a-b5d3-d676-4c61-efb99302bd5b',
     });
 
-    const rawOid = analyzeSmartDetail('65541a00f1a2b3c4d5e6f708');
-    expect(rawOid).toMatchObject({
-      kind: 'id',
-      format: 'objectId',
-      typeLabel: 'ObjectId',
-      epochMs: 0x65541a00 * 1000,
-      timestampUnit: 'seconds',
-      hex: null,
-    });
-
     const wrappedOid = analyzeSmartDetail('ObjectId("507f1f77bcf86cd799439011")');
     expect(wrappedOid).toMatchObject({
       kind: 'id',
@@ -515,8 +386,10 @@ describe('smartDetail', () => {
       hex: '507f1f77bcf86cd799439011',
     });
 
-    // Reject invalid RFC variant/version, 32-char MD5 hashes, out-of-range bare 24-hex, and non-ULID 26-char strings.
+    // Reject bare 24-hex/numeric IDs, invalid RFC variant/version, 32-char MD5 hashes, and non-ULID 26-char strings.
     for (const nonId of [
+      '65541a00f1a2b3c4d5e6f708', // bare ObjectId rejected
+      '507123456789012345678901', // 24-digit account/order number
       '12345678-1234-9234-0234-123456789012', // invalid version 9 & variant 0
       'd41d8cd98f00b204e9800998ecf8427e', // 32-char MD5
       '000000000000000000000000', // all-zero 24-hex
@@ -525,7 +398,7 @@ describe('smartDetail', () => {
       '01ARZ3NDEKTSV4RRFFQ69G5FAI', // contains forbidden 'I'
       'ABCDEFGHIJKLMNOPQRSTUVWXYZ', // 26 letters, no digits
     ]) {
-      expect(analyzeSmartDetail(nonId)).toBeNull();
+      expect(analyzeSmartDetail(nonId), nonId).toBeNull();
     }
   });
 
@@ -723,16 +596,18 @@ describe('smartDetail', () => {
       expect(links[0]?.type === 'link' ? links[0].href : null).toBe('https://example.test');
     }
 
-    // Strict false-positive guards: shell/python scripts, snake_case prose, single hash comments, and plain lists.
+    // Strict zero-heuristic guards: shell/python/YAML scripts, snake_case prose, single hash comments, and plain lists.
     for (const nonMarkdown of [
       '#!/usr/bin/env bash\n# build script\nexport FOO=1\necho "hi"',
       '# config comment\nimport os\ndef main():\n    return foo_bar_baz\n',
+      '# Server config\nports:\n  - 8080\n  - 8443',
+      '# Release Notes\n\n- **Bold** only without link or fence or table',
       'foo_bar_baz and another_snake_case_name',
       'Use * to multiply 2 * 3 * 4',
       '1. single line item only',
       '# just one heading without other markdown signals',
     ]) {
-      expect(analyzeSmartDetail(nonMarkdown)).toBeNull();
+      expect(analyzeSmartDetail(nonMarkdown), nonMarkdown).toBeNull();
     }
 
     // Hard bounds: oversized char length (> 65,536) and excessive line count (> 1,500) are rejected cleanly.
@@ -827,24 +702,13 @@ describe('smartDetail', () => {
       expect(parseMarkdownBlocks('[a](()'.repeat(10_000))).toHaveLength(1);
     });
 
-    // 4) smartTable DATA_VALUE_CELL_RE: 10 KB pathological CSV cell
+    // 4) smartTable TSV bounds & performance
     timed(() => {
-      const evilEmailCell = `a@${'b.'.repeat(5_000)}x`;
-      const csv = `col1,col2,col3\n${evilEmailCell},1,2\n${evilEmailCell},3,4`;
-      const smart = analyzeSmartDetail(csv);
-      expect(smart).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 3 });
-      expect(parseTableData(csv, 'csv')?.rows[1]?.[0]).toBe(evilEmailCell);
-    });
-
-    // 5) smartDetail hasEmbeddedSingleQuoted: "'" + "\\n".repeat(40_000) + "'x"
-    timed(() => {
-      expect(analyzeSmartDetail(`'${'\\n'.repeat(40_000)}'x`)).toEqual({ kind: 'decoded', encoding: 'escape' });
-      expect(analyzeSmartDetail(`s = '${'\\n'.repeat(40_000)}' `)).toBeNull();
-    });
-
-    // 6) smartDetail unescapeTextSequences: "\\u{".repeat(40_000)
-    timed(() => {
-      expect(analyzeSmartDetail('\\u{'.repeat(40_000))).toBeNull();
+      const wideCol = `a@${'b.'.repeat(5_000)}x`;
+      const tsv = `col1\tcol2\tcol3\n${wideCol}\t1\t2\n${wideCol}\t3\t4`;
+      const smart = analyzeSmartDetail(tsv);
+      expect(smart).toEqual({ kind: 'table', format: 'tsv', rowCount: 3, colCount: 3 });
+      expect(parseTableData(tsv, 'tsv')?.rows[1]?.[0]).toBe(wideCol);
     });
   });
 
@@ -917,9 +781,10 @@ describe('smartDetail', () => {
       'data:image/png,not-base64',
       '<div class="svg">not an svg</div>',
       '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/>',
+      '<svg></svg> foo <svg></svg>',
     ]) {
-      expect(analyzeSmartDetail(nonImage)).toBeNull();
-      expect(buildSmartImageDataSrc(nonImage)).toBeNull();
+      expect(analyzeSmartDetail(nonImage), nonImage).toBeNull();
+      expect(buildSmartImageDataSrc(nonImage), nonImage).toBeNull();
     }
   });
 
@@ -991,6 +856,8 @@ describe('smartDetail', () => {
     for (const nonCron of [
       '1 2 3 4 5',
       '1 2 3 4 5 6',
+      '10 12 15 may 1', // no wildcard '*'
+      '0 0 1-5 1-6 mon-fri', // no wildcard '*'
       '60 * * * *',
       '60 * * * * *',
       '0 24 * * *',
@@ -1004,64 +871,7 @@ describe('smartDetail', () => {
     }
   });
 
-  it('evaluates safe arithmetic expressions without eval and avoids dates, IDs, and overflows', () => {
-    expect(analyzeSmartDetail('(1920 * 1080) / 1024')).toEqual({
-      kind: 'math',
-      result: '2025',
-      formatted: '2,025',
-    });
-    expect(analyzeSmartDetail('3980 * 0.85')).toEqual({
-      kind: 'math',
-      result: '3383',
-      formatted: '3,383',
-    });
-    expect(analyzeSmartDetail('0.1 + 0.2')).toEqual({
-      kind: 'math',
-      result: '0.3',
-      formatted: null,
-    });
-    expect(analyzeSmartDetail('-(3 + 4) * 2 + 100 % 7')).toEqual({
-      kind: 'math',
-      result: '-12',
-      formatted: null,
-    });
-    expect(analyzeSmartDetail('2 ** 10')).toEqual({
-      kind: 'math',
-      result: '1024',
-      formatted: '1,024',
-    });
-    expect(analyzeSmartDetail('1920 × 1080')).toEqual({
-      kind: 'math',
-      result: '2073600',
-      formatted: '2,073,600',
-    });
-    // Multiplication with 3 operands must be recognized as math, not 5-field Cron.
-    expect(analyzeSmartDetail('2 * 3 * 4')).toEqual({
-      kind: 'math',
-      result: '24',
-      formatted: null,
-    });
-
-    for (const nonMath of [
-      '42',
-      '(123)',
-      '10 / 0',
-      '10 % 0',
-      '2026-11',
-      '11-25',
-      '400-800-1234',
-      '01-02',
-      '2026/11/25',
-      '11/25/2026',
-      '9 ** 9 ** 9',
-      'alert(1) + 2',
-      `${'('.repeat(40)}1+1${')'.repeat(40)}`,
-    ]) {
-      expect(analyzeSmartDetail(nonMath)).toBeNull();
-    }
-  });
-
-  it('converts radix literals and Unix octal permissions cleanly', () => {
+  it('converts explicit radix literals (0x/0b/0o) cleanly without matching chmod or bare area codes', () => {
     expect(analyzeSmartDetail('0xFF')).toEqual({
       kind: 'number',
       dec: '255',
@@ -1069,7 +879,6 @@ describe('smartDetail', () => {
       bin: '0b11111111',
       oct: '0o377',
       permissions: null,
-      preferPermissionsFirst: false,
     });
     expect(analyzeSmartDetail('0b1010')).toEqual({
       kind: 'number',
@@ -1078,7 +887,6 @@ describe('smartDetail', () => {
       bin: '0b1010',
       oct: '0o12',
       permissions: null,
-      preferPermissionsFirst: false,
     });
     expect(analyzeSmartDetail('0o755')).toEqual({
       kind: 'number',
@@ -1087,28 +895,6 @@ describe('smartDetail', () => {
       bin: '0b111101101',
       oct: '0o755',
       permissions: 'rwxr-xr-x',
-      preferPermissionsFirst: false,
-    });
-    expect(analyzeSmartDetail('0755')).toEqual({
-      kind: 'number',
-      dec: '493',
-      hex: '0x1ED',
-      bin: '0b111101101',
-      oct: '0o755',
-      permissions: 'rwxr-xr-x',
-      preferPermissionsFirst: true,
-    });
-    expect(analyzeSmartDetail('chmod 755')).toMatchObject({
-      kind: 'number',
-      oct: '0o755',
-      permissions: 'rwxr-xr-x',
-      preferPermissionsFirst: true,
-    });
-    expect(analyzeSmartDetail('sudo chmod -R 0644 ./keys')).toMatchObject({
-      kind: 'number',
-      oct: '0o644',
-      permissions: 'rw-r--r--',
-      preferPermissionsFirst: true,
     });
     expect(analyzeSmartDetail('0o4755')).toMatchObject({ kind: 'number', permissions: 'rwsr-xr-x' });
     expect(analyzeSmartDetail('0o2755')).toMatchObject({ kind: 'number', permissions: 'rwxr-sr-x' });
@@ -1119,104 +905,9 @@ describe('smartDetail', () => {
       dec: '18446744073709551615',
     });
 
-    for (const nonNumber of ['0xZZ', '0b102', '0o89', '0888', 'chmod 999', 'chmod +x script.sh', '1234']) {
-      expect(analyzeSmartDetail(nonNumber)).toBeNull();
+    for (const nonNumber of ['0755', '0571', '0644', 'chmod 755', 'sudo chmod -R 0644 ./keys', '0xZZ', '0b102', '0o89', '0888', '1234']) {
+      expect(analyzeSmartDetail(nonNumber), nonNumber).toBeNull();
     }
-  });
-
-  it('decodes genuine escaped payloads while rejecting shell commands, code snippets, prose, paths, and LaTeX', () => {
-    const positiveCases: Array<{ label: string; input: string; expectedText: string; expectJson?: boolean }> = [
-      { label: 'pure unicode', input: '\\u4f60\\u597d\\u4e16\\u754c', expectedText: '你好世界' },
-      { label: 'single unicode', input: '\\u4f60', expectedText: '你' },
-      { label: 'es6 codepoint', input: '\\u{1F600}\\u{1F680}', expectedText: '😀🚀' },
-      { label: 'mixed ascii + unicode', input: 'Hello \\u4e16\\u754c!', expectedText: 'Hello 世界!' },
-      { label: 'multiline java properties unicode', input: 'app.title=\\u6d6a\\u6f6e\napp.subtitle=\\u526a\\u8d34\\u677f', expectedText: 'app.title=浪潮\napp.subtitle=剪贴板' },
-      { label: 'quoted JSON string containing JSON', input: '"{\\"ok\\":true,\\n\\"n\\":1}"', expectedText: '{"ok":true,\n"n":1}', expectJson: true },
-      { label: 'quoted JSON string with quotes and newline', input: '"He said \\"hello\\"\\nLine 2"', expectedText: 'He said "hello"\nLine 2' },
-      { label: 'quoted JSON string with unicode', input: '"\\u4f60\\u597d\\n\\u4e16\\u754c"', expectedText: '你好\n世界' },
-      { label: 'quoted JSON Windows path', input: '"C:\\\\Users\\\\Alice\\\\notes.txt"', expectedText: 'C:\\Users\\Alice\\notes.txt' },
-      { label: 'unquoted escaped JSON object', input: '{\\"user\\":\\"nami\\",\\"role\\":\\"admin\\"}', expectedText: '{"user":"nami","role":"admin"}', expectJson: true },
-      { label: 'unquoted escaped JSON array', input: '[{\\"id\\":1},{\\"id\\":2}]', expectedText: '[{"id":1},{"id":2}]', expectJson: true },
-      { label: 'unquoted escaped log with n/t/quote', input: 'line1\\nline2\\t\\"ok\\"', expectedText: 'line1\nline2\t"ok"' },
-      { label: 'unquoted single-line stack trace', input: 'Error: boom\\n    at foo (a.ts:10)\\n    at bar (b.ts:20)', expectedText: 'Error: boom\n    at foo (a.ts:10)\n    at bar (b.ts:20)' },
-      { label: 'unquoted CRLF log', input: '2026-11-25 INFO start\\r\\n2026-11-25 INFO done', expectedText: '2026-11-25 INFO start\r\n2026-11-25 INFO done' },
-      { label: 'unquoted prose with apostrophes and newlines', input: "Don't panic\\nIt's working\\nAll good", expectedText: "Don't panic\nIt's working\nAll good" },
-      { label: 'unquoted escaped SQL', input: 'SELECT *\\nFROM users\\nWHERE active = 1', expectedText: 'SELECT *\nFROM users\nWHERE active = 1' },
-      { label: 'unquoted escaped HTML fragment', input: '<p class=\\"title\\">Hello</p>\\n<p>World</p>', expectedText: '<p class="title">Hello</p>\n<p>World</p>' },
-      { label: 'unquoted key-value escaped quotes', input: 'title=\\"Nami\\" status=\\"ok\\"', expectedText: 'title="Nami" status="ok"' },
-    ];
-
-    for (const item of positiveCases) {
-      const result = analyzeSmartDetail(item.input);
-      expect(result, `expected positive escape match for: ${item.label}`).toEqual({
-        kind: 'decoded',
-        encoding: 'escape',
-      });
-      const resolved = resolveSmartDecoded(item.input, 'escape');
-      expect(resolved, `expected resolved escape match for: ${item.label}`).toMatchObject({
-        encoding: 'escape',
-        text: item.expectedText,
-      });
-      if (item.expectJson && resolved) {
-        expect(resolved.jsonPretty).not.toBeNull();
-      }
-    }
-
-    const negativeCases: Array<{ label: string; input: string }> = [
-      {
-        label: 'single-line osascript command with escaped HTML quotes',
-        input: 'osascript -l JavaScript -e \'ObjC.import("AppKit"); const pb = $.NSPasteboard.generalPasteboard; pb.clearContents; pb.setStringForType("Nami HTML 富文本验证", "public.utf8-plain-text"); pb.setStringForType("<p><strong>Nami</strong> <em>HTML 富文本</em>验证 — <a href=\\"https://example.com\\">示例链接</a></p>", "public.html");\'',
-      },
-      {
-        label: 'multi-line zsh script with escaped quotes and RTF',
-        input: [
-          '#!/bin/zsh',
-          'set -e',
-          'echo "Writing 4 exact text types..."',
-          'osascript -l JavaScript -e \'item.setStringForType("<a href=\\"https://example.com\\">link</a>", "public.html");\'',
-          'osascript -l JavaScript -e \'item.setStringForType("{\\\\rtf1\\\\ansi {\\\\b Nami} Sample}", "public.rtf");\'',
-          'echo "Done!"',
-        ].join('\n'),
-      },
-      { label: 'curl command with escaped JSON payload', input: 'curl -X POST https://api.example.com/v1 -H "Content-Type: application/json" -d "{\\"name\\":\\"nami\\"}"' },
-      { label: 'JS console.log with escaped quote and newline', input: 'console.log("Hello \\"world\\"\\nDone\\n");' },
-      { label: 'TS const with double-quoted escapes', input: 'const msg = "line1\\nline2\\tvalue";' },
-      { label: 'TS const with single-quoted escapes', input: "const msg = 'line1\\nline2\\tvalue';" },
-      { label: 'shell printf double-quoted', input: 'printf "line1\\nline2\\n"' },
-      { label: 'shell printf single-quoted', input: "printf 'line1\\nline2\\n'" },
-      { label: 'shell echo -e single-quoted', input: "echo -e 'a\\nb\\tc'" },
-      { label: 'python3 -c command', input: 'python3 -c \'print("a\\nb\\tc")\'' },
-      { label: 'git commit with escaped quotes', input: 'git commit -m "Fix \\"quote\\" and \\n handling"' },
-      { label: 'awk command with tab and newline', input: 'awk \'{print $1 "\\t" $2 "\\n"}\'' },
-      { label: 'function call with single-quoted literal', input: "notify('Step 1\\nStep 2\\nDone');" },
-      { label: 'standalone single-quoted literal', input: "'hello\\nworld\\n'" },
-      { label: 'multi-line TypeScript function with escapes', input: 'function greet() {\n  const s = "a\\nb\\n\\"c\\"";\n  return s;\n}' },
-      { label: 'multi-line JS file with unicode constants', input: 'const NBSP = "\\u00a0";\nconst ZWSP = "\\u200b";\nexport const clean = (s: string) => s.replace(NBSP, " ");' },
-      { label: 'single-line JS const with single unicode escape (single-quoted)', input: "const NBSP = '\\u00a0';" },
-      { label: 'single-line JS const with single unicode escape (double-quoted)', input: 'const NBSP = "\\u00a0";' },
-      { label: 'multi-line shebang script with unicode escapes', input: '#!/bin/zsh\necho \\u4f60\\u597d' },
-      { label: 'multi-line markdown mentioning escapes', input: 'Formatting rules:\nUse \\n for line break\nUse \\t for tab' },
-      { label: 'single-line prose mentioning \\n and \\t', input: 'Use \\n for newline and \\t for tab.' },
-      { label: 'single-line prose mentioning \\r\\n and \\n', input: 'Convert \\r\\n to \\n before saving.' },
-      { label: 'Windows path with standard escape letters', input: 'C:\\new\\temp\\file.txt' },
-      { label: 'embedded Windows path with standard escape letters', input: 'path=C:\\new\\temp\\file.txt' },
-      { label: 'UNC path', input: '\\\\server\\share\\file' },
-      { label: 'regex literal', input: '/^\\d+\\s+\\w+$/' },
-      { label: 'plain double backslashes', input: 'foo\\\\bar\\\\baz' },
-      { label: 'LaTeX frac and text', input: '\\frac{1}{2} + \\text{hello} + \\text{world}' },
-      { label: 'raw RTF source', input: '{\\rtf1\\ansi {\\b Nami} \\tab ok}' },
-      { label: 'single weak escape only', input: 'foo\\nbar' },
-      { label: 'single quote escape plus backslash', input: 'a \\" b \\\\ c' },
-      { label: 'non-printable control unicode escape', input: '\\u0007' },
-    ];
-
-    for (const item of negativeCases) {
-      const result = analyzeSmartDetail(item.input);
-      expect(result?.kind === 'decoded' && result.encoding === 'escape', `unexpected escape match for: ${item.label}`).toBe(false);
-    }
-
-    // Valid JSON containing escapes stays classified as JSON, not Unescaped.
-    expect(analyzeSmartDetail('{"msg":"line1\\nline2"}')?.kind).toBe('json');
   });
 
   it('keeps JSON recognition unified in a single JSON.parse pass with lazy pretty/minified formatting', () => {
@@ -1281,7 +972,7 @@ describe('smartDetail', () => {
     expect(elapsedMs).toBeLessThan(50);
   });
 
-  it('recognizes TSV and RFC 4180 CSV tables lazily with strict false-positive and size/dimension guards', () => {
+  it('recognizes multi-line TSV tables lazily while rejecting CSV, single-row TSV, and prose collisions', () => {
     // 1) Multi-line TSV with header + trailing empty cell & leading empty cell on body row.
     const tsvWithHeader = 'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t';
     const tsvSmart = analyzeSmartDetail(tsvWithHeader);
@@ -1299,55 +990,27 @@ describe('smartDetail', () => {
     // Preserves empty trailing tab cells when passed through analyzeDetailText (not stripped by trimClassifyNoiseBounds).
     expect(analyzeDetailText(tsvWithHeader).smart).toEqual(tsvSmart);
 
-    // 2) Single-row TSV (>= 3 columns) for copying a single Excel row for cell-by-cell form filling.
-    const singleRowTsv = 'Alice\t13800138000\talice@example.com\t91110000123456789X';
-    expect(analyzeSmartDetail(singleRowTsv)).toEqual({ kind: 'table', format: 'tsv', rowCount: 1, colCount: 4 });
-    expect(parseTableData(singleRowTsv, 'tsv')).toMatchObject({
-      hasHeader: false,
-      rows: [['Alice', '13800138000', 'alice@example.com', '91110000123456789X']],
-    });
-
-    // 3) Multi-line pure data TSV without header (first row starts with numeric/data values).
+    // 2) Multi-line pure data TSV without header (first row starts with numeric/data values).
     const dataOnlyTsv = '1001\t2026-12-13\t99.50\n1002\t2026-12-14\t128.00';
     expect(analyzeSmartDetail(dataOnlyTsv)).toEqual({ kind: 'table', format: 'tsv', rowCount: 2, colCount: 3 });
     expect(parseTableData(dataOnlyTsv, 'tsv')?.hasHeader).toBe(false);
 
-    // 4) RFC 4180 CSV with quoted commas, escaped quotes (""), and embedded newlines.
-    const quotedCsv = [
-      'id,company,location,note',
-      '101,"Acme, Inc.","San Francisco, CA","Line 1\n""Quoted"" Line 2"',
-      '102,Nami Labs,Tokyo,Active',
-    ].join('\n');
-    expect(analyzeSmartDetail(quotedCsv)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 4 });
-    expect(parseTableData(quotedCsv, 'csv')).toEqual({
-      format: 'csv',
-      hasHeader: true,
-      rows: [
-        ['id', 'company', 'location', 'note'],
-        ['101', 'Acme, Inc.', 'San Francisco, CA', 'Line 1\n"Quoted" Line 2'],
-        ['102', 'Nami Labs', 'Tokyo', 'Active'],
-      ],
-    });
-
-    // 5) 3-row 2-column CSV is accepted, while 2-row 2-column prose is rejected.
-    const kvCsv = 'key,value\nhost,localhost\nport,5432';
-    expect(analyzeSmartDetail(kvCsv)).toEqual({ kind: 'table', format: 'csv', rowCount: 3, colCount: 2 });
-
-    // 6) Strict false-positive guards: single-line CSV, 2x2 prose, indented code, mixed prose+TSV, unclosed quotes.
+    // 3) Strict false-positive guards: CSV, comma prose, single-row TSV, indented code, mixed prose+TSV, unclosed quotes.
     for (const nonTable of [
+      'Alice\t13800138000\talice@example.com\t91110000123456789X',
+      'id,company,location\n101,Acme,SF\n102,Nami,Tokyo',
+      'Hi Alice,\nThanks for your help,\nBest regards,',
+      '# Release Notes, v1.0\n- Added feature A, fast\n- Fixed bug B, clean',
       'apple, banana, cherry',
-      'Hello, world.\nThis is fine, thanks.',
-      'Hi Alice, welcome to the team.\nPlease check the doc, thanks.\nBest regards, Bob.',
       '\tconst a = 1;\n\tconst b = 2;',
       'key\tvalue',
-      'const a = foo(1, 2);\nconst b = bar(3, 4);\nconst c = baz(5, 6);',
-      'a,b,c\n"unclosed,2,3',
+      'a\tb\tc\n"unclosed\t2\t3',
       'Title line\nCol1\tCol2\tCol3\n1\t2\t3\nFooter paragraph.',
     ]) {
       expect(analyzeSmartDetail(nonTable)?.kind === 'table', nonTable).toBe(false);
     }
 
-    // 7) Hard upper bounds: > 65,536 chars, > 200 rows, and > 30 cols are rejected cleanly.
+    // 4) Hard upper bounds: > 65,536 chars, > 200 rows, and > 30 cols are rejected cleanly.
     const oversizedChars = `a\tb\tc\n${'x'.repeat(22_000)}\t${'y'.repeat(22_000)}\t${'z'.repeat(22_000)}`;
     expect(analyzeSmartDetail(oversizedChars)).toBeNull();
     const oversizedRows = `id\tval\n${Array.from({ length: 205 }, (_, i) => `${i}\tok`).join('\n')}`;
@@ -1458,10 +1121,11 @@ describe('smartDetail', () => {
       expect(detail.smart?.kind ?? null, `detail smart kind: ${input}`).toBe(expectedSmartKind);
     };
 
-    // 1) `$ curl ...` (space only) works identically in list, detail smart, and lazy request parser (including zero-width noise).
+    // 1) `$ curl ...` and `sudo curl ...` work identically in list, detail smart, and lazy request parser.
     for (const promptCurl of [
       '$ curl -X POST https://api.example.com/v1 -H "Accept: application/json"',
       '\u200B$ curl -X POST https://api.example.com/v1 -H "Accept: application/json"',
+      'sudo curl -X POST https://api.example.com/v1 -H "Accept: application/json"',
     ]) {
       assertAligned(promptCurl, 'curl', 'curl');
       expect(parseCurlRequest(promptCurl)).toMatchObject({
@@ -1469,32 +1133,28 @@ describe('smartDetail', () => {
         url: 'https://api.example.com/v1',
       });
     }
-    // `$\\tcurl ...` is a TSV row, NOT a shell prompt cURL.
-    assertAligned('$\tcurl -X POST https://api.example.com/v1\tok', 'table', 'table');
+    // `$\\tcurl ...` is a multi-line TSV row, NOT a shell prompt cURL.
+    assertAligned('$\tcurl -X POST https://api.example.com/v1\tok\n$\techo done\tok', 'table', 'table');
 
-    // 2) Structured types (curl / table / markdown) are never hijacked by decoded (url / html).
+    // 2) Structured types (curl / table / markdown) are never hijacked and non-curl commands stay terminal.
     assertAligned(
       'curl -X GET "https://api.example.com/search?q=hello%20world&tag=%E4%B8%AD%E6%96%87" -H "Accept: application/json"',
       'curl',
       'curl',
     );
+    assertAligned('curl -s https://example.com/my%20file.zip', 'terminal', null);
     assertAligned(
-      '# Pricing &amp; Plans\n- Starter &mdash; $9/mo\n- **Pro** &rarr; $29/mo',
+      '# Pricing &amp; Plans\n- Starter &mdash; $9/mo\n- [Pro](https://example.com) &rarr; $29/mo',
       'markdown',
       'markdown',
     );
-    assertAligned(
-      'Company,Note,Status\n"R&amp;D Lab","A &amp; B",Active\n"Design","C &amp; D",Done',
-      'table',
-      'table',
-    );
-    assertAligned('Home\t%2Fdocs%2Fintro\tWelcome', 'table', 'table');
+    assertAligned('Home\t%2Fdocs%2Fintro\tWelcome\nAbout\t%2Fteam\tTeam', 'table', 'table');
     assertAligned('Name\tNote\tExtra\nAlice\tA &amp; B &amp; C\t\n', 'table', 'table');
 
-    // 3) Cron beats math on valid cron syntax such as step/range expressions, while `2 * 3 * 4` stays math.
+    // 3) Cron requires wildcard `*`; `2 * 3 * 4` and bare numbers stay plain.
     assertAligned('0/5 * 1 * 2', 'time', 'cron');
     assertAligned('1-2 * 3-4 * 5', 'time', 'cron');
-    assertAligned('2 * 3 * 4', 'math', 'math');
+    assertAligned('2 * 3 * 4', 'plain', null);
 
     // 4) TSV rows whose header starts with JS/Rust/SQL/CLI keywords must classify as table in both list and detail.
     for (const keywordTsv of [
@@ -1502,9 +1162,9 @@ describe('smartDetail', () => {
       'mod\towner\tstatus\nauth\tAlice\tok',
       'go\tlist\tcount\n1\t2\t3',
       'select\titem\tfrom\tqty\n1\tBook\tCN\t2',
-      'sudo\tgit status\tok',
-      '$\tgit status\t100',
-      'docker compose\tup\tprod',
+      'sudo\tgit status\tok\nuser\tgit diff\twarn',
+      '$\tgit status\t100\n$\techo hi\t0',
+      'docker compose\tup\tprod\ndocker compose\tps\tprod',
     ]) {
       assertAligned(keywordTsv, 'table', 'table');
     }
@@ -1541,19 +1201,16 @@ describe('smartDetail', () => {
       expectedMatch: string;
       expectedSmartKind: string;
     }> = [
-      { name: 'markdown', raw: '# Release Notes\n\n- **Fast** build', item: 'markdown', group: 'docsUtilities', expectedMatch: 'markdown', expectedSmartKind: 'markdown' },
-      { name: 'table', raw: 'Name,Role\nAlice,Engineer\nBob,Designer', item: 'table', group: 'docsUtilities', expectedMatch: 'table', expectedSmartKind: 'table' },
+      { name: 'markdown', raw: '# Release Notes\n\n- **Fast** build — see [Docs](https://example.com)', item: 'markdown', group: 'docsUtilities', expectedMatch: 'markdown', expectedSmartKind: 'markdown' },
+      { name: 'table', raw: 'Name\tRole\nAlice\tEngineer\nBob\tDesigner', item: 'table', group: 'docsUtilities', expectedMatch: 'table', expectedSmartKind: 'table' },
       { name: 'timestamp', raw: '1700000000', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'timestamp' },
       { name: 'datetime', raw: '2026-12-14', item: 'dateTime', group: 'docsUtilities', expectedMatch: 'time', expectedSmartKind: 'datetime' },
-      { name: 'math', raw: '(128 + 256) * 2', item: 'math', group: 'docsUtilities', expectedMatch: 'math', expectedSmartKind: 'math' },
-      { name: 'unit', raw: '536870912 B', item: 'math', group: 'docsUtilities', expectedMatch: 'math', expectedSmartKind: 'unit' },
       { name: 'urlParams', raw: 'https://example.com/search?q=nami&utm_source=x', item: 'urlParams', group: 'urls', expectedMatch: 'link', expectedSmartKind: 'url' },
       { name: 'inlineImage', raw: 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Ccircle%20r%3D%224%22%2F%3E%3C%2Fsvg%3E', item: 'inlineImage', group: 'imagesColors', expectedMatch: 'imageData', expectedSmartKind: 'imageData' },
       { name: 'color', raw: '#3b82f6', item: 'color', group: 'imagesColors', expectedMatch: 'color', expectedSmartKind: 'color' },
       { name: 'json', raw: '{"name":"Nami","ok":true}', item: 'json', group: 'devDebugging', expectedMatch: 'json', expectedSmartKind: 'json' },
       { name: 'xml', raw: '<plist version="1.0"><dict><key>App</key><string>Nami</string></dict></plist>', item: 'json', group: 'devDebugging', expectedMatch: 'code', expectedSmartKind: 'xml' },
       { name: 'curl', raw: 'curl -X POST https://api.example.com/v1/items -H "Accept: application/json"', item: 'curl', group: 'devDebugging', expectedMatch: 'curl', expectedSmartKind: 'curl' },
-      { name: 'decoded', raw: 'First line\\nSecond line\\tThird', item: 'decoded', group: 'devDebugging', expectedMatch: 'plain', expectedSmartKind: 'decoded' },
       { name: 'jwt', raw: jwtSample, item: 'jwt', group: 'devDebugging', expectedMatch: 'token', expectedSmartKind: 'jwt' },
       { name: 'cron', raw: '0 9 * * 1-5', item: 'cron', group: 'devDebugging', expectedMatch: 'time', expectedSmartKind: 'cron' },
       { name: 'numberBase', raw: '0xdeadbeef', item: 'numberBase', group: 'devDebugging', expectedMatch: 'number', expectedSmartKind: 'number' },
@@ -1617,99 +1274,6 @@ describe('smartDetail', () => {
     expect(parseSmartMarkdown(`# Title\n${'- item\n'.repeat(1_505)}`)).toBeNull();
   });
 
-  it('parses data, duration, temperature, length, and weight units while blocking false positives', () => {
-    expect(parseSmartUnit('536870912 B')).toEqual({
-      kind: 'unit',
-      category: 'data',
-      rows: [
-        { key: 'binary', labelKey: 'clipboardUnitBinary', value: '512 MiB' },
-        { key: 'decimal', labelKey: 'clipboardUnitDecimal', value: '536.87 MB' },
-      ],
-    });
-    expect(parseSmartUnit('2 GiB')).toMatchObject({
-      kind: 'unit',
-      category: 'data',
-      rows: [
-        { key: 'decimal', value: '2.15 GB' },
-        { key: 'bytes', value: '2147483648 B' },
-      ],
-    });
-    expect(parseSmartUnit('PT1H30M')).toEqual({
-      kind: 'unit',
-      category: 'duration',
-      rows: [
-        { key: 'duration', labelKey: 'clipboardUnitDuration', value: '1h 30m' },
-        { key: 'seconds', labelKey: 'clipboardUnitSeconds', value: '5400 s' },
-        { key: 'milliseconds', labelKey: 'clipboardUnitMilliseconds', value: '5400000 ms' },
-      ],
-    });
-    expect(parseSmartUnit('86400s')).toMatchObject({
-      kind: 'unit',
-      category: 'duration',
-      rows: [
-        { key: 'duration', value: '1d' },
-        { key: 'milliseconds', value: '86400000 ms' },
-        { key: 'iso', value: 'P1D' },
-      ],
-    });
-    expect(parseSmartUnit('72 °F')).toEqual({
-      kind: 'unit',
-      category: 'temperature',
-      rows: [
-        { key: 'celsius', labelKey: 'clipboardUnitCelsius', value: '22.22 °C' },
-        { key: 'kelvin', labelKey: 'clipboardUnitKelvin', value: '295.37 K' },
-      ],
-    });
-    expect(parseSmartUnit('-40 °C')).toMatchObject({
-      kind: 'unit',
-      category: 'temperature',
-      rows: [
-        { key: 'fahrenheit', value: '-40 °F' },
-        { key: 'kelvin', value: '233.15 K' },
-      ],
-    });
-    expect(parseSmartUnit('300 K')).toMatchObject({
-      kind: 'unit',
-      category: 'temperature',
-      rows: [
-        { key: 'celsius', value: '26.85 °C' },
-        { key: 'fahrenheit', value: '80.33 °F' },
-      ],
-    });
-    expect(parseSmartUnit('180 cm')).toMatchObject({
-      kind: 'unit',
-      category: 'length',
-      rows: [
-        { key: 'in', value: '70.87 in' },
-        { key: 'ft', value: '5.91 ft' },
-        { key: 'm', value: '1.8 m' },
-      ],
-    });
-    expect(parseSmartUnit('10 m')).toMatchObject({ kind: 'unit', category: 'length' });
-    expect(parseSmartUnit('500g')).toMatchObject({ kind: 'unit', category: 'weight' });
-    expect(parseSmartUnit('15 lb')).toMatchObject({ kind: 'unit', category: 'weight' });
-
-    for (const nonUnit of [
-      '2D',
-      '3D',
-      '4d',
-      '5G',
-      '10K',
-      '10H',
-      '10m',
-      '100C',
-      '100F',
-      '10w',
-      '10b',
-      '-5 GB',
-      '-300 °C',
-      'PT',
-      'P',
-    ]) {
-      expect(analyzeSmartDetail(nonUnit), nonUnit).toBeNull();
-    }
-  });
-
   it('parses and formats well-formed XML lazily while excluding SVG, HTML, and malformed markup', () => {
     const rawXml = '<config><server host="localhost">8080</server><feature enabled="true"/><note>a &amp; b</note></config>';
     expect(analyzeSmartDetail(rawXml)).toEqual({ kind: 'xml' });
@@ -1749,21 +1313,22 @@ describe('smartDetail', () => {
     }
   });
 
-  it('keeps L1 and L2 aligned across newly extended timestamps, cron, IPv6, units, and XML', () => {
+  it('keeps L1 and L2 aligned across retained deterministic smart views including XML prologs/doctypes', () => {
     const check = (text: string, expectedMatch: string, expectedSmartKind: string) => {
       expect(recognizeClipboardText(text).match.kind, `L1:${text}`).toBe(expectedMatch);
       expect(analyzeDetailText(text).smart?.kind, `L2:${text}`).toBe(expectedSmartKind);
     };
-    check('1700000000500123', 'time', 'timestamp');
-    check('1700000000500123456', 'time', 'timestamp');
+    check('1700000000', 'time', 'timestamp');
+    check('1700000000500', 'time', 'timestamp');
     check('*/10 * * * * *', 'time', 'cron');
     check('2001:db8::/32', 'ip', 'ip');
     check('::1', 'ip', 'ip');
     check('fe80::1', 'ip', 'ip');
-    check('536870912 B', 'math', 'unit');
-    check('PT1H30M', 'math', 'unit');
-    check('-40 °C', 'math', 'unit');
-    check('.5 kg', 'math', 'unit');
+    check('0o755', 'number', 'number');
+    check('ObjectId("507f1f77bcf86cd799439011")', 'id', 'id');
     check('<root><item>ok</item></root>', 'code', 'xml');
+    check('<!-- header --><root><item>1</item></root>', 'code', 'xml');
+    check('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist><dict/></plist>', 'code', 'xml');
+    check('sudo curl -X POST https://api.example.com -d \'{"ok":true}\'', 'curl', 'curl');
   });
 });

@@ -119,10 +119,10 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('File Content Preview', en)[0]).toMatchObject({ key: 'smartViews.filePreview', page: 'smartViews', sectionTitle: 'Documents & Utilities' });
     expect(searchSettingsIndex('Image File Preview', en)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: 'Images & Colors' });
     expect(searchSettingsIndex('图片文件预览', zh)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: '图像与色彩' });
-    expect(searchSettingsIndex('二/八/十/十六进制', zh)[0]).toMatchObject({ key: 'smartViews.numberBase', page: 'smartViews', sectionTitle: '开发与调试' });
+    expect(searchSettingsIndex('二、八、十、十六进制', zh)[0]).toMatchObject({ key: 'smartViews.numberBase', page: 'smartViews', sectionTitle: '开发与调试' });
     expect(searchSettingsIndex('snowflake', en).some((item) => item.key === 'smartViews.identifier')).toBe(false);
     expect(searchSettingsIndex('xml', en).some((item) => item.key === 'smartViews.json')).toBe(true);
-    expect(searchSettingsIndex('换算', zh).some((item) => item.key === 'smartViews.math')).toBe(true);
+    expect(searchSettingsIndex('TSV', zh).some((item) => item.key === 'smartViews.table')).toBe(true);
     expect(searchSettingsIndex('ipv6', en).some((item) => item.key === 'smartViews.ipCidr')).toBe(true);
     expect(searchSettingsIndex('Search Rule', en)[0]?.sectionTitle).toBe('Window & Search');
     expect(searchSettingsIndex('搜索规则', zh)[0]?.sectionTitle).toBe('窗口与搜索');

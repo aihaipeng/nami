@@ -312,7 +312,7 @@ describe('clipboard L1 text content recognition', () => {
       'Thu, 03 Dec 2026 12:30:00 GMT',
       '0 9 * * 1-5',
       '*/15 * * * *',
-      '30 8 1 jan-jun mon-fri',
+      '30 8 * jan-jun mon-fri',
     ]) {
       expect(recognizeClipboardText(time).match.kind, time).toBe('time');
     }
@@ -388,7 +388,7 @@ describe('clipboard L1 text content recognition', () => {
     expect(elapsedMs).toBeLessThan(250);
   });
 
-  it('classifies refined plain-text subtypes (markdown, table, math, ip, id, number, filePath, curl, imageData, decoded)', () => {
+  it('classifies refined plain-text subtypes (markdown, table, ip, id, number, filePath, curl, imageData) and rejects removed heuristic noise', () => {
     for (const md of [
       '# Release Notes\n\n- Added **smart icons**\n- Improved [docs](https://example.com)',
       '## Overview\n\n| Key | Value |\n| --- | --- |\n| mode | fast |',
@@ -397,46 +397,71 @@ describe('clipboard L1 text content recognition', () => {
       expect(recognizeClipboardText(md).match.kind, md).toBe('markdown');
     }
     expect(recognizeClipboardText('```ts\nconst long = "truncated', true).match.kind).toBe('markdown');
+    for (const nonMd of [
+      '# Server config\nports:\n  - 8080\n  - 8443',
+      '# Heading\n- Item A\n- Item B',
+      '## Release Notes\n\n- **Bold** only without link or fence or GFM table',
+    ]) {
+      expect(recognizeClipboardText(nonMd).match.kind, `nonMd:${nonMd}`).not.toBe('markdown');
+    }
 
     for (const table of [
       'Name\tRole\tCity\nAlice\tEngineer\tShanghai\nBob\tDesigner\tTokyo',
-      'name,role,city\nAlice,Engineer,Shanghai\nBob,Designer,Tokyo',
-      '101\tAlice\tActive',
       'Name\tPhone\tCity\tNote\nAlice\t13800138000\tTokyo\tVIP\n\t13900139000\tOsaka\t',
       '\tPhone\tCity\nAlice\t13800138000\tTokyo\nBob\t13900139000\tOsaka',
       'type\tname\tprice\nPro\tPlan A\t29',
       'select\titem\tfrom\tqty\n1\tBook\tCN\t2',
-      'sudo\tgit status\tok',
-      '$\tgit status\t100',
-      'docker compose\tup\tprod',
+      'sudo\tgit status\tok\nuser\tgit diff\twarn',
+      '$\tgit status\t100\n$\techo hi\t0',
+      'docker compose\tup\tprod\ndocker compose\tps\tprod',
     ]) {
       expect(recognizeClipboardText(table).match.kind, table).toBe('table');
     }
+    for (const nonTable of [
+      'name,role,city\nAlice,Engineer,Shanghai\nBob,Designer,Tokyo',
+      'Hi Alice,\nThanks for your help,\nBest regards,',
+      '101\tAlice\tActive',
+      `Alpha\t${'x'.repeat(245)}\tGamma`,
+    ]) {
+      expect(recognizeClipboardText(nonTable).match.kind, `nonTable:${nonTable}`).not.toBe('table');
+    }
     expect(
-      recognizeClipboardText('name,role,city\nAlice,Engineer,Shanghai\nBob,Desig', true).match.kind,
-      'truncated csv table',
-    ).toBe('table');
-    expect(
-      recognizeClipboardText(`Alpha\t${'x'.repeat(245)}\tGamma`, true).match.kind,
-      'truncated wide single-row tsv',
-    ).toBe('table');
-    expect(
-      recognizeClipboardText(`ColA\t${'x'.repeat(170)}\tColC\nRow1\t${'y'.repeat(60)}`, true).match.kind,
-      'truncated 2-row wide tsv',
+      recognizeClipboardText(`ColA\t${'x'.repeat(80)}\nRow1\t${'y'.repeat(80)}\nRow2\t${'z'.repeat(80)}`, true).match.kind,
+      'truncated 3-row wide tsv',
     ).toBe('table');
 
-    for (const math of [
+    // Removed math/unit/decoded/area-code heuristics stay plain text.
+    for (const plainItem of [
       '2 * 3 * 4',
       '(128 + 256) * 2',
-      '1024 / 16 - 4',
-      '-5 + 10',
-      '.5 + 1.5',
+      '7B',
+      '8B',
+      '16g',
+      '5g',
       '536870912 B',
       'PT1H30M',
+      'p2d',
+      'P3D',
       '72 °F',
+      '12/25',
+      '2026/12',
+      '3/4',
+      '2025-2026',
+      '8080-8090',
+      '0755',
+      '0571',
+      'SGVsbG8sIE5hbWkh',
+      '\\u4f60\\u597d\\u4e16\\u754c',
+      '&lt;div&gt;hello&lt;/div&gt;',
+      'hello%20world%21',
+      '507123456789012345678901',
+      '65f1a2b3c4d5e6f7a8b9c0d1',
+      '4000123456789012',
+      '10 12 15 may 1',
     ]) {
-      expect(recognizeClipboardText(math).match.kind, math).toBe('math');
+      expect(recognizeClipboardText(plainItem).match.kind, `plain:${plainItem}`).toBe('plain');
     }
+    expect(recognizeClipboardText('chmod 755 deploy.sh').match.kind).toBe('terminal');
 
     for (const ip of [
       '192.168.1.1',
@@ -454,7 +479,6 @@ describe('clipboard L1 text content recognition', () => {
       '550e8400-e29b-41d4-a716-446655440000',
       'urn:uuid:0193a8b2-c4d5-7e6f-8a9b-0c1d2e3f4a5b',
       '01ARZ3NDEKTSV4RRFFQ69G5FAV',
-      '65f1a2b3c4d5e6f7a8b9c0d1',
       'ObjectId("65f1a2b3c4d5e6f7a8b9c0d1")',
     ]) {
       expect(recognizeClipboardText(id).match.kind, id).toBe('id');
@@ -465,7 +489,6 @@ describe('clipboard L1 text content recognition', () => {
       '0x1A_2B',
       '0b1010_0101',
       '0o755',
-      '0755',
     ]) {
       expect(recognizeClipboardText(num).match.kind, num).toBe('number');
     }
@@ -564,10 +587,12 @@ describe('clipboard L1 text content recognition', () => {
     for (const curl of [
       'curl -X POST https://api.example.test/v1/orders -H "Content-Type: application/json" -d \'{"id":1}\'',
       '$ curl https://api.example.test/v1/search?q=nami',
+      'sudo curl -X POST https://api.example.test/v1/orders -H "Content-Type: application/json"',
       'curl -I https://api.example.test/health',
     ]) {
       expect(recognizeClipboardText(curl).match.kind, curl).toBe('curl');
     }
+    expect(recognizeClipboardText('curl -s https://example.com/my%20file.zip').match.kind).toBe('terminal');
     expect(
       recognizeClipboardText('curl -X POST https://api.example.test/v1/orders -H "Authorization: Bearer ', true).match.kind,
       'truncated curl',
@@ -581,6 +606,9 @@ describe('clipboard L1 text content recognition', () => {
     ]) {
       expect(recognizeClipboardText(img).match.kind, img).toBe('imageData');
     }
+    expect(recognizeClipboardText('<svg></svg> foo <svg></svg>').match.kind).toBe('code');
+    expect(recognizeClipboardText('<!-- header --><root><item>1</item></root>').match.kind).toBe('code');
+    expect(recognizeClipboardText('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist><dict/></plist>').match.kind).toBe('code');
     expect(
       recognizeClipboardText('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg', true).match.kind,
       'truncated image data uri',
@@ -589,21 +617,6 @@ describe('clipboard L1 text content recognition', () => {
       recognizeClipboardText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0', true).match.kind,
       'truncated inline svg',
     ).toBe('imageData');
-
-    for (const b64 of [
-      'SGVsbG8sIE5hbWkh',
-      '5L2g5aW977yMTmFtaQ==',
-    ]) {
-      expect(recognizeClipboardText(b64).match.kind, b64).toBe('decoded');
-    }
-    // Escapes / HTML entities / URL percent-encoded strings must not be mislabeled as Base64.
-    for (const nonB64 of [
-      '\\u4f60\\u597d\\u4e16\\u754c',
-      '&lt;div&gt;hello&lt;/div&gt;',
-      'hello%20world%21',
-    ]) {
-      expect(recognizeClipboardText(nonB64).match.kind, nonB64).not.toBe('decoded');
-    }
   });
 
   it('fast-rejects non-target text summaries while never missing openable links, emails, or file paths', () => {
@@ -666,14 +679,12 @@ describe('clipboard L1 text content recognition', () => {
       'code',
       'token',
       'imageData',
-      'decoded',
       'ftp',
       'filePath',
       'time',
       'number',
       'ip',
       'id',
-      'math',
       'terminal',
       'sql',
       'curl',

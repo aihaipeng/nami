@@ -3174,10 +3174,10 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(pageRegion).queryByText(/Enabled \d+\/20/)).toBeNull();
 
     const sectionOrder = [
-      { title: 'Documents & Utilities', items: ['smartViews.markdown', 'smartViews.table', 'smartViews.filePreview', 'smartViews.dateTime', 'smartViews.math'] },
+      { title: 'Documents & Utilities', items: ['smartViews.markdown', 'smartViews.table', 'smartViews.filePreview', 'smartViews.dateTime'] },
       { title: 'URLs', items: ['smartViews.linkPreview', 'smartViews.urlParams'] },
       { title: 'Images & Colors', items: ['smartViews.imageFilePreview', 'smartViews.inlineImage', 'smartViews.imageQr', 'smartViews.imagePalette', 'smartViews.color'] },
-      { title: 'Developer & Debugging', items: ['smartViews.json', 'smartViews.curl', 'smartViews.decoded', 'smartViews.jwt', 'smartViews.cron', 'smartViews.numberBase', 'smartViews.identifier', 'smartViews.ipCidr'] },
+      { title: 'Developer & Debugging', items: ['smartViews.json', 'smartViews.curl', 'smartViews.jwt', 'smartViews.cron', 'smartViews.numberBase', 'smartViews.identifier', 'smartViews.ipCidr'] },
     ];
 
     const sections = Array.from(pageRegion.querySelectorAll<HTMLElement>('section'));
@@ -3189,7 +3189,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
 
     const allCheckboxes = within(pageRegion).getAllByRole<HTMLInputElement>('checkbox');
-    expect(allCheckboxes).toHaveLength(24); // 4 category switches + 20 item switches
+    expect(allCheckboxes).toHaveLength(22); // 4 category switches + 18 item switches
     expect(allCheckboxes.every((box) => box.checked)).toBe(true);
 
     const imagesSection = within(pageRegion).getByRole('region', { name: 'Images & Colors' });
@@ -3220,6 +3220,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(urlsSwitch.checked).toBe(false);
 
     await emit('locale_changed', 'zh-CN');
-    expect(await screen.findByText('转换二/八/十/十六进制并解析 Unix chmod 权限')).toBeTruthy();
+    expect(await screen.findByText('转换 0x / 0b / 0o 二、八、十、十六进制数值并解析八进制权限')).toBeTruthy();
   });
 });

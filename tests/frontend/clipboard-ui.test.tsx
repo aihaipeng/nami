@@ -4517,8 +4517,8 @@ describe('clipboard open target', () => {
     const longJsonSummary = '{"error":{"code":"RATE_LIMITED","message":"' + 'Too many requests from this workspace. '.repeat(8);
     const allowedSamples = [
       { id: 'allow-plain', text: 'Background sync paused because the local index is rebuilding.' },
-      { id: 'allow-md', text: '## Release Notes\n\n- **Faster startup** across Apple Silicon.' },
-      { id: 'allow-table', text: 'Plan,Price,Limit\nStarter,$9,50 GB\nPro,$29,500 GB' },
+      { id: 'allow-md', text: '## Release Notes\n\n- **Faster startup** — [Docs](https://example.com).' },
+      { id: 'allow-table', text: 'Plan\tPrice\tLimit\nStarter\t$9\t50 GB\nPro\t$29\t500 GB' },
     ];
     const excludedSamples = [
       { id: 'deny-json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
@@ -4529,14 +4529,12 @@ describe('clipboard open target', () => {
       { id: 'deny-token-long-jwt', text: longJwtSummary },
       { id: 'deny-token-pem', text: '-----BEGIN RSA PRIVATE KEY-----\n' + 'MIIEowIBAAKCAQEA'.repeat(18) },
       { id: 'deny-image-data', text: longImageDataSummary },
-      { id: 'deny-decoded-b64', text: 'SGVsbG8sIE5hbWkh' },
       { id: 'deny-ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
       { id: 'deny-path', text: '/Users/demo/notes.txt' },
       { id: 'deny-time', text: '1700000000' },
       { id: 'deny-number', text: '0xdeadbeef' },
       { id: 'deny-ip', text: '192.168.1.0/24' },
       { id: 'deny-id', text: '550e8400-e29b-41d4-a716-446655440000' },
-      { id: 'deny-math', text: '(128 + 256) * 2' },
       { id: 'deny-terminal', text: 'git status --short' },
       { id: 'deny-sql', text: 'SELECT id, title FROM clipboard_records;' },
       { id: 'deny-curl', text: 'curl -X POST https://api.example.test/v1/items -H "Accept: application/json"' },
@@ -6976,7 +6974,6 @@ describe('clipboard open target', () => {
     records = [
       { id: 'r-md', kind: 'text', text: '# Release\n\n- **Bold** item\n- [Docs](https://example.com)', date: '2026-12-02T12:10:00Z', isFavorite: false, isPinned: false },
       { id: 'r-table', kind: 'text', text: 'Name\tRole\tCity\nAlice\tDev\tShanghai', date: '2026-12-02T12:09:00Z', isFavorite: false, isPinned: false },
-      { id: 'r-math', kind: 'text', text: '(128 + 256) * 2', date: '2026-12-02T12:08:00Z', isFavorite: false, isPinned: false },
       { id: 'r-ip', kind: 'text', text: '10.0.0.0/24', date: '2026-12-02T12:07:00Z', isFavorite: false, isPinned: false },
       { id: 'r-id', kind: 'text', text: '550e8400-e29b-41d4-a716-446655440000', date: '2026-12-02T12:06:00Z', isFavorite: false, isPinned: false },
       { id: 'r-num', kind: 'text', text: '0x1A_2B', date: '2026-12-02T12:05:00Z', isFavorite: false, isPinned: false },
@@ -6985,16 +6982,14 @@ describe('clipboard open target', () => {
       { id: 'r-ftps', kind: 'text', text: 'ftps://files.example.org/backup', date: '2026-12-02T12:03:15Z', isFavorite: false, isPinned: false },
       { id: 'r-curl', kind: 'text', text: 'curl -X POST https://api.example.test/v1/orders -H "Accept: application/json"', date: '2026-12-02T12:03:00Z', isFavorite: false, isPinned: false },
       { id: 'r-svg', kind: 'text', text: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>', date: '2026-12-02T12:02:00Z', isFavorite: false, isPinned: false },
-      { id: 'r-b64', kind: 'text', text: 'SGVsbG8sIE5hbWkh', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
       { id: 'r-chmod', kind: 'text', text: 'chmod 755 deploy.sh', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(13));
+    await waitFor(() => expect(listRows()).toHaveLength(11));
 
     const expected: Array<[string, string]> = [
       ['r-md', 'markdown'],
       ['r-table', 'table'],
-      ['r-math', 'math'],
       ['r-ip', 'ip'],
       ['r-id', 'id'],
       ['r-num', 'number'],
@@ -7003,7 +6998,6 @@ describe('clipboard open target', () => {
       ['r-ftps', 'ftp'],
       ['r-curl', 'curl'],
       ['r-svg', 'imageData'],
-      ['r-b64', 'decoded'],
       ['r-chmod', 'terminal'],
     ];
     for (const [id, iconKind] of expected) {

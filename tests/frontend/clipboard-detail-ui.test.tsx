@@ -1089,32 +1089,16 @@ it('renders URL link copy buttons while keeping non-link smart cards without cop
   expect(pane().querySelector('[data-jwt-meta="exp"]')).toBeNull();
   expect(within(pane().querySelector<HTMLElement>('[data-jwt-meta="nbf"]')!).getByText('Not Active')).toBeTruthy();
 
-  // Base64 JSON decoded view: uses top segmented Raw | Base64 tabs (no inline decoded card).
+  // Base64 and Unicode escape payloads stay plain text without Decoded tabs.
   first().text = 'eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9';
   await emit('clipboard_changed', 4);
-  expect(await within(pane()).findByRole('tab', { name: 'Base64' })).toBeTruthy();
-  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
-  expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
-  expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9');
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Base64' }));
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "user": "nami",\n  "role": "admin"\n}'));
-  fireEvent.click(pane().querySelector<HTMLButtonElement>('[data-action=copy] button')!);
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({
-    text: '{\n  "user": "nami",\n  "role": "admin"\n}',
-    sourceRecordId: 'first',
-  }));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('eyJ1c2VyIjoibmFtaSIsInJvbGUiOiJhZG1pbiJ9'));
+  expect(within(pane()).queryByRole('tab', { name: 'Base64' })).toBeNull();
 
-  // Unicode escape decoded view also switches via top Raw | Unescaped tabs and copies decoded text.
   first().text = '\\u4f60\\u597d\\u4e16\\u754c';
   await emit('clipboard_changed', 5);
-  expect(await within(pane()).findByRole('tab', { name: 'Unescaped' })).toBeTruthy();
-  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('你好世界'));
-  fireEvent.click(pane().querySelector<HTMLButtonElement>('[data-action=copy] button')!);
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '你好世界', sourceRecordId: 'first' }));
-  // Switch back to Raw to confirm raw view remains clean.
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Raw' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('\\u4f60\\u597d\\u4e16\\u754c'));
+  expect(within(pane()).queryByRole('tab', { name: 'Unescaped' })).toBeNull();
 });
 
 it('shows unified two-row file+path cards for regular files, single images, and multiple files', async () => {
@@ -1269,7 +1253,7 @@ it('shows unified two-row file+path cards for regular files, single images, and 
   });
 });
 
-it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Preview toggle and only 4 text metadata rows, plus Cron, math, and radix/chmod cards', async () => {
+it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Preview toggle and only 4 text metadata rows, plus Cron and radix/octal cards', async () => {
   const typeMeta = () => pane().querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
   const sizeRow = () => pane().querySelector('.clipboard-detail-metadata [data-meta="size"]');
   const metaLabels = () => [...pane().querySelectorAll('.clipboard-detail-metadata > div > span:first-child')].map((el) => el.textContent);
@@ -1360,15 +1344,7 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(within(pane()).getByRole('button', { name: 'Copy Schedule' })).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Copy Next 1' })).toBeTruthy();
 
-  // Safe arithmetic: raw and formatted results with row-level copy buttons.
-  first().text = '(1920 * 1080) / 1024';
-  await emit('clipboard_changed', 4);
-  expect(await within(pane()).findByText('2,025')).toBeTruthy();
-  expect(within(pane()).getByText('2025')).toBeTruthy();
-  expect(within(pane()).getByRole('button', { name: 'Copy Result' })).toBeTruthy();
-  expect(within(pane()).getByRole('button', { name: 'Copy Formatted' })).toBeTruthy();
-
-  // Radix & Unix permissions: 0xFF and chmod 755 with row-level copy buttons.
+  // Explicit radix & octal permissions: 0xFF and 0o755 with row-level copy buttons; chmod stays plain/terminal without smart card.
   first().text = '0xFF';
   await emit('clipboard_changed', 5);
   expect(await within(pane()).findByText('0b11111111')).toBeTruthy();
@@ -1377,10 +1353,15 @@ it('renders inline SVG/data-URI as raw text by default with on-demand toolbar Pr
   expect(within(pane()).getByRole('button', { name: 'Copy DEC' })).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Copy BIN' })).toBeTruthy();
 
-  first().text = 'chmod 755';
+  first().text = '0o755';
   await emit('clipboard_changed', 6);
   expect(await within(pane()).findByText('rwxr-xr-x')).toBeTruthy();
   expect(within(pane()).getByRole('button', { name: 'Copy Permissions' })).toBeTruthy();
+
+  first().text = 'chmod 755';
+  await emit('clipboard_changed', 7);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('chmod 755'));
+  expect(pane().querySelector('.clipboard-smart-number')).toBeNull();
 });
 
 it('renders smart structured views and plain text consistently without any Rich/Plain toggle', async () => {
@@ -1714,12 +1695,12 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
   fireEvent.mouseOver(translateButton);
   expect(screen.queryByRole('tooltip')).toBeNull();
 
-  // Decoded JSON switches via top segmented Raw | Base64 tabs without an inline decoded card.
-  records[1] = { ...records[1], kind: 'text', text: 'eyJoZWxsbyI6IndvcmxkIn0=' };
+  // Valid JSON switches via top segmented Raw | Pretty | Minified tabs without Decoded tabs.
+  records[1] = { ...records[1], kind: 'text', text: '{"hello":"world"}' };
   await emit('clipboard_changed', 100);
-  await waitFor(() => expect(within(detail).getByRole('tab', { name: 'Base64' })).toBeTruthy());
-  expect(detail.querySelector('.clipboard-smart-decoded')).toBeNull();
-  fireEvent.click(within(detail).getByRole('tab', { name: 'Base64' }));
+  await waitFor(() => expect(within(detail).getByRole('tab', { name: 'Pretty' })).toBeTruthy());
+  expect(within(detail).queryByRole('tab', { name: 'Base64' })).toBeNull();
+  fireEvent.click(within(detail).getByRole('tab', { name: 'Pretty' }));
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}'));
 
   // Switch to a single-image record with palette, QR link, and compact path actions.
@@ -5445,7 +5426,7 @@ it('follows active Tab strictly regardless of left/right focus across OCR, File 
   await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: false }));
 });
 
-it('provides row-level copy buttons across Color, Timestamp, DateTime, Cron, Math, and Number cards', async () => {
+it('provides row-level copy buttons across Color, Timestamp, DateTime, Cron, and Number cards', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
     if (name === 'clipboard_text_copy') return null;
@@ -5489,17 +5470,8 @@ it('provides row-level copy buttons across Color, Timestamp, DateTime, Cron, Mat
     expect(payload?.text).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
   });
 
-  // 5) Math card: Result and Formatted copyable
-  first().text = '(1920 * 1080) / 1024';
-  await emit('clipboard_changed', 14);
-  expect(await within(pane()).findByText('2,025')).toBeTruthy();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Result' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '2025' }));
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Formatted' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '2,025' }));
-
-  // 6) Number card: Permissions / DEC / HEX / BIN / OCT copyable
-  first().text = 'chmod 755';
+  // 5) Number card: DEC / HEX / BIN / OCT / Permissions copyable
+  first().text = '0o755';
   await emit('clipboard_changed', 15);
   expect(await within(pane()).findByText('rwxr-xr-x')).toBeTruthy();
   fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Permissions' }));
@@ -5598,98 +5570,6 @@ it('cycles JSON Raw | Pretty | Minified via Tab and copies/pastes active JSON vi
   await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: false }));
 });
 
-it('cycles Raw | Decoded via Tab for HTML entities and copies/pastes WYSIWYG across left/right focus and dual-webview', async () => {
-  const baseInvoke = bridge.invoke.getMockImplementation()!;
-  bridge.invoke.mockImplementation(async (name, args) => {
-    if (name === 'clipboard_text_copy') return null;
-    if (name === 'clipboard_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
-    return baseInvoke(name, args);
-  });
-
-  const rawEntities = '&lt;div class=&quot;card&quot;&gt;&#x4E2D;&#x6587; &amp; Nami&lt;/div&gt;';
-  const decodedEntities = '<div class="card">中文 & Nami</div>';
-  records[1] = {
-    ...first(),
-    id: 'first',
-    kind: 'text',
-    text: rawEntities,
-    characterCount: rawEntities.length,
-    files: [],
-  };
-
-  const rendered = await mount('clipboard');
-  await waitFor(() => expect(row('first')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
-
-  // Defaults to Raw tab with no inline decoded card.
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(rawEntities));
-  expect(pane().querySelector('.clipboard-smart-decoded')).toBeNull();
-  expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
-  expect(within(pane()).getByRole('tab', { name: 'HTML Entities' }).getAttribute('aria-selected')).toBe('false');
-
-  // On Raw tab, left-list ⌘C / Enter operate on the original record.
-  const firstRowBtn = row('first').querySelector<HTMLButtonElement>('.history-row-select')!;
-  act(() => firstRowBtn.focus());
-  const rawCopiesBefore = calls('clipboard_record_copy').length;
-  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
-  await waitFor(() => expect(calls('clipboard_record_copy')).toHaveLength(rawCopiesBefore + 1));
-  expect(calls('clipboard_record_copy').at(-1)?.[1]).toEqual({ recordId: 'first' });
-
-  // Tab -> HTML Entities: displays decoded text, updates character count, and ⌘C / Enter copy/paste decoded text.
-  fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(decodedEntities));
-  expect(within(pane()).getByRole('tab', { name: 'HTML Entities' }).getAttribute('aria-selected')).toBe('true');
-  expect(pane().querySelector('[data-meta="characters"] span:last-child')?.textContent).toBe(String(decodedEntities.length));
-
-  const copiesBeforeDecoded = calls('clipboard_record_copy').length;
-  const usesBeforeDecoded = calls('clipboard_record_use').length;
-  fireEvent.keyDown(firstRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: decodedEntities, sourceRecordId: 'first' }));
-  expect(calls('clipboard_record_copy')).toHaveLength(copiesBeforeDecoded);
-  await waitFor(() => expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-feedback-kind')).toBe('copiedDecoded'));
-
-  fireEvent.keyDown(firstRowBtn, { key: 'Enter', code: 'Enter' });
-  await waitFor(() => expect(calls('clipboard_text_paste').at(-1)?.[1]).toEqual({ text: decodedEntities, sourceRecordId: 'first' }));
-  expect(calls('clipboard_record_use')).toHaveLength(usesBeforeDecoded);
-
-  // Escaped JSON entities pretty-print in the Decoded tab and copy formatted JSON.
-  first().text = '{&quot;id&quot;:1,&quot;ok&quot;:true}';
-  await emit('clipboard_changed', 2);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent)
-    .toBe('{\n  "id": 1,\n  "ok": true\n}'));
-  act(() => pane().focus());
-  fireEvent.keyDown(pane(), { key: 'c', code: 'KeyC', metaKey: true });
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({
-    text: '{\n  "id": 1,\n  "ok": true\n}',
-    sourceRecordId: 'first',
-  }));
-
-  // Routine HTML markup containing only &amp; does not show a Decoded tab.
-  first().text = '<a href="https://example.test?a=1&amp;b=2">Open</a>';
-  await emit('clipboard_changed', 3);
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent)
-    .toBe('<a href="https://example.test?a=1&amp;b=2">Open</a>'));
-  expect(within(pane()).queryByRole('tab', { name: 'HTML Entities' })).toBeNull();
-
-  // Dual-webview (macOS nativeHistory): syncs clipboard_detail_derived_set and executes delegated clipboard_detail_action.
-  first().text = rawEntities;
-  rendered.unmount();
-  bridge.snapshot.capabilities.nativeHistory = true;
-  bridge.snapshot.window.clipboardVisible = true;
-  bridge.snapshot.window.clipboardDetailVisible = true;
-  bridge.snapshot.window.clipboardDetailTranslate = false;
-  bridge.snapshot.window.clipboardDetailDerived = false;
-  bridge.snapshot.window.clipboardDetailId = 'first';
-  await mount('clipboard-detail');
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(rawEntities));
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'HTML Entities' }));
-  await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: true }));
-  await emit('clipboard_detail_action', 'copy');
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: decodedEntities, sourceRecordId: 'first' }));
-  fireEvent.click(within(pane()).getByRole('tab', { name: 'Raw' }));
-  await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: false }));
-});
-
 it('renders ID timestamp cards and CIDR subnet cards with row-level copy while keeping Color clean and plain IPv4 cardless', async () => {
   const baseInvoke = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name, args) => {
@@ -5777,15 +5657,7 @@ it('renders ID timestamp cards and CIDR subnet cards with row-level copy while k
   expect(await within(pane()).findByText('Every 10 seconds')).toBeTruthy();
   expect(pane().querySelector('.clipboard-smart-cron .clipboard-smart-section .clipboard-smart-value')?.textContent).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
 
-  // 8) Unit conversion card renders rows and copies converted values cleanly.
-  first().text = '536870912 B';
-  await emit('clipboard_changed', 10);
-  expect(await within(pane()).findByText('512 MiB')).toBeTruthy();
-  expect(within(pane()).getByText('536.87 MB')).toBeTruthy();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Binary' }));
-  await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '512 MiB' }));
-
-  // 9) XML Raw | Pretty | Minified tabs reuse the formatter toggle and emit XML feedback kinds.
+  // 8) XML Raw | Pretty | Minified tabs reuse the formatter toggle and emit XML feedback kinds.
   first().text = '<root><item id="1">ok</item></root>';
   await emit('clipboard_changed', 11);
   await waitFor(() => expect(within(pane()).getByRole('tablist', { name: 'XML view' })).toBeTruthy());
@@ -5901,19 +5773,19 @@ it('cycles Markdown Raw | Preview via Tab, renders safe GFM without remote img l
   await waitFor(() => expect(calls('clipboard_detail_derived_set').at(-1)?.[1]).toEqual({ active: false }));
 });
 
-it('cycles TSV/CSV Raw | Table via Tab, renders clean selectable table without tooltips or click-to-copy, and keeps ⌘C/Enter intact', async () => {
-  const csv = [
-    'Name,Location,Note',
-    'Alice,"San Francisco, CA","VIP ""Gold"""',
-    'Bob,Tokyo,',
+it('cycles TSV Raw | Table via Tab, renders clean selectable table without tooltips or click-to-copy, and keeps ⌘C/Enter intact', async () => {
+  const tsv = [
+    'Name\tLocation\tNote',
+    'Alice\tSan Francisco, CA\t"VIP ""Gold"""',
+    'Bob\tTokyo\t',
   ].join('\n');
 
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
-    text: csv,
-    characterCount: csv.length,
+    text: tsv,
+    characterCount: tsv.length,
     files: [],
   };
 
@@ -5922,7 +5794,7 @@ it('cycles TSV/CSV Raw | Table via Tab, renders clean selectable table without t
   fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
 
   // Defaults to Raw tab.
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(csv));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(tsv));
   expect(within(pane()).getByRole('tab', { name: 'Raw' }).getAttribute('aria-selected')).toBe('true');
   expect(within(pane()).getByRole('tab', { name: 'Table' }).getAttribute('aria-selected')).toBe('false');
   expect(pane().querySelector('.clipboard-table-preview')).toBeNull();
@@ -5957,17 +5829,17 @@ it('cycles TSV/CSV Raw | Table via Tab, renders clean selectable table without t
   await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(recordUsesBefore + 1));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
 
-  // Single-row TSV (3+ columns) renders without thead.
-  const singleRowTsv = 'Alice\t13800138000\talice@example.com\t91110000123456789X';
-  first().text = singleRowTsv;
+  // Data-only TSV renders without thead when first row contains data values.
+  const dataOnlyTsv = '101\tAlice\talice@example.com\t2026-12-13\n102\tBob\tbob@example.com\t2026-12-14';
+  first().text = dataOnlyTsv;
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(pane().querySelector('.clipboard-table thead')).toBeNull());
-  expect(pane().querySelectorAll('.clipboard-table tbody td')).toHaveLength(4);
-  expect(within(pane()).getByText('91110000123456789X')).toBeTruthy();
+  expect(pane().querySelectorAll('.clipboard-table tbody td')).toHaveLength(8);
+  expect(within(pane()).getByText('alice@example.com')).toBeTruthy();
 
   // Tab back returns to Raw.
   fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
-  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(singleRowTsv));
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(dataOnlyTsv));
 });
 
 it('cycles cURL Raw | Request via Tab lazily, collapses headers by default, never triggers link preview, and keeps ⌘C/Enter intact', async () => {
@@ -6253,8 +6125,8 @@ it('shows detail toolbar Translate only for plain, markdown, and table text reco
     { id: 'plain-entity', text: '&lt;p&gt;Scheduled maintenance notice&lt;/p&gt;' },
     { id: 'plain-escape', text: 'First line\\nSecond line' },
     { id: 'plain-percent', text: 'Scheduled%20maintenance%20notice' },
-    { id: 'markdown', text: '## Release Notes\n\n- **Faster startup** on Apple Silicon.' },
-    { id: 'table', text: 'Plan,Price,Storage\nStarter,$9,50 GB\nPro,$29,500 GB' },
+    { id: 'markdown', text: '## Release Notes\n\n- **Faster startup** — [Docs](https://example.com).' },
+    { id: 'table', text: 'Plan\tPrice\tStorage\nStarter\t$9\t50 GB\nPro\t$29\t500 GB' },
   ];
   const excludedSamples = [
     { id: 'json', text: '{"error":{"message":"Payment declined","retryable":true}}' },
@@ -6263,14 +6135,12 @@ it('shows detail toolbar Translate only for plain, markdown, and table text reco
     { id: 'token-key', text: 'ghp_1234567890abcdef1234567890abcdef1234' },
     { id: 'token-jwt', text: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U' },
     { id: 'image-data', text: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>' },
-    { id: 'decoded-b64', text: 'SGVsbG8sIE5hbWkh' },
     { id: 'ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
     { id: 'file-path', text: '~/Documents/notes.txt' },
     { id: 'time', text: '0 9 * * 1-5' },
     { id: 'number', text: '0xdeadbeef' },
     { id: 'ip', text: '192.168.1.0/24' },
     { id: 'id', text: '550e8400-e29b-41d4-a716-446655440000' },
-    { id: 'math', text: '(128 + 256) * 2' },
     { id: 'terminal', text: 'git status --short' },
     { id: 'sql', text: 'SELECT id, title FROM clipboard_records;' },
     { id: 'curl', text: 'curl -X POST https://api.example.test/v1/items -H "Accept: application/json"' },
@@ -6342,8 +6212,8 @@ it('gates detail smart tabs, inspector cards, single-file Content preview, image
     ...first(),
     id: 'first',
     kind: 'text',
-    text: '## Release Notes\n\n- **Fast** startup',
-    characterCount: 36,
+    text: '## Release Notes\n\n- [Docs](https://example.com) startup',
+    characterCount: 44,
     files: [],
   };
   await mount('clipboard');
@@ -6552,7 +6422,7 @@ it('uses unified Raw tab in English and semantic zh-CN raw labels while keeping 
     },
     {
       label: 'markdown',
-      record: { kind: 'text', text: '# Heading\n\n- **Bold** item', files: [] },
+      record: { kind: 'text', text: '# Heading\n\n- [Docs](https://example.com) item', files: [] },
       expectedEn: ['Raw', 'Preview'],
       expectedZh: ['源码', '预览'],
       expectedFirstDataTab: 'raw',
@@ -6566,16 +6436,9 @@ it('uses unified Raw tab in English and semantic zh-CN raw labels while keeping 
     },
     {
       label: 'table',
-      record: { kind: 'text', text: 'Name,Role\nAlice,Admin\nBob,User', files: [] },
+      record: { kind: 'text', text: 'Name\tRole\nAlice\tAdmin\nBob\tUser', files: [] },
       expectedEn: ['Raw', 'Table'],
       expectedZh: ['原文', '表格'],
-      expectedFirstDataTab: 'raw',
-    },
-    {
-      label: 'decoded',
-      record: { kind: 'text', text: 'SGVsbG8gTmFtaSBTbWFydCBWaWV3cyE=', files: [] },
-      expectedEn: ['Raw', 'Base64'],
-      expectedZh: ['原文', 'Base64 解码'],
       expectedFirstDataTab: 'raw',
     },
     {
@@ -6838,7 +6701,7 @@ it('caches smart view tab derivations across Raw <-> Tab toggles and clears on e
     const template = first();
     records = [
       { ...template, id: 'first', kind: 'text', text: '{"alpha":1,"beta":2}', characterCount: 19, files: [] },
-      { ...template, id: 'md-rec', kind: 'text', text: '# Heading\n\n- **Bold** item', characterCount: 26, files: [] },
+      { ...template, id: 'md-rec', kind: 'text', text: '# Heading\n\n- [Docs](https://example.com) item', characterCount: 41, files: [] },
       { ...template, id: 'curl-rec', kind: 'text', text: 'curl -X POST https://api.example.test/items -H "Accept: application/json"', characterCount: 73, files: [] },
       { ...template, id: 'url-rec', kind: 'text', text: 'https://example.test/search?q=nami&page=2', characterCount: 41, files: [] },
     ];
@@ -7271,26 +7134,6 @@ it('clears stale openTargetKind on text edit, resets same-length card state via 
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('plain text without link'));
   expect(within(detail).queryByRole('button', { name: 'Open Link' })).toBeNull();
   expect(calls('clipboard_open_target').length).toBeGreaterThanOrEqual(1);
-
-  // Decoded Tab must not trigger redundant recognizeClipboardText on the decoded payload.
-  records[1] = {
-    ...records[1],
-    text: 'eyJoZWxsbyI6IndvcmxkIn0=',
-    textSubtype: undefined,
-    openTargetKind: null,
-  };
-  await emit('clipboard_changed', { revision: 2, immediate: true });
-  const base64Tab = await within(detail).findByRole('tab', { name: 'Base64' });
-
-  const recognizeSpy = vi.spyOn(contentRecognitionModule, 'recognizeClipboardText');
-  try {
-    recognizeSpy.mockClear();
-    fireEvent.click(base64Tab);
-    await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('{\n  "hello": "world"\n}'));
-    expect(recognizeSpy).toHaveBeenCalledTimes(0);
-  } finally {
-    recognizeSpy.mockRestore();
-  }
 });
 
 it('uses localImageVersion in palette cache key so same-size mtimeMs changes re-extract palette', async () => {
