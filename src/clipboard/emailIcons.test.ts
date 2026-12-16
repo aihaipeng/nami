@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import builtinSiteHostEntries from '../shared/builtinSiteHosts.json';
-import { resolveBuiltinSite } from './builtinSite';
 import {
   DEFAULT_EMAIL_ICON_SPEC,
   EMAIL_ICON_SPECS,
@@ -100,44 +98,5 @@ describe('email provider icon mapping', () => {
       ...Object.values(EMAIL_ICON_SPECS).map((spec) => spec.src),
     ]);
     expect(uniqueSources.size).toBe(12);
-  });
-
-  it('keeps builtinSiteHosts.json email entries consistent with EMAIL_ICON_SPECS and matches mainstream webmail hosts case-insensitively', () => {
-    for (const entry of builtinSiteHostEntries) {
-      if (entry.kind !== 'email') continue;
-      const spec = EMAIL_ICON_SPECS[entry.id as EmailProviderId];
-      expect(spec, `missing EMAIL_ICON_SPECS entry for ${entry.id}`).toBeDefined();
-      expect(spec.provider).toBe(entry.id);
-      expect(spec.src.length).toBeGreaterThan(0);
-    }
-
-    const webmailCases: Array<[string, EmailProviderId]> = [
-      ['mail.google.com', 'gmail'],
-      ['Mail.Google.Com', 'gmail'],
-      ['gmail.com', 'gmail'],
-      ['GMAIL.COM', 'gmail'],
-      ['www.gmail.com', 'gmail'],
-      ['outlook.com', 'outlook'],
-      ['www.outlook.com', 'outlook'],
-      ['outlook.cloud.microsoft', 'outlook'],
-      ['foxmail.com', 'qq'],
-      ['www.foxmail.com', 'qq'],
-      ['126.com', 'netease'],
-      ['www.126.com', 'netease'],
-      ['yeah.net', 'netease'],
-      ['www.yeah.net', 'netease'],
-      ['vip.163.com', 'netease'],
-      ['vip.126.com', 'netease'],
-      ['qiye.163.com', 'netease'],
-      ['mail.yahoo.co.jp', 'yahoo'],
-      ['mail.zoho.com', 'zoho'],
-      ['e.mail.ru', 'mailru'],
-      ['www.gmx.com', 'gmx'],
-      ['www.gmx.de', 'gmx'],
-    ];
-    for (const [host, provider] of webmailCases) {
-      expect(resolveBuiltinSite(host), host).toEqual({ kind: 'email', provider });
-    }
-    expect(resolveBuiltinSite('163.com')).toBeNull();
   });
 });

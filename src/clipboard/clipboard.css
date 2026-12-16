@@ -339,14 +339,11 @@
 
 .clipboard-row-entry { display: flex; align-items: center; gap: 7px; min-width: 0; width: 100%; }
 .clipboard-row-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 22px; border-radius: 6px; overflow: hidden; color: var(--history-secondary); pointer-events: none; }
-.clipboard-row-icon-brand { color: var(--history-label); border-radius: 0; overflow: visible; }
 .clipboard-row-icon-email { border-radius: 0; overflow: visible; }
 .clipboard-email-img { width: 22px; height: 22px; display: block; object-fit: contain; pointer-events: none; user-select: none; -webkit-user-select: none; }
-.clipboard-row-icon-loading { background: hsl(var(--foreground) / .08); }
 .clipboard-row-icon-svg { width: 18px; height: 18px; stroke-width: 1.6; }
 .clipboard-row-icon-svg-wide { width: 20px; height: 20px; stroke-width: 1.6; }
 .clipboard-row-icon-svg.clipboard-link-svg { width: 20px; height: 20px; stroke-width: 1.6; }
-.clipboard-brand-svg { width: 22px; height: 22px; display: block; }
 .clipboard-favicon-img { width: 22px; height: 22px; display: block; object-fit: contain; border-radius: 6px; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .clipboard-row-color-swatch { position: relative; display: block; width: 18px; height: 18px; border-radius: 5px; overflow: hidden; }
 .clipboard-row-color-swatch[data-alpha=true] { background: repeating-conic-gradient(hsl(var(--foreground) / .18) 0% 25%, hsl(var(--background) / .75) 0% 50%) 50% / 8px 8px; }

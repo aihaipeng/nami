@@ -1,4 +1,4 @@
-import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Clock, Code2, Folder, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
@@ -10,11 +10,6 @@ import {
   SvgTextIcon,
   WebUrlIcon,
 } from './TextKindIcons';
-import { resolveBuiltinSite } from './builtinSite';
-
-const LazyBuiltinBrandIcon = lazy(() =>
-  import('./BrandIcons').then((module) => ({ default: module.BuiltinBrandIcon })),
-);
 import { swatchTone } from './colorSwatch';
 import {
   classifyPlainTextKind,
@@ -24,7 +19,7 @@ import {
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
-import { DEFAULT_EMAIL_ICON_SPEC, EMAIL_ICON_SPECS, resolveEmailIconSpec } from './emailIcons';
+import { resolveEmailIconSpec } from './emailIcons';
 import { MAX_INVISIBLE_MARKERS, tokenizeInvisibleCharacters } from './invisibleCharacters';
 import {
   canonicalFaviconHost,
@@ -32,9 +27,11 @@ import {
   markFaviconFailed,
   mediaFaviconUrl,
   requestFavicon,
+  useFaviconRevision,
   useFaviconStatus,
 } from './linkPreview';
 import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textClassify';
+import { parseUrlQueryParams } from './smartUrlQuery';
 import {
   formatListTitle,
   hasAtLeastUnicodeScalars,
@@ -47,6 +44,40 @@ import {
 } from './previewText';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardTextSubtype } from './useClipboard';
+
+// Keep these keys in sync with the Rust link preview query policy.
+const SENSITIVE_QUERY_KEYS = new Set([
+  'access_token', 'id_token', 'refresh_token', 'auth', 'auth_token', 'authorization',
+  'api_key', 'apikey', 'x_api_key', 'secret', 'client_secret', 'password', 'passwd', 'pwd',
+  'session', 'session_id', 'sessionid', 'sid', 'jwt', 'bearer', 'credential', 'credentials',
+  'otp', 'code', 'reset_token', 'verify_token', 'magic_token', 'oauth_token', 'oauth_verifier',
+  'private_token', 'passphrase', 'saml_response', 'samlresponse', 'client_assertion',
+  'access_key', 'access_key_id', 'secret_key', 'csrf', 'xsrf',
+]);
+const COMPACT_SENSITIVE_QUERY_KEYS = new Set([...SENSITIVE_QUERY_KEYS].map((key) => key.replace(/_/g, '')));
+const SIGNED_QUERY_KEYS = new Set([
+  'token', 'sig', 'signature', 'hmac', 'key_pair_id', 'awsaccess_key_id', 'awsaccesskeyid',
+  'google_access_id', 'x_amz_signature', 'x_amz_credential', 'x_amz_security_token',
+  'x_goog_signature', 'x_goog_credential', 'x_goog_security_token', 'hdnea', 'hdnts', '__token__',
+]);
+const SENSITIVE_QUERY_SUFFIX = /_(?:token|secret|signature|apikey|api_key|password|passwd|credential)$/;
+
+function isSensitiveQueryKey(key: string): boolean {
+  return key.split(/[\[\]]/).some((part) => {
+    const normalized = part.trim().toLowerCase().replace(/[-\s]/g, '_');
+    return normalized.includes('%') || SENSITIVE_QUERY_KEYS.has(normalized)
+      || COMPACT_SENSITIVE_QUERY_KEYS.has(normalized) || SIGNED_QUERY_KEYS.has(normalized)
+      || SENSITIVE_QUERY_SUFFIX.test(normalized);
+  });
+}
+
+function canPrefetchLinkFavicon(text: string, truncated: boolean): boolean {
+  // The missing suffix may contain an entire query, even when the summary contains no '?'.
+  if (truncated) return false;
+  if (!text.includes('?')) return true;
+  const query = parseUrlQueryParams(text);
+  return query !== null && !query.truncated && !query.params.some(({ key }) => isSensitiveQueryKey(key));
+}
 
 export interface ListTextDisplay {
   recognized: TextRecognitionResult;
@@ -93,9 +124,9 @@ export function resolveListTextDisplay(
   }
 
   // Without a path/query/fragment delimiter, the summary may end in the middle of the host.
-  if (summaryTruncated && linkParts && !linkParts.rest) {
-    linkParts.canonicalHost = null;
-    linkParts.httpPreviewable = false;
+  if (linkParts) {
+    if (summaryTruncated && !linkParts.rest) linkParts.canonicalHost = null;
+    linkParts.httpPreviewable &&= canPrefetchLinkFavicon(text, summaryTruncated);
   }
   return { recognized, match, linkParts, summaryTruncated };
 }
@@ -170,7 +201,7 @@ function collapseSingleLine(text: string): string {
 
 let sharedIconObserver: IntersectionObserver | null = null;
 let sharedIconObserverCtor: typeof IntersectionObserver | null = null;
-const iconVisibilityCallbacks = new WeakMap<Element, () => void>();
+const iconVisibilityCallbacks = new WeakMap<Element, (visible: boolean) => void>();
 
 function getSharedIconObserver(): IntersectionObserver | null {
   if (typeof IntersectionObserver === 'undefined') return null;
@@ -179,14 +210,8 @@ function getSharedIconObserver(): IntersectionObserver | null {
   }
   sharedIconObserver?.disconnect();
   sharedIconObserverCtor = IntersectionObserver;
-  sharedIconObserver = new IntersectionObserver((entries, observer) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      const onVisible = iconVisibilityCallbacks.get(entry.target);
-      observer.unobserve(entry.target);
-      iconVisibilityCallbacks.delete(entry.target);
-      onVisible?.();
-    }
+  sharedIconObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) iconVisibilityCallbacks.get(entry.target)?.(entry.isIntersecting);
   });
   return sharedIconObserver;
 }
@@ -207,7 +232,7 @@ function useIconVisible(enabled: boolean) {
     }
     const element = ref.current;
     if (!element) return;
-    iconVisibilityCallbacks.set(element, () => setVisible(true));
+    iconVisibilityCallbacks.set(element, setVisible);
     observer.observe(element);
     return () => {
       iconVisibilityCallbacks.delete(element);
@@ -235,76 +260,31 @@ const LinkRowIcon = memo(function LinkRowIcon({
     () => (httpPreviewable && rawHost ? canonicalFaviconHost(rawHost) : null),
     [httpPreviewable, rawHost],
   );
-  const builtinSite = useMemo(() => resolveBuiltinSite(canonicalHost), [canonicalHost]);
-  const shouldFetchRemote = httpPreviewable && linkPreviewEnabled && !builtinSite && native && active && canonicalHost !== null;
+  const shouldFetchRemote = httpPreviewable && linkPreviewEnabled && native && active && canonicalHost !== null;
   const { ref, visible } = useIconVisible(shouldFetchRemote);
-  const status = useFaviconStatus(shouldFetchRemote ? canonicalHost : null);
+  const visibleHost = shouldFetchRemote && visible ? canonicalHost : null;
+  const status = useFaviconStatus(visibleHost);
+  const revision = useFaviconRevision(visibleHost);
 
   useEffect(() => {
-    if (shouldFetchRemote && visible && canonicalHost && status === 'idle') {
-      requestFavicon(canonicalHost);
-    }
-  }, [shouldFetchRemote, visible, canonicalHost, status]);
+    if (visibleHost && status === 'idle') requestFavicon(visibleHost);
+  }, [visibleHost, status]);
 
-  if (builtinSite) {
-    if (builtinSite.kind === 'email') {
-      const emailSpec = EMAIL_ICON_SPECS[builtinSite.provider] ?? DEFAULT_EMAIL_ICON_SPEC;
-      return (
-        <span
-          className="clipboard-row-icon clipboard-row-icon-brand"
-          data-icon-kind="brand"
-          data-brand={builtinSite.provider}
-          aria-hidden="true"
-        >
-          <img
-            src={emailSpec.src}
-            alt=""
-            width={22}
-            height={22}
-            decoding="async"
-            draggable={false}
-            className="clipboard-email-img"
-          />
-        </span>
-      );
-    }
-    return (
-      <span
-        className="clipboard-row-icon clipboard-row-icon-brand"
-        data-icon-kind="brand"
-        aria-hidden="true"
-      >
-        <Suspense fallback={<WebUrlIcon className="clipboard-row-icon-svg clipboard-link-svg" />}>
-          <LazyBuiltinBrandIcon brand={builtinSite.id} />
-        </Suspense>
-      </span>
-    );
-  }
-
-  if (shouldFetchRemote && canonicalHost && status === 'ready') {
-    const src = mediaFaviconUrl(canonicalHost, getFaviconEpoch());
+  if (visibleHost && status === 'ready') {
+    const epoch = getFaviconEpoch();
+    const src = mediaFaviconUrl(visibleHost, epoch, revision);
     return (
       <span ref={ref} className="clipboard-row-icon clipboard-row-icon-favicon" data-icon-kind="favicon" aria-hidden="true">
         <img
+          key={src}
           src={src}
           alt=""
           decoding="async"
           draggable={false}
           className="clipboard-favicon-img"
-          onError={() => markFaviconFailed(canonicalHost)}
+          onError={() => markFaviconFailed(visibleHost, epoch, revision)}
         />
       </span>
-    );
-  }
-
-  if (shouldFetchRemote && canonicalHost && status === 'loading') {
-    return (
-      <span
-        ref={ref}
-        className="clipboard-row-icon clipboard-row-icon-loading"
-        data-icon-kind="favicon-loading"
-        aria-hidden="true"
-      />
     );
   }
 

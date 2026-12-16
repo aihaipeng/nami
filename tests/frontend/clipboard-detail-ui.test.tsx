@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
 import { readFileSync } from 'node:fs';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { ClipboardDetail, type ClipboardDetailData } from '../../src/clipboard/ClipboardDetail';
 import { ClipboardImageDataPreview, ClipboardUrlCard } from '../../src/clipboard/ClipboardSmartDetail';
@@ -18,6 +18,7 @@ import { PREVIEW_MAX_PARAGRAPH_BYTES, PREVIEW_MAX_TOTAL_BYTES } from '../../src/
 import { DEFAULT_SMART_VIEWS } from '../../src/shared/smartViews';
 import { listen } from '@tauri-apps/api/event';
 import { translator } from '../../src/shared/i18n';
+import { useDetailLinkPreview } from '../../src/clipboard/useDetailLinkPreview';
 
 let records: ClipboardDetailData[];
 let fetchDetail: ((id: string) => Promise<ClipboardDetailData>) | undefined;
@@ -3040,7 +3041,7 @@ it('loads detail link preview image and places webpage title inside the URL card
 
   const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
   await waitFor(() => expect(calls('clipboard_link_preview_get')).toHaveLength(1));
-  expect(calls('clipboard_link_preview_get')[0][1]).toEqual({ recordId: 'first' });
+  expect(calls('clipboard_link_preview_get')[0][1]).toEqual({ recordId: 'first', requestId: expect.any(Number) });
 
   const img = await waitFor(() => {
     const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
@@ -3324,6 +3325,18 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
     return el!;
   });
   expect(img.getAttribute('src')).toBe(stage2ImageUrl);
+  expect(calls('clipboard_link_preview_get')).toHaveLength(1);
+
+  // Stale-while-revalidate background refresh updates an already-loaded preview in place without re-invoking IPC.
+  const refreshedImageUrl = 'nami-media://localhost/link-preview/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff?v=20';
+  await emit('clipboard_link_preview_updated', {
+    recordId: 'first',
+    title: 'Nami Repository (Updated)',
+    imageUrl: refreshedImageUrl,
+    finalUrl: 'https://github.com/aihaipeng/nami',
+  });
+  await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Nami Repository (Updated)'));
+  await waitFor(() => expect(detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image')?.getAttribute('src')).toBe(refreshedImageUrl));
   expect(calls('clipboard_link_preview_get')).toHaveLength(1);
 });
 
@@ -4674,7 +4687,7 @@ it('renders record title in detail metadata with decorative app icon, dims inert
   fireEvent.click(within(deleteDialog).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => expect(leftPanel.hasAttribute('inert')).toBe(false));
 
-  // UX-26: Bounded 12s safety timeout clears linkPreviewLoading / ActivityBeam if imagePending never completes.
+  // The cover may use the full backend deadline before the activity beam clears.
   vi.useFakeTimers();
   try {
     await emit('clipboard_cache_cleared', undefined);
@@ -4683,7 +4696,9 @@ it('renders record title in detail metadata with decorative app icon, dims inert
     expect(detailBeam.getAttribute('aria-hidden')).toBe('false');
     await act(async () => { await vi.advanceTimersByTimeAsync(350); });
     expect(detailBeam.getAttribute('data-visible')).toBe('true');
-    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(14_000); });
+    expect(detailBeam.getAttribute('aria-hidden')).toBe('false');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(detailBeam.getAttribute('aria-hidden')).toBe('true');
     expect(detailBeam.getAttribute('data-visible')).toBe('false');
   } finally {
@@ -6930,13 +6945,13 @@ it('clears fileTextPreviewCache and paletteCache + releases palette canvas when 
 });
 
 it('evicts detailCache and detailLinkPreviewCache in true LRU order', async () => {
-  // 1) Unit check on detailLinkPreviewCache LRU (capacity 8).
+  // 1) Unit check on detailLinkPreviewCache LRU (capacity 64).
   clearDetailLinkPreviewCache();
-  for (let i = 1; i <= 8; i += 1) {
+  for (let i = 1; i <= 64; i += 1) {
     putCachedDetailLinkPreview(`k${i}`, { title: `Title ${i}`, imageUrl: null });
   }
   expect(getCachedDetailLinkPreview('k1')?.title).toBe('Title 1'); // Promote k1 to MRU.
-  putCachedDetailLinkPreview('k9', { title: 'Title 9', imageUrl: null });
+  putCachedDetailLinkPreview('k65', { title: 'Title 65', imageUrl: null });
   expect(getCachedDetailLinkPreview('k2')).toBeUndefined(); // k2 was LRU and evicted.
   expect(getCachedDetailLinkPreview('k1')?.title).toBe('Title 1');
   clearDetailLinkPreviewCache();
@@ -7412,4 +7427,160 @@ it('unifies detail monospace code styling, preview radii/tables, translate metad
     host.remove();
     styleTag.remove();
   }
+});
+
+describe('detail link preview lifecycle', () => {
+  const url = 'https://docs.example.org/page';
+  const target = { active: true, native: true, linkPreviewEnabled: true, isHttpLinkRecord: true, currentId: 'first', trimmedText: url, translateActive: false };
+  const preview = { title: 'Page', imageUrl: null };
+  const getCommand = 'clipboard_link_preview_get';
+  const cancelCommand = 'clipboard_link_preview_cancel';
+  const minute = 60_000;
+
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  function mockPreview(respond: () => unknown) {
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name, args) => name === getCommand ? respond() : original(name, args));
+  }
+  function requestId() {
+    return (calls(getCommand).at(-1)?.[1] as { requestId?: number })?.requestId;
+  }
+  afterEach(() => vi.useRealTimers());
+
+  it('coalesces rapid link switches before sending extra preview reads', async () => {
+    vi.useFakeTimers();
+    mockPreview(() => preview);
+    const { rerender } = renderHook(useDetailLinkPreview, { initialProps: target });
+    await advance(5);
+    expect(calls(getCommand)).toHaveLength(1);
+    for (const currentId of ['skip-a', 'skip-b', 'last']) {
+      rerender({ ...target, currentId });
+      await advance(8);
+    }
+    await advance(100);
+    expect(calls(getCommand).map(([, args]) => (args as {recordId: string}).recordId)).toEqual(['first', 'last']);
+  });
+
+  it('leaves zero-TTL results uncached and rejects an old request event when reopening the same URL', async () => {
+    vi.useFakeTimers();
+    mockPreview(() => ({ ...preview, cacheTtlSecs: 0 }));
+    const { result, rerender } = renderHook(useDetailLinkPreview, { initialProps: target });
+    await advance(200);
+    const oldId = requestId();
+    expect(result.current.activeLinkPreviewTitle).toBe('Page');
+    expect(getCachedDetailLinkPreview(result.current.linkPreviewKey!)).toBeUndefined();
+
+    rerender({ ...target, active: false });
+    rerender(target);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(2);
+    const currentId = requestId();
+    expect(currentId).toEqual(expect.any(Number));
+    expect(currentId).not.toBe(oldId);
+    await emit('clipboard_link_preview_updated', { recordId: 'first', originUrl: url, requestId: oldId, title: 'Stale', imageUrl: '/stale' });
+    expect(result.current.activeLinkPreviewTitle).toBe('Page');
+    await emit('clipboard_link_preview_updated', { recordId: 'first', originUrl: url, requestId: currentId, title: 'Updated', imageUrl: '/new', cacheTtlSecs: 2 });
+    expect(result.current.activeLinkPreviewImage).toBe('/new');
+
+    rerender({ ...target, active: false });
+    rerender(target);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(2);
+    rerender({ ...target, active: false });
+    await advance(2_000);
+    rerender(target);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(3);
+  });
+
+  it('reuses the detail cache across hibernation and observes a cache clear while the pane is unmounted', async () => {
+    records[1] = { ...first(), text: url, textSubtype: 'link', characterCount: url.length };
+    mockPreview(() => ({ ...preview, cacheTtlSecs: 86_400 }));
+    const openState = {
+      ...bridge.snapshot.window, clipboardVisible: true, clipboardDetailVisible: true,
+      clipboardDetailId: 'first', rightExtent: bridge.snapshot.window.clipboardDetailWidth,
+    };
+    bridge.snapshot.window = openState;
+    await mount('clipboard');
+    await waitFor(() => expect(pane().textContent).toContain('Page'));
+    expect(calls(getCommand)).toHaveLength(1);
+    vi.useFakeTimers();
+
+    await emit('window_state', { ...openState, clipboardDetailVisible: false, rightExtent: 0 });
+    await advance(3_100);
+    expect(screen.queryByRole('region', { name: 'Clipboard preview' })).toBeNull();
+    await emit('window_state', openState);
+    await advance(200);
+    expect(pane().textContent).toContain('Page');
+    expect(calls(getCommand)).toHaveLength(1);
+
+    await emit('window_state', { ...openState, clipboardDetailVisible: false, rightExtent: 0 });
+    await advance(3_100);
+    await emit('clipboard_cache_cleared', null);
+    await emit('window_state', openState);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(2);
+    expect(pane().textContent).toContain('Page');
+  });
+
+  it('keeps an update delivered before the initial IPC reply and evicts the result after one day', async () => {
+    vi.useFakeTimers();
+    let finish!: (value: unknown) => void;
+    mockPreview(() => new Promise((resolve) => { finish = resolve; }));
+    const { result, rerender } = renderHook(useDetailLinkPreview, { initialProps: target });
+    await advance(200);
+    await emit('clipboard_link_preview_updated', {
+      recordId: 'first', originUrl: url, requestId: requestId(), ...preview, imageUrl: '/cover',
+    });
+    await act(async () => finish({ ...preview, imagePending: true }));
+    expect(result.current.activeLinkPreviewImage).toBe('/cover');
+    expect(result.current.linkPreviewLoading).toBe(false);
+    const key = result.current.linkPreviewKey!;
+    rerender({ ...target, active: false });
+    await advance(24 * 60 * minute - 1);
+    expect(getCachedDetailLinkPreview(key)?.imageUrl).toBe('/cover');
+    await advance(1);
+    expect(getCachedDetailLinkPreview(key)).toBeUndefined();
+  });
+
+  it('cancels a stalled first stage at 12 seconds and caches its failure for three minutes', async () => {
+    vi.useFakeTimers();
+    mockPreview(() => new Promise(() => {}));
+    const { result, rerender } = renderHook(useDetailLinkPreview, { initialProps: target });
+    await advance(200);
+    const id = requestId();
+    expect(result.current.linkPreviewLoading).toBe(true);
+    await advance(12_000);
+    expect(result.current.linkPreviewLoading).toBe(false);
+    expect(calls(cancelCommand).at(-1)?.[1]).toEqual({ requestId: id });
+
+    rerender({ ...target, active: false });
+    rerender(target);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(1);
+    rerender({ ...target, active: false });
+    await advance(3 * minute);
+    rerender(target);
+    await advance(200);
+    expect(calls(getCommand)).toHaveLength(2);
+  });
+
+  it('keeps a pending cover through 12 seconds and recovers when its image URL changes after an error', async () => {
+    vi.useFakeTimers();
+    mockPreview(() => ({ ...preview, imagePending: true }));
+    const { result } = renderHook(useDetailLinkPreview, { initialProps: target });
+    await advance(200);
+    const id = requestId();
+    await advance(12_000);
+    expect(result.current.linkPreviewLoading).toBe(true);
+    const update = { recordId: 'first', originUrl: url, requestId: id, ...preview };
+    await emit('clipboard_link_preview_updated', { ...update, imageUrl: '/first' });
+    const oldError = result.current.markLinkPreviewImageFailed;
+    act(() => oldError());
+    expect(result.current.activeLinkPreviewImage).toBeNull();
+    await emit('clipboard_link_preview_updated', { ...update, imageUrl: '/second' });
+    act(() => oldError());
+    expect(result.current.activeLinkPreviewImage).toBe('/second');
+    expect(result.current.linkPreviewLoading).toBe(false);
+  });
 });

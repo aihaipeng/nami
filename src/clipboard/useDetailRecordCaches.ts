@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import type { ClipboardDetailData } from './detailViewDescriptors';
 import { releaseImagePaletteCanvas } from './imagePalette';
-import { clearDetailLinkPreviewCache, evictDetailLinkPreviewCacheByRecordId } from './linkPreview';
+import { evictDetailLinkPreviewCacheByRecordId } from './linkPreview';
 
 const MAX_PALETTE_CACHE_ENTRIES = 12;
 const MAX_DETAIL_CACHE_ENTRIES = 6;
@@ -251,7 +251,6 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     paletteCacheRef.current.clear();
     paletteRecord.current = null;
     releaseImagePaletteCanvas();
-    clearDetailLinkPreviewCache();
   };
 
   return {
