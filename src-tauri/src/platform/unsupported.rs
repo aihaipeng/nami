@@ -163,18 +163,39 @@ pub fn read_clipboard(
         excluded,
         |_| false,
         nami::clipboard::CaptureSizeLimits::unbounded_strict(),
+        None,
+        None,
     )
 }
+#[derive(Default)]
+pub struct RemainingFiles {}
+impl RemainingFiles {
+    pub fn pending(&self) -> bool {
+        false
+    }
+    pub fn read_next(
+        &mut self,
+        _: &mut super::ClipboardCapture,
+        _: impl Fn(&str) -> bool,
+    ) -> Result<bool, &'static str> {
+        Err(UNAVAILABLE)
+    }
+}
+pub struct RichTextSample;
 pub fn read_clipboard_filtered(
     _: impl Fn(&str) -> bool,
     _: impl Fn(&str) -> bool,
     _: nami::clipboard::CaptureSizeLimits,
+    _: Option<RichTextSample>,
+    _: Option<&mut RemainingFiles>,
 ) -> Result<Option<super::ClipboardCapture>, &'static str> {
     Err(UNAVAILABLE)
 }
 pub fn probe_clipboard_rich_settle(
     _: impl Fn(&str) -> bool,
+    _: impl Fn(&str) -> bool,
     _: Option<super::ClipboardRichSettleProbe>,
+    _: &mut Option<RichTextSample>,
 ) -> Result<Option<super::ClipboardRichSettleProbe>, &'static str> {
     Ok(None)
 }

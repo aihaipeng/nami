@@ -8,7 +8,7 @@ use objc2::{
     rc::{Allocated, Retained},
     runtime::AnyObject,
 };
-use objc2_foundation::{ns_string, NSString};
+use objc2_foundation::{ns_string, NSArray, NSString};
 use std::borrow::Cow;
 
 const LIMIT: usize = MAX_IMAGE_BYTES;
@@ -30,17 +30,21 @@ unsafe fn private(board: *mut AnyObject, ignored_type: &impl Fn(&str) -> bool) -
     for index in 0..count {
         let kind: Retained<NSString> = msg_send![&*types, objectAtIndex: index];
         let kind = kind.to_string();
-        if PRIVATE_TYPES.contains(&kind.as_str()) || ignored_type(kind.as_str()) {
+        if private_pasteboard_type(&kind, ignored_type) {
             return true;
         }
     }
     false
 }
 
-enum PasteboardData {
+fn private_pasteboard_type(kind: &str, ignored_type: &impl Fn(&str) -> bool) -> bool {
+    PRIVATE_TYPES.contains(&kind) || ignored_type(kind)
+}
+
+enum PasteboardData<T = Vec<u8>> {
     Missing,
     Skipped,
-    Bytes(Vec<u8>),
+    Bytes(T),
 }
 
 impl PasteboardData {
@@ -82,14 +86,12 @@ fn check_pasteboard_data_limits(
     PasteboardLimitDecision::Accept
 }
 
-unsafe fn copy_ns_data_bytes(data: &AnyObject, length: usize) -> Result<Vec<u8>, &'static str> {
+unsafe fn ns_data_bytes(data: &AnyObject, length: usize) -> Result<&[u8], &'static str> {
     let pointer: *const u8 = msg_send![data, bytes];
     if pointer.is_null() {
         return Err("clipboard_read");
     }
-    let mut out = Vec::with_capacity(length);
-    out.extend_from_slice(std::slice::from_raw_parts(pointer, length));
-    Ok(out)
+    Ok(std::slice::from_raw_parts(pointer, length))
 }
 
 // NSPasteboard must be accessed on the AppKit main thread because AppKit's general pasteboard
@@ -105,23 +107,49 @@ unsafe fn read_pasteboard_data(
     hard_limit: usize,
     skip_over_hard_limit: bool,
 ) -> Result<PasteboardData, &'static str> {
+    read_pasteboard_data_with(
+        object,
+        kind,
+        user_limit,
+        hard_limit,
+        skip_over_hard_limit,
+        <[u8]>::to_vec,
+    )
+}
+
+unsafe fn read_pasteboard_data_with<T>(
+    object: *mut AnyObject,
+    kind: &NSString,
+    user_limit: Option<usize>,
+    hard_limit: usize,
+    skip_over_hard_limit: bool,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<PasteboardData<T>, &'static str> {
     objc2::rc::autoreleasepool(|_| {
         let data: Option<Retained<AnyObject>> = msg_send![object, dataForType: kind];
         let Some(data) = data else {
             return Ok(PasteboardData::Missing);
         };
-        let length: usize = msg_send![&*data, length];
-        match check_pasteboard_data_limits(length, user_limit, hard_limit, skip_over_hard_limit) {
-            PasteboardLimitDecision::Empty => Ok(PasteboardData::Missing),
-            PasteboardLimitDecision::Skip => Ok(PasteboardData::Skipped),
-            PasteboardLimitDecision::HardLimitError => Err("clipboard_capture_limit"),
-            PasteboardLimitDecision::Accept => {
-                let bytes = copy_ns_data_bytes(&data, length)?;
-                drop(data);
-                Ok(PasteboardData::Bytes(bytes))
-            }
-        }
+        read_checked_data(&data, user_limit, hard_limit, skip_over_hard_limit, read)
     })
+}
+
+unsafe fn read_checked_data<T>(
+    data: &AnyObject,
+    user_limit: Option<usize>,
+    hard_limit: usize,
+    skip_over_hard_limit: bool,
+    read: impl FnOnce(&[u8]) -> T,
+) -> Result<PasteboardData<T>, &'static str> {
+    let length: usize = msg_send![data, length];
+    match check_pasteboard_data_limits(length, user_limit, hard_limit, skip_over_hard_limit) {
+        PasteboardLimitDecision::Empty => Ok(PasteboardData::Missing),
+        PasteboardLimitDecision::Skip => Ok(PasteboardData::Skipped),
+        PasteboardLimitDecision::HardLimitError => Err("clipboard_capture_limit"),
+        PasteboardLimitDecision::Accept => {
+            Ok(PasteboardData::Bytes(read(ns_data_bytes(data, length)?)))
+        }
+    }
 }
 
 unsafe fn read_optional_rich_text(
@@ -281,14 +309,14 @@ fn prefers_text_over_image_bundle(bundle_id: Option<&str>) -> bool {
     })
 }
 
-fn has_meaningful_plain_text(text: &str) -> bool {
-    text.chars().any(|ch| {
-        !ch.is_whitespace()
-            && !matches!(
-                ch,
-                '\u{FFFC}' | '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
-            )
-    })
+fn has_meaningful_plain_text(mut text: &str) -> bool {
+    loop {
+        let visible = nami::clipboard::classify::trim_start_classify_noise(text);
+        let Some(rest) = visible.strip_prefix('\u{FFFC}') else {
+            return !visible.is_empty();
+        };
+        text = rest;
+    }
 }
 
 enum ImageReadOutcome {
@@ -297,46 +325,340 @@ enum ImageReadOutcome {
     Accepted(ClipboardPayload),
 }
 
+// Check the container before copying it out of NSData. This is not a full pixel decode.
+fn plausible_image_container(bytes: &[u8], extension: &str) -> bool {
+    if nami::clipboard::detect_raster_image_extension(bytes) != Some(extension) {
+        return false;
+    }
+    match extension {
+        "png" => {
+            let mut chunks = &bytes[8..];
+            if !chunks.starts_with(b"\0\0\0\rIHDR") {
+                return false;
+            }
+            let mut has_image_data = false;
+            // The pasteboard byte limit bounds this walk, which only visits chunk headers.
+            while let Some(header) = chunks.get(..8) {
+                let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+                // The chunk has an eight-byte header and a four-byte CRC.
+                if chunks.len() < 12 || length > chunks.len() - 12 {
+                    return false;
+                }
+                match &header[4..] {
+                    b"IEND" => return length == 0 && has_image_data,
+                    b"IDAT" => has_image_data |= length != 0,
+                    _ => {}
+                }
+                chunks = &chunks[length + 12..];
+            }
+            false
+        }
+        "tiff" => {
+            let Some(offset) = bytes.get(4..8) else {
+                return false;
+            };
+            let little_endian = bytes.starts_with(b"II");
+            let offset = if little_endian {
+                u32::from_le_bytes(offset.try_into().unwrap())
+            } else {
+                u32::from_be_bytes(offset.try_into().unwrap())
+            } as usize;
+            let Some(directory) = bytes
+                .get(offset..)
+                .filter(|dir| offset >= 8 && dir.len() >= 6)
+            else {
+                return false;
+            };
+            let count = if little_endian {
+                u16::from_le_bytes(directory[..2].try_into().unwrap())
+            } else {
+                u16::from_be_bytes(directory[..2].try_into().unwrap())
+            } as usize;
+            count > 0 && directory.len() >= 6 + 12 * count
+        }
+        "webp" => {
+            let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+            (12..=bytes.len() - 8).contains(&length)
+        }
+        "gif" => bytes.len() >= 14 && bytes.last() == Some(&0x3b),
+        "jpg" => jpeg_has_scan_and_end(bytes),
+        _ => false,
+    }
+}
+
+fn jpeg_has_scan_and_end(bytes: &[u8]) -> bool {
+    // Look for the end marker after the scan header, beyond any embedded EXIF thumbnail.
+    let mut segments = &bytes[2..];
+    let mut has_frame = false;
+    while let Some(marker_bytes) = segments.strip_prefix(&[0xff]) {
+        let Some((&marker, rest)) = marker_bytes.split_first() else {
+            break;
+        };
+        if marker == 0xff {
+            segments = marker_bytes;
+            continue;
+        }
+        let Some(length) = rest.get(..2) else {
+            break;
+        };
+        let length = u16::from_be_bytes(length.try_into().unwrap()) as usize;
+        if !(2..=rest.len()).contains(&length) {
+            break;
+        }
+        segments = &rest[length..];
+        match marker {
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => has_frame |= length >= 8,
+            0xda => {
+                return has_frame
+                    && length >= 6
+                    && segments
+                        .windows(2)
+                        .rposition(|pair| pair == [0xff, 0xd9])
+                        .is_some_and(|end| end > 0);
+            }
+            0x00 | 0xd0..=0xd9 => break,
+            _ => {}
+        }
+    }
+    false
+}
+
 unsafe fn read_image_payload(
     board: *mut AnyObject,
+    objects: Option<&Retained<AnyObject>>,
     limits: CaptureSizeLimits,
 ) -> Result<ImageReadOutcome, &'static str> {
-    for (kind, extension) in [
+    let kinds = [
         (ns_string!("public.png"), "png"),
         (ns_string!("public.tiff"), "tiff"),
+        (ns_string!("NeXT TIFF v4.0 pasteboard type"), "tiff"),
         (ns_string!("org.webmproject.webp"), "webp"),
         (ns_string!("com.compuserve.gif"), "gif"),
-    ] {
-        match read_pasteboard_data(
-            board,
-            kind,
-            limits.max_image_bytes,
-            MAX_IMAGE_BYTES,
-            limits.skip_over_hard_limit,
-        )? {
-            PasteboardData::Missing => continue,
-            PasteboardData::Skipped => return Ok(ImageReadOutcome::SkippedOversized),
-            PasteboardData::Bytes(bytes) if bytes.is_empty() => continue,
-            PasteboardData::Bytes(bytes) => {
-                if nami::clipboard::detect_raster_image_extension(&bytes) != Some(extension) {
-                    continue;
+        (ns_string!("public.jpeg"), "jpg"),
+    ];
+    let types: Option<Retained<NSArray<NSString>>> = msg_send![board, types];
+    let Some(types) = types else {
+        return Ok(ImageReadOutcome::Missing);
+    };
+    if !kinds.iter().any(|(kind, _)| types.containsObject(kind)) {
+        return Ok(ImageReadOutcome::Missing);
+    }
+
+    // Board-level types include conversions such as a TIFF synthesized from a GIF.
+    let mut explicit = [None; 6];
+    if let Some(objects) = objects {
+        let count: usize = msg_send![&**objects, count];
+        for index in 0..count {
+            let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+            let types: Option<Retained<NSArray<NSString>>> = msg_send![item, types];
+            let Some(types) = types else { continue };
+            for kind in types.iter() {
+                if let Some(index) = kinds.iter().position(|(candidate, _)| *candidate == &*kind) {
+                    explicit[index].get_or_insert(item);
                 }
-                return Ok(ImageReadOutcome::Accepted(ClipboardPayload::Image {
-                    bytes,
-                    extension: extension.to_owned(),
-                }));
+            }
+        }
+    }
+
+    let mut rejected = false;
+    for (index, (kind, extension)) in kinds.into_iter().enumerate() {
+        if let Some(item) = explicit[index] {
+            match read_image_representation(item, kind, extension, limits)? {
+                (ImageReadOutcome::Missing, invalid) => rejected |= invalid,
+                (outcome, _) => return Ok(outcome),
+            }
+        }
+    }
+    // A synthesized representation can come from the same damaged bytes.
+    if rejected {
+        return Ok(ImageReadOutcome::Missing);
+    }
+    for (index, (kind, extension)) in kinds.into_iter().take(2).enumerate() {
+        if explicit[index].is_none() && types.containsObject(kind) {
+            match read_image_representation(board, kind, extension, limits)? {
+                (ImageReadOutcome::Missing, _) => {}
+                (outcome, _) => return Ok(outcome),
             }
         }
     }
     Ok(ImageReadOutcome::Missing)
 }
 
+unsafe fn read_image_representation(
+    object: *mut AnyObject,
+    kind: &NSString,
+    extension: &str,
+    limits: CaptureSizeLimits,
+) -> Result<(ImageReadOutcome, bool), &'static str> {
+    Ok(
+        match read_pasteboard_data_with(
+            object,
+            kind,
+            limits.max_image_bytes,
+            MAX_IMAGE_BYTES,
+            limits.skip_over_hard_limit,
+            |bytes| plausible_image_container(bytes, extension).then(|| bytes.to_vec()),
+        )? {
+            PasteboardData::Missing => (ImageReadOutcome::Missing, false),
+            PasteboardData::Skipped => (ImageReadOutcome::SkippedOversized, false),
+            PasteboardData::Bytes(None) => (ImageReadOutcome::Missing, true),
+            PasteboardData::Bytes(Some(bytes)) => (
+                ImageReadOutcome::Accepted(ClipboardPayload::Image {
+                    bytes,
+                    extension: extension.to_owned(),
+                }),
+                false,
+            ),
+        },
+    )
+}
+
+// Only Rust values cross main-thread turns. The initial pass checks all privacy
+// markers before requesting URLs and bounds the index list by MAX_FILE_COUNT.
+const FILES_PER_TURN: usize = 128;
+
+#[derive(Default)]
+pub struct RemainingFiles {
+    count: usize,
+    indices: std::vec::IntoIter<usize>,
+    total: usize,
+}
+
+impl RemainingFiles {
+    pub fn pending(&self) -> bool {
+        !self.indices.as_slice().is_empty()
+    }
+
+    unsafe fn read_turn(
+        &mut self,
+        objects: &AnyObject,
+        files: &mut Vec<String>,
+    ) -> Result<(), &'static str> {
+        // The NSURL batch reader can coerce a mislabeled URL into a file URL.
+        // Drain temporary AppKit objects periodically while copying a large selection.
+        objc2::rc::autoreleasepool(|pool| -> Result<(), &'static str> {
+            for index in self.indices.by_ref().take(FILES_PER_TURN) {
+                let item: *mut AnyObject = msg_send![objects, objectAtIndex: index];
+                let value: Option<Retained<NSString>> =
+                    msg_send![item, stringForType: ns_string!("public.file-url")];
+                let Some(value) = value else { continue };
+                let url: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSURL), URLWithString: &*value];
+                let Some(url) = url else { continue };
+                let is_file: bool = msg_send![&*url, isFileURL];
+                if is_file {
+                    let path: Option<Retained<NSString>> = msg_send![&*url, path];
+                    if let Some(path) = path {
+                        push_captured_file_path(files, &mut self.total, path.to_str(pool))?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+unsafe fn read_file_paths(
+    board: *mut AnyObject,
+    objects: Option<&Retained<AnyObject>>,
+    ignored_type: &impl Fn(&str) -> bool,
+    remaining: Option<&mut RemainingFiles>,
+) -> Result<Option<Vec<String>>, &'static str> {
+    objc2::rc::autoreleasepool(|pool| {
+        let mut file_items = Vec::new();
+        let mut files = Vec::new();
+        if let Some(objects) = objects {
+            let count: usize = msg_send![&**objects, count];
+            if count > MAX_FILE_COUNT {
+                return Err("clipboard_capture_limit");
+            }
+            for index in 0..count {
+                let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+                let types: Option<Retained<NSArray<NSString>>> = msg_send![item, types];
+                let mut has_file = false;
+                if let Some(types) = types {
+                    for kind in types.iter() {
+                        let kind = kind.to_str(pool);
+                        if private_pasteboard_type(kind, ignored_type) {
+                            return Ok(None);
+                        }
+                        has_file |= kind == "public.file-url";
+                    }
+                }
+                if has_file {
+                    file_items.push(index);
+                }
+            }
+
+            files.reserve(file_items.len());
+            let mut batch = RemainingFiles {
+                count,
+                indices: file_items.into_iter(),
+                total: 0,
+            };
+            while batch.pending() {
+                batch.read_turn(objects, &mut files)?;
+                // A valid file establishes priority over any text or image fallback.
+                if !files.is_empty() && batch.pending() {
+                    if let Some(slot) = remaining {
+                        *slot = batch;
+                        return Ok(Some(files));
+                    }
+                }
+            }
+        }
+        if files.is_empty() {
+            let mut total = 0;
+            read_legacy_filenames_pboard(board, &mut files, &mut total)?;
+        }
+        Ok(Some(files))
+    })
+}
+
+impl RemainingFiles {
+    unsafe fn advance(
+        &mut self,
+        board: *mut AnyObject,
+        capture: &mut ClipboardCapture,
+        ignored: &impl Fn(&str) -> bool,
+    ) -> Result<bool, &'static str> {
+        if version(board) != capture.version || private(board, ignored) {
+            return Err("clipboard_changed");
+        }
+        let objects: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
+        let objects = objects.ok_or("clipboard_changed")?;
+        let count: usize = msg_send![&*objects, count];
+        let ClipboardPayload::Files(paths) = &mut capture.payload else {
+            return Err("clipboard_read");
+        };
+        if count != self.count {
+            return Err("clipboard_changed");
+        }
+        self.read_turn(&objects, paths)?;
+        if version(board) != capture.version {
+            return Err("clipboard_changed");
+        }
+        Ok(!self.pending())
+    }
+
+    pub fn read_next(
+        &mut self,
+        capture: &mut ClipboardCapture,
+        ignored: impl Fn(&str) -> bool,
+    ) -> Result<bool, &'static str> {
+        if super::secure_input() {
+            return Err("clipboard_changed");
+        }
+        unsafe { self.advance(super::macos::runtime_pasteboard(), capture, &ignored) }
+    }
+}
+
 fn push_captured_file_path(
     files: &mut Vec<String>,
     total: &mut usize,
-    path: String,
+    path: &str,
 ) -> Result<(), &'static str> {
-    if path.is_empty() || !std::path::Path::new(&path).is_absolute() {
+    if path.is_empty() || !std::path::Path::new(path).is_absolute() {
         return Ok(());
     }
     *total = total
@@ -345,7 +667,7 @@ fn push_captured_file_path(
     if *total > LIMIT {
         return Err("clipboard_capture_limit");
     }
-    files.push(path);
+    files.push(path.to_owned());
     Ok(())
 }
 
@@ -380,54 +702,115 @@ unsafe fn read_legacy_filenames_pboard(
             continue;
         }
         let path = (&*(Retained::as_ptr(&entry).cast::<NSString>())).to_string();
-        push_captured_file_path(files, total, path)?;
+        push_captured_file_path(files, total, &path)?;
     }
     Ok(())
+}
+
+unsafe fn read_valid_item_text(
+    objects: Option<&Retained<AnyObject>>,
+    limits: CaptureSizeLimits,
+) -> Result<Option<String>, &'static str> {
+    let Some(objects) = objects else {
+        return Ok(None);
+    };
+    let count: usize = msg_send![&**objects, count];
+    if count < 2 {
+        return Ok(None);
+    }
+    for index in 0..count {
+        let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+        if let PasteboardData::Bytes(Ok(text)) = read_plain_text(item, limits)? {
+            if has_meaningful_plain_text(&text) {
+                return Ok(Some(text));
+            }
+        }
+    }
+    Ok(None)
+}
+
+unsafe fn read_plain_text(
+    object: *mut AnyObject,
+    limits: CaptureSizeLimits,
+) -> Result<PasteboardData<Result<String, std::str::Utf8Error>>, &'static str> {
+    read_pasteboard_data_with(
+        object,
+        ns_string!("public.utf8-plain-text"),
+        limits.max_text_bytes,
+        MAX_TEXT_BYTES,
+        limits.skip_over_hard_limit,
+        |bytes| std::str::from_utf8(bytes).map(str::to_owned),
+    )
+}
+
+unsafe fn has_multiple_plain_text_items(objects: Option<&Retained<AnyObject>>) -> bool {
+    let Some(objects) = objects else { return false };
+    let count: usize = msg_send![&**objects, count];
+    if count < 2 {
+        return false;
+    }
+    (0..count)
+        .filter(|&index| {
+            let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
+            has_pasteboard_type(item, "public.utf8-plain-text")
+                || has_pasteboard_type(item, "public.utf16-external-plain-text")
+                || has_pasteboard_type(item, "public.utf16-plain-text")
+        })
+        .nth(1)
+        .is_some()
 }
 
 unsafe fn read_text_payload(
     board: *mut AnyObject,
     objects: Option<&Retained<AnyObject>>,
     limits: CaptureSizeLimits,
+    prefer_text_over_image: bool,
+    sampled: Option<&AnyObject>,
 ) -> Result<Option<ClipboardPayload>, &'static str> {
-    match read_pasteboard_data(
-        board,
-        ns_string!("public.utf8-plain-text"),
-        limits.max_text_bytes,
-        MAX_TEXT_BYTES,
-        limits.skip_over_hard_limit,
-    )? {
-        PasteboardData::Skipped => Ok(None),
-        PasteboardData::Missing => {
-            let formatting = read_rich_formatting_from_items(objects, limits)?;
-            read_text_fallback(board, formatting, limits)
+    let plain = match sampled {
+        Some(data) => read_checked_data(
+            data,
+            limits.max_text_bytes,
+            MAX_TEXT_BYTES,
+            limits.skip_over_hard_limit,
+            |bytes| std::str::from_utf8(bytes).map(str::to_owned),
+        )?,
+        None => read_plain_text(board, limits)?,
+    };
+    let (text, invalid_encoding) = match plain {
+        PasteboardData::Skipped => return Ok(None),
+        PasteboardData::Missing => (None, false),
+        PasteboardData::Bytes(Ok(text)) => (Some(text), false),
+        PasteboardData::Bytes(Err(_)) => (read_valid_item_text(objects, limits)?, true),
+    };
+    if let Some(text) = text.filter(|text| has_meaningful_plain_text(text)) {
+        // AppKit joins plain text across items, while rich representations are item-local.
+        if has_multiple_plain_text_items(objects) {
+            return Ok(Some(ClipboardPayload::Text(text)));
         }
-        PasteboardData::Bytes(bytes) => {
-            let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
-            let formatting = read_rich_formatting_from_items(objects, limits)?;
-            if !has_meaningful_plain_text(&text) {
-                read_text_fallback(board, formatting, limits)
-            } else if formatting.valid() {
-                Ok(Some(ClipboardPayload::RichText { text, formatting }))
-            } else {
-                Ok(Some(ClipboardPayload::Text(text)))
-            }
+        let formatting = read_rich_formatting_from_items(objects, limits)?;
+        return Ok(Some(if formatting.valid() {
+            ClipboardPayload::RichText { text, formatting }
+        } else {
+            ClipboardPayload::Text(text)
+        }));
+    }
+    let encoding_error = if invalid_encoding {
+        Err("clipboard_text_encoding")
+    } else {
+        Ok(None)
+    };
+    if prefer_text_over_image {
+        match read_image_payload(board, objects, limits)? {
+            ImageReadOutcome::SkippedOversized => return encoding_error,
+            ImageReadOutcome::Accepted(payload) => return Ok(Some(payload)),
+            ImageReadOutcome::Missing => {}
         }
     }
-}
-
-unsafe fn read_image_then_text_fallback(
-    board: *mut AnyObject,
-    objects: Option<&Retained<AnyObject>>,
-    limits: CaptureSizeLimits,
-) -> Result<Option<ClipboardPayload>, &'static str> {
-    match read_image_payload(board, limits)? {
-        ImageReadOutcome::SkippedOversized => Ok(None),
-        ImageReadOutcome::Accepted(payload) => Ok(Some(payload)),
-        ImageReadOutcome::Missing => {
-            let formatting = read_rich_formatting_from_items(objects, limits)?;
-            read_text_fallback(board, formatting, limits)
-        }
+    let formatting = read_rich_formatting_from_items(objects, limits)?;
+    match read_text_fallback(board, formatting, limits)? {
+        Some(payload) => Ok(Some(payload)),
+        None => encoding_error,
     }
 }
 
@@ -451,6 +834,7 @@ unsafe fn read_version(
     read_version_with_options(board, initial, ignored_type, limits, false)
 }
 
+#[cfg(any(test, feature = "ui-tests"))]
 unsafe fn read_version_with_options(
     board: *mut AnyObject,
     initial: i64,
@@ -458,6 +842,30 @@ unsafe fn read_version_with_options(
     limits: CaptureSizeLimits,
     prefer_text_over_image: bool,
 ) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
+    read_version_step(
+        board,
+        initial,
+        ignored_type,
+        limits,
+        prefer_text_over_image,
+        None,
+        None,
+    )
+}
+
+unsafe fn read_version_step(
+    board: *mut AnyObject,
+    initial: i64,
+    ignored_type: &impl Fn(&str) -> bool,
+    limits: CaptureSizeLimits,
+    prefer_text_over_image: bool,
+    sample: Option<RichTextSample>,
+    remaining: Option<&mut RemainingFiles>,
+) -> Result<Option<(i64, ClipboardPayload)>, &'static str> {
+    if sample.as_ref().is_some_and(|s| s.version != initial) {
+        return Err("clipboard_changed");
+    }
+    let sampled = sample.as_ref().map(|s| &*s.data);
     if version(board) != initial {
         return Err("clipboard_changed");
     }
@@ -465,74 +873,20 @@ unsafe fn read_version_with_options(
         return Ok(None);
     }
     let objects: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
-    let mut files = Vec::new();
-    let mut total = 0usize;
-    if let Some(objects) = &objects {
-        let count: usize = msg_send![&**objects, count];
-        if count > MAX_FILE_COUNT {
-            return Err("clipboard_capture_limit");
-        }
-        for index in 0..count {
-            let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
-            if private(item, ignored_type) {
-                return Ok(None);
-            }
-            let value: Option<Retained<NSString>> =
-                msg_send![item, stringForType: ns_string!("public.file-url")];
-            if let Some(value) = value {
-                let url: Option<Retained<AnyObject>> =
-                    msg_send![class!(NSURL), URLWithString: &*value];
-                let Some(url) = url else {
-                    continue;
-                };
-                let is_file: bool = msg_send![&*url, isFileURL];
-                if !is_file {
-                    continue;
-                }
-                let path: Option<Retained<NSString>> = msg_send![&*url, path];
-                let Some(path) = path else {
-                    continue;
-                };
-                push_captured_file_path(&mut files, &mut total, path.to_string())?;
-            }
-        }
-    }
-    if files.is_empty() {
-        read_legacy_filenames_pboard(board, &mut files, &mut total)?;
-    }
+    let Some(files) = read_file_paths(board, objects.as_ref(), ignored_type, remaining)? else {
+        return Ok(None);
+    };
     let payload = if !files.is_empty() {
         Some(ClipboardPayload::Files(files))
     } else if prefer_text_over_image {
-        match read_pasteboard_data(
-            board,
-            ns_string!("public.utf8-plain-text"),
-            limits.max_text_bytes,
-            MAX_TEXT_BYTES,
-            limits.skip_over_hard_limit,
-        )? {
-            PasteboardData::Skipped => None,
-            PasteboardData::Bytes(bytes) => {
-                let text = String::from_utf8(bytes).map_err(|_| "clipboard_text_encoding")?;
-                if has_meaningful_plain_text(&text) {
-                    let formatting = read_rich_formatting_from_items(objects.as_ref(), limits)?;
-                    if formatting.valid() {
-                        Some(ClipboardPayload::RichText { text, formatting })
-                    } else {
-                        Some(ClipboardPayload::Text(text))
-                    }
-                } else {
-                    read_image_then_text_fallback(board, objects.as_ref(), limits)?
-                }
-            }
-            PasteboardData::Missing => {
-                read_image_then_text_fallback(board, objects.as_ref(), limits)?
-            }
-        }
+        read_text_payload(board, objects.as_ref(), limits, true, sampled)?
     } else {
-        match read_image_payload(board, limits)? {
+        match read_image_payload(board, objects.as_ref(), limits)? {
             ImageReadOutcome::SkippedOversized => None,
             ImageReadOutcome::Accepted(payload) => Some(payload),
-            ImageReadOutcome::Missing => read_text_payload(board, objects.as_ref(), limits)?,
+            ImageReadOutcome::Missing => {
+                read_text_payload(board, objects.as_ref(), limits, false, sampled)?
+            }
         }
     };
     if version(board) != initial {
@@ -540,8 +894,6 @@ unsafe fn read_version_with_options(
     }
     Ok(payload.map(|payload| (initial, payload)))
 }
-
-const PASTEBOARD_SOURCE_TYPE: &str = "org.nspasteboard.source";
 
 unsafe fn has_pasteboard_type(board: *mut AnyObject, target_type: &str) -> bool {
     let types: Option<Retained<AnyObject>> = msg_send![board, types];
@@ -571,18 +923,28 @@ fn valid_source_bundle_id(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-unsafe fn pasteboard_source_bundle(board: *mut AnyObject) -> Option<String> {
-    let kind = NSString::from_str(PASTEBOARD_SOURCE_TYPE);
-    let board_value: Option<Retained<NSString>> = msg_send![board, stringForType: &*kind];
+unsafe fn pasteboard_source_bundle(
+    board: *mut AnyObject,
+    types: &NSArray<NSString>,
+) -> Option<String> {
+    let kind = ns_string!("org.nspasteboard.source");
+    if !types.containsObject(kind) {
+        return None;
+    }
+    let board_value: Option<Retained<NSString>> = msg_send![board, stringForType: kind];
     if let Some(value) = board_value.and_then(|value| valid_source_bundle_id(&value.to_string())) {
         return Some(value);
     }
     let items: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
     let items = items?;
     let count: usize = msg_send![&*items, count];
-    for index in 0..count {
+    for index in 0..count.min(MAX_FILE_COUNT) {
         let item: *mut AnyObject = msg_send![&*items, objectAtIndex: index];
-        let item_value: Option<Retained<NSString>> = msg_send![item, stringForType: &*kind];
+        let types: Option<Retained<NSArray<NSString>>> = msg_send![item, types];
+        if !types.is_some_and(|types| types.containsObject(kind)) {
+            continue;
+        }
+        let item_value: Option<Retained<NSString>> = msg_send![item, stringForType: kind];
         if let Some(value) = item_value.and_then(|value| valid_source_bundle_id(&value.to_string()))
         {
             return Some(value);
@@ -596,7 +958,13 @@ unsafe fn pasteboard_source_bundle(board: *mut AnyObject) -> Option<String> {
 pub fn read_clipboard(
     excluded: impl Fn(&str) -> bool,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
-    read_clipboard_filtered(excluded, |_| false, CaptureSizeLimits::unbounded_strict())
+    read_clipboard_filtered(
+        excluded,
+        |_| false,
+        CaptureSizeLimits::unbounded_strict(),
+        None,
+        None,
+    )
 }
 
 fn hash_text_edges(bytes: &[u8]) -> u64 {
@@ -628,6 +996,8 @@ fn is_priority_non_text_type(kind: &str) -> bool {
             | "NSFilenamesPboardType"
             | "public.png"
             | "public.tiff"
+            | "public.jpeg"
+            | "NeXT TIFF v4.0 pasteboard type"
             | "org.webmproject.webp"
             | "com.compuserve.gif"
     )
@@ -641,31 +1011,55 @@ unsafe fn item_has_non_nil_data(item: *mut AnyObject, kind: &str) -> bool {
     })
 }
 
-unsafe fn probe_plain_text_edges(board: *mut AnyObject) -> Option<(usize, u64)> {
+// Held only within one main-thread callback. Never retain a previous poll's data:
+// WebKit can replace representations without incrementing changeCount.
+pub struct RichTextSample {
+    version: i64,
+    data: Retained<AnyObject>,
+}
+
+unsafe fn probe_plain_text_edges(
+    board: *mut AnyObject,
+    initial: i64,
+    sample: &mut Option<RichTextSample>,
+) -> Option<(usize, u64)> {
     objc2::rc::autoreleasepool(|_| {
         let data: Option<Retained<AnyObject>> =
             msg_send![board, dataForType: ns_string!("public.utf8-plain-text")];
         let data = data?;
         let length: usize = msg_send![&*data, length];
-        let pointer: *const u8 = msg_send![&*data, bytes];
-        let hash = if length == 0 || pointer.is_null() {
+        let hash = if length == 0 || length > MAX_TEXT_BYTES {
             hash_text_edges(&[])
         } else {
-            hash_text_edges(std::slice::from_raw_parts(pointer, length))
+            hash_text_edges(ns_data_bytes(&data, length).ok()?)
         };
+        *sample = Some(RichTextSample {
+            version: initial,
+            data,
+        });
         Some((length, hash))
     })
 }
 
+#[cfg(test)]
 unsafe fn probe_clipboard_rich_settle_on_board(
     board: *mut AnyObject,
     ignored_type: &impl Fn(&str) -> bool,
     previous: Option<ClipboardRichSettleProbe>,
+    source_allowed: impl FnOnce(i64) -> bool,
+) -> Result<Option<ClipboardRichSettleProbe>, &'static str> {
+    probe_rich_with_sample(board, ignored_type, previous, &mut None, source_allowed)
+}
+
+unsafe fn probe_rich_with_sample(
+    board: *mut AnyObject,
+    ignored_type: &impl Fn(&str) -> bool,
+    previous: Option<ClipboardRichSettleProbe>,
+    sample: &mut Option<RichTextSample>,
+    source_allowed: impl FnOnce(i64) -> bool,
 ) -> Result<Option<ClipboardRichSettleProbe>, &'static str> {
     let initial = version(board);
-    if private(board, ignored_type) {
-        return Ok(None);
-    }
+    *sample = None;
     let board_types: Option<Retained<AnyObject>> = msg_send![board, types];
     let Some(board_types) = board_types else {
         return Ok(None);
@@ -677,7 +1071,7 @@ unsafe fn probe_clipboard_rich_settle_on_board(
     for index in 0..board_type_count {
         let kind: Retained<NSString> = msg_send![&*board_types, objectAtIndex: index];
         let kind = kind.to_string();
-        if is_priority_non_text_type(kind.as_str()) {
+        if private_pasteboard_type(&kind, ignored_type) || is_priority_non_text_type(&kind) {
             return Ok(None);
         }
         match kind.as_str() {
@@ -695,11 +1089,16 @@ unsafe fn probe_clipboard_rich_settle_on_board(
             _ => {}
         }
     }
-    if !board_has_rich {
+    let prev = previous.filter(|probe| probe.version == initial);
+    // Resolve the source before asking a provider for data, not on every settle tick.
+    // The final read always rechecks exclusions against the current focus and preferences.
+    if !board_has_rich || (prev.is_none() && !source_allowed(initial)) {
         return Ok(None);
     }
+    if version(board) != initial {
+        return Err("clipboard_changed");
+    }
 
-    let prev = previous.filter(|probe| probe.version == initial);
     let prev_html_ready = prev.is_some_and(|probe| probe.has_html);
     let prev_rtf_ready = prev.is_some_and(|probe| probe.has_rtf);
     let mut declared_type_count = 0usize;
@@ -717,9 +1116,6 @@ unsafe fn probe_clipboard_rich_settle_on_board(
         }
         for index in 0..count {
             let item: *mut AnyObject = msg_send![&**objects, objectAtIndex: index];
-            if private(item, ignored_type) {
-                return Ok(None);
-            }
             let item_types: Option<Retained<AnyObject>> = msg_send![item, types];
             let Some(item_types) = item_types else {
                 continue;
@@ -731,7 +1127,8 @@ unsafe fn probe_clipboard_rich_settle_on_board(
             for t_idx in 0..type_count {
                 let kind: Retained<NSString> = msg_send![&*item_types, objectAtIndex: t_idx];
                 let kind = kind.to_string();
-                if is_priority_non_text_type(kind.as_str()) {
+                if private_pasteboard_type(&kind, ignored_type) || is_priority_non_text_type(&kind)
+                {
                     return Ok(None);
                 }
                 match kind.as_str() {
@@ -762,7 +1159,7 @@ unsafe fn probe_clipboard_rich_settle_on_board(
         // Skip reading plain text while declared HTML/RTF data is still missing so macOS
         // does not synthesize an intermediate RTF->UTF8 fallback prematurely.
         (None, 0)
-    } else if let Some((length, hash)) = probe_plain_text_edges(board) {
+    } else if let Some((length, hash)) = probe_plain_text_edges(board, initial, sample) {
         (Some(length), hash)
     } else {
         if declared_string {
@@ -786,16 +1183,39 @@ unsafe fn probe_clipboard_rich_settle_on_board(
 }
 
 pub fn probe_clipboard_rich_settle(
+    excluded: impl Fn(&str) -> bool,
     ignored_type: impl Fn(&str) -> bool,
     previous: Option<ClipboardRichSettleProbe>,
+    sample: &mut Option<RichTextSample>,
 ) -> Result<Option<ClipboardRichSettleProbe>, &'static str> {
     if super::secure_input() {
         return Ok(None);
     }
     unsafe {
         let board = super::macos::runtime_pasteboard();
-        probe_clipboard_rich_settle_on_board(board, &ignored_type, previous)
+        probe_rich_with_sample(board, &ignored_type, previous, sample, |initial| {
+            capture_source_app(board, initial, &excluded, &ignored_type).is_some()
+        })
     }
+}
+
+unsafe fn capture_source_app(
+    board: *mut AnyObject,
+    initial: i64,
+    excluded: &impl Fn(&str) -> bool,
+    ignored_type: &impl Fn(&str) -> bool,
+) -> Option<(Option<serde_json::Value>, Option<String>)> {
+    let types: Option<Retained<NSArray<NSString>>> = msg_send![board, types];
+    let source_bundle = types
+        .as_deref()
+        .and_then(|types| pasteboard_source_bundle(board, types));
+    let remote_type = nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE;
+    let is_remote = types
+        .is_some_and(|types| types.containsObject(&NSString::from_str(remote_type)))
+        && !ignored_type(remote_type);
+    let source_app =
+        super::macos::clipboard_source_app(initial, source_bundle.as_deref(), is_remote, excluded)?;
+    Some((source_app, source_bundle))
 }
 
 /// Reads the system pasteboard on the AppKit main thread with pre-copy size limit filtering.
@@ -807,6 +1227,8 @@ pub fn read_clipboard_filtered(
     excluded: impl Fn(&str) -> bool,
     ignored_type: impl Fn(&str) -> bool,
     limits: CaptureSizeLimits,
+    sample: Option<RichTextSample>,
+    remaining: Option<&mut RemainingFiles>,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
     if super::secure_input() {
         return Ok(None);
@@ -814,16 +1236,9 @@ pub fn read_clipboard_filtered(
     unsafe {
         let board = super::macos::runtime_pasteboard();
         let initial = version(board);
-        let source_bundle = pasteboard_source_bundle(board);
-        let is_remote =
-            has_pasteboard_type(board, nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
-                && !ignored_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE);
-        let Some(source_app) = super::macos::clipboard_source_app(
-            initial,
-            source_bundle.as_deref(),
-            is_remote,
-            excluded,
-        ) else {
+        let Some((source_app, source_bundle)) =
+            capture_source_app(board, initial, &excluded, &ignored_type)
+        else {
             return Ok(None);
         };
         let resolved_bundle = source_app
@@ -832,12 +1247,14 @@ pub fn read_clipboard_filtered(
             .and_then(|bundle| bundle.as_str())
             .or(source_bundle.as_deref());
         let prefer_text_over_image = prefers_text_over_image_bundle(resolved_bundle);
-        let captured = read_version_with_options(
+        let captured = read_version_step(
             board,
             initial,
             &ignored_type,
             limits,
             prefer_text_over_image,
+            sample,
+            remaining,
         )?;
         Ok(captured.map(|(version, payload)| ClipboardCapture {
             version,
@@ -2334,14 +2751,21 @@ pub fn test_clipboard_history() -> Result<(), String> {
         ));
         let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
         let result = (|| -> Result<(), String> {
+            let image = include_bytes!("../../icons/icon.png");
+            let data = objc2_foundation::NSData::with_bytes(image);
+            let bitmap: Option<Retained<AnyObject>> =
+                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*data];
+            let bitmap = bitmap.ok_or("synthetic_image_decode")?;
+            // A complete IFD with no pixel data exercises the raw TIFF write fallback.
+            let tiff = b"II*\0\x08\0\0\0\x01\0\0\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0";
             for payload in [
                 ClipboardPayload::Text("合成 🌊\n\nUnicode".into()),
                 ClipboardPayload::Image {
-                    bytes: b"\x89PNG\r\n\x1a\n\x01\x02\x03\xff".to_vec(),
+                    bytes: image.to_vec(),
                     extension: "png".into(),
                 },
                 ClipboardPayload::Image {
-                    bytes: b"II*\0\x04\x05\x06".to_vec(),
+                    bytes: tiff.to_vec(),
                     extension: "tiff".into(),
                 },
             ] {
@@ -2370,12 +2794,6 @@ pub fn test_clipboard_history() -> Result<(), String> {
             {
                 return Err("utf16_text_not_captured".into());
             }
-            let image = include_bytes!("../../icons/icon.png");
-            let data: Retained<AnyObject> =
-                msg_send![class!(NSData), dataWithBytes: image.as_ptr(), length: image.len()];
-            let bitmap: Option<Retained<AnyObject>> =
-                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*data];
-            let bitmap = bitmap.ok_or("synthetic_image_decode")?;
             let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
             let jpeg: Option<Retained<AnyObject>> =
                 msg_send![&*bitmap, representationUsingType: 3usize, properties: &*properties];
@@ -2450,6 +2868,203 @@ pub fn test_clipboard_history() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_image_representations_preserve_bytes_and_explicit_priority() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.native-images.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let png = include_bytes!("../../icons/icon.png");
+            let data = objc2_foundation::NSData::with_bytes(png);
+            let bitmap: Retained<AnyObject> =
+                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*data];
+            let properties: Retained<AnyObject> = msg_send![class!(NSDictionary), dictionary];
+            let encode = |format: usize| {
+                let data: Retained<objc2_foundation::NSData> =
+                    msg_send![&*bitmap, representationUsingType: format, properties: &*properties];
+                data.to_vec()
+            };
+            let tiff = encode(0);
+            let gif = encode(2);
+            let jpeg = encode(3);
+            let webp = [
+                0x52, 0x49, 0x46, 0x46, 0x44, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50,
+                0x38, 0x58, 0x0a, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01,
+                0x00, 0x00, 0x41, 0x4c, 0x50, 0x48, 0x05, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x04, 0x10,
+                0x11, 0x00, 0x56, 0x50, 0x38, 0x20, 0x18, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x9d,
+                0x01, 0x2a, 0x02, 0x00, 0x02, 0x00, 0x02, 0x00, 0x34, 0x25, 0xa4, 0x00, 0x03, 0x70,
+                0x00, 0xfe, 0xfb, 0x94, 0x00, 0x00,
+            ];
+            let formats: [(&str, &[u8], &str); 5] = [
+                ("public.png", png, "png"),
+                ("public.tiff", &tiff, "tiff"),
+                ("org.webmproject.webp", &webp, "webp"),
+                ("com.compuserve.gif", &gif, "gif"),
+                ("public.jpeg", &jpeg, "jpg"),
+            ];
+            let capture = |representations: &[(&str, &[u8], &str)]| {
+                let _: isize = msg_send![board, clearContents];
+                let items: Retained<AnyObject> =
+                    msg_send![class!(NSMutableArray), arrayWithCapacity: representations.len()];
+                for &(kind, bytes, _) in representations {
+                    let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                    set_bytes(&item, kind, bytes).unwrap();
+                    let _: () = msg_send![&*items, addObject: &*item];
+                }
+                let written: bool = msg_send![board, writeObjects: &*items];
+                assert!(written);
+                read(board).map(|capture| capture.map(|(_, payload)| payload))
+            };
+            let results = [
+                capture(&formats[2..3]),
+                capture(&formats[3..4]),
+                capture(&formats[4..]),
+                capture(&[formats[4], formats[1]]),
+                capture(&[formats[1], formats[0]]),
+                capture(&[("public.png", &png[..8], "png"), formats[2]]),
+                capture(&[
+                    ("public.jpeg", &jpeg[..jpeg.len() / 2], "jpg"),
+                    ("public.utf8-plain-text", b"fallback", ""),
+                ]),
+            ];
+            let _: () = msg_send![board, releaseGlobally];
+            for (result, &(_, bytes, extension)) in results[..6].iter().zip([
+                &formats[2],
+                &formats[3],
+                &formats[4],
+                &formats[1],
+                &formats[0],
+                &formats[2],
+            ]) {
+                assert!(
+                    matches!(result, Ok(Some(ClipboardPayload::Image { bytes: actual, extension: ext })) if actual == bytes && ext == extension),
+                    "expected {extension}, got {:?}",
+                    result.as_ref().map(|payload| match payload {
+                        Some(ClipboardPayload::Image { bytes, extension }) =>
+                            Some((bytes.len(), extension)),
+                        _ => None,
+                    })
+                );
+            }
+            assert_eq!(
+                results[6],
+                Ok(Some(ClipboardPayload::Text("fallback".into())))
+            );
+        }
+    }
+
+    #[test]
+    fn native_file_batches_preserve_paths_and_reject_privacy_and_count_violations() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.native-files.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let publish = |count: usize, extra: Option<(&str, &str)>| {
+                let _: isize = msg_send![board, clearContents];
+                let items: Retained<AnyObject> =
+                    msg_send![class!(NSMutableArray), arrayWithCapacity: count + 1];
+                let mut expected = Vec::with_capacity(count);
+                for index in 0..count {
+                    let path = match index {
+                        0..=1 => "/nami-synthetic/local.txt".into(),
+                        2 => "/nami-synthetic/空 格#%.txt".into(),
+                        _ => format!("/nami-synthetic/{index}.txt"),
+                    };
+                    let ns_path = NSString::from_str(&path);
+                    let url: Retained<AnyObject> =
+                        msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+                    let value: Retained<NSString> = msg_send![&*url, absoluteString];
+                    let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                    set_bytes(&item, "public.file-url", value.to_string().as_bytes()).unwrap();
+                    let _: () = msg_send![&*items, addObject: &*item];
+                    expected.push(path);
+                }
+                if let Some((kind, value)) = extra {
+                    let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                    set_bytes(&item, kind, value.as_bytes()).unwrap();
+                    let _: () = msg_send![&*items, addObject: &*item];
+                }
+                let written: bool = msg_send![board, writeObjects: &*items];
+                assert!(written);
+                expected
+            };
+            for count in [1000, MAX_FILE_COUNT] {
+                let expected = publish(count, None);
+                let types: Retained<NSArray<NSString>> = msg_send![board, types];
+                assert_eq!(pasteboard_source_bundle(board, &types), None);
+                assert_eq!(
+                    read(board).map(|capture| capture.map(|(_, payload)| payload)),
+                    Ok(Some(ClipboardPayload::Files(expected)))
+                );
+            }
+            let start_batch = || {
+                let mut remaining = RemainingFiles::default();
+                let (version, payload) = read_version_step(
+                    board,
+                    version(board),
+                    &|_| false,
+                    CaptureSizeLimits::unbounded_strict(),
+                    false,
+                    None,
+                    Some(&mut remaining),
+                )
+                .unwrap()
+                .unwrap();
+                assert!(remaining.pending());
+                assert!(
+                    matches!(&payload, ClipboardPayload::Files(paths) if paths.len() == FILES_PER_TURN)
+                );
+                (
+                    ClipboardCapture {
+                        version,
+                        payload,
+                        source_app: None,
+                    },
+                    remaining,
+                )
+            };
+            let expected = publish(2 * FILES_PER_TURN + 1, None);
+            let (mut capture, mut remaining) = start_batch();
+            assert!(!remaining.advance(board, &mut capture, &|_| false).unwrap());
+            assert!(remaining.advance(board, &mut capture, &|_| false).unwrap());
+            assert_eq!(capture.payload, ClipboardPayload::Files(expected));
+            let (mut capture, mut remaining) = start_batch();
+            publish(1, None);
+            assert_eq!(
+                remaining.advance(board, &mut capture, &|_| false),
+                Err("clipboard_changed")
+            );
+            let expected = publish(
+                3,
+                Some(("public.file-url", "https://example.invalid/not-a-file")),
+            );
+            assert_eq!(
+                read(board).map(|capture| capture.map(|(_, payload)| payload)),
+                Ok(Some(ClipboardPayload::Files(expected)))
+            );
+            publish(3, Some(("example.synthetic.ignored", "hidden")));
+            assert_eq!(
+                read_version(
+                    board,
+                    version(board),
+                    &|kind| kind == "example.synthetic.ignored",
+                    CaptureSizeLimits::unbounded_strict()
+                ),
+                Ok(None)
+            );
+            publish(
+                MAX_FILE_COUNT,
+                Some(("public.utf8-plain-text", "over item limit")),
+            );
+            assert_eq!(read(board), Err("clipboard_capture_limit"));
+            let _: () = msg_send![board, releaseGlobally];
+        }
+    }
 
     #[test]
     fn file_urls_take_precedence_over_auxiliary_pasteboard_images_during_capture() {
@@ -2763,10 +3378,20 @@ mod tests {
             let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
             let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
             let _: bool = msg_send![&*item, setString: ns_string!("com.apple.finder"), forType: ns_string!("org.nspasteboard.source")];
-            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObject: &*item];
+            let invalid: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            set_bytes(&invalid, "org.nspasteboard.source", b"dev.local.nami").unwrap();
+            let unrelated: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            set_bytes(&unrelated, "public.utf8-plain-text", b"no source here").unwrap();
+            let entries = [
+                Retained::as_ptr(&invalid),
+                Retained::as_ptr(&unrelated),
+                Retained::as_ptr(&item),
+            ];
+            let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObjects: entries.as_ptr(), count: entries.len()];
             let _: bool = msg_send![board, writeObjects: &*items];
+            let types: Retained<NSArray<NSString>> = msg_send![board, types];
             assert_eq!(
-                pasteboard_source_bundle(board),
+                pasteboard_source_bundle(board, &types),
                 Some("com.apple.finder".into())
             );
             let _: () = msg_send![board, releaseGlobally];
@@ -3216,6 +3841,143 @@ mod tests {
     }
 
     #[test]
+    fn truncated_images_do_not_preempt_plain_text() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.truncated.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let png = include_bytes!("../../icons/icon.png");
+            let cases: [(&str, &[u8]); 5] = [
+                ("public.png", &png[..8]),
+                ("public.png", &png[..png.len() - 12]),
+                ("public.tiff", b"II*\0\x08\0\0\0\x01\0"),
+                ("org.webmproject.webp", b"RIFF\x18\0\0\0WEBP"),
+                ("com.compuserve.gif", b"GIF89a\x01\0\x01\0"),
+            ];
+            let results = cases.map(|(kind, bytes)| {
+                let _: isize = msg_send![board, clearContents];
+                let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                set_bytes(&item, kind, bytes).unwrap();
+                set_bytes(&item, "public.utf8-plain-text", b"recovered text").unwrap();
+                let items: Retained<AnyObject> =
+                    msg_send![class!(NSArray), arrayWithObject: &*item];
+                let _: bool = msg_send![board, writeObjects: &*items];
+                read(board).map(|capture| capture.map(|(_, payload)| payload))
+            });
+            let _: () = msg_send![board, releaseGlobally];
+            for ((kind, _), result) in cases.into_iter().zip(results) {
+                assert!(
+                    matches!(result, Ok(Some(ClipboardPayload::Text(text))) if text == "recovered text"),
+                    "{kind}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn merged_pasteboard_text_takes_precedence_over_item_formatting() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.merged-body.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let cases = [
+                b"<p>first item</p>".as_slice(),
+                b"<p>first item</p><p>second item</p>".as_slice(),
+            ];
+            let results = cases.map(|html| {
+                let _: isize = msg_send![board, clearContents];
+                let first: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                let second: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                set_bytes(&first, "public.utf8-plain-text", b"first item").unwrap();
+                set_bytes(&first, "public.html", html).unwrap();
+                set_bytes(&second, "public.utf8-plain-text", b"second item").unwrap();
+                set_bytes(&second, "public.rtf", br"{\rtf1 second item}").unwrap();
+                let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObjects: [Retained::as_ptr(&first), Retained::as_ptr(&second)].as_ptr(), count: 2usize];
+                let _: bool = msg_send![board, writeObjects: &*items];
+                read(board).map(|capture| capture.map(|(_, payload)| payload))
+            });
+            let _: () = msg_send![board, releaseGlobally];
+            let text = "first item\nsecond item".to_owned();
+            assert_eq!(
+                results,
+                [
+                    Ok(Some(ClipboardPayload::Text(text.clone()))),
+                    Ok(Some(ClipboardPayload::Text(text)))
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_uses_valid_pasteboard_candidates_or_keeps_encoding_error() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.invalid-utf8.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let html = b"<p>recovered text</p>";
+            let url = b"https://example.com/fallback";
+            let png = include_bytes!("../../icons/icon.png");
+            let cases: [(&str, &[u8], bool); 5] = [
+                ("public.html", html, false),
+                ("public.url", url, false),
+                ("public.png", png, true),
+                ("public.utf8-plain-text", b"next item", false),
+                ("", b"", false),
+            ];
+            let results = cases.map(|(kind, bytes, office)| {
+                let _: isize = msg_send![board, clearContents];
+                let first: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                let mut entries = vec![Retained::as_ptr(&first)];
+                let second: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                set_bytes(&first, "public.utf8-plain-text", b"\xff").unwrap();
+                match kind {
+                    "public.utf8-plain-text" => {
+                        set_bytes(&second, kind, bytes).unwrap();
+                        entries.push(Retained::as_ptr(&second));
+                    }
+                    "" => {}
+                    _ => set_bytes(&first, kind, bytes).unwrap(),
+                }
+                let items: Retained<AnyObject> = msg_send![class!(NSArray), arrayWithObjects: entries.as_ptr(), count: entries.len()];
+                let _: bool = msg_send![board, writeObjects: &*items];
+                read_version_with_options(board, version(board), &|_| false, CaptureSizeLimits::unbounded_strict(), office)
+                    .map(|capture| capture.map(|(_, payload)| payload))
+            });
+            let _: () = msg_send![board, releaseGlobally];
+            assert_eq!(
+                results[0],
+                Ok(Some(ClipboardPayload::RichText {
+                    text: "recovered text".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(html.to_vec()),
+                        rtf: None
+                    },
+                }))
+            );
+            assert_eq!(
+                results[1],
+                Ok(Some(ClipboardPayload::Text(
+                    "https://example.com/fallback".into()
+                )))
+            );
+            assert!(
+                matches!(&results[2], Ok(Some(ClipboardPayload::Image { bytes, extension })) if bytes == png && extension == "png")
+            );
+            assert_eq!(
+                results[3],
+                Ok(Some(ClipboardPayload::Text("next item".into())))
+            );
+            assert_eq!(results[4], Err("clipboard_text_encoding"));
+        }
+    }
+
+    #[test]
     fn rtf_and_html_fallbacks_work_without_plain_text_and_merge_multi_item_pasteboards() {
         unsafe {
             let name = NSString::from_str(&format!(
@@ -3314,6 +4076,103 @@ mod tests {
     }
 
     #[test]
+    fn rich_probe_checks_each_declared_type_once_per_board_and_item() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.rich-probe.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            write(
+                board,
+                &ClipboardPayload::RichText {
+                    text: "Example".into(),
+                    formatting: ClipboardTextFormatting {
+                        html: Some(b"<b>Example</b>".to_vec()),
+                        rtf: None,
+                    },
+                },
+            )
+            .unwrap();
+            let checks = std::cell::Cell::new(0);
+            let probe = probe_clipboard_rich_settle_on_board(
+                board,
+                &|ty| {
+                    if ty == "public.html" {
+                        checks.set(checks.get() + 1);
+                    }
+                    false
+                },
+                None,
+                |_| true,
+            )
+            .unwrap()
+            .unwrap();
+            let _: () = msg_send![board, releaseGlobally];
+            assert!(probe.has_html);
+            assert_eq!(checks.get(), 2);
+        }
+    }
+
+    #[test]
+    fn rich_sample_is_limited_and_cannot_cross_versions() {
+        unsafe {
+            let name = NSString::from_str(&format!(
+                "dev.local.nami.rich-sample.{}",
+                uuid::Uuid::new_v4()
+            ));
+            let board: *mut AnyObject = msg_send![class!(NSPasteboard), pasteboardWithName: &*name];
+            let rich = ClipboardPayload::RichText {
+                text: "Example".into(),
+                formatting: ClipboardTextFormatting {
+                    html: Some(b"<b>Example</b>".to_vec()),
+                    rtf: None,
+                },
+            };
+            let initial = write(board, &rich).unwrap();
+            let sample = || {
+                let mut data = None;
+                let probe = probe_rich_with_sample(board, &|_| false, None, &mut data, |_| true)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(probe.text_len, Some(7));
+                assert!(data.is_some());
+                data
+            };
+            let limits = CaptureSizeLimits::unbounded_strict();
+            let result =
+                read_version_step(board, initial, &|_| false, limits, false, sample(), None)
+                    .unwrap();
+            assert_eq!(result, Some((initial, rich)));
+            let small = CaptureSizeLimits {
+                max_text_bytes: Some(6),
+                ..limits
+            };
+            assert_eq!(
+                read_version_step(board, initial, &|_| false, small, false, sample(), None),
+                Ok(None)
+            );
+            assert_eq!(
+                read_version_step(
+                    board,
+                    initial,
+                    &|ty| ty == "public.html",
+                    limits,
+                    false,
+                    sample(),
+                    None
+                ),
+                Ok(None)
+            );
+            let previous = sample();
+            let next = write(board, &ClipboardPayload::Text("New".into())).unwrap();
+            let stale = read_version_step(board, next, &|_| false, limits, false, previous, None);
+            let _: () = msg_send![board, releaseGlobally];
+            assert_eq!(stale, Err("clipboard_changed"));
+        }
+    }
+
+    #[test]
     fn rich_settle_probe_detects_webkit_multi_step_write_on_same_change_count() {
         unsafe {
             let name = NSString::from_str(&format!(
@@ -3326,7 +4185,7 @@ mod tests {
             let _: isize = msg_send![board, clearContents];
             let _: bool = msg_send![board, setString: ns_string!("plain only"), forType: ns_string!("public.utf8-plain-text")];
             assert_eq!(
-                probe_clipboard_rich_settle_on_board(board, &|_| false, None).unwrap(),
+                probe_clipboard_rich_settle_on_board(board, &|_| false, None, |_| true).unwrap(),
                 None
             );
 
@@ -3352,7 +4211,16 @@ mod tests {
             let _: bool = msg_send![board, setData: &*rtf_data, forType: ns_string!("public.rtf")];
             assert_eq!(version(board), cc_declared as i64);
 
-            let mid_probe = probe_clipboard_rich_settle_on_board(board, &|_| false, None)
+            assert_eq!(
+                probe_clipboard_rich_settle_on_board(board, &|_| false, None, |_| false).unwrap(),
+                None
+            );
+            assert_eq!(
+                probe_clipboard_rich_settle_on_board(board, &|_| false, None, |_| false).unwrap(),
+                None,
+                "excluded sources must not start the settle loop"
+            );
+            let mid_probe = probe_clipboard_rich_settle_on_board(board, &|_| false, None, |_| true)
                 .unwrap()
                 .expect("rich pasteboard must produce settle probe");
             assert_eq!(mid_probe.version, cc_declared as i64);
@@ -3373,9 +4241,11 @@ mod tests {
             assert_eq!(version(board), cc_declared as i64);
 
             let after_html =
-                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(mid_probe))
-                    .unwrap()
-                    .expect("probe after html");
+                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(mid_probe), |_| {
+                    panic!("repeated source lookup for unchanged version")
+                })
+                .unwrap()
+                .expect("probe after html");
             assert!(!after_html.incomplete_declared_data);
             assert!(after_html.has_html);
             assert!(after_html.has_rtf);
@@ -3386,7 +4256,7 @@ mod tests {
             assert_eq!(version(board), cc_declared as i64);
 
             let final_probe =
-                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(after_html))
+                probe_clipboard_rich_settle_on_board(board, &|_| false, Some(after_html), |_| true)
                     .unwrap()
                     .expect("probe after final string");
             assert!(!final_probe.incomplete_declared_data);
@@ -3722,7 +4592,8 @@ mod tests {
             let data: Retained<AnyObject> =
                 msg_send![class!(NSMutableData), dataWithLength: 2 * BYTES_PER_MIB];
             let raw_ptr: *mut u8 = msg_send![&*data, mutableBytes];
-            std::ptr::copy_nonoverlapping(b"\x89PNG\r\n\x1a\n".as_ptr(), raw_ptr, 8);
+            let png = include_bytes!("../../icons/icon.png");
+            std::ptr::copy_nonoverlapping(png.as_ptr(), raw_ptr, png.len());
             let _: bool = msg_send![board, setData: &*data, forType: ns_string!("public.png")];
 
             // With a 1 MiB user limit, the 2 MiB image is skipped pre-copy.
@@ -4275,9 +5146,10 @@ mod tests {
                 Some(ClipboardPayload::Text("text survives corrupt png".into()))
             );
 
-            // 3. Valid org.webmproject.webp and com.compuserve.gif payloads capture as Image.
+            // 3. Explicit WebP and GIF containers can be captured without decoding pixels.
             let _: isize = msg_send![board, clearContents];
-            let webp = objc2_foundation::NSData::with_bytes(b"RIFF\x18\0\0\0WEBPVP8 synthetic");
+            let webp =
+                objc2_foundation::NSData::with_bytes(b"RIFF\x12\0\0\0WEBPVP8 \x06\0\0\0sample");
             let _: bool =
                 msg_send![board, setData: &*webp, forType: ns_string!("org.webmproject.webp")];
             let initial = version(board);
@@ -4294,7 +5166,7 @@ mod tests {
             ));
 
             let _: isize = msg_send![board, clearContents];
-            let gif = objc2_foundation::NSData::with_bytes(b"GIF89a\x01\0\x01\0synthetic");
+            let gif = objc2_foundation::NSData::with_bytes(b"GIF89a\x01\0\x01\0synthetic\x3b");
             let _: bool =
                 msg_send![board, setData: &*gif, forType: ns_string!("com.compuserve.gif")];
             let initial = version(board);

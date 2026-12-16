@@ -4771,6 +4771,9 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             return Ok(());
         }
     }
+    if target == "clipboard" && state.clipboard_enabled.load(Ordering::SeqCst) {
+        state.capture_suspend.request_poll();
+    }
     let settings_existed = target == "settings" && app.get_window("settings").is_some();
     let window = create(app, target)?;
     if target == "settings" {
