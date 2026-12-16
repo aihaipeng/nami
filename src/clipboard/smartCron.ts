@@ -139,8 +139,8 @@ export function parseSmartCron(trimmed: string): SmartCron | null {
   const fields = trimmed.split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return null;
 
-  // Reject plain integer lists (e.g. "1 2 3 4 5", "1 2 3 4 5 6") with no cron syntax or aliases.
-  if (!fields.some((field) => /[*\/,\-?]|[A-Za-z]/.test(field))) return null;
+  // Require at least one wildcard '*' so plain numbers/dates/month fragments never match as cron.
+  if (!fields.some((field) => field.includes('*'))) return null;
   // Reject 5-field multiplication expressions such as "2 * 3 * 4".
   if (
     fields.length === 5

@@ -12,14 +12,11 @@ export interface SmartId {
 
 const UUID_RE = /^(?:urn:uuid:)?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/i;
 const WRAPPED_OBJECT_ID_RE = /^(?:new +)?ObjectId\( *['"]([0-9a-f]{24})['"] *\)$/i;
-const BARE_OBJECT_ID_RE = /^[0-9a-f]{24}$/i;
 
 // 100-nanosecond intervals between 1582-10-15T00:00:00Z and 1970-01-01T00:00:00Z.
 const UUID_GREGORIAN_OFFSET_100NS = 122192928000000000n;
 const MIN_ID_EPOCH_MS = 1_000_000_000_000; // 2001-09-09T01:46:40Z
 const MAX_ID_EPOCH_MS = 4_102_444_800_000; // 2100-01-01T00:00:00Z
-const MIN_BARE_OBJECT_ID_SECONDS = 1_262_304_000; // 2010-01-01T00:00:00Z
-const MAX_BARE_OBJECT_ID_SECONDS = 2_208_988_800; // 2040-01-01T00:00:00Z
 
 const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const CROCKFORD_VALUES = new Int8Array(128).fill(-1);
@@ -29,21 +26,6 @@ for (let i = 0; i < CROCKFORD_ALPHABET.length; i += 1) {
   if (upper >= 65 && upper <= 90) {
     CROCKFORD_VALUES[upper + 32] = i;
   }
-}
-
-function isTrivialHexPattern(hex: string): boolean {
-  const lower = hex.toLowerCase();
-  const first = lower.charCodeAt(0);
-  let allSame = true;
-  for (let i = 1; i < lower.length; i += 1) {
-    if (lower.charCodeAt(i) !== first) {
-      allSame = false;
-      break;
-    }
-  }
-  if (allSame) return true;
-  return '0123456789abcdef0123456789abcdef'.includes(lower)
-    || 'fedcba9876543210fedcba9876543210'.includes(lower);
 }
 
 function extractGregorianUuidMs(ticks: bigint): number | null {
@@ -159,24 +141,14 @@ function parseUlid(trimmed: string): SmartId | null {
 }
 
 function parseObjectId(trimmed: string): SmartId | null {
-  let rawHex: string | null = null;
-  let wrapped = false;
-
-  if (trimmed.length === 24) {
-    if (!BARE_OBJECT_ID_RE.test(trimmed) || isTrivialHexPattern(trimmed)) return null;
-    rawHex = trimmed.toLowerCase();
-  } else if (trimmed.length >= 36 && trimmed.length <= 52) {
-    const match = WRAPPED_OBJECT_ID_RE.exec(trimmed);
-    if (!match) return null;
-    rawHex = match[1].toLowerCase();
-    wrapped = true;
-  } else {
-    return null;
-  }
+  if (trimmed.length < 36 || trimmed.length > 52) return null;
+  const match = WRAPPED_OBJECT_ID_RE.exec(trimmed);
+  if (!match) return null;
+  const rawHex = match[1].toLowerCase();
 
   const seconds = Number.parseInt(rawHex.slice(0, 8), 16);
-  const minSeconds = wrapped ? MIN_ID_EPOCH_MS / 1000 : MIN_BARE_OBJECT_ID_SECONDS;
-  const maxSeconds = wrapped ? MAX_ID_EPOCH_MS / 1000 : MAX_BARE_OBJECT_ID_SECONDS;
+  const minSeconds = MIN_ID_EPOCH_MS / 1000;
+  const maxSeconds = MAX_ID_EPOCH_MS / 1000;
   if (!Number.isSafeInteger(seconds) || seconds < minSeconds || seconds > maxSeconds) return null;
 
   const epochMs = seconds * 1000;
@@ -189,12 +161,12 @@ function parseObjectId(trimmed: string): SmartId | null {
     timestampUnit: 'seconds',
     compact: null,
     uuidEquivalent: null,
-    hex: wrapped ? rawHex : null,
+    hex: rawHex,
   };
 }
 
 export function parseSmartId(trimmed: string): SmartId | null {
   const len = trimmed.length;
-  if (len < 24 || len > 52 || trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
+  if (len < 26 || len > 52 || trimmed.indexOf('\n') !== -1 || trimmed.indexOf('\r') !== -1) return null;
   return parseUuid(trimmed) ?? parseUlid(trimmed) ?? parseObjectId(trimmed);
 }
