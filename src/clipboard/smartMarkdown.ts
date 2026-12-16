@@ -45,52 +45,16 @@ const ORDERED_ITEM_RE = /^[ \t]{0,3}(\d{1,6})\.[ \t]+(.*)$/;
 const TASK_PREFIX_RE = /^\[([ xX])\][ \t]+(.*)$/;
 const BLOCKQUOTE_RE = /^[ \t]{0,3}>[ \t]?(.*)$/;
 
-const STRONG_SIGNAL_RE = /\*\*(?!\s)[^*\r\n]+?(?<!\s)\*\*|~~(?!\s)[^~\r\n]+?(?<!\s)~~/;
-const LINK_SIGNAL_RE = /!?\[[^\[\]\r\n]+\]\((?:https?:\/\/|mailto:|\/|#)[^)\s\r\n]+\)/i;
-const INLINE_CODE_SIGNAL_RE = /`[^`\r\n]+`/;
-const CODE_LINE_RE = /^(?:import\s+|export\s+|from\s+\S+\s+import\s+|def\s+\w+\s*\(|class\s+\w+|function\s+\w+|(?:const|let|var)\s+\w+\s*=|pub\s+(?:fn|struct|enum|mod)\s+|fn\s+\w+\s*\(|package\s+\w+|#include\b)/;
-
-function isSqlSelectFromLine(stripped: string): boolean {
-  if (!stripped.startsWith('SELECT') || stripped.length < 13) return false;
-  let i = 6;
-  while (i < stripped.length) {
-    const code = stripped.charCodeAt(i);
-    if (code !== 32 && (code < 9 || code > 13)) break;
-    i += 1;
-  }
-  if (i === 6 || i >= stripped.length) return false;
-  let searchFrom = i + 1;
-  while (searchFrom < stripped.length) {
-    const idx = stripped.indexOf('FROM', searchFrom);
-    if (idx === -1) return false;
-    const prev = stripped.charCodeAt(idx - 1);
-    const prevIsWs = prev === 32 || (prev >= 9 && prev <= 13);
-    const next = idx + 4 < stripped.length ? stripped.charCodeAt(idx + 4) : 32;
-    const nextIsBoundary = !(
-      (next >= 48 && next <= 57)
-      || (next >= 65 && next <= 90)
-      || (next >= 97 && next <= 122)
-      || next === 95
-    );
-    if (prevIsWs && nextIsBoundary) return true;
-    searchFrom = idx + 4;
-  }
-  return false;
-}
+const LINK_SIGNAL_RE = /!?\[[^\[\]\r\n]+\]\((?:https?:\/\/|mailto:)[^)\s\r\n]+\)/i;
 
 function hasMarkdownHintChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     const ch = text.charCodeAt(i);
     if (
-      ch === 35 // '#'
-      || ch === 96 // '`'
-      || ch === 42 // '*'
+      ch === 96 // '`'
       || ch === 126 // '~'
       || ch === 124 // '|'
-      || ch === 62 // '>'
       || ch === 91 // '['
-      || ch === 45 // '-'
-      || ch === 43 // '+'
     ) {
       return true;
     }
@@ -157,44 +121,42 @@ function isRepeatedFenceChar(trimmedLine: string, fenceCode: number, minLen: num
   return true;
 }
 
-function exceedsMarkdownLineLimit(text: string, maxLines: number): boolean {
-  let lineCount = 1;
-  let nlIdx = text.indexOf('\n');
-  while (nlIdx !== -1) {
-    lineCount += 1;
-    if (lineCount > maxLines) return true;
-    nlIdx = text.indexOf('\n', nlIdx + 1);
-  }
-  return false;
-}
-
+/**
+ * Zero-heuristic Markdown detector (single-pass cursor scan, no array allocation).
+ * Matches only unambiguous Markdown anchors:
+ * 1. Paired fenced code block (```...``` or ~~~...~~~)
+ * 2. GFM table header + separator row (|---|---|)
+ * 3. Standard Markdown link/image [label](https://... | http://... | mailto:...)
+ */
 export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
-  if (trimmed.length < 8 || trimmed.length > MAX_SMART_MARKDOWN_CHARS || !hasMarkdownHintChar(trimmed)) {
+  const len = trimmed.length;
+  if (len < 8 || len > MAX_SMART_MARKDOWN_CHARS || !hasMarkdownHintChar(trimmed)) {
     return null;
   }
   if (trimmed.startsWith('#!')) return null;
-  if (exceedsMarkdownLineLimit(trimmed, MAX_SMART_MARKDOWN_LINES)) return null;
 
-  const lines = trimmed.split(/\r?\n/);
   let inFenceCode = 0;
   let inFenceLen = 0;
-  let hasHeading = false;
-  let hasEmphasis = false;
-  let hasLink = false;
-  let hasBlockquote = false;
-  let hasInlineCode = false;
-  let hasHr = false;
-  let listItemCount = 0;
-  let hasTaskItem = false;
-  let nonEmptyLines = 0;
-  let codeLikeLines = 0;
+  let lineCount = 0;
+  let prevLine = '';
+  let hasPrevLine = false;
+  let pos = 0;
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
+  while (pos <= len) {
+    let nl = trimmed.indexOf('\n', pos);
+    if (nl === -1) nl = len;
+    const rawEnd = nl > pos && trimmed.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    const line = trimmed.slice(pos, rawEnd);
+    pos = nl + 1;
+
+    lineCount += 1;
+    if (lineCount > MAX_SMART_MARKDOWN_LINES) return null;
+
     if (inFenceCode !== 0) {
       if (isRepeatedFenceChar(line.trim(), inFenceCode, inFenceLen)) {
         return { kind: 'markdown' };
       }
+      if (nl === len) break;
       continue;
     }
 
@@ -202,69 +164,25 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
     if (fenceOpen) {
       inFenceCode = fenceOpen[1].charCodeAt(0);
       inFenceLen = fenceOpen[1].length;
+      hasPrevLine = false;
+      if (nl === len) break;
       continue;
     }
 
-    const stripped = line.trim();
-    if (!stripped) continue;
-    nonEmptyLines += 1;
-
-    if (
-      !hasLink
-      && !hasEmphasis
-      && (CODE_LINE_RE.test(stripped) || isSqlSelectFromLine(stripped) || stripped.endsWith(';') || stripped.endsWith('{') || stripped === '}')
-    ) {
-      codeLikeLines += 1;
+    if (hasPrevLine && prevLine.includes('|') && TABLE_SEP_RE.test(line)) {
+      if (splitTableRow(prevLine).length >= 2) return { kind: 'markdown' };
     }
 
-    if (i + 1 < lines.length && line.includes('|') && TABLE_SEP_RE.test(lines[i + 1])) {
-      if (splitTableRow(line).length >= 2) return { kind: 'markdown' };
-    }
-    if (!hasHeading && HEADING_RE.test(line)) hasHeading = true;
-    if (!hasHr && HR_RE.test(line)) hasHr = true;
-    if (!hasBlockquote && BLOCKQUOTE_RE.test(line) && stripped.length > 1) hasBlockquote = true;
-    if (!hasEmphasis && STRONG_SIGNAL_RE.test(line)) hasEmphasis = true;
-    if (!hasLink && line.includes('](') && LINK_SIGNAL_RE.test(line)) hasLink = true;
-    if (!hasInlineCode && INLINE_CODE_SIGNAL_RE.test(line)) hasInlineCode = true;
-
-    if (listItemCount < 2 && !hasTaskItem) {
-      const unordered = UNORDERED_ITEM_RE.exec(line);
-      if (unordered) {
-        listItemCount += 1;
-        if (TASK_PREFIX_RE.test(unordered[1])) hasTaskItem = true;
-      } else if (ORDERED_ITEM_RE.test(line)) {
-        listItemCount += 1;
-      }
+    if (line.includes('](') && LINK_SIGNAL_RE.test(line)) {
+      return { kind: 'markdown' };
     }
 
-    if (hasLink || hasEmphasis) {
-      let signals = 0;
-      if (hasHeading) signals += 1;
-      if (hasEmphasis) signals += 1;
-      if (hasLink) signals += 1;
-      if (hasBlockquote) signals += 1;
-      if (hasInlineCode) signals += 1;
-      if (hasHr) signals += 1;
-      if (listItemCount >= 2 || hasTaskItem) signals += 1;
-      if (signals >= 2) return { kind: 'markdown' };
-    }
+    prevLine = line;
+    hasPrevLine = true;
+    if (nl === len) break;
   }
 
-  // Exclude code/config snippets (e.g. Python/Shell/JS files with `# comments`) when no strong Markdown prose exists.
-  if (!hasLink && !hasEmphasis && nonEmptyLines >= 2 && codeLikeLines / nonEmptyLines >= 0.4) {
-    return null;
-  }
-
-  let signals = 0;
-  if (hasHeading) signals += 1;
-  if (hasEmphasis) signals += 1;
-  if (hasLink) signals += 1;
-  if (hasBlockquote) signals += 1;
-  if (hasInlineCode) signals += 1;
-  if (hasHr) signals += 1;
-  if (listItemCount >= 2 || hasTaskItem) signals += 1;
-
-  return signals >= 2 ? { kind: 'markdown' } : null;
+  return null;
 }
 
 function findClosingDelimiter(text: string, from: number, delimiter: string): number {

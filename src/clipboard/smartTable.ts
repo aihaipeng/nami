@@ -1,4 +1,4 @@
-export type SmartTableFormat = 'tsv' | 'csv';
+export type SmartTableFormat = 'tsv';
 
 export type SmartTable = {
   kind: 'table';
@@ -35,23 +35,14 @@ function stripEdgeNewlines(raw: string): string {
   return start === 0 && end === raw.length ? raw : raw.slice(start, end);
 }
 
-type DelimitedParseResult = {
-  rows: string[][];
-  unquotedSpacedAfterComma: number;
-  totalFollowingCells: number;
-};
-
-function parseDelimited(text: string, delimiter: '\t' | ','): DelimitedParseResult | null {
+function parseTsvDelimited(text: string): string[][] | null {
   const rows: string[][] = [];
   let row: string[] = [];
   let i = 0;
   const len = text.length;
-  let unquotedSpacedAfterComma = 0;
-  let totalFollowingCells = 0;
 
   while (i <= len) {
     let cell = '';
-    const isFollowing = row.length > 0;
     if (i < len && text[i] === '"') {
       i += 1;
       let closed = false;
@@ -72,31 +63,21 @@ function parseDelimited(text: string, delimiter: '\t' | ','): DelimitedParseResu
       }
       if (!closed) return null;
       // After a closing quote, RFC 4180 only permits delimiter, line break, or EOF.
-      if (i < len && text[i] !== delimiter && text[i] !== '\n' && text[i] !== '\r') {
+      if (i < len && text[i] !== '\t' && text[i] !== '\n' && text[i] !== '\r') {
         return null;
       }
-      if (isFollowing) totalFollowingCells += 1;
     } else {
       const start = i;
-      while (i < len && text[i] !== delimiter && text[i] !== '\n' && text[i] !== '\r') {
+      while (i < len && text[i] !== '\t' && text[i] !== '\n' && text[i] !== '\r') {
         i += 1;
       }
       cell = text.slice(start, i);
-      if (isFollowing) {
-        totalFollowingCells += 1;
-        if (delimiter === ',' && cell.length > 0 && cell[0] === ' ') {
-          unquotedSpacedAfterComma += 1;
-        }
-      }
-      if (delimiter === ',') {
-        cell = cell.trim();
-      }
     }
 
     row.push(cell);
     if (row.length > MAX_SMART_TABLE_COLS) return null;
 
-    if (i < len && text[i] === delimiter) {
+    if (i < len && text[i] === '\t') {
       i += 1;
       continue;
     }
@@ -118,7 +99,7 @@ function parseDelimited(text: string, delimiter: '\t' | ','): DelimitedParseResu
     if (i >= len) break;
   }
 
-  return { rows, unquotedSpacedAfterComma, totalFollowingCells };
+  return rows;
 }
 
 function hasConsistentColumns(rows: string[][]): number {
@@ -144,10 +125,9 @@ function looksLikeCodeRows(rows: string[][]): boolean {
 }
 
 function validateTsv(text: string): string[][] | null {
-  if (!text.includes('\t')) return null;
-  const parsed = parseDelimited(text, '\t');
-  if (!parsed) return null;
-  const { rows } = parsed;
+  if (!text.includes('\t') || (!text.includes('\n') && !text.includes('\r'))) return null;
+  const rows = parseTsvDelimited(text);
+  if (!rows || rows.length < 2) return null;
   const cols = hasConsistentColumns(rows);
   if (cols === 0) return null;
 
@@ -160,72 +140,7 @@ function validateTsv(text: string): string[][] | null {
     }
   }
   if (!hasNonEmptyFirstCol || nonEmptyCells < 2) return null;
-
-  if (rows.length === 1) {
-    // Single-row TSV (e.g. copying one full Excel row for cell-by-cell form filling):
-    // require >= 3 columns and reject indented / code-like single lines.
-    if (cols < 3) return null;
-    if (rows[0][0].trim().length === 0) return null;
-    if (looksLikeCodeRows(rows)) return null;
-    return rows;
-  }
-
   if (looksLikeCodeRows(rows)) return null;
-  return rows;
-}
-
-function validateCsv(text: string): string[][] | null {
-  if (!text.includes(',')) return null;
-  const trimmed = text.trim();
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}'))
-    || (trimmed.startsWith('[') && trimmed.endsWith(']'))
-  ) {
-    return null;
-  }
-
-  const parsed = parseDelimited(text, ',');
-  if (!parsed) return null;
-  const { rows, unquotedSpacedAfterComma, totalFollowingCells } = parsed;
-  const cols = hasConsistentColumns(rows);
-  if (cols === 0) return null;
-
-  // Strict dimension gate: prevents single-line lists and 2-line 2-column prose collisions.
-  const meetsDimensions = (rows.length >= 2 && cols >= 3) || (rows.length >= 3 && cols >= 2);
-  if (!meetsDimensions) return null;
-
-  let nonEmptyCells = 0;
-  let sentenceEndedRows = 0;
-  let dataValueCells = 0;
-  let totalTrimmedLength = 0;
-  const totalCells = rows.length * cols;
-
-  for (const row of rows) {
-    let rowTrimmedLast = '';
-    for (const cell of row) {
-      const value = cell.trim();
-      if (value.length > 0) {
-        nonEmptyCells += 1;
-        totalTrimmedLength += value.length;
-        rowTrimmedLast = value;
-        if (isDataValueCell(value)) dataValueCells += 1;
-      }
-    }
-    if (rowTrimmedLast && SENTENCE_END_RE.test(rowTrimmedLast)) {
-      sentenceEndedRows += 1;
-    }
-  }
-
-  if (nonEmptyCells * 2 < totalCells) return null;
-  if (looksLikeCodeRows(rows)) return null;
-
-  // Reject natural-language prose lines separated by ", " with sentence punctuation and no data values.
-  const mostlySpacedCommas = totalFollowingCells > 0 && unquotedSpacedAfterComma === totalFollowingCells;
-  const avgCellLen = nonEmptyCells > 0 ? totalTrimmedLength / nonEmptyCells : 0;
-  if (sentenceEndedRows * 2 >= rows.length && dataValueCells === 0 && (mostlySpacedCommas || avgCellLen > 20)) {
-    return null;
-  }
-
   return rows;
 }
 
@@ -274,22 +189,17 @@ export function parseSmartTable(raw: string): SmartTable | null {
     return { kind: 'table', format: 'tsv', rowCount: tsvRows.length, colCount: tsvRows[0].length };
   }
 
-  const csvRows = validateCsv(text);
-  if (csvRows) {
-    return { kind: 'table', format: 'csv', rowCount: csvRows.length, colCount: csvRows[0].length };
-  }
-
   return null;
 }
 
-export function parseTableData(raw: string, format: SmartTableFormat): ParsedSmartTable | null {
+export function parseTableData(raw: string, _format?: SmartTableFormat): ParsedSmartTable | null {
   if (!raw || raw.length > MAX_SMART_TABLE_CHARS) return null;
   const text = stripEdgeNewlines(raw);
   if (!text) return null;
-  const rows = format === 'tsv' ? validateTsv(text) : validateCsv(text);
+  const rows = validateTsv(text);
   if (!rows) return null;
   return {
-    format,
+    format: 'tsv',
     hasHeader: detectTableHeader(rows),
     rows,
   };

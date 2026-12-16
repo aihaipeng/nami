@@ -404,10 +404,20 @@ function scanCurlTokens(tokens: string[], collectPayload: boolean): ScannedCurl 
 }
 
 export function stripShellPrompt(text: string): string {
-  if (!text.startsWith('$') || text.charCodeAt(1) !== 32) return text;
-  let i = 2;
-  while (i < text.length && text.charCodeAt(i) === 32) i += 1;
-  return i < text.length ? text.slice(i) : '';
+  let out = text;
+  if (out.startsWith('$') && out.charCodeAt(1) === 32) {
+    let i = 2;
+    while (i < out.length && out.charCodeAt(i) === 32) i += 1;
+    if (i >= out.length) return '';
+    out = out.slice(i);
+  }
+  if (out.startsWith('sudo') && (out.charCodeAt(4) === 32 || out.charCodeAt(4) === 9)) {
+    let i = 5;
+    while (i < out.length && (out.charCodeAt(i) === 32 || out.charCodeAt(i) === 9)) i += 1;
+    if (i >= out.length) return '';
+    out = out.slice(i);
+  }
+  return out;
 }
 
 /**
