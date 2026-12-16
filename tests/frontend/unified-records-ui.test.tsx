@@ -792,7 +792,7 @@ describe('unified records workspace', () => {
   it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
     await mount('clipboard');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Pin window', 'Expand preview']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Clear History', 'Pin window', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
     const trigger = filterTrigger();

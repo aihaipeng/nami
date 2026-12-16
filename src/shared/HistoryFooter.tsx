@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
-import { clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
+import { clipboardClearHistoryBinding, clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
@@ -565,6 +565,9 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
               .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
               .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
               .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
+            ...(clipboard && native && !snapshot.storageError
+              ? [{ key: 'clear-history', label: t('clipboardClearHistory'), chords: [keyLabels(clipboardClearHistoryBinding(resolvedPrimaryModifier))] }]
+              : []),
           ],
         },
         ...(clipboard && snapshot.bookmarkGroups.length > 0 && localShortcuts.some(({ action }) => action === 'favorite') ? [{

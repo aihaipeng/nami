@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ChevronRight } from 'lucide-react';
 import type { ViewProps } from '../App';
 import {
+  clipboardClearHistoryBinding,
   clipboardShortcutAvailable,
   clipboardShortcutLabels,
   defaultClipboardShortcuts,
@@ -227,7 +228,7 @@ export function HotKeySettings({
           {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
         </>)}
 
-        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 14 : 12, <>
+        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 15 : 13, <>
           {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
             recordUnavailable('pastePlain'))}
           {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],
@@ -238,6 +239,8 @@ export function HotKeySettings({
             recordUnavailable('favorite'))}
           {readOnlyRow('shortcuts.delete', t(clipboardShortcutLabels.delete), [keyLabels(fixedClipboardDefaults.delete.binding)],
             recordUnavailable('delete'))}
+          {readOnlyRow('shortcuts.clearHistory', t('clipboardClearHistory'), [keyLabels(clipboardClearHistoryBinding(primaryModifier))],
+            snapshot.storageError ? t('storageUnavailable') : undefined)}
           {readOnlyRow('shortcuts.clipboardPaste', t('clipboardMenuPaste'), [enterKeys],
             platformUnavailable(snapshot.capabilities.autoPaste))}
           {readOnlyRow('shortcuts.clipboardCopy', t('copy'), [copyKeys],

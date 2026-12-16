@@ -201,6 +201,16 @@ export function clipboardCopyBinding(primaryModifier: 'meta' | 'control'): KeyBi
   return { code: 'KeyC', modifiers: [primaryModifier] };
 }
 
+export function clipboardClearHistoryBinding(primaryModifier: 'meta' | 'control'): KeyBinding {
+  return { code: 'Backspace', modifiers: [primaryModifier, 'alt'] };
+}
+
+export function isClipboardClearHistoryKey(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
+  const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return primary && event.altKey && !event.shiftKey
+    && (event.code === 'Backspace' || event.key === 'Backspace');
+}
+
 export function isClipboardCopyKey(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
   const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return primary && !event.altKey && !event.shiftKey

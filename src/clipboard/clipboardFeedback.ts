@@ -41,6 +41,11 @@ export type ClipboardFeedbackKind =
   | 'unbookmarked'
   | 'saved'
   | 'deleted'
+  | 'cleared'
+  | 'clearedOrdinary'
+  | 'clearEmpty'
+  | 'clearChanged'
+  | 'clearFailed'
   | 'copyFileMissing'
   | 'copyFileTooLarge'
   | 'copyImageMissing'
@@ -84,6 +89,11 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   unbookmarked: { tone: 'success', label: 'clipboardFeedbackUnbookmarked' },
   saved: { tone: 'success', label: 'clipboardFeedbackSaved' },
   deleted: { tone: 'success', label: 'clipboardFeedbackDeleted' },
+  cleared: { tone: 'success', label: 'clipboardFeedbackCleared' },
+  clearedOrdinary: { tone: 'success', label: 'clipboardFeedbackClearedOrdinary' },
+  clearEmpty: { tone: 'error', label: 'clipboardFeedbackClearEmpty' },
+  clearChanged: { tone: 'error', label: 'clipboardFeedbackClearChanged' },
+  clearFailed: { tone: 'error', label: 'clipboardFeedbackClearFailed' },
   copyFileMissing: { tone: 'error', label: 'clipboardFeedbackCopyFileMissing' },
   copyFileTooLarge: { tone: 'error', label: 'clipboardFeedbackCopyFileTooLarge' },
   copyImageMissing: { tone: 'error', label: 'clipboardFeedbackCopyImageMissing' },

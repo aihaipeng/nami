@@ -2339,6 +2339,14 @@ html:root[data-window="settings"] *:focus-visible {
   margin-top: 16px;
 }
 
+.settings-dialog-actions .settings-action:focus-visible {
+  outline: none;
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-dialog-actions .settings-action:focus-visible {
+  box-shadow: 0 0 0 2px var(--s-dialog-bg), 0 0 0 3.5px color-mix(in srgb, var(--s-accent) 65%, transparent);
+}
+
 .settings-dialog-actions kbd {
   min-width: 17px;
   height: 17px;

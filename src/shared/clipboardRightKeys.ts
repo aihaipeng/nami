@@ -9,6 +9,7 @@ import {
   clipboardShortcutAvailable,
   eventTargetElement,
   hasActiveTextSelection,
+  isClipboardClearHistoryKey,
   isClipboardCopyBindingTaken,
   isClipboardCopyKey,
   quickPasteDigitSlot,
@@ -106,6 +107,12 @@ export function classifyClipboardRightKey(
   if (action === 'preview') return null;
   const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, event));
   if (!action && globalBinding) return null;
+
+  if (!action
+    && native && !snapshot.storageError
+    && isClipboardClearHistoryKey(event, snapshot.capabilities.primaryModifier)) {
+    return { focusClipboard: true, repeatable: false };
+  }
 
   if (!action
     && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite

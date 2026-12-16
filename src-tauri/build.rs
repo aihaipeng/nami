@@ -103,6 +103,8 @@ fn main() {
             "records_image_height_set",
             "clipboard_record_shortcut_set",
             "records_storage_info",
+            "clipboard_clear_preview",
+            "clipboard_clear_apply",
             "records_cleanup_preview",
             "records_cleanup_apply",
             "records_storage_cleanup_preview",

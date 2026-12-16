@@ -1872,6 +1872,45 @@ pub(crate) struct CleanupResult {
     deleted_groups: usize,
 }
 
+fn clipboard_clear_categories(scope: &str) -> Result<u8, String> {
+    match scope {
+        "ordinary" => Ok(1),
+        "all" => Ok(7),
+        _ => Err("invalid_argument".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn clipboard_clear_preview(
+    window: Webview,
+    app: AppHandle,
+) -> Result<CleanupPreview, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let _task_guard = crate::StorageTaskGuard::new(&app);
+    database(&app, move |db| {
+        db.records_cleanup_preview_with_media(None, None)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clipboard_clear_apply(
+    window: Webview,
+    app: AppHandle,
+    scope: String,
+    token: String,
+) -> Result<CleanupResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    let categories = clipboard_clear_categories(&scope)?;
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid_argument".into());
+    }
+    let _task_guard = crate::StorageTaskGuard::new(&app);
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    cleanup_locked(&app, None, categories, false, Some(token), true).await
+}
+
 #[tauri::command]
 pub async fn records_cleanup_preview(
     window: Webview,
@@ -3762,5 +3801,70 @@ mod tests {
         assert!(cache.lookup_local_image(&file).is_none());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clipboard_clear_categories_accepts_only_ordinary_and_all() {
+        assert_eq!(super::clipboard_clear_categories("ordinary").unwrap(), 1);
+        assert_eq!(super::clipboard_clear_categories("all").unwrap(), 7);
+        for invalid in ["", "pinned", "bookmarks", "1", "7", "ALL"] {
+            assert_eq!(
+                super::clipboard_clear_categories(invalid).unwrap_err(),
+                "invalid_argument"
+            );
+        }
+    }
+
+    #[test]
+    fn clipboard_clear_scopes_preserve_bookmark_groups() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group = db.bookmark_group_create("Work", "azure").unwrap();
+        let _ordinary_1 = db.clipboard_insert_text_copy("ordinary-1".into()).unwrap();
+        let _ordinary_2 = db.clipboard_insert_text_copy("ordinary-2".into()).unwrap();
+        let bookmarked = db
+            .clipboard_insert_text_copy("bookmarked-1".into())
+            .unwrap();
+        db.clipboard_set_bookmark(&bookmarked.id, Some(&group.id))
+            .unwrap();
+        let pinned = db.clipboard_insert_text_copy("pinned-1".into()).unwrap();
+        db.clipboard_update(&pinned.id, "pin").unwrap();
+        let both = db.clipboard_insert_text_copy("both-1".into()).unwrap();
+        db.clipboard_set_bookmark(&both.id, Some(&group.id))
+            .unwrap();
+        db.clipboard_update(&both.id, "pin").unwrap();
+
+        let preview = db.records_cleanup_preview(None).unwrap();
+        assert_eq!(preview.count, 5);
+        assert_eq!(preview.categories, Some([2, 2, 2]));
+
+        // Keep bookmarked & pinned: removes only the 2 ordinary records.
+        let ordinary_removed = db
+            .clipboard_cleanup_with_media_blobs_and_links(
+                None,
+                super::clipboard_clear_categories("ordinary").unwrap(),
+                Some(&preview.token),
+                None,
+            )
+            .unwrap();
+        assert_eq!(ordinary_removed.removed, 2);
+        let after_ordinary = db.records_cleanup_preview(None).unwrap();
+        assert_eq!(after_ordinary.count, 3);
+        assert_eq!(after_ordinary.categories, Some([0, 2, 2]));
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+
+        // Clear all: removes remaining bookmarked & pinned records, keeping custom bookmark groups.
+        let all_removed = db
+            .clipboard_cleanup_with_media_blobs_and_links(
+                None,
+                super::clipboard_clear_categories("all").unwrap(),
+                Some(&after_ordinary.token),
+                None,
+            )
+            .unwrap();
+        assert_eq!(all_removed.removed, 3);
+        let after_all = db.records_cleanup_preview(None).unwrap();
+        assert_eq!(after_all.count, 0);
+        assert_eq!(after_all.categories, Some([0, 0, 0]));
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
     }
 }

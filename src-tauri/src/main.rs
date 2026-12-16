@@ -1031,6 +1031,8 @@ fn main() {
             clipboard_preferences::records_image_height_set,
             clipboard_preferences::clipboard_record_shortcut_set,
             clipboard_preferences::records_storage_info,
+            clipboard_preferences::clipboard_clear_preview,
+            clipboard_preferences::clipboard_clear_apply,
             clipboard_preferences::records_cleanup_preview,
             clipboard_preferences::records_cleanup_apply,
             clipboard_preferences::records_storage_cleanup_preview,
@@ -1859,6 +1861,8 @@ mod shortcut_tests {
             "clipboard_file_text_paste",
             "clipboard_data_image_copy",
             "clipboard_data_image_paste",
+            "clipboard_clear_preview",
+            "clipboard_clear_apply",
         ] {
             assert!(
                 acl_by_webview["clipboard-detail"].contains(required),
@@ -1875,6 +1879,8 @@ mod shortcut_tests {
             "clipboard_record_update",
             "clipboard_translation_take",
             "bookmark_group_delete",
+            "clipboard_clear_preview",
+            "clipboard_clear_apply",
         ] {
             assert!(
                 !acl_by_webview["translation"].contains(forbidden),
