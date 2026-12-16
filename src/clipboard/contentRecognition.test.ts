@@ -393,14 +393,28 @@ describe('clipboard L1 text content recognition', () => {
       '# Release Notes\n\n- Added **smart icons**\n- Improved [docs](https://example.com)',
       '## Overview\n\n| Key | Value |\n| --- | --- |\n| mode | fast |',
       '```ts\nexport const ok = true;\n```',
+      '## Release Notes\n\n- **Bold** only without link or fence or GFM table',
+      '# Nami\n\n基于 Tauri 2 与 `src-tauri/src/`。\n\n## 产品与平台边界\n\n- **翻译隐私与无历史**：仅驻留内存。\n\n## 工程约束\n\n1. **计划与确认**：先分析再修改。',
+      '## API\n\nUse `parseSmartMarkdown` directly.',
+      '## Steps\n- First item\n- Second item',
     ]) {
       expect(recognizeClipboardText(md).match.kind, md).toBe('markdown');
     }
+    const truncatedAgentsSummary = '# Nami\n\n基于 Tauri 2 与 `src-tauri/src/`。\n\n## 产品与平台边界\n\n- **翻译隐私与无历史**：结果仅驻留内存。\n'.slice(0, 256);
+    expect(recognizeClipboardText(truncatedAgentsSummary, true).match.kind).toBe('markdown');
     expect(recognizeClipboardText('```ts\nconst long = "truncated', true).match.kind).toBe('markdown');
     for (const nonMd of [
       '# Server config\nports:\n  - 8080\n  - 8443',
       '# Heading\n- Item A\n- Item B',
-      '## Release Notes\n\n- **Bold** only without link or fence or GFM table',
+      '## Server config\nports:\n  - 8080\n  - 8443',
+      '## Deploy\nREV=`git rev-parse --short HEAD`\necho "$REV"',
+      '## Formula\nx = a ** 2 + b ** 2',
+      '## Dispatch\nfoo(**kwargs, **other)',
+      '## Dispatch\ndict(**a,**b)',
+      '## Section Title\nJust plain prose without formatting.',
+      '## ---\n- item 1\n- item 2',
+      '## Note\n- only one item',
+      '## Note\n- - -\n* * *',
     ]) {
       expect(recognizeClipboardText(nonMd).match.kind, `nonMd:${nonMd}`).not.toBe('markdown');
     }

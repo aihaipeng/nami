@@ -596,12 +596,47 @@ describe('smartDetail', () => {
       expect(links[0]?.type === 'link' ? links[0].href : null).toBe('https://example.test');
     }
 
+    // Anchor 4: ## subheading + deterministic companion (bold / inline code / >= 2 top-level list items).
+    const agentsMdDoc = [
+      '# Nami',
+      '',
+      '核心业务在 `src-tauri/src/`，界面在 `src/`。',
+      '',
+      '## 产品与平台边界',
+      '',
+      '- **翻译隐私与无历史**：翻译结果仅驻留内存，不落库。',
+      '',
+      '## 研发与验收工作流',
+      '',
+      '1. 计划与确认',
+      '2. 强制自我验收',
+    ].join('\n');
+    for (const doc of [
+      agentsMdDoc,
+      '## Summary\n\nShip **zero-allocation** matching.',
+      '## API\n\nCall `parseSmartMarkdown` directly.',
+      '## Checklist\n- First step\n- Second step',
+      '## Steps\n1. First step\n2. Second step',
+    ]) {
+      expect(analyzeSmartDetail(doc), doc).toEqual({ kind: 'markdown' });
+      expect(parseSmartMarkdown(doc), doc).toEqual({ kind: 'markdown' });
+    }
+
     // Strict zero-heuristic guards: shell/python/YAML scripts, snake_case prose, single hash comments, and plain lists.
     for (const nonMarkdown of [
       '#!/usr/bin/env bash\n# build script\nexport FOO=1\necho "hi"',
       '# config comment\nimport os\ndef main():\n    return foo_bar_baz\n',
       '# Server config\nports:\n  - 8080\n  - 8443',
       '# Release Notes\n\n- **Bold** only without link or fence or table',
+      '## Server config\nports:\n  - 8080\n  - 8443',
+      '## Deploy\nREV=`git rev-parse --short HEAD`\necho "$REV"',
+      '## Formula\nx = a ** 2 + b ** 2',
+      '## Dispatch\nfoo(**kwargs, **other)',
+      '## Dispatch\ndict(**a,**b)',
+      '## Section Title\nJust plain prose without formatting.',
+      '## ---\n- item 1\n- item 2',
+      '## Note\n- only one item',
+      '## Note\n- - -\n* * *',
       'foo_bar_baz and another_snake_case_name',
       'Use * to multiply 2 * 3 * 4',
       '1. single line item only',
@@ -610,11 +645,16 @@ describe('smartDetail', () => {
       expect(analyzeSmartDetail(nonMarkdown), nonMarkdown).toBeNull();
     }
 
-    // Hard bounds: oversized char length (> 65,536) and excessive line count (> 1,500) are rejected cleanly.
+    // Hard bounds: oversized char length (> 65,536), excessive line count (> 1,500) across anchors, and linear-time guard.
     const oversizedChars = `## Oversized\n\n**Bold** ${'a'.repeat(66_000)}`;
     expect(analyzeSmartDetail(oversizedChars)).toBeNull();
     const oversizedLines = `## Many lines\n${'- **item**\n'.repeat(1_505)}`;
     expect(analyzeSmartDetail(oversizedLines)).toBeNull();
+    const oversizedFenceLines = `\`\`\`ts\nconst x = 1;\n\`\`\`\n${'line\n'.repeat(1_500)}`;
+    expect(analyzeSmartDetail(oversizedFenceLines)).toBeNull();
+    const startLinear = performance.now();
+    expect(parseSmartMarkdown(`## Heading\n${'**a '.repeat(2_000)}\n${'` '.repeat(2_000)}`)).toBeNull();
+    expect(performance.now() - startLinear).toBeLessThan(50);
 
     // Balanced-parenthesis URLs (e.g., Wikipedia links) are preserved cleanly.
     const wikiMd = 'See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) for details.';
@@ -1272,6 +1312,7 @@ describe('smartDetail', () => {
     expect(parseSmartMarkdown('```ts\nconst x = 1;\n   ```   ')).toEqual({ kind: 'markdown' });
     expect(parseSmartMarkdown('```ts\nconst x = 1;\n``')).toBeNull();
     expect(parseSmartMarkdown(`# Title\n${'- item\n'.repeat(1_505)}`)).toBeNull();
+    expect(parseSmartMarkdown(`\`\`\`ts\nconst x = 1;\n\`\`\`\n${'line\n'.repeat(1_500)}`)).toBeNull();
   });
 
   it('parses and formats well-formed XML lazily while excluding SVG, HTML, and malformed markup', () => {
