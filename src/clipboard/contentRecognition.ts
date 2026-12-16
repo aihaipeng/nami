@@ -4,9 +4,7 @@ import { isValidCronExpression } from './smartCron';
 import { parseSmartCurl, stripShellPrompt } from './smartCurl';
 import { parseSmartId } from './smartId';
 import { parseSmartMarkdown } from './smartMarkdown';
-import { parseSmartMath } from './smartMath';
 import { isIpOrCidr, isIpv6OrCidr } from './smartNetwork';
-import { parseSmartUnit } from './smartUnits';
 import { MAX_SMART_TABLE_CHARS, parseSmartTable } from './smartTable';
 import {
   isClipboardFtpUrlTrimmed,
@@ -26,15 +24,13 @@ export type PlainTextVisualKind =
   | 'time'
   | 'markdown'
   | 'table'
-  | 'math'
   | 'ip'
   | 'id'
   | 'number'
   | 'filePath'
   | 'ftp'
   | 'curl'
-  | 'imageData'
-  | 'decoded';
+  | 'imageData';
 
 export type RecognizedText =
   | { kind: 'plain' }
@@ -49,15 +45,13 @@ export type RecognizedText =
   | { kind: 'time' }
   | { kind: 'markdown' }
   | { kind: 'table' }
-  | { kind: 'math' }
   | { kind: 'ip' }
   | { kind: 'id' }
   | { kind: 'number' }
   | { kind: 'filePath' }
   | { kind: 'ftp' }
   | { kind: 'curl' }
-  | { kind: 'imageData' }
-  | { kind: 'decoded' };
+  | { kind: 'imageData' };
 
 export interface TextRecognitionResult {
   leading: string;
@@ -66,8 +60,8 @@ export interface TextRecognitionResult {
   match: RecognizedText;
 }
 
-const MIN_UNIX_SECONDS = 1_000_000_000; // 2001-09-09T01:46:40Z
-const MAX_UNIX_SECONDS = 4_102_444_800; // 2100-01-01T00:00:00Z
+const MIN_UNIX_SECONDS = 1_420_070_400; // 2015-01-01T00:00:00Z
+const MAX_UNIX_SECONDS = 2_051_222_400; // 2035-01-01T00:00:00Z
 const MAX_SAMPLE_CHARS = 2048;
 const MAX_MULTILINE_SCAN = 40;
 
@@ -136,7 +130,7 @@ const CLI_FLAG_ARG_RE = /^(?:-[A-Za-z0-9]|--[A-Za-z0-9]|\S*[/@=.~:+])/;
 const CLI_FS_ARG_RE = /^(?:-[A-Za-z]+|[./~])/;
 const CODE_START_RE = /^(?:import\s+(?:type\s+)?[\w*{]|export\s+(?:default\s+|const\s+|let\s+|function\s+|async\s+|class\s+|type\s+|interface\s+|enum\s+)|(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_${[][\w$,\s{}[\]:]*=\s*\S|(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod|type)\s+[A-Za-z_]|use\s+[A-Za-z_][A-Za-z0-9_]*::|def\s+[A-Za-z_]\w*\s*\(|from\s+[A-Za-z_][\w.]*\s+import\s+|func\s+(?:\([^)]+\)\s+)?[A-Za-z_]\w*\s*\(|#include\s+[<"]|package\s+[a-z_][\w.]*\s*;?|@(?:media|keyframes|supports|layer)\s+)/;
 const SINGLE_LINE_CSS_RE = /^[.#@:[\w][^{\n]{0,80}\{\s*[a-z-]+\s*:\s*[^;\n]+;?\s*\}$/;
-const HTML_START_RE = /^(?:<!DOCTYPE\s+html\b|<!doctype\s+html\b|<\?xml\b|<[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]*?)?>)/;
+const HTML_START_RE = /^(?:<!DOCTYPE\s+[A-Za-z][A-Za-z0-9:-]*|<\?xml\b|<[A-Za-z][A-Za-z0-9:-]*(?:\s+[^<>]*?)?>)/i;
 const COMMENT_LINE_RE = /^(?:\/\/|\/\*|\*\/|\*\s|#!)/;
 const CODE_KEYWORD_START_RE = /^(?:if|else|for|while|switch|case|return|try|catch|finally|throw|break|continue|class|struct|enum|trait|impl|match|loop|async|await|const|let|var|function|export|import|pub|fn|def|func|package|using|namespace|type|interface)\b/;
 const PROSE_PUNCT_RE = /[。，、；！？（）【】《》—]/;
@@ -245,6 +239,8 @@ function isJsonText(value: string, sample: string, summaryTruncated: boolean): b
 }
 
 // --- Token / Secret / JWT / Key ---
+
+const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 function parseJwtJsonSegment(segment: string): Record<string, unknown> | null {
   if (segment.length < 2 || segment.length % 4 === 1 || !BASE64URL_RE.test(segment)) return null;
@@ -405,21 +401,16 @@ function isValidTzOffset(token: string): boolean {
 
 function isUnixTimestampText(value: string): boolean {
   const len = value.length;
-  if (len !== 10 && len !== 13 && len !== 16 && len !== 19) return false;
+  if (len !== 10 && len !== 13) return false;
   const c0 = value.charCodeAt(0);
-  if (c0 < 49 || c0 > 52) return false;
+  if (c0 !== 49 && c0 !== 50) return false; // '1' or '2'
   for (let i = 1; i < len; i += 1) {
     const ch = value.charCodeAt(i);
     if (ch < 48 || ch > 57) return false;
   }
-  if (len === 10 || len === 13) {
-    const num = Number(value);
-    const seconds = len === 10 ? num : num / 1000;
-    return seconds >= MIN_UNIX_SECONDS && seconds <= MAX_UNIX_SECONDS;
-  }
-  const divisor = len === 16 ? 1_000_000n : 1_000_000_000n;
-  const seconds = BigInt(value) / divisor;
-  return seconds >= BigInt(MIN_UNIX_SECONDS) && seconds <= BigInt(MAX_UNIX_SECONDS);
+  const num = Number(value);
+  const seconds = len === 10 ? num : num / 1000;
+  return seconds >= MIN_UNIX_SECONDS && seconds <= MAX_UNIX_SECONDS;
 }
 
 function isDateTimeText(value: string): boolean {
@@ -533,14 +524,26 @@ function isSqlText(sample: string, firstWordLower: string, wordEnd: number): boo
 
 // --- Generic Code / Markup / Multiline Heuristic ---
 
+function stripLeadingHtmlComments(sample: string): string {
+  let rest = sample.trimStart();
+  while (rest.startsWith('<!--')) {
+    const end = rest.indexOf('-->', 4);
+    if (end === -1) return '';
+    rest = rest.slice(end + 3).trimStart();
+  }
+  return rest;
+}
+
 function isHtmlMarkup(sample: string): boolean {
-  return HTML_START_RE.test(sample)
-    && (
-      /<\/[A-Za-z]/.test(sample)
-      || /\/>/.test(sample)
-      || /^<!DOCTYPE\b|^<\?xml\b/i.test(sample)
-      || /\s[A-Za-z_:][\w:.-]*\s*=\s*["']/.test(sample)
-    );
+  const head = sample.startsWith('<!--') ? stripLeadingHtmlComments(sample) : sample;
+  if (!head || !HTML_START_RE.test(head)) return false;
+  if (/^<!DOCTYPE\s+html\b|^<\?xml\b/i.test(head)) return true;
+  if (/^<!DOCTYPE\b/i.test(head)) {
+    return /<\/[A-Za-z]/.test(head) || /\/>/.test(head);
+  }
+  return /<\/[A-Za-z]/.test(head)
+    || /\/>/.test(head)
+    || /\s[A-Za-z_:][\w:.-]*\s*=\s*["']/.test(head);
 }
 
 function isCodeLikeLine(line: string, trimmed: string): boolean {
@@ -644,20 +647,17 @@ function isMultilineCode(sample: string): boolean {
   return signals >= 2;
 }
 
-// --- Extra visual classifiers (imageData / number / curl / base64 / table / markdown) ---
+// --- Extra visual classifiers (imageData / number / curl / table / markdown) ---
 
 const MAX_SMART_VISUAL_TEXT_CHARS = 200_000;
 const HEX_NUM_RE = /^0[xX][0-9a-fA-F](?:_?[0-9a-fA-F]){0,15}$/;
 const BIN_NUM_RE = /^0[bB][01](?:_?[01]){0,63}$/;
 const OCT_NUM_RE = /^0[oO][0-7](?:_?[0-7]){0,21}$/;
-const CLASSIC_OCT_PERM_RE = /^0[0-7]{3}$/;
 const IMAGE_DATA_URI_PREFIX_RE = /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)(?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*(?:;base64)?,/i;
 const IMAGE_DATA_BASE64_BODY_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 const TRUNCATED_CURL_URL_RE = /https?:\/\/[^\s'"`]+/i;
 const TRUNCATED_CURL_SIGNAL_RE = /(?:^|\s)(?:-[XHdFGIAebu]|--(?:request|header|data(?:-(?:raw|binary|ascii|urlencode))?|json|form(?:-string)?|head|get|user(?:-agent)?|referer|cookie|oauth2-bearer))(?:\s|=|$)/;
 const TRUNCATED_FENCE_OPEN_RE = /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*[^\s`~]*[ \t]*\r?\n\S/;
-const DECODED_BASE64_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ufffd]/;
-const UTF8_STRICT_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 function isNumericLiteralText(value: string): boolean {
   if (value.length < 3 || value.length > 96 || value.charCodeAt(0) !== 48 || hasLineBreak(value)) {
@@ -667,10 +667,10 @@ function isNumericLiteralText(value: string): boolean {
   if (c1 === 120 || c1 === 88) return HEX_NUM_RE.test(value);
   if (c1 === 98 || c1 === 66) return BIN_NUM_RE.test(value);
   if (c1 === 111 || c1 === 79) return OCT_NUM_RE.test(value);
-  return CLASSIC_OCT_PERM_RE.test(value);
+  return false;
 }
 
-function stripLeadingSvgProlog(raw: string): string {
+export function stripLeadingSvgProlog(raw: string): string {
   let rest = raw.trimStart();
   while (true) {
     if (rest.startsWith('<?xml')) {
@@ -692,7 +692,7 @@ function stripLeadingSvgProlog(raw: string): string {
   return rest;
 }
 
-function stripTrailingHtmlComments(raw: string): string {
+export function stripTrailingHtmlComments(raw: string): string {
   let rest = raw.trimEnd();
   while (rest.endsWith('-->')) {
     const start = rest.lastIndexOf('<!--');
@@ -702,13 +702,80 @@ function stripTrailingHtmlComments(raw: string): string {
   return rest;
 }
 
+function scanTagEndRespectingQuotes(markup: string, startLt: number): number {
+  let quote = 0;
+  for (let i = startLt + 1; i < markup.length; i += 1) {
+    const ch = markup.charCodeAt(i);
+    if (quote !== 0) {
+      if (ch === quote) quote = 0;
+    } else if (ch === 34 || ch === 39) {
+      quote = ch;
+    } else if (ch === 62) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Verifies that `svg` (already stripped of outer prolog/comments) contains a single root `<svg>...</svg>` element. */
+export function hasSingleRootSvgElement(svg: string): boolean {
+  const len = svg.length;
+  let depth = 0;
+  let pos = 0;
+
+  while (pos < len) {
+    const lt = svg.indexOf('<', pos);
+    if (lt === -1) break;
+    if (svg.startsWith('<!--', lt)) {
+      const end = svg.indexOf('-->', lt + 4);
+      if (end === -1) return false;
+      pos = end + 3;
+      continue;
+    }
+    if (svg.startsWith('<![CDATA[', lt)) {
+      const end = svg.indexOf(']]>', lt + 9);
+      if (end === -1) return false;
+      pos = end + 3;
+      continue;
+    }
+    if (svg.startsWith('</', lt)) {
+      const gt = svg.indexOf('>', lt + 2);
+      if (gt === -1) return false;
+      if (svg.slice(lt + 2, gt).trim().toLowerCase() === 'svg') {
+        depth -= 1;
+        if (depth < 0) return false;
+        if (depth === 0) return gt + 1 === len;
+      }
+      pos = gt + 1;
+      continue;
+    }
+    const gt = scanTagEndRespectingQuotes(svg, lt);
+    if (gt === -1) return false;
+    if (svg.slice(lt + 1, lt + 4).toLowerCase() === 'svg') {
+      const afterName = svg.charCodeAt(lt + 4);
+      if (afterName <= 32 || afterName === 62 || afterName === 47) {
+        if (depth === 0 && lt > 0) return false;
+        if (svg.charCodeAt(gt - 1) !== 47) {
+          depth += 1;
+        } else if (depth === 0) {
+          return gt + 1 === len;
+        }
+      }
+    }
+    pos = gt + 1;
+  }
+
+  return false;
+}
+
 function isInlineSvgText(value: string, sample: string, summaryTruncated: boolean): boolean {
   const head = stripLeadingSvgProlog(sample);
   if (!/^<svg(?=[\s>])/i.test(head)) return false;
   if (summaryTruncated) return true;
   if (value.length > MAX_SMART_VISUAL_TEXT_CHARS || head.indexOf('>') === -1) return false;
-  const tail = stripTrailingHtmlComments(value);
-  return tail.length >= 11 && tail.slice(-6).toLowerCase() === '</svg>';
+  const tail = stripTrailingHtmlComments(stripLeadingSvgProlog(value));
+  if (tail.length < 11 || tail.slice(-6).toLowerCase() !== '</svg>') return false;
+  return hasSingleRootSvgElement(tail);
 }
 
 function isImageDataUriText(value: string, sample: string, summaryTruncated: boolean): boolean {
@@ -750,152 +817,15 @@ function isCurlCommandText(value: string, sample: string, summaryTruncated: bool
   return urlMatch[0].includes('?') || TRUNCATED_CURL_SIGNAL_RE.test(normalizedSample);
 }
 
-function isStrictReadableDecodedText(text: string): boolean {
-  if (text.length < 3 || DECODED_BASE64_CONTROL_RE.test(text)) return false;
-  let readable = 0;
-  let total = 0;
-  for (let i = 0; i < text.length; ) {
-    const code = text.codePointAt(i)!;
-    i += code > 0xffff ? 2 : 1;
-    total += 1;
-    if (
-      code === 0x09 || code === 0x0a || code === 0x0d
-      || (code >= 0x20 && code <= 0x7e)
-      || (code >= 0x00a0 && code <= 0x024f)
-      || (code >= 0x2000 && code <= 0x206f)
-      || (code >= 0x3000 && code <= 0x30ff)
-      || (code >= 0x4e00 && code <= 0x9fff)
-      || (code >= 0xac00 && code <= 0xd7af)
-      || (code >= 0xff00 && code <= 0xffef)
-      || (code >= 0x1f300 && code <= 0x1faff)
-    ) {
-      readable += 1;
-    }
-  }
-  return total > 0 && readable / total >= 0.9;
-}
-
-export function decodeSmartBase64Text(trimmed: string): string | null {
-  if (
-    trimmed.length < 8
-    || trimmed.length > MAX_SMART_VISUAL_TEXT_CHARS
-    || trimmed.indexOf(' ') !== -1
-    || trimmed.indexOf('\t') !== -1
-  ) {
-    return null;
-  }
-
-  // Validate Base64 characters and padding in-place before stripping line breaks to avoid copying large plain-text inputs.
-  let bodyLimit = trimmed.length;
-  while (bodyLimit > 0) {
-    const ch = trimmed.charCodeAt(bodyLimit - 1);
-    if (ch !== 10 && ch !== 13) break;
-    bodyLimit -= 1;
-  }
-  let padCount = 0;
-  while (padCount < 2 && bodyLimit > 0) {
-    const ch = trimmed.charCodeAt(bodyLimit - 1);
-    if (ch === 61) {
-      padCount += 1;
-      bodyLimit -= 1;
-      while (bodyLimit > 0) {
-        const prev = trimmed.charCodeAt(bodyLimit - 1);
-        if (prev !== 10 && prev !== 13) break;
-        bodyLimit -= 1;
-      }
-    } else {
-      break;
-    }
-  }
-
-  let hasStandardOnly = false;
-  let hasUrlSafeOnly = false;
-  let allHex = true;
-  let allLower = true;
-  let allUpper = true;
-  let bodyLen = 0;
-  let hasBreak = false;
-  for (let i = 0; i < bodyLimit; i += 1) {
-    const c = trimmed.charCodeAt(i);
-    if (c === 10 || c === 13) {
-      hasBreak = true;
-      continue;
-    }
-    bodyLen += 1;
-    if (c >= 65 && c <= 90) {
-      allLower = false;
-      if (c > 70) allHex = false;
-    } else if (c >= 97 && c <= 122) {
-      allUpper = false;
-      if (c > 102) allHex = false;
-    } else if (c >= 48 && c <= 57) {
-      allLower = false;
-      allUpper = false;
-    } else if (c === 43 || c === 47) {
-      hasStandardOnly = true;
-      allHex = false;
-      allLower = false;
-      allUpper = false;
-    } else if (c === 45 || c === 95) {
-      hasUrlSafeOnly = true;
-      allHex = false;
-      allLower = false;
-      allUpper = false;
-    } else {
-      return null;
-    }
-  }
-
-  if (bodyLen === 0 || (hasStandardOnly && hasUrlSafeOnly)) return null;
-  const len = bodyLen + padCount;
-  if (len < 8 || len % 4 === 1) return null;
-
-  const isUrlSafe = hasUrlSafeOnly;
-  const padded = padCount > 0;
-  if (!padded && (len < 16 || allHex || allLower || allUpper)) return null;
-
-  const compact = hasBreak ? trimmed.replace(/[\r\n]+/g, '') : trimmed;
-  if (!padded && hasUrlSafeOnly && /^[a-z0-9]+(?:[-_][a-z0-9]+)+$/.test(compact)) return null;
-
-  const normalized = isUrlSafe ? compact.replace(/-/g, '+').replace(/_/g, '/') : compact;
-  const padLen = (4 - (normalized.length % 4)) % 4;
-  if (padLen === 3) return null;
-  const b64 = padLen ? `${normalized}${'='.repeat(padLen)}` : normalized;
-  let binary: string;
-  try {
-    binary = atob(b64);
-  } catch {
-    return null;
-  }
-  if (binary.length < 3) return null;
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  let decoded: string;
-  try {
-    decoded = UTF8_STRICT_DECODER.decode(bytes);
-  } catch {
-    return null;
-  }
-  if (!decoded || decoded === trimmed || !isStrictReadableDecodedText(decoded)) return null;
-  return decoded;
-}
-
 function isTableText(value: string, sample: string, summaryTruncated: boolean): boolean {
-  if (sample.indexOf('\t') === -1 && sample.indexOf(',') === -1) return false;
+  if (sample.indexOf('\t') === -1 || (sample.indexOf('\n') === -1 && sample.indexOf('\r') === -1)) return false;
   if (!summaryTruncated) {
     return value.length <= MAX_SMART_TABLE_CHARS && parseSmartTable(value) !== null;
   }
   const lastNl = sample.lastIndexOf('\n');
-  if (lastNl === -1) {
-    return sample.indexOf('\t') !== -1 && parseSmartTable(sample) !== null;
-  }
+  if (lastNl === -1) return false;
   const completePrefix = sample.slice(0, lastNl);
-  if (completePrefix.indexOf('\n') !== -1) {
-    return parseSmartTable(completePrefix) !== null;
-  }
-  return completePrefix.indexOf('\t') !== -1
-    && sample.indexOf('\t', lastNl + 1) !== -1
-    && parseSmartTable(completePrefix) !== null;
+  return completePrefix.indexOf('\n') !== -1 && parseSmartTable(completePrefix) !== null;
 }
 
 function isMarkdownText(value: string, sample: string, summaryTruncated: boolean): boolean {
@@ -1021,38 +951,30 @@ export function classifyPlainTextKind(
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 4. PEM block / negative math / negative unit / Markdown list ('-')
+  // 4. PEM block / Markdown / fallback ('-')
   if (c0 === 45) {
     if (isPemBlock(sample)) return 'token';
-    if (!multiline && !summaryTruncated && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 5. Numeric, '*', '(', '+' start -> time / number / ip / id / math / unit / base64
-  if ((c0 >= 48 && c0 <= 57) || c0 === 42 || c0 === 40 || c0 === 43) {
+  // 5. Numeric or '*' start -> time (timestamp / datetime / cron) -> number -> ip -> id
+  if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
     if (!multiline && !summaryTruncated) {
-      if ((c0 >= 48 && c0 <= 57) || c0 === 42) {
-        if (c0 !== 42 && isUnixTimestampText(value)) return 'time';
-        if (c0 !== 42 && isDateTimeText(value)) return 'time';
-        if (isValidCronExpression(value)) return 'time';
-      }
+      if (c0 !== 42 && isUnixTimestampText(value)) return 'time';
+      if (c0 !== 42 && isDateTimeText(value)) return 'time';
+      if (isValidCronExpression(value)) return 'time';
       if (c0 === 48 && isNumericLiteralText(value)) return 'number';
-      if (c0 >= 48 && c0 <= 57 && isIpOrCidr(value)) return 'ip';
-      if (c0 >= 48 && c0 <= 57 && len >= 24 && len <= 52 && parseSmartId(value) !== null) return 'id';
-      if (c0 !== 42 && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
-      if (c0 >= 48 && c0 <= 57 && !skipStructured && decodeSmartBase64Text(value) !== null) return 'decoded';
-    } else if (c0 >= 48 && c0 <= 57 && !summaryTruncated && !skipStructured && decodeSmartBase64Text(value) !== null) {
-      return 'decoded';
+      if (c0 !== 42 && isIpOrCidr(value)) return 'ip';
+      if (c0 !== 42 && len >= 26 && len <= 52 && parseSmartId(value) !== null) return 'id';
     }
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 6. CSS selector / at-rule / leading decimal math & unit / IPv6 '::' ('.', '@', ':')
+  // 6. CSS selector / at-rule / IPv6 '::' ('.', '@', ':')
   if (c0 === 46 || c0 === 64 || c0 === 58) {
     if (c0 === 58 && !multiline && !summaryTruncated && isIpv6OrCidr(value)) return 'ip';
     if (c0 === 64 && CODE_START_RE.test(sample)) return 'code';
     if (!multiline && SINGLE_LINE_CSS_RE.test(sample)) return 'code';
-    if (c0 === 46 && !multiline && !summaryTruncated && (parseSmartMath(value) !== null || parseSmartUnit(value) !== null)) return 'math';
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
@@ -1061,13 +983,13 @@ export function classifyPlainTextKind(
     return classifyStructuredFallback(value, sample, multiline, summaryTruncated, rawTableInput, skipStructured);
   }
 
-  // 8. '$' shell prompt prefix (including '$ curl ...')
+  // 8. '$' shell prompt prefix (including '$ curl ...' and '$ sudo curl ...')
   if (c0 === 36) {
     if (sample.charCodeAt(1) === 32) {
-      const afterDollar = skipSpaces(sample, 1);
-      if (afterDollar < sample.length) {
-        const cmd = readWord(sample, afterDollar).word.toLowerCase();
-        if ((cmd === 'curl' || cmd === 'curl.exe') && isCurlCommandText(value, sample, summaryTruncated)) {
+      const normalized = stripShellPrompt(sample);
+      if (normalized) {
+        const cmd = readWord(normalized, 0).word.toLowerCase();
+        if (cmd === 'curl' && isCurlCommandText(value, sample, summaryTruncated)) {
           return 'curl';
         }
       }
@@ -1095,7 +1017,7 @@ export function classifyPlainTextKind(
     if (isTokenByFirstWord(value, sample, word, end, summaryTruncated)) return 'token';
 
     // 9c. Structured cURL HTTP request (bare `curl https://...` falls through to terminal)
-    if (lowerWord === 'curl' && isCurlCommandText(value, sample, summaryTruncated)) {
+    if ((lowerWord === 'curl' || lowerWord === 'sudo') && isCurlCommandText(value, sample, summaryTruncated)) {
       return 'curl';
     }
 
@@ -1114,12 +1036,7 @@ export function classifyPlainTextKind(
       return 'time';
     }
 
-    // 9f'. ISO 8601 duration ("PT1H30M", "P2DT4H")
-    if (!multiline && !summaryTruncated && (c0 === 80 || c0 === 112) && parseSmartUnit(value) !== null) {
-      return 'math';
-    }
-
-    // 9f''. IPv6 / IPv6 CIDR starting with hex letters ('a'..'f' / 'A'..'F')
+    // 9f'. IPv6 / IPv6 CIDR starting with hex letters ('a'..'f' / 'A'..'F')
     if (
       !multiline
       && !summaryTruncated
@@ -1130,8 +1047,8 @@ export function classifyPlainTextKind(
       return 'ip';
     }
 
-    // 9g. Identifiers starting with ASCII letters (UUID / urn:uuid: / ObjectId("...") / hex ObjectId)
-    if (!multiline && !summaryTruncated && len >= 24 && len <= 52 && parseSmartId(value) !== null) {
+    // 9g. Identifiers starting with ASCII letters (UUID / urn:uuid: / ObjectId("..."))
+    if (!multiline && !summaryTruncated && len >= 26 && len <= 52 && parseSmartId(value) !== null) {
       return 'id';
     }
 
@@ -1143,11 +1060,6 @@ export function classifyPlainTextKind(
     // 9i. Single-line CSS element selector (e.g. "div { color: red; }")
     if (!multiline && sample.indexOf('{') !== -1 && SINGLE_LINE_CSS_RE.test(sample)) {
       return 'code';
-    }
-
-    // 9j. Decodable Base64 text
-    if (!summaryTruncated && !skipStructured && decodeSmartBase64Text(value) !== null) {
-      return 'decoded';
     }
   }
 
