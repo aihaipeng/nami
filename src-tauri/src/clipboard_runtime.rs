@@ -37,11 +37,22 @@ impl CaptureSuspendGate {
         }
     }
 
-    /// Waits for `interval` when active, or parks with zero timer wakeups while suspended.
+    // One consumer: repeated opens while a capture is in progress need only one follow-up.
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "portable-ui"),
+        allow(dead_code)
+    )]
+    pub(crate) fn request_poll(&self) {
+        if !self.is_suspended() {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Waits for `interval` or a panel-open request when active, or parks with zero timer wakeups while suspended.
     /// Returns `true` when woken from suspension so the caller can probe immediately.
     pub(crate) async fn wait_next_poll(&self, interval: std::time::Duration) -> bool {
         if !self.is_suspended() {
-            tokio::time::sleep(interval).await;
+            let _ = tokio::time::timeout(interval, self.wake.notified()).await;
             if !self.is_suspended() {
                 return false;
             }
@@ -722,6 +733,30 @@ struct RichSettleTracker {
 }
 
 impl RichSettleTracker {
+    fn dwell(probe: &platform::ClipboardRichSettleProbe) -> std::time::Duration {
+        std::time::Duration::from_millis(if probe.has_rtf && !probe.has_html {
+            RICH_RTF_ONLY_SETTLE_DWELL_MS
+        } else {
+            RICH_SETTLE_DWELL_MS
+        })
+    }
+
+    fn next_probe_delay(
+        &self,
+        interval: std::time::Duration,
+        now: std::time::Instant,
+    ) -> std::time::Duration {
+        let remaining = std::time::Duration::from_millis(RICH_SETTLE_MAX_WAIT_MS)
+            .saturating_sub(now.saturating_duration_since(self.first_seen));
+        let until_next = if self.last_probe.incomplete_declared_data {
+            interval
+        } else {
+            Self::dwell(&self.last_probe)
+                .saturating_sub(now.saturating_duration_since(self.stable_since))
+        };
+        interval.min(until_next).min(remaining)
+    }
+
     fn ready_to_capture(
         current: Option<&Self>,
         probe: &platform::ClipboardRichSettleProbe,
@@ -738,12 +773,7 @@ impl RichSettleTracker {
         if probe.incomplete_declared_data || state.last_probe != *probe {
             return false;
         }
-        let required_dwell = if probe.has_rtf && !probe.has_html {
-            std::time::Duration::from_millis(RICH_RTF_ONLY_SETTLE_DWELL_MS)
-        } else {
-            std::time::Duration::from_millis(RICH_SETTLE_DWELL_MS)
-        };
-        now.saturating_duration_since(state.stable_since) >= required_dwell
+        now.saturating_duration_since(state.stable_since) >= Self::dwell(probe)
     }
 
     fn observe(
@@ -773,7 +803,35 @@ impl RichSettleTracker {
 enum PollReadOutcome {
     Idle,
     WaitRich(platform::ClipboardRichSettleProbe),
+    MoreFiles(i64, platform::ClipboardCapture, platform::RemainingFiles),
     Captured(i64, platform::ClipboardCapture, Option<String>),
+}
+
+fn read_next_file_batch(
+    app: &AppHandle,
+    baseline: i64,
+    mut capture: platform::ClipboardCapture,
+    mut files: platform::RemainingFiles,
+) -> Result<PollReadOutcome, String> {
+    let state = app.state::<AppState>();
+    if !state.clipboard_enabled.load(Ordering::SeqCst)
+        || state.capture_suspend.is_suspended()
+        || state.selection_copy_busy.load(Ordering::SeqCst)
+        || state.clipboard_version.load(Ordering::SeqCst) != baseline
+    {
+        return Ok(PollReadOutcome::Idle);
+    }
+    let options = nami::lock_or_recover(&state.clipboard_options);
+    match files.read_next(&mut capture, |kind| options.ignores_pasteboard_type(kind)) {
+        Ok(true) => Ok(PollReadOutcome::Captured(baseline, capture, None)),
+        Ok(false) => Ok(PollReadOutcome::MoreFiles(baseline, capture, files)),
+        Err(error) => {
+            if !retryable(error) {
+                acknowledge(&state.clipboard_version, baseline, capture.version);
+            }
+            Err(error.to_owned())
+        }
+    }
 }
 
 pub(crate) fn start(app: &AppHandle) {
@@ -781,27 +839,32 @@ pub(crate) fn start(app: &AppHandle) {
 }
 
 fn text_matches_ocr_excerpt(copied: &str, ocr_text: &str) -> bool {
-    let normalized_copied = copied.replace("\r\n", "\n").replace('\r', "\n");
+    fn normalize(text: &str) -> std::borrow::Cow<'_, str> {
+        if text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n").into()
+        } else {
+            text.into()
+        }
+    }
+    let normalized_copied = normalize(copied);
     let excerpt = normalized_copied.trim();
     if excerpt.is_empty() {
         return false;
     }
-    let normalized_ocr = ocr_text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized_ocr.contains(excerpt)
+    normalize(ocr_text).contains(excerpt)
 }
 
 fn resolve_ocr_source_override(
     db: &HistoryDatabase,
     record: &ClipboardRecord,
     ocr_id: Option<&str>,
-    copied_text: Option<&str>,
 ) -> Option<ClipboardRecord> {
-    if record.source_app.is_some() {
+    if record.kind != "text" || record.source_app.is_some() {
         return None;
     }
-    let (ocr_id, copied) = (ocr_id?, copied_text?);
+    let ocr_id = ocr_id?;
     let ocr_text = db.clipboard_ocr_text(ocr_id).ok().flatten()?;
-    if !text_matches_ocr_excerpt(copied, &ocr_text) {
+    if !text_matches_ocr_excerpt(&record.text, &ocr_text) {
         return None;
     }
     let source_app = db.clipboard_record(ocr_id).ok()?.source_app?;
@@ -910,12 +973,14 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
             async move {
                 let mut retry_state = CaptureRetryState::default();
                 let mut pending_rich: Option<RichSettleTracker> = None;
-                loop {
+                let mut delay = interval;
+                'poll: loop {
                     let resumed_from_sleep = app
                         .state::<AppState>()
                         .capture_suspend
-                        .wait_next_poll(interval)
+                        .wait_next_poll(delay)
                         .await;
+                    delay = interval;
                     if resumed_from_sleep {
                         retry_state.reset();
                         pending_rich = None;
@@ -950,17 +1015,20 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     }
                     let settle_snapshot = pending_rich.clone();
                     let now = std::time::Instant::now();
-                    let read = on_main(&app, move |app| {
+                    let mut read = on_main(&app, move |app| {
                         let state = app.state::<AppState>();
                         if !state.clipboard_enabled.load(Ordering::SeqCst) {
                             return Ok(PollReadOutcome::Idle);
                         }
+                        let mut sample = None;
                         if nami::lock_or_recover(&state.clipboard_recording_types).any() {
                             let probe = {
                                 let options = nami::lock_or_recover(&state.clipboard_options);
                                 platform::probe_clipboard_rich_settle(
+                                    |bundle_id| options.excludes(bundle_id),
                                     |kind| options.ignores_pasteboard_type(kind),
                                     settle_snapshot.as_ref().map(|state| state.last_probe),
+                                    &mut sample,
                                 )
                             };
                             match probe {
@@ -987,6 +1055,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         } else {
                             None
                         };
+                        let mut remaining = platform::RemainingFiles::default();
                         observe_pending(
                             &state.clipboard_version,
                             platform::clipboard_version(),
@@ -998,6 +1067,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                         |bundle_id| options.excludes(bundle_id),
                                         |kind| options.ignores_pasteboard_type(kind),
                                         options.capture_size_limits(),
+                                        sample,
+                                        Some(&mut remaining),
                                     )
                                 } else {
                                     Ok(None)
@@ -1005,6 +1076,9 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             },
                         )
                         .map(|pending| match pending {
+                            Some((baseline, capture)) if remaining.pending() => {
+                                PollReadOutcome::MoreFiles(baseline, capture, remaining)
+                            }
                             Some((baseline, capture)) => {
                                 PollReadOutcome::Captured(baseline, capture, self_ocr_source_id)
                             }
@@ -1013,30 +1087,47 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         .map_err(str::to_owned)
                     })
                     .await;
-                    let (baseline, capture, self_ocr_source_id) = match read {
-                        Ok(Ok(PollReadOutcome::Captured(
-                            baseline,
-                            capture,
-                            self_ocr_source_id,
-                        ))) => {
-                            pending_rich = None;
-                            (baseline, capture, self_ocr_source_id)
-                        }
-                        Ok(Ok(PollReadOutcome::WaitRich(probe))) => {
-                            RichSettleTracker::observe(&mut pending_rich, probe, now);
-                            retry_state.reset();
-                            drop(_write);
-                            continue;
-                        }
-                        Ok(Ok(PollReadOutcome::Idle)) => {
-                            pending_rich = None;
-                            retry_state.reset();
-                            continue;
-                        }
-                        Ok(Err(error)) | Err(error) => {
-                            drop(_write);
-                            retry_capture(&app, error, &mut retry_state).await;
-                            continue;
+                    let (baseline, capture, self_ocr_source_id) = loop {
+                        match read {
+                            Ok(Ok(PollReadOutcome::MoreFiles(baseline, capture, files))) => {
+                                read = on_main(&app, move |app| {
+                                    read_next_file_batch(&app, baseline, capture, files)
+                                })
+                                .await;
+                            }
+                            Ok(Ok(PollReadOutcome::Captured(
+                                baseline,
+                                capture,
+                                self_ocr_source_id,
+                            ))) => {
+                                pending_rich = None;
+                                break (baseline, capture, self_ocr_source_id);
+                            }
+                            Ok(Ok(PollReadOutcome::WaitRich(probe))) => {
+                                RichSettleTracker::observe(&mut pending_rich, probe, now);
+                                // An early panel-open poll must not restart the full wait.
+                                if let Some(tracker) = &pending_rich {
+                                    delay = tracker.next_probe_delay(interval, now);
+                                }
+                                retry_state.reset();
+                                drop(_write);
+                                continue 'poll;
+                            }
+                            Ok(Ok(PollReadOutcome::Idle)) => {
+                                pending_rich = None;
+                                retry_state.reset();
+                                continue 'poll;
+                            }
+                            Ok(Err(error)) | Err(error) => {
+                                drop(_write);
+                                if error == "clipboard_changed" {
+                                    pending_rich = None;
+                                    retry_state.reset();
+                                } else {
+                                    retry_capture(&app, error, &mut retry_state).await;
+                                }
+                                continue 'poll;
+                            }
                         }
                     };
                     if !state.clipboard_enabled.load(Ordering::SeqCst)
@@ -1086,18 +1177,6 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     let result = tauri::async_runtime::spawn_blocking(move || {
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
-                        // Only clone captured text when an OCR-source override may actually inspect it.
-                        let copied_text = if self_ocr_source_id.is_some() {
-                            match &capture.payload {
-                                platform::ClipboardPayload::Text(text)
-                                | platform::ClipboardPayload::RichText { text, .. } => {
-                                    Some(text.clone())
-                                }
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
                         let mut index_job = Ok(None);
                         let saved = persist_capture_with_blobs(
                             &root,
@@ -1121,7 +1200,6 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                     db,
                                     record,
                                     self_ocr_source_id.as_deref(),
-                                    copied_text.as_deref(),
                                 );
                                 let effective = record_override.as_ref().unwrap_or(record);
                                 let usable_blobs =
@@ -1166,6 +1244,9 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     drop(_write);
                     match result {
                         Ok((saved, _)) => {
+                            // A slow save already spent the polling interval. Check the latest
+                            // version next, without queueing missed ticks or overlapping captures.
+                            delay = interval.saturating_sub(now.elapsed());
                             acknowledge(&state.clipboard_version, baseline, captured_version);
                             retry_state.reset();
                             if saved {
@@ -1445,6 +1526,7 @@ fn persist_capture_with_blobs(
     ) -> Result<(), String>,
 ) -> Result<bool, String> {
     let mut created_image = None;
+    let mut prepared_blobs = None;
     let representation = None;
     let mut formatting = None;
     let mut directory_paths = None;
@@ -1463,14 +1545,16 @@ fn persist_capture_with_blobs(
             if !types.text {
                 return Ok(false);
             }
-            if clipboard::classify::classify_text_subtype(&text).is_some() {
-                let fingerprint = clipboard::fingerprint("text", text.as_bytes());
-                ("text", text, None, fingerprint)
-            } else {
-                let fingerprint = rich.fingerprint(&text);
-                formatting = Some(rich);
-                ("text", text, None, fingerprint)
-            }
+            let (prepared, kept) = nami::database::PreparedExternalBlobs::prepare_rich_capture(
+                blob_root, &text, rich,
+            )?;
+            prepared_blobs = blob_root.map(|_| prepared);
+            formatting = kept;
+            let fingerprint = formatting.as_ref().map_or_else(
+                || clipboard::fingerprint("text", text.as_bytes()),
+                |rich| rich.fingerprint(&text),
+            );
+            ("text", text, None, fingerprint)
         }
         platform::ClipboardPayload::Files(paths)
         | platform::ClipboardPayload::FilesImage { paths, .. } => {
@@ -1503,15 +1587,11 @@ fn persist_capture_with_blobs(
             ("image", String::new(), Some(path), fingerprint)
         }
     };
-    let prepared_blobs = if let Some(blobs_dir) = blob_root {
-        Some(nami::database::prepare_external_blobs(
-            Some(blobs_dir),
-            &text,
-            formatting.as_ref(),
-        )?)
-    } else {
-        None
-    };
+    if prepared_blobs.is_none() && blob_root.is_some() {
+        prepared_blobs = Some(nami::database::prepare_external_blobs(
+            blob_root, &text, None,
+        )?);
+    }
     let record = ClipboardRecord {
         id: uuid::Uuid::new_v4().to_string(),
         kind: kind.into(),
@@ -3192,6 +3272,14 @@ mod tests {
             t3 + std::time::Duration::from_millis(RICH_SETTLE_DWELL_MS)
         ));
 
+        assert_eq!(
+            tracker.as_ref().unwrap().next_probe_delay(
+                std::time::Duration::from_millis(120),
+                t3 + std::time::Duration::from_millis(90)
+            ),
+            std::time::Duration::from_millis(10)
+        );
+
         // 4. RTF-only (without HTML) uses the longer dwell to catch apps adding HTML/String without declareTypes.
         let rtf_only = platform::ClipboardRichSettleProbe {
             version: 492,
@@ -3318,6 +3406,44 @@ mod tests {
         )
         .await;
         assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn panel_open_coalesces_poll_requests_without_resetting_rich_settle() {
+        use std::time::Duration;
+        let gate = CaptureSuspendGate::default();
+        let long = Duration::from_secs(10);
+        gate.request_poll();
+        gate.request_poll();
+        assert!(
+            !tokio::time::timeout(Duration::from_millis(200), gate.wait_next_poll(long))
+                .await
+                .expect("the panel should not wait for the next timer tick")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), gate.wait_next_poll(long))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rapid_external_copies_only_commit_observed_versions() {
+        let handled = AtomicI64::new(40);
+        let mut committed = Vec::new();
+        // 42 and 43 both land while 41 is being saved. Only the latest is readable.
+        for version in [41, 43, 43, 44] {
+            if let Some((baseline, capture)) = observe_pending(&handled, version, false, || {
+                Ok(Some(synthetic_capture(version)))
+            })
+            .unwrap()
+            {
+                committed.push(capture.version);
+                acknowledge(&handled, baseline, capture.version);
+            }
+        }
+        assert_eq!(committed, [41, 43, 44]);
+        assert_eq!(handled.load(Ordering::SeqCst), 44);
     }
 
     #[tokio::test]

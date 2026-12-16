@@ -4755,7 +4755,7 @@ return {{ready:chords.length>=3&&rights.every(Number.isFinite),chords,rights}};
         {
             return Err("only the interaction target should have a row background".into());
         }
-        samples.push(clipboard.clone());
+        samples.push(clipboard);
         evaluate_view_dom(
             app,
             "clipboard",
@@ -5815,9 +5815,8 @@ paste.click();return {ready:true};
                 }
                 samples.push(wait_records(app, &format!(r#"return {{ready:!document.querySelector('.clipboard-panel .record-feedback'),entry:{entry:?},plain:{plain_mode}}};"#))?);
             }
-            let expected_write = expected.clone();
             on_main(app, move |app| {
-                let version = crate::platform::write_clipboard(&expected_write)
+                let version = crate::platform::write_clipboard(&expected)
                     .map_err(|(code, _)| code.to_owned())?;
                 app.state::<AppState>()
                     .clipboard_version
@@ -6616,9 +6615,8 @@ return {ready:!menuOpen&&message===null,message,menuOpen};
                     );
                 }
             }
-            let expected_write = expected.clone();
             on_main(app, move |app| {
-                let version = crate::platform::write_clipboard(&expected_write)
+                let version = crate::platform::write_clipboard(&expected)
                     .map_err(|(code, _)| code.to_owned())?;
                 app.state::<AppState>()
                     .clipboard_version
@@ -8397,11 +8395,11 @@ fn run_clipboard_capture_burst(app: &AppHandle) -> DomCase {
                 }
                 Ok(())
             };
-        for spacing in [70, 220, 450] {
+        for (spacing, request_poll) in [(70, false), (220, false), (450, false), (70, true)] {
             let mut writes = Vec::new();
             for index in 0..10 {
                 let text = format!(
-                    "Synthetic capture {nonce} {spacing} {} {index}",
+                    "Synthetic capture {nonce} {spacing} {request_poll} {} {index}",
                     if index % 2 == 0 { "alpha" } else { "beta" }
                 );
                 let payload = text.clone();
@@ -8409,6 +8407,9 @@ fn run_clipboard_capture_burst(app: &AppHandle) -> DomCase {
                     crate::platform::write_text(&payload).map_err(|(code, _)| code)?;
                     Ok(Instant::now())
                 })?;
+                if request_poll {
+                    state.capture_suspend.request_poll();
+                }
                 writes.push((text, started));
                 let dwell = if index == 9 { 650 } else { spacing };
                 while started.elapsed() < Duration::from_millis(dwell) {
@@ -8429,13 +8430,40 @@ fn run_clipboard_capture_burst(app: &AppHandle) -> DomCase {
                 .windows(2)
                 .map(|pair| pair[1].1.duration_since(pair[0].1).as_millis())
                 .collect::<Vec<_>>();
-            samples.push(serde_json::json!({"phase":"capture-to-queryable", "requestedSpacingMs":spacing,"actualSpacingMs":gaps,"captured":captured,"written":writes.len(),"latencyMs":latencies}));
-            if latencies.last().is_none_or(Option::is_none) || (spacing == 450 && captured < 9) {
+            samples.push(serde_json::json!({"phase":"capture-to-queryable", "panelWake":request_poll, "requestedSpacingMs":spacing,"actualSpacingMs":gaps,"captured":captured,"written":writes.len(),"latencyMs":latencies}));
+            if latencies.last().is_none_or(Option::is_none)
+                || ((spacing == 450 || request_poll) && captured < 9)
+            {
                 return Err(
                     "sustained capture missed its final settled write or lost spaced copies".into(),
                 );
             }
         }
+        // Exercise the real multi-turn AppKit dispatch, not just the synchronous test reader.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.png");
+        let paths = vec![path.to_string_lossy().into_owned(); 257];
+        let files = crate::platform::ClipboardPayload::Files(paths.clone());
+        let version = on_main(app, move |_| {
+            crate::platform::write_clipboard(&files).map_err(|(code, _)| code.into())
+        })?;
+        let start = Instant::now();
+        state.capture_suspend.request_poll();
+        while state.clipboard_version.load(Ordering::SeqCst) != version {
+            if start.elapsed() > Duration::from_secs(3) {
+                return Err("file batch timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let guard = state.database.lock().unwrap();
+        let db = guard.as_ref().ok_or("test database")?;
+        let page = db.clipboard_page_filtered("", false, Some("files"), None, 2)?;
+        if page.records.len() != 1
+            || db.clipboard_record(&page.records[0].id)?.text
+                != serde_json::to_string(&paths).unwrap()
+        {
+            return Err("file batch was split or truncated".into());
+        }
+        samples.push(serde_json::json!({"phase":"multi-turn-files", "paths":paths.len(), "queryableMs":start.elapsed().as_millis()}));
         Ok(())
     })();
     app.state::<AppState>()

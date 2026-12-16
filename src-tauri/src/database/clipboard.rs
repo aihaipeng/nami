@@ -645,6 +645,9 @@ pub struct ClipboardEditOutcome {
 /// and database mutexes so multi-megabyte hashing and `fsync` never block readers.
 #[derive(Clone, Debug, Default)]
 pub struct PreparedExternalBlobs {
+    // A live rich-text capture already classified the body to decide whether to keep formats.
+    // Some(None) is the common case: keep rich text, do not rescan it under the DB lock.
+    captured_subtype: Option<Option<&'static str>>,
     pub(super) text_blob_path: Option<String>,
     pub(super) text_blob_bytes: i64,
     pub(super) text_blob_created: bool,
@@ -657,6 +660,18 @@ pub struct PreparedExternalBlobs {
 }
 
 impl PreparedExternalBlobs {
+    pub fn prepare_rich_capture(
+        root: Option<&std::path::Path>,
+        text: &str,
+        rich: ClipboardTextFormatting,
+    ) -> Result<(Self, Option<ClipboardTextFormatting>), String> {
+        let subtype = crate::clipboard::classify::classify_text_subtype(text);
+        let formatting = subtype.is_none().then_some(rich);
+        let mut prepared = prepare_external_blobs(root, text, formatting.as_ref())?;
+        prepared.captured_subtype = Some(subtype);
+        Ok((prepared, formatting))
+    }
+
     /// Removes only blob files freshly created by this preparation pass.
     /// Callers must hold `clipboard_writes` (or otherwise serialize blob writers/GC)
     /// so no concurrent writer can link a reference to the newly created hash first.
@@ -3021,9 +3036,13 @@ impl HistoryDatabase {
         let rtf_blob_bytes = blobs.rtf_blob_bytes;
         let has_dir_paths = schema.has_directory_paths;
         let has_text_subtype = schema.has_text_subtype;
-        let text_subtype_opt = (record.kind == "text")
-            .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
-            .flatten();
+        let text_subtype_opt = if record.kind == "text" {
+            blobs
+                .captured_subtype
+                .unwrap_or_else(|| crate::clipboard::classify::classify_text_subtype(&record.text))
+        } else {
+            None
+        };
         let text_subtype = text_subtype_opt.unwrap_or("");
 
         let tx_result = (|| -> Result<(ClipboardRecordMeta, bool), String> {
@@ -6984,6 +7003,39 @@ mod tests {
             .unwrap();
         db.acknowledge_clipboard_image_deletions(&paths).unwrap();
         assert!(db.pending_clipboard_image_deletions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn prepared_rich_capture_reuses_positive_and_negative_subtypes() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        for (id, text, expected) in [
+            ("url", " https://example.org ", Some("link")),
+            ("address", "name@example.org", Some("email")),
+            ("hex", "#abc", Some("color")),
+            ("plain", "Open the site", None),
+        ] {
+            let rec = record(id, text);
+            let rich = ClipboardTextFormatting {
+                html: Some(format!("<b>{text}</b>").into_bytes()),
+                rtf: None,
+            };
+            let (prepared, kept) =
+                PreparedExternalBlobs::prepare_rich_capture(None, text, rich).unwrap();
+            assert_eq!(prepared.captured_subtype, Some(expected));
+            assert_eq!(kept.is_some(), expected.is_none());
+            let meta = db
+                .clipboard_insert_capture_meta_prepared(
+                    &rec,
+                    None,
+                    kept.as_ref(),
+                    None,
+                    Some(&prepared),
+                )
+                .unwrap();
+            assert_eq!(meta.text_subtype.as_deref(), expected);
+            assert_eq!(db.clipboard_text_formatting(id).unwrap(), kept);
+            assert_eq!(db.clipboard_record(id).unwrap().text, text);
+        }
     }
 
     #[test]
