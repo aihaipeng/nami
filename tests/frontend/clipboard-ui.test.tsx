@@ -10,6 +10,7 @@ import { BuiltinBrandIcon } from '../../src/clipboard/BrandIcons';
 import { resolveBuiltinSite, type BuiltinBrandId } from '../../src/clipboard/builtinSite';
 import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/ClipboardMedia';
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
+import { ClipboardTextPreview } from '../../src/clipboard/ClipboardTextPreview';
 import { countUnicodeScalars, formatListTitle } from '../../src/clipboard/previewText';
 import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
@@ -4516,6 +4517,9 @@ describe('clipboard open target', () => {
     const longImageDataSummary = 'data:image/png;base64,' + 'A'.repeat(250);
     const longJsonSummary = '{"error":{"code":"RATE_LIMITED","message":"' + 'Too many requests from this workspace. '.repeat(8);
     const allowedSamples = [
+      { id: 'allow-ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
+      { id: 'allow-ftps', text: 'ftps://files.example.org/backup' },
+      { id: 'allow-instruction', text: 'Select a file from your computer.' },
       { id: 'allow-plain', text: 'Background sync paused because the local index is rebuilding.' },
       { id: 'allow-md', text: '## Release Notes\n\n- **Faster startup** — [Docs](https://example.com).' },
       { id: 'allow-table', text: 'Plan\tPrice\tLimit\nStarter\t$9\t50 GB\nPro\t$29\t500 GB' },
@@ -4529,7 +4533,6 @@ describe('clipboard open target', () => {
       { id: 'deny-token-long-jwt', text: longJwtSummary },
       { id: 'deny-token-pem', text: '-----BEGIN RSA PRIVATE KEY-----\n' + 'MIIEowIBAAKCAQEA'.repeat(18) },
       { id: 'deny-image-data', text: longImageDataSummary },
-      { id: 'deny-ftp', text: 'ftp://ftp.example.com/pub/release.tar.gz' },
       { id: 'deny-path', text: '/Users/demo/notes.txt' },
       { id: 'deny-time', text: '1700000000' },
       { id: 'deny-number', text: '0xdeadbeef' },
@@ -4988,8 +4991,8 @@ describe('clipboard open target', () => {
 
     const sqlEntry = row('sql-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     expect(row('sql-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('sql');
-    expect(sqlEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('sql');
-    expect(sqlEntry.querySelector('.clipboard-row-icon .lucide-database')).toBeTruthy();
+    expect(sqlEntry.querySelector<HTMLElement>('.clipboard-row-icon')?.dataset.iconKind).toBe('code');
+    expect(sqlEntry.querySelector('.clipboard-row-icon .lucide-code-2')).toBeTruthy();
 
     const codeEntry = row('code-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     expect(row('code-row').querySelector<HTMLElement>('.history-text-preview')?.dataset.contentKind).toBe('code');
@@ -6393,6 +6396,7 @@ describe('clipboard open target', () => {
     expect([...paddedGapPlainSummary].length).toBe(256);
 
     records = [
+      { id: 'truncated-host', kind: 'text', textSubtype: 'link', text: '\u200b'.repeat(238) + 'https://example.co', date: '2026-12-02T10:06:00Z', isFavorite: false, isPinned: false },
       { id: 'truncated-plain', kind: 'text', text: truncatedPlainSummary, date: '2026-12-02T10:05:00Z', isFavorite: false, isPinned: false },
       { id: 'padded-gap-plain', kind: 'text', text: paddedGapPlainSummary, date: '2026-12-02T10:04:30Z', isFavorite: false, isPinned: false },
       { id: 'truncated-link', kind: 'text', textSubtype: 'link', text: truncatedTrueLink, date: '2026-12-02T10:04:00Z', isFavorite: false, isPinned: false },
@@ -6417,7 +6421,7 @@ describe('clipboard open target', () => {
     });
 
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(10));
+    await waitFor(() => expect(listRows()).toHaveLength(11));
 
     // Truncated plain multi-line summary (no backend textSubtype) stays plain Text, never Link.
     expect(row('truncated-plain').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
@@ -6431,8 +6435,11 @@ describe('clipboard open target', () => {
     expect(row('truncated-link').querySelector('.clipboard-link-host')?.textContent).toBe('docs.example.com');
     await waitFor(() => expect(prefetchedHosts).toContain('docs.example.com'));
 
-    // ftp:// belongs to Text with the Lucide FolderNetwork icon and must never request favicons; truncated plain must not either.
-    expect(row('ftp-link').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('ftp');
+    expect(row('truncated-host').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('link');
+    expect(prefetchedHosts).not.toContain('example.co');
+
+    // FTP uses the ordinary text icon without host styling or network requests.
+    expect(row('ftp-link').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('ftp-link').querySelector('.clipboard-row-icon svg.clipboard-row-icon-svg')).not.toBeNull();
     expect(row('ftp-link').querySelector('.clipboard-link-host')).toBeNull();
     expect(prefetchedHosts).not.toContain('ftp.example.com');
@@ -6453,6 +6460,22 @@ describe('clipboard open target', () => {
     expect(row('fallback-color').querySelector('.clipboard-row-icon svg.clipboard-row-icon-svg')).not.toBeNull();
     expect(row('pkg-ver').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
     expect(row('readme-md').querySelector('.clipboard-row-icon')?.getAttribute('data-icon-kind')).toBe('text');
+  });
+
+  it.each([
+    ['link', 'https://example.com/docs', 'example.com'],
+    ['email', 'mailto:team@example.com', 'team'],
+    ['color', '#0ea5e9', null],
+  ] as const)('keeps the %s list preview visible through long edge padding', (textSubtype, core, styled) => {
+    const padding = '\u200b \r\n\t'.repeat(20_000);
+    const { container } = render(
+      <ClipboardTextPreview text={padding + core + padding} textSubtype={textSubtype} layout="list" className="history-text-preview" />,
+    );
+    const preview = container.querySelector('.history-text-preview')!;
+    expect(preview.getAttribute('data-content-kind')).toBe(textSubtype);
+    expect(preview.textContent?.length).toBe(core.length);
+    expect(preview.textContent).toBe(core);
+    expect(preview.querySelector('.clipboard-link-host')?.textContent ?? null).toBe(styled);
   });
 
   it('renders static single-img provider icons for mainstream emails, falls back for unknown domains, and ignores Link Previews toggle', async () => {
@@ -6994,8 +7017,8 @@ describe('clipboard open target', () => {
       ['r-id', 'id'],
       ['r-num', 'number'],
       ['r-path', 'filePath'],
-      ['r-ftp', 'ftp'],
-      ['r-ftps', 'ftp'],
+      ['r-ftp', 'text'],
+      ['r-ftps', 'text'],
       ['r-curl', 'curl'],
       ['r-svg', 'imageData'],
       ['r-chmod', 'terminal'],

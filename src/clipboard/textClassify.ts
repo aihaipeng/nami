@@ -35,7 +35,7 @@ export interface ParsedClipboardEmail {
   domain: string;
 }
 
-const MAX_LINK_OR_EMAIL_UTF16 = 4096;
+export const MAX_LINK_OR_EMAIL_UTF16 = 4096;
 const CONTROL_RE = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
 const ZERO_WIDTH_RE = /[\u200b-\u200d\u2060\ufeff]/;
 const NON_ASCII_ALPHA_TLD_RE = /^[\x00-\x7f\p{Alphabetic}]+$/u;
@@ -87,11 +87,26 @@ function isAsciiString(value: string): boolean {
   return true;
 }
 
-export function trimClassifyNoiseBounds(raw: string): { leading: string; trimmed: string; trailing: string } {
+function classifyNoiseOffsets(raw: string): [start: number, end: number] {
   let start = 0;
   let end = raw.length;
+  // Native trims handle long padding runs; the edge checks below also cover zero-width copy noise.
+  if (end > MAX_LINK_OR_EMAIL_UTF16) {
+    start = end - raw.trimStart().length;
+    if (start < end) end = raw.trimEnd().length;
+  }
   while (start < end && isEdgeNoiseCode(raw.charCodeAt(start))) start += 1;
   while (end > start && isEdgeNoiseCode(raw.charCodeAt(end - 1))) end -= 1;
+  return [start, end];
+}
+
+export function trimClassifyNoise(raw: string): string {
+  const [start, end] = classifyNoiseOffsets(raw);
+  return raw.slice(start, end);
+}
+
+export function trimClassifyNoiseBounds(raw: string): { leading: string; trimmed: string; trailing: string } {
+  const [start, end] = classifyNoiseOffsets(raw);
   if (start === 0 && end === raw.length) {
     return { leading: '', trimmed: raw, trailing: '' };
   }
@@ -272,14 +287,6 @@ function explicitLinkScheme(value: string): { scheme: 'http' | 'https'; end: num
   return null;
 }
 
-function explicitFtpSchemeEnd(value: string): number {
-  if (value.length < 7 || (value.charCodeAt(0) | 32) !== 102) return 0; // 'f'
-  const head = value.slice(0, 7).toLowerCase();
-  if (head.startsWith('ftps://')) return 7;
-  if (head.startsWith('ftp://')) return 6;
-  return 0;
-}
-
 function findAuthorityEnd(afterScheme: string): number {
   for (let i = 0; i < afterScheme.length; i += 1) {
     const ch = afterScheme.charCodeAt(i);
@@ -325,19 +332,6 @@ function parseExplicitSchemeUrl(
     authority,
     rest: afterScheme.slice(authorityEnd),
   };
-}
-
-export function isClipboardFtpUrlTrimmed(value: string, summaryTruncated = false): boolean {
-  const schemeEnd = explicitFtpSchemeEnd(value);
-  if (schemeEnd === 0 || !validSingleTokenBounds(value)) return false;
-  if (hasValidLinkSyntax(value) && parseExplicitSchemeUrl(value, schemeEnd) !== null) {
-    return true;
-  }
-  if (!summaryTruncated) return false;
-  const afterScheme = value.slice(schemeEnd);
-  if (!afterScheme || afterScheme[0] === '/') return false;
-  const authorityEnd = findAuthorityEnd(afterScheme);
-  return parseExplicitSchemeUrl(value.slice(0, schemeEnd + authorityEnd), schemeEnd) !== null;
 }
 
 export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | null {
@@ -407,7 +401,7 @@ export function parseClipboardLinkTrimmed(value: string): ParsedClipboardLink | 
 }
 
 export function parseClipboardLink(raw: string): ParsedClipboardLink | null {
-  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const trimmed = trimClassifyNoise(raw);
   return trimmed ? parseClipboardLinkTrimmed(trimmed) : null;
 }
 
@@ -476,14 +470,14 @@ function isNonEmailBareDomain(domain: string): boolean {
   const tld = lowerDomain.slice(lastDot + 1);
   if (NON_EMAIL_TLDS.has(tld)) return true;
   const firstDot = lowerDomain.indexOf('.');
+  if (firstDot !== lastDot) return false;
   const first = lowerDomain.slice(0, firstDot);
   // Reject Retina asset scale suffixes such as `logo@2x.ai` or `sprite@4x.io`.
   if (first.length === 2 && first.charCodeAt(0) >= 49 && first.charCodeAt(0) <= 57 && first.charCodeAt(1) === 120) {
     return true;
   }
   // Reject 2-label versioned filenames with colliding ccTLDs such as `draft@v2.md` or `main@v2.rs`.
-  return firstDot === lastDot
-    && first.length >= 2
+  return first.length >= 2
     && first.charCodeAt(0) === 118
     && ASCII_DIGITS_RE.test(first.slice(1))
     && VERSIONED_FILE_COLLIDING_TLDS.has(tld);
@@ -513,14 +507,14 @@ export function parseClipboardEmailTrimmed(value: string): ParsedClipboardEmail 
 }
 
 export function parseClipboardEmail(raw: string): ParsedClipboardEmail | null {
-  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const trimmed = trimClassifyNoise(raw);
   return trimmed ? parseClipboardEmailTrimmed(trimmed) : null;
 }
 
 export { parseClipboardColorTrimmed };
 
 export function classifyClipboardTextSubtype(raw: string): ClipboardSubtype | undefined {
-  const { trimmed } = trimClassifyNoiseBounds(raw);
+  const trimmed = trimClassifyNoise(raw);
   if (!trimmed) return undefined;
   if (parseClipboardLinkTrimmed(trimmed)) return 'link';
   if (parseClipboardEmailTrimmed(trimmed)) return 'email';

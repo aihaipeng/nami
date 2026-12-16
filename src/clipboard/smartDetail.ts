@@ -1,15 +1,14 @@
 import {
   classifyPlainTextKind,
   hasPriorityNonStructuredPrefix,
-  hasSingleRootSvgElement,
   parseStructuredJson,
-  stripLeadingSvgProlog,
-  stripTrailingHtmlComments,
   type LocalPathPlatform,
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
 import { isLocalFilePathText } from './localPath';
+import { parseSmartImageData, type SmartImageData } from './smartImageData';
+export { buildSmartImageDataSrc, parseSmartImageData, type SmartImageData, type SmartImageExtension } from './smartImageData';
 import {
   isResolvedSmartViewEnabled,
   resolveSmartViews,
@@ -38,6 +37,7 @@ import {
   parseSmartId,
   type SmartId,
 } from './smartId';
+import { formatParsedJson } from './smartJsonFormat';
 import {
   markdownToPlainText,
   parseMarkdownBlocks,
@@ -77,7 +77,6 @@ import {
   type UrlQuerySource,
 } from './smartUrlQuery';
 import {
-  isClipboardFtpUrlTrimmed,
   parseClipboardColorTrimmed,
   parseClipboardEmailTrimmed,
   parseClipboardLink,
@@ -167,15 +166,6 @@ export interface SmartJwt {
   expiresAtMs: number | null;
 }
 
-export type SmartImageExtension = 'svg' | 'png' | 'jpg' | 'gif' | 'webp' | 'avif' | 'bmp' | 'ico';
-
-export interface SmartImageData {
-  kind: 'imageData';
-  sourceKind: 'svg' | 'data-uri';
-  format: string;
-  extension: SmartImageExtension;
-}
-
 export type SmartDetailMatch =
   | SmartColor
   | SmartJson
@@ -213,9 +203,6 @@ function hasAnyWhitespace(text: string): boolean {
   }
   return false;
 }
-
-const WHITESPACE_RE = /\s/;
-const STANDARD_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function isBase64UrlSlice(input: string, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) {
@@ -262,7 +249,7 @@ export function formatSmartJson(raw: string, mode: 'pretty' | 'minified'): strin
   const { trimmed } = trimClassifyNoiseBounds(raw);
   const parsed = parseStructuredJson(trimmed, MAX_SMART_TEXT_CHARS);
   if (parsed === undefined) return null;
-  const formatted = mode === 'pretty' ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed);
+  const formatted = formatParsedJson(parsed, trimmed, mode === 'pretty');
   return formatted === trimmed ? trimmed : formatted;
 }
 
@@ -481,8 +468,8 @@ export function parseSmartJwt(
     return {
       kind: 'jwt',
       algorithm: typeof headerRecord.alg === 'string' ? headerRecord.alg : null,
-      headerPretty: includePretty ? JSON.stringify(headerRecord, null, 2) : '',
-      payloadPretty: includePretty ? JSON.stringify(payloadRecord, null, 2) : '',
+      headerPretty: includePretty ? (formatParsedJson(headerRecord, headerText, true) ?? headerText) : '',
+      payloadPretty: includePretty ? (formatParsedJson(payloadRecord, payloadText, true) ?? payloadText) : '',
       issuedAtMs: parseJwtClaimEpochMs(payloadRecord.iat),
       notBeforeMs: parseJwtClaimEpochMs(payloadRecord.nbf),
       expiresAtMs: parseJwtClaimEpochMs(payloadRecord.exp),
@@ -490,149 +477,6 @@ export function parseSmartJwt(
   } catch {
     return null;
   }
-}
-
-const IMAGE_DATA_URI_HEADER_RE = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|avif|bmp|x-icon|vnd\.microsoft\.icon|ico)((?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*)(;base64)?$/i;
-
-const IMAGE_FORMATS: Record<string, { label: string; extension: SmartImageExtension }> = {
-  png: { label: 'PNG', extension: 'png' },
-  jpg: { label: 'JPEG', extension: 'jpg' },
-  jpeg: { label: 'JPEG', extension: 'jpg' },
-  gif: { label: 'GIF', extension: 'gif' },
-  webp: { label: 'WebP', extension: 'webp' },
-  'svg+xml': { label: 'SVG', extension: 'svg' },
-  avif: { label: 'AVIF', extension: 'avif' },
-  bmp: { label: 'BMP', extension: 'bmp' },
-  'x-icon': { label: 'ICO', extension: 'ico' },
-  'vnd.microsoft.icon': { label: 'ICO', extension: 'ico' },
-  ico: { label: 'ICO', extension: 'ico' },
-};
-
-function validateStandardBase64(input: string): { clean: string; hasWhitespace: boolean } | null {
-  const hasWhitespace = WHITESPACE_RE.test(input);
-  const clean = hasWhitespace ? input.replace(/\s+/g, '') : input;
-  if (clean.length < 8 || clean.length % 4 === 1 || !STANDARD_BASE64_RE.test(clean)) return null;
-  return { clean, hasWhitespace };
-}
-
-function parseInlineSvgEnvelope(raw: string): { svg: string; openEnd: number } | null {
-  const svg = stripTrailingHtmlComments(stripLeadingSvgProlog(raw));
-  if (svg.length < 11 || !/^<svg(?=[\s>])/i.test(svg) || svg.slice(-6).toLowerCase() !== '</svg>') {
-    return null;
-  }
-  const openEnd = svg.indexOf('>');
-  if (openEnd === -1 || !hasSingleRootSvgElement(svg)) return null;
-  return { svg, openEnd };
-}
-
-function normalizeSvgMarkup(svg: string, openEnd: number): string {
-  const openTag = svg.slice(0, openEnd + 1);
-  return /\bxmlns\s*=/i.test(openTag)
-    ? svg
-    : `${svg.slice(0, 4)} xmlns="http://www.w3.org/2000/svg"${svg.slice(4)}`;
-}
-
-type ParsedImageData =
-  | {
-    kind: 'base64';
-    header: string;
-    subtype: string;
-    params: string;
-    format: string;
-    extension: SmartImageExtension;
-    clean: string;
-    hasWhitespace: boolean;
-  }
-  | { kind: 'data-svg'; svg: string; openEnd: number }
-  | { kind: 'inline-svg'; svg: string; openEnd: number };
-
-function parseImageDataDescriptor(trimmed: string): ParsedImageData | null {
-  if (trimmed.length < 15) return null;
-  const c0 = trimmed.charCodeAt(0);
-  if (c0 !== 60 && c0 !== 100 && c0 !== 68) return null; // '<', 'd', 'D'
-
-  if (c0 === 100 || c0 === 68) {
-    const commaIdx = trimmed.indexOf(',');
-    if (commaIdx < 11 || commaIdx > 160 || commaIdx + 1 >= trimmed.length) return null;
-    const header = trimmed.slice(0, commaIdx);
-    const match = IMAGE_DATA_URI_HEADER_RE.exec(header);
-    if (!match) return null;
-    const subtype = match[1].toLowerCase();
-    const spec = IMAGE_FORMATS[subtype];
-    if (!spec) return null;
-    const payload = trimmed.slice(commaIdx + 1);
-
-    if (match[3]) {
-      const validated = validateStandardBase64(payload);
-      if (!validated) return null;
-      return {
-        kind: 'base64',
-        header,
-        subtype,
-        params: match[2] ?? '',
-        format: spec.label,
-        extension: spec.extension,
-        clean: validated.clean,
-        hasWhitespace: validated.hasWhitespace,
-      };
-    }
-
-    if (subtype !== 'svg+xml') return null;
-    let decoded = payload;
-    try {
-      decoded = decodeURIComponent(payload);
-    } catch {
-      // Allow unencoded inline SVG inside data:image/svg+xml,...
-    }
-    const envelope = parseInlineSvgEnvelope(decoded);
-    return envelope ? { kind: 'data-svg', ...envelope } : null;
-  }
-
-  const envelope = parseInlineSvgEnvelope(trimmed);
-  return envelope ? { kind: 'inline-svg', ...envelope } : null;
-}
-
-export function parseSmartImageData(trimmed: string): SmartImageData | null {
-  if (trimmed.length > MAX_SMART_TEXT_CHARS) return null;
-  const parsed = parseImageDataDescriptor(trimmed);
-  if (!parsed) return null;
-
-  if (parsed.kind === 'base64') {
-    return {
-      kind: 'imageData',
-      sourceKind: 'data-uri',
-      format: parsed.format,
-      extension: parsed.extension,
-    };
-  }
-
-  return {
-    kind: 'imageData',
-    sourceKind: parsed.kind === 'data-svg' ? 'data-uri' : 'svg',
-    format: 'SVG',
-    extension: 'svg',
-  };
-}
-
-/**
- * Lazily builds the canonical `data:image/*` URI only when the user opens the
- * on-demand preview, avoiding eager SVG `encodeURIComponent` and duplicate string
- * retention during normal plain-text browsing.
- */
-export function buildSmartImageDataSrc(raw: string): string | null {
-  if (!raw || raw.length > MAX_SMART_TEXT_CHARS) return null;
-  const { trimmed } = trimClassifyNoiseBounds(raw);
-  const parsed = parseImageDataDescriptor(trimmed);
-  if (!parsed) return null;
-
-  if (parsed.kind === 'base64') {
-    const canonicalHeader = `data:image/${parsed.subtype}${parsed.params};base64`;
-    return !parsed.hasWhitespace && parsed.header === canonicalHeader
-      ? trimmed
-      : `${canonicalHeader},${parsed.clean}`;
-  }
-
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalizeSvgMarkup(parsed.svg, parsed.openEnd))}`;
 }
 
 function analyzeNonStructuredSmartDetail(
@@ -743,9 +587,6 @@ export function analyzeDetailText(
         domain: email.domain,
       });
     }
-    if (isClipboardFtpUrlTrimmed(trimmed)) {
-      return makeResult({ kind: 'ftp' });
-    }
   }
 
   const color = parseClipboardColorTrimmed(trimmed);
@@ -792,7 +633,6 @@ export function analyzeSmartDetail(raw: string, platform?: LocalPathPlatform): S
         : null;
     }
     if (parseClipboardEmailTrimmed(trimmed)) return null;
-    if (isClipboardFtpUrlTrimmed(trimmed)) return null;
   }
   const color = parseSmartColor(trimmed);
   if (color) return color;

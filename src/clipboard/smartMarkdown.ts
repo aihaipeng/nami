@@ -36,10 +36,11 @@ const MAX_MARKDOWN_LINK_URL_CHARS = 2_048;
 export const MAX_MARKDOWN_TABLE_ROWS = 200;
 export const MAX_MARKDOWN_TABLE_COLS = 30;
 
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\s`~]*)[ \t]*$/;
-const HEADING_RE = /^[ \t]{0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/;
+// Keep each pair of whitespace runs separated by a required token.
+const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})(?:[ \t]*([^\s`~]+))?[ \t]*$/;
+const HEADING_RE = /^[ \t]{0,3}(#{1,6})[ \t](.+)$/;
 const HR_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const TABLE_SEP_RE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
+const TABLE_SEP_RE = /^[ \t]*(?:\|[ \t]*)?:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+(?:\|[ \t]*)?$/;
 const UNORDERED_ITEM_RE = /^[ \t]{0,3}[-*+][ \t]+(.*)$/;
 const ORDERED_ITEM_RE = /^[ \t]{0,3}(\d{1,6})\.[ \t]+(.*)$/;
 const TASK_PREFIX_RE = /^\[([ xX])\][ \t]+(.*)$/;
@@ -124,6 +125,17 @@ function isRepeatedFenceChar(trimmedLine: string, fenceCode: number, minLen: num
 
 function isHorizontalSpace(code: number): boolean {
   return code === 32 || code === 9;
+}
+
+function trimHeadingTitle(title: string): string {
+  let start = 0;
+  let end = title.length;
+  // The original heading grammar requires at least one character in the title.
+  while (start + 1 < end && isHorizontalSpace(title.charCodeAt(start))) start += 1;
+  while (end > start + 1 && isHorizontalSpace(title.charCodeAt(end - 1))) end -= 1;
+  while (end > start + 1 && title.charCodeAt(end - 1) === 35) end -= 1;
+  while (end > start + 1 && isHorizontalSpace(title.charCodeAt(end - 1))) end -= 1;
+  return title.slice(start, end);
 }
 
 function isAsciiAlphaNum(code: number): boolean {
@@ -603,7 +615,7 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlock[] {
     const heading = HEADING_RE.exec(line);
     if (heading) {
       const level = heading[1].length as 1 | 2 | 3 | 4 | 5 | 6;
-      blocks.push({ type: 'heading', level, inlines: parseInlines(heading[2]) });
+      blocks.push({ type: 'heading', level, inlines: parseInlines(trimHeadingTitle(heading[2])) });
       i += 1;
       continue;
     }

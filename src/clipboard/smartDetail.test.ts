@@ -62,6 +62,67 @@ describe('smartDetail', () => {
     expect(formatSmartJson(oversized, 'minified')).toBeNull();
   });
 
+  it('rejects oversized JSON formatting before stringifying while keeping JSON recognition', () => {
+    const deep = `{"value":${'['.repeat(256)}0${']'.repeat(256)}}`;
+    const wide = `${'['.repeat(60)}0${',0'.repeat(15_000)}${']'.repeat(60)}`;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const results = [formatSmartJson(deep, 'pretty'), formatSmartJson(deep, 'minified'), formatSmartJson(wide, 'pretty')];
+    const stringifyCalls = stringify.mock.calls.length;
+    stringify.mockRestore();
+
+    expect(stringifyCalls).toBe(0);
+    expect(results).toEqual([null, null, null]);
+    expect(analyzeDetailText(deep).smart).toEqual({ kind: 'json' });
+    expect(formatSmartJson(wide, 'minified') === wide).toBe(true);
+    const flat = `[0${',0'.repeat(90_000)}]`;
+    expect(formatSmartJson(flat, 'pretty')?.length).toBe(450_007);
+  });
+
+  it('preserves original decoded JWT sections when pretty-printing would exceed a limit', () => {
+    const header = `{"alg":"HS256", "custom":${'['.repeat(256)}0${']'.repeat(256)}}`;
+    const payload = `{"iat":1700000000, "values":${'['.repeat(60)}0${',0'.repeat(15_000)}${']'.repeat(60)}}`;
+    const base64Url = (raw: string) => btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const token = `${base64Url(header)}.${base64Url(payload)}.signature`;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const jwt = parseSmartJwt(token);
+    const stringifyCalls = stringify.mock.calls.length;
+    stringify.mockRestore();
+
+    expect(stringifyCalls).toBe(0);
+    expect(jwt?.kind).toBe('jwt');
+    expect(jwt?.headerPretty === header).toBe(true);
+    expect(jwt?.payloadPretty === payload).toBe(true);
+    expect(jwt?.issuedAtMs).toBe(1_700_000_000_000);
+  });
+
+  it('handles long Markdown whitespace in fence detection and block rendering', () => {
+    const malformedFence = '```' + ' '.repeat(32_000) + 'text and notes';
+    const markdown = `intro\n${malformedFence}\n\n   ~~~~\t ts \t\ncode\n~~~~~`;
+    const start = performance.now();
+    const detection = parseSmartMarkdown(malformedFence);
+    const blocks = parseMarkdownBlocks(markdown);
+    const elapsed = performance.now() - start;
+
+    expect(detection).toBeNull();
+    expect(blocks.map(({ type }) => type)).toEqual(['paragraph', 'code']);
+    expect(blocks[1]).toEqual({ type: 'code', lang: 'ts', text: 'code' });
+    expect(elapsed).toBeLessThan(200);
+  });
+
+  it('handles long Markdown whitespace in headings and invalid table separators', () => {
+    const headingTitle = 'text' + ' '.repeat(1_800) + 'and notes';
+    const invalidSeparator = ' '.repeat(32_000) + 'text';
+    const table = `| Name | Notes |\n${invalidSeparator}`;
+    const start = performance.now();
+    const heading = parseMarkdownBlocks(`##  ${headingTitle}  ###  `);
+    const tableDetection = parseSmartMarkdown(table);
+    const elapsed = performance.now() - start;
+
+    expect(markdownToPlainText(heading)).toBe(headingTitle);
+    expect(tableDetection).toBeNull();
+    expect(elapsed).toBeLessThan(200);
+  });
+
   it('recognizes Unix timestamps in seconds and milliseconds within 2015–2035 without matching ordinary numbers', () => {
     const sec = analyzeSmartDetail('1700000000');
     expect(sec?.kind).toBe('timestamp');
@@ -1142,6 +1203,40 @@ describe('smartDetail', () => {
       `curl -H 'x: 1' https://example.test -d '${'a'.repeat(66_000)}'`,
     ]) {
       expect(analyzeSmartDetail(nonCurl)?.kind === 'curl', nonCurl).toBe(false);
+    }
+  });
+
+  it.each([
+    ['empty object', '{}', '{}'],
+    ['singleton array', '[1]', '[\n  1\n]'],
+    ['scalar', 'true', null],
+    ['malformed object', ' {"value":} ', null],
+  ])('preserves cURL body handling for a JSON %s', (_label, body, pretty) => {
+    const request = parseCurlRequest(`curl --json '${body}' https://example.test`);
+    expect(request).toMatchObject({ body: pretty ?? body, bodyIsJson: pretty !== null });
+  });
+
+  it.each([
+    ['depth', ` {"value":${'['.repeat(256)}0${']'.repeat(256)}} `],
+    ['output', ` ${'['.repeat(60)}0${',0'.repeat(15_000)}${']'.repeat(60)} `],
+  ])('keeps the original cURL JSON body when formatting exceeds the %s budget', (_label, body) => {
+    const curl = `curl --json '${body}' https://example.test`;
+    const parse = vi.spyOn(JSON, 'parse');
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const detail = analyzeDetailText(curl);
+      expect(detail.smart).toEqual({ kind: 'curl' });
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+
+      const request = parseCurlRequest(curl);
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(stringify.mock.calls.length).toBe(0);
+      expect(request?.body === body).toBe(true);
+      expect(request?.bodyIsJson).toBe(true);
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
     }
   });
 

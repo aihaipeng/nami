@@ -1,5 +1,5 @@
 import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Folder, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
   FilePathTextIcon,
@@ -38,6 +38,8 @@ import { extractTruncatedLinkDisplay, type TruncatedLinkDisplay } from './textCl
 import {
   formatListTitle,
   hasAtLeastUnicodeScalars,
+  LIST_TITLE_MAX_SCALARS,
+  PREVIEW_MAX_PARAGRAPH_BYTES,
   splitLargeDetailChunks,
   splitMiddleTruncate,
   stripUnsafeTitleScalars,
@@ -90,6 +92,11 @@ export function resolveListTextDisplay(
     linkParts = extractTruncatedLinkDisplay(text);
   }
 
+  // Without a path/query/fragment delimiter, the summary may end in the middle of the host.
+  if (summaryTruncated && linkParts && !linkParts.rest) {
+    linkParts.canonicalHost = null;
+    linkParts.httpPreviewable = false;
+  }
   return { recognized, match, linkParts, summaryTruncated };
 }
 
@@ -105,10 +112,13 @@ export function renderMiddleTruncatedTitle(text: string): ReactNode {
 }
 
 export function renderListTextContent(text: string, display: ListTextDisplay): ReactNode {
-  const { recognized: { leading, trailing }, match, linkParts } = display;
+  const { recognized: { leading, trimmed, trailing }, match, linkParts } = display;
+  const keepPadding = Boolean(leading || trailing)
+    && !display.summaryTruncated
+    && !hasAtLeastUnicodeScalars(text, LIST_TITLE_MAX_SCALARS + 1);
   if (linkParts) {
-    const cleanLeading = collapseSingleLine(linkParts.leading);
-    const cleanTrailing = collapseSingleLine(linkParts.trailing);
+    const cleanLeading = keepPadding ? collapseSingleLine(linkParts.leading) : '';
+    const cleanTrailing = keepPadding ? collapseSingleLine(linkParts.trailing) : '';
     const restParts = linkParts.rest ? splitMiddleTruncate(linkParts.rest, 10) : null;
     if (restParts) {
       return (
@@ -139,16 +149,16 @@ export function renderListTextContent(text: string, display: ListTextDisplay): R
   if (match.kind === 'email') {
     return (
       <>
-        {collapseSingleLine(leading)}
+        {keepPadding && collapseSingleLine(leading)}
         {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
         <span className="clipboard-link-host">{match.local}</span>
         <span className="clipboard-link-muted">@</span>
         <span>{match.domain}</span>
-        {collapseSingleLine(trailing)}
+        {keepPadding && collapseSingleLine(trailing)}
       </>
     );
   }
-  const formatted = formatListTitle(text);
+  const formatted = formatListTitle(match.kind === 'color' ? trimmed : text);
   // Backend-truncated summaries (>= 256 scalars) end mid-document rather than at the true tail,
   // so native end ellipsis keeps 100% of row width for continuous content and saves 3 DOM spans.
   return display.summaryTruncated ? formatted : renderMiddleTruncatedTitle(formatted);
@@ -328,10 +338,9 @@ const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | n
   );
 });
 
-const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentType<{ className?: string }>> = {
+const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain' | 'sql'>, ComponentType<{ className?: string }>> = {
   json: Braces,
   terminal: Terminal,
-  sql: Database,
   token: KeyRound,
   time: Clock,
   code: Code2,
@@ -341,7 +350,6 @@ const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentTy
   id: IdTextIcon,
   number: NumberTextIcon,
   filePath: FilePathTextIcon,
-  ftp: FolderNetwork,
   curl: ApiTextIcon,
   imageData: SvgTextIcon,
 };
@@ -421,8 +429,8 @@ export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({
     return <EmailRowIcon domain={match?.kind === 'email' ? match.domain : null} />;
   }
 
-  if (match && match.kind in TEXT_KIND_ICONS) {
-    const kindKey = match.kind as Exclude<PlainTextVisualKind, 'plain'>;
+  if (match && match.kind !== 'plain') {
+    const kindKey = match.kind === 'sql' ? 'code' : match.kind;
     const Icon = TEXT_KIND_ICONS[kindKey];
     return (
       <span className="clipboard-row-icon" data-icon-kind={kindKey} aria-hidden="true">
@@ -598,13 +606,18 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
     );
   }
 
-  const { leading, trailing, match } = detailRecognized!;
+  const { leading, trimmed, trailing, match } = detailRecognized!;
   const kind = match.kind === 'plain' ? undefined : match.kind;
+  const richText = match.kind === 'link' || match.kind === 'email' || match.kind === 'color';
+  // Give the recognized token priority over edge padding in the single rich-text block.
+  const keepPadding = richText && Boolean(leading || trailing)
+    && text.length <= PREVIEW_MAX_PARAGRAPH_BYTES
+    && !truncatePreviewByParagraphBytes(text, PREVIEW_MAX_PARAGRAPH_BYTES, PREVIEW_MAX_PARAGRAPH_BYTES).truncated;
 
   if (match.kind === 'color') {
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-        {text}
+        {keepPadding ? text : trimmed}
       </Tag>
     );
   }
@@ -612,11 +625,11 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   if (match.kind === 'link') {
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-        {leading}
+        {keepPadding && leading}
         {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
         <span className="clipboard-link-host">{match.host}</span>
         {match.rest && <span className="clipboard-link-rest">{match.rest}</span>}
-        {trailing}
+        {keepPadding && trailing}
       </Tag>
     );
   }
@@ -624,12 +637,12 @@ export const ClipboardTextPreview = memo(function ClipboardTextPreview({
   if (match.kind === 'email') {
     return (
       <Tag className={className} data-content-kind={kind} data-tauri-drag-region={dragRegion}>
-        {leading}
+        {keepPadding && leading}
         {match.prefix && <span className="clipboard-link-muted">{match.prefix}</span>}
         <span className="clipboard-link-host">{match.local}</span>
         <span className="clipboard-link-muted">@</span>
         <span>{match.domain}</span>
-        {trailing}
+        {keepPadding && trailing}
       </Tag>
     );
   }

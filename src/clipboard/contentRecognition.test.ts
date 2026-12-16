@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import goldenMatrix from '../../tests/fixtures/clipboard-text-classification.json';
 import { isTranslatableTextKind, recognizeClipboardText, type RecognizedText } from './contentRecognition';
 import { mayHaveTextOpenTarget, normalizeTextOpenTargetKind } from './openTarget';
-import { analyzeDetailText } from './smartDetail';
+import { analyzeDetailText, buildSmartImageDataSrc } from './smartDetail';
+import { parseSmartColor } from './smartColor';
 import {
   classifyClipboardTextSubtype,
   extractTruncatedLinkDisplay,
@@ -361,6 +362,85 @@ describe('clipboard L1 text content recognition', () => {
     }
   });
 
+  it.each([
+    'Select a file from your computer.', 'Select text from the page to translate it.',
+    'Select text from clipboard.', 'Select photos, videos and files from your phone.',
+    'Delete from favorites', 'go get some coffee', 'go test the new version',
+    'git status is clean', 'type your name here', 'package delivered today',
+    'import photos from your phone.', 'function keys are not working',
+  ])('keeps natural instructions translatable: %s', (text) => {
+    expect(recognizeClipboardText(text).match.kind).toBe('plain');
+    expect(analyzeDetailText(text).recognized.match.kind).toBe('plain');
+  });
+
+  it.each([
+    ['SELECT 1;', 'sql'], ['SELECT\tid FROM users;', 'sql'], ['SELECT name FROM users', 'sql'],
+    ['go mod tidy', 'terminal'], ['go env GOPATH', 'terminal'], ['go test ./...', 'terminal'], ['go get example.org/tools', 'terminal'], ['git status', 'terminal'],
+    ['import type { Row } from \'./types\';', 'code'], ['package main', 'code'], ['import os', 'code'], ['function run() {}', 'code'],
+    ['type Config = { version: number }', 'code'], ['::', 'ip'],
+    [`ObjectId("6578a1b2c3d4e5f6a7b8c9d0')`, 'plain'],
+    ['<svg><title>x</title><g/></svg>', 'imageData'],
+    ['<svg width="10" height="10"/>', 'imageData'], ['<svg/>', 'imageData'],
+    ['<svg><g></svg>', 'code'], ['<svg><g></path></svg>', 'code'],
+    ['data:image/png;base64,SGVsbG8=', 'plain'],
+    ['data:image/png;base64,R0lGODlh', 'plain'],
+  ])('aligns list and detail recognition for %s', (text, kind) => {
+    expect(recognizeClipboardText(text).match.kind).toBe(kind);
+    const detail = analyzeDetailText(text);
+    expect(detail.recognized.match.kind).toBe(kind);
+    if (text.startsWith('<svg') || text.startsWith('data:image/')) {
+      expect(detail.smart?.kind === 'imageData').toBe(kind === 'imageData');
+    }
+  });
+
+  it.each([
+    ['.item { color: red; }', 'code'],
+    ['#item { display: none }', 'code'],
+    ['[data-kind="item"] { --size: 2px;\t}', 'code'],
+    [':root { --size: 2px }', 'code'],
+    ['div { color: red }', 'code'],
+    ['.item { color:; }', 'plain'],
+    ['.item { color: red; extra }', 'plain'],
+    ['.item { color: red', 'plain'],
+  ])('recognizes single-line CSS consistently in the list and detail: %s', (text, kind) => {
+    expect(recognizeClipboardText(text).match.kind).toBe(kind);
+    expect(analyzeDetailText(text).recognized.match.kind).toBe(kind);
+  });
+
+  it('recognizes and rejects long single-line CSS candidates within the preview budget', () => {
+    const declaration = `.item { color:${' '.repeat(1_900)}red;`;
+    const valid = `${declaration} }`;
+    const invalid = `${declaration} extra }`;
+    const start = performance.now();
+    const kinds = [valid, invalid].map((text) => [
+      recognizeClipboardText(text).match.kind,
+      analyzeDetailText(text).recognized.match.kind,
+    ]);
+    const elapsed = performance.now() - start;
+
+    expect(kinds).toEqual([['code', 'code'], ['plain', 'plain']]);
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  it('preserves long TSV columns and exact outer noise across list and detail', () => {
+    const tsv = `${'a'.repeat(2100)}\tValue\nFirst\t123\nSecond\t456`;
+    expect(recognizeClipboardText(tsv).match.kind).toBe('table');
+    expect(analyzeDetailText(tsv).recognized.match.kind).toBe('table');
+    const leading = ' '.repeat(40000) + '\u200b\u0085';
+    const trailing = '\u2060' + '\t'.repeat(40000);
+    expect(recognizeClipboardText(`${leading}::${trailing}`)).toEqual({
+      leading, trimmed: '::', trailing, match: { kind: 'ip' },
+    });
+  });
+
+  it('validates the image header before providing a preview and preserves the SVG namespace', () => {
+    expect(buildSmartImageDataSrc('data:image/png;base64,SGVsbG8=')).toBeNull();
+    expect(buildSmartImageDataSrc('data:image/gif;base64,iVBORw0KGgo=')).toBeNull();
+    expect(buildSmartImageDataSrc('data:image/png;base64,iVBORw0KGgo==')).toBeNull();
+    expect(buildSmartImageDataSrc('<svg><g></svg>')).toBeNull();
+    expect(decodeURIComponent(buildSmartImageDataSrc('<svg/>')!)).toContain('<svg xmlns="http://www.w3.org/2000/svg"/>');
+  });
+
   it('classifies a large mixed batch in milliseconds without catastrophic backtracking', () => {
     const longProse = `这是一段用于性能验证的长中文散文记录，${'包含日常对话与标点符号。'.repeat(300)}`;
     const longSelectLike = `SELECT ${'col_a, '.repeat(400)}no_keyword_here`;
@@ -574,30 +654,6 @@ describe('clipboard L1 text content recognition', () => {
       expect(mayHaveTextOpenTarget(notFp), notFp).toBe(false);
     }
 
-    for (const ftp of [
-      'ftp://ftp.example.com/pub',
-      'ftps://files.example.org/backup/2026.tar.gz',
-      'FTP://192.168.1.10:2121/share',
-      'ftps://[::1]:990/docs',
-      'ftp://localhost/pub',
-      'ftp://nas:21/media',
-    ]) {
-      expect(recognizeClipboardText(ftp).match.kind, ftp).toBe('ftp');
-    }
-    expect(
-      recognizeClipboardText(`ftp://ftp.example.com/archive/${'b'.repeat(230)}(`, true).match.kind,
-      'truncated ftp url',
-    ).toBe('ftp');
-    for (const notFtp of [
-      'ftp://user:pass@ftp.example.com/pub',
-      'ftp:///pub',
-      'ftp://12345',
-      'ftp://nas',
-      'ftp://ftp.example.com/pub extra',
-    ]) {
-      expect(recognizeClipboardText(notFtp).match.kind, notFtp).not.toBe('ftp');
-    }
-
     for (const curl of [
       'curl -X POST https://api.example.test/v1/orders -H "Content-Type: application/json" -d \'{"id":1}\'',
       '$ curl https://api.example.test/v1/search?q=nami',
@@ -631,6 +687,32 @@ describe('clipboard L1 text content recognition', () => {
       recognizeClipboardText('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0', true).match.kind,
       'truncated inline svg',
     ).toBe('imageData');
+  });
+
+  it('treats FTP and FTPS addresses as translatable text without link actions', () => {
+    for (const text of [
+      'ftp://ftp.example.com/pub',
+      'ftps://files.example.org/backup/2026.tar.gz',
+      'FTP://192.168.1.10:2121/share',
+      'ftps://[::1]:990/docs',
+      'ftp://localhost/pub',
+      'ftp://nas:21/media',
+      'ftp://user:pass@ftp.example.com/pub',
+      'ftp:///pub',
+      'ftp://12345',
+      'ftp://nas',
+      'ftp://ftp.example.com/pub extra',
+      'ftps://files.example.org/backup?name=value',
+    ]) {
+      expect(recognizeClipboardText(text).match.kind, text).toBe('plain');
+      const detail = analyzeDetailText(text);
+      expect(detail.recognized.match.kind, text).toBe('plain');
+      expect(detail.smart, text).toBeNull();
+      expect(isTranslatableTextKind(detail.recognized.match.kind), text).toBe(true);
+      expect(mayHaveTextOpenTarget(text), text).toBe(false);
+    }
+    const truncated = `ftp://ftp.example.com/archive/${'b'.repeat(230)}(`;
+    expect(recognizeClipboardText(truncated, true).match.kind).toBe('plain');
   });
 
   it('fast-rejects non-target text summaries while never missing openable links, emails, or file paths', () => {
@@ -693,7 +775,6 @@ describe('clipboard L1 text content recognition', () => {
       'code',
       'token',
       'imageData',
-      'ftp',
       'filePath',
       'time',
       'number',
@@ -712,5 +793,43 @@ describe('clipboard L1 text content recognition', () => {
     }
     expect(isTranslatableTextKind(null)).toBe(false);
     expect(isTranslatableTextKind(undefined)).toBe(false);
+  });
+});
+
+describe('parseSmartColor', () => {
+  it.each([
+    'rgb(255 0 0 / 0.9996)',
+    'rgb(100% 0% 0% / 0.9996)',
+    'hsl(0deg 100% 50% / 0.9996)',
+    'oklch(0.65 0.15 240deg / 0.9996)',
+  ])('preserves near-opaque alpha in CSS, RGB, and HSL for %s', (input) => {
+    const color = parseSmartColor(input);
+    expect(color).toMatchObject({ cssColor: input, hasAlpha: true });
+    expect(color?.rgb).toMatch(/^rgba\(.+, 0\.9996\)$/);
+    expect(color?.hsl).toMatch(/^hsla\(.+, 0\.9996\)$/);
+  });
+
+  it('preserves a near-opaque alpha percentage', () => {
+    expect(parseSmartColor('rgb(255 0 0 / 99.96%)')).toMatchObject({
+      cssColor: 'rgb(255 0 0 / 99.96%)',
+      hasAlpha: true,
+      hex: '#FF0000FF',
+      rgb: 'rgba(255, 0, 0, 99.96%)',
+      hsl: 'hsla(0, 100%, 50%, 99.96%)',
+    });
+  });
+
+  it('preserves very small nonzero alpha instead of making it fully transparent', () => {
+    expect(parseSmartColor('rgb(255 0 0 / 0.0004)')?.rgb).toBe('rgba(255, 0, 0, 0.0004)');
+  });
+
+  it('uses opaque forms for alpha 1', () => {
+    expect(parseSmartColor('rgb(255 0 0 / 1)')).toMatchObject({
+      cssColor: 'rgb(255 0 0)',
+      hasAlpha: false,
+      hex: '#FF0000',
+      rgb: 'rgb(255, 0, 0)',
+      hsl: 'hsl(0, 100%, 50%)',
+    });
   });
 });
