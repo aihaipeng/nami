@@ -32,8 +32,6 @@ export type ClipboardFeedbackKind =
   | 'pastedXmlPretty'
   | 'copiedXmlMinified'
   | 'pastedXmlMinified'
-  | 'copiedDecoded'
-  | 'pastedDecoded'
   | 'copiedPlainText'
   | 'pastedPlainText'
   | 'opened'
@@ -77,8 +75,6 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   pastedXmlPretty: { tone: 'success', label: 'clipboardFeedbackPastedXmlPretty' },
   copiedXmlMinified: { tone: 'success', label: 'clipboardFeedbackCopiedXmlMinified' },
   pastedXmlMinified: { tone: 'success', label: 'clipboardFeedbackPastedXmlMinified' },
-  copiedDecoded: { tone: 'success', label: 'clipboardFeedbackCopiedDecoded' },
-  pastedDecoded: { tone: 'success', label: 'clipboardFeedbackPastedDecoded' },
   copiedPlainText: { tone: 'success', label: 'clipboardFeedbackCopiedPlainText' },
   pastedPlainText: { tone: 'success', label: 'clipboardFeedbackPastedPlainText' },
   opened: { tone: 'success', label: 'clipboardFeedbackOpened' },

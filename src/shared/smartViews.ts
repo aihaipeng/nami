@@ -11,7 +11,6 @@ export type SmartViewsItemKey =
   | 'table'
   | 'filePreview'
   | 'dateTime'
-  | 'math'
   | 'urlParams'
   | 'imageFilePreview'
   | 'inlineImage'
@@ -20,7 +19,6 @@ export type SmartViewsItemKey =
   | 'color'
   | 'json'
   | 'curl'
-  | 'decoded'
   | 'jwt'
   | 'cron'
   | 'numberBase'
@@ -44,14 +42,11 @@ export type SmartDetailMatchKind =
   | 'imageData'
   | 'number'
   | 'cron'
-  | 'math'
-  | 'unit'
   | 'id'
   | 'ip'
   | 'curl'
   | 'table'
-  | 'markdown'
-  | 'decoded';
+  | 'markdown';
 
 export interface SmartViewItemDescriptor {
   id: SmartViewsItemKey | 'linkPreview';
@@ -92,7 +87,7 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.table',
         labelKey: 'smartViewsTable',
         subtitleKey: 'smartViewsTableSubtitle',
-        keywords: ['table', 'csv', 'tsv', '表格'],
+        keywords: ['table', 'tsv', '表格'],
       },
       {
         id: 'filePreview',
@@ -106,14 +101,7 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.dateTime',
         labelKey: 'smartViewsDateTime',
         subtitleKey: 'smartViewsDateTimeSubtitle',
-        keywords: ['timestamp', 'datetime', 'unix', 'iso', 'time', 'date', 'microseconds', 'nanoseconds', '时间戳', '日期'],
-      },
-      {
-        id: 'math',
-        settingKey: 'smartViews.math',
-        labelKey: 'smartViewsMath',
-        subtitleKey: 'smartViewsMathSubtitle',
-        keywords: ['math', 'arithmetic', 'expression', 'unit', 'convert', 'bytes', 'gb', 'mb', 'duration', 'temperature', 'length', 'weight', '计算', '算式', '换算', '单位', '容量', '时长'],
+        keywords: ['timestamp', 'datetime', 'unix', 'iso', 'time', 'date', '时间戳', '日期'],
       },
     ],
   },
@@ -198,13 +186,6 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         keywords: ['curl', 'http', 'request', 'header', 'body', '请求'],
       },
       {
-        id: 'decoded',
-        settingKey: 'smartViews.decoded',
-        labelKey: 'smartViewsDecoded',
-        subtitleKey: 'smartViewsDecodedSubtitle',
-        keywords: ['decode', 'base64', 'url', 'percent', 'html', 'entity', 'escape', '编码', '解码'],
-      },
-      {
         id: 'jwt',
         settingKey: 'smartViews.jwt',
         labelKey: 'smartViewsJwt',
@@ -223,7 +204,7 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         settingKey: 'smartViews.numberBase',
         labelKey: 'smartViewsNumberBase',
         subtitleKey: 'smartViewsNumberBaseSubtitle',
-        keywords: ['number', 'hex', 'binary', 'octal', 'chmod', 'permission', '进制', '权限'],
+        keywords: ['number', 'hex', 'binary', 'octal', 'permission', '进制', '权限'],
       },
       {
         id: 'identifier',
@@ -252,7 +233,6 @@ export const DEFAULT_SMART_VIEWS: Readonly<SmartViewsOptions> = {
   table: true,
   filePreview: true,
   dateTime: true,
-  math: true,
   urlParams: true,
   imageFilePreview: true,
   inlineImage: true,
@@ -261,7 +241,6 @@ export const DEFAULT_SMART_VIEWS: Readonly<SmartViewsOptions> = {
   color: true,
   json: true,
   curl: true,
-  decoded: true,
   jwt: true,
   cron: true,
   numberBase: true,
@@ -289,14 +268,11 @@ export const SMART_DETAIL_MATCH_ITEMS: Readonly<Record<SmartDetailMatchKind, Sma
   imageData: 'inlineImage',
   number: 'numberBase',
   cron: 'cron',
-  math: 'math',
-  unit: 'math',
   id: 'identifier',
   ip: 'ipCidr',
   curl: 'curl',
   table: 'table',
   markdown: 'markdown',
-  decoded: 'decoded',
 };
 
 export const TEXT_ANALYSIS_SMART_ITEMS: readonly SmartViewsItemKey[] = [
@@ -306,11 +282,9 @@ export const TEXT_ANALYSIS_SMART_ITEMS: readonly SmartViewsItemKey[] = [
   'inlineImage',
   'numberBase',
   'cron',
-  'math',
   'identifier',
   'ipCidr',
   'curl',
-  'decoded',
   'table',
   'markdown',
 ];

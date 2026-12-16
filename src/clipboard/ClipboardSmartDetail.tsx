@@ -29,10 +29,8 @@ import {
   type SmartIp,
   type SmartIpScope,
   type SmartJwt,
-  type SmartMath,
   type SmartNumber,
   type SmartTimestamp,
-  type SmartUnit,
 } from './smartDetail';
 
 export {
@@ -472,48 +470,6 @@ export const ClipboardCronCard = memo(function ClipboardCronCard({ cron, locale,
   </div>;
 });
 
-export const ClipboardMathCard = memo(function ClipboardMathCard({ math, canCopy, onCopy, t }: {
-  math: SmartMath;
-  canCopy: boolean;
-  onCopy: (text: string) => Promise<boolean>;
-  t: Translate;
-}) {
-  const { copied, announcement, copyValue } = useCopiedKey(t, `${math.result}\0${math.formatted ?? ''}`);
-  const rows: CopyableRow[] = [
-    { key: 'result', label: t('clipboardMathResult'), value: math.result },
-  ];
-  if (math.formatted !== null) {
-    rows.push({ key: 'formatted', label: t('clipboardMathFormatted'), value: math.formatted });
-  }
-  return <div className="clipboard-smart-card clipboard-smart-math" data-tauri-drag-region="false">
-    <div className="clipboard-smart-rows">
-      <SmartCopyRows rows={rows} copied={copied} canCopy={canCopy} onCopy={onCopy} copyValue={copyValue} t={t} />
-    </div>
-    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
-  </div>;
-});
-
-export const ClipboardUnitCard = memo(function ClipboardUnitCard({ unit, canCopy, onCopy, t }: {
-  unit: SmartUnit;
-  canCopy: boolean;
-  onCopy: (text: string) => Promise<boolean>;
-  t: Translate;
-}) {
-  const resetKey = unit.rows.map((row) => `${row.key}:${row.value}`).join('\0');
-  const { copied, announcement, copyValue } = useCopiedKey(t, resetKey);
-  const rows: CopyableRow[] = unit.rows.map((row) => ({
-    key: row.key,
-    label: t(row.labelKey),
-    value: row.value,
-  }));
-  return <div className="clipboard-smart-card clipboard-smart-unit" data-unit-category={unit.category} data-tauri-drag-region="false">
-    <div className="clipboard-smart-rows">
-      <SmartCopyRows rows={rows} copied={copied} canCopy={canCopy} onCopy={onCopy} copyValue={copyValue} t={t} />
-    </div>
-    <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</span>
-  </div>;
-});
-
 export const ClipboardNumberCard = memo(function ClipboardNumberCard({ number, canCopy, onCopy, t }: {
   number: SmartNumber;
   canCopy: boolean;
@@ -521,18 +477,15 @@ export const ClipboardNumberCard = memo(function ClipboardNumberCard({ number, c
   t: Translate;
 }) {
   const { copied, announcement, copyValue } = useCopiedKey(t, `${number.dec}\0${number.permissions ?? ''}`);
-  const baseRows: CopyableRow[] = [
+  const rows: CopyableRow[] = [
     { key: 'dec', label: 'DEC', value: number.dec },
     { key: 'hex', label: 'HEX', value: number.hex },
     { key: 'bin', label: 'BIN', value: number.bin },
     { key: 'oct', label: 'OCT', value: number.oct },
   ];
-  const permRow = number.permissions !== null
-    ? { key: 'perm', label: t('clipboardNumberPermissions'), value: number.permissions }
-    : null;
-  const rows = permRow
-    ? (number.preferPermissionsFirst ? [permRow, ...baseRows] : [...baseRows, permRow])
-    : baseRows;
+  if (number.permissions !== null) {
+    rows.push({ key: 'perm', label: t('clipboardNumberPermissions'), value: number.permissions });
+  }
   return <div className="clipboard-smart-card clipboard-smart-number" data-tauri-drag-region="false">
     <div className="clipboard-smart-rows">
       <SmartCopyRows rows={rows} copied={copied} canCopy={canCopy} onCopy={onCopy} copyValue={copyValue} t={t} />
