@@ -2,12 +2,10 @@ import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState, t
 import { Braces, Clock, Code2, Database, Folder, FolderNetwork, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
-  Base64TextIcon,
   FilePathTextIcon,
   IdTextIcon,
   IpTextIcon,
   MarkdownTextIcon,
-  MathTextIcon,
   NumberTextIcon,
   SvgTextIcon,
   WebUrlIcon,
@@ -339,7 +337,6 @@ const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentTy
   code: Code2,
   markdown: MarkdownTextIcon,
   table: Table2,
-  math: MathTextIcon,
   ip: IpTextIcon,
   id: IdTextIcon,
   number: NumberTextIcon,
@@ -347,7 +344,6 @@ const TEXT_KIND_ICONS: Record<Exclude<PlainTextVisualKind, 'plain'>, ComponentTy
   ftp: FolderNetwork,
   curl: ApiTextIcon,
   imageData: SvgTextIcon,
-  decoded: Base64TextIcon,
 };
 
 export const ClipboardRowTypeIcon = memo(function ClipboardRowTypeIcon({

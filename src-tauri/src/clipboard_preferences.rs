@@ -178,8 +178,6 @@ pub struct SmartViewsOptions {
     #[serde(default = "default_true")]
     pub date_time: bool,
     #[serde(default = "default_true")]
-    pub math: bool,
-    #[serde(default = "default_true")]
     pub url_params: bool,
     #[serde(default = "default_true")]
     pub image_file_preview: bool,
@@ -195,8 +193,6 @@ pub struct SmartViewsOptions {
     pub json: bool,
     #[serde(default = "default_true")]
     pub curl: bool,
-    #[serde(default = "default_true")]
-    pub decoded: bool,
     #[serde(default = "default_true")]
     pub jwt: bool,
     #[serde(default = "default_true")]
@@ -220,7 +216,6 @@ impl Default for SmartViewsOptions {
             table: true,
             file_preview: true,
             date_time: true,
-            math: true,
             url_params: true,
             image_file_preview: true,
             inline_image: true,
@@ -229,7 +224,6 @@ impl Default for SmartViewsOptions {
             color: true,
             json: true,
             curl: true,
-            decoded: true,
             jwt: true,
             cron: true,
             number_base: true,
@@ -250,7 +244,6 @@ pub struct SmartViewsPatch {
     pub table: Option<bool>,
     pub file_preview: Option<bool>,
     pub date_time: Option<bool>,
-    pub math: Option<bool>,
     pub url_params: Option<bool>,
     pub image_file_preview: Option<bool>,
     pub inline_image: Option<bool>,
@@ -259,7 +252,6 @@ pub struct SmartViewsPatch {
     pub color: Option<bool>,
     pub json: Option<bool>,
     pub curl: Option<bool>,
-    pub decoded: Option<bool>,
     pub jwt: Option<bool>,
     pub cron: Option<bool>,
     pub number_base: Option<bool>,
@@ -284,7 +276,6 @@ impl SmartViewsPatch {
         apply(&mut target.table, self.table);
         apply(&mut target.file_preview, self.file_preview);
         apply(&mut target.date_time, self.date_time);
-        apply(&mut target.math, self.math);
         apply(&mut target.url_params, self.url_params);
         apply(&mut target.image_file_preview, self.image_file_preview);
         apply(&mut target.inline_image, self.inline_image);
@@ -293,7 +284,6 @@ impl SmartViewsPatch {
         apply(&mut target.color, self.color);
         apply(&mut target.json, self.json);
         apply(&mut target.curl, self.curl);
-        apply(&mut target.decoded, self.decoded);
         apply(&mut target.jwt, self.jwt);
         apply(&mut target.cron, self.cron);
         apply(&mut target.number_base, self.number_base);
@@ -2721,9 +2711,13 @@ mod tests {
         assert_eq!(fresh.smart_views, SmartViewsOptions::default());
         assert!(fresh.effective_link_preview_enabled());
 
-        // Forward-compatible partial JSON fills omitted fields with true.
-        db.preference_set("clipboard_smart_views", r#"{"urls":false,"json":false}"#)
-            .unwrap();
+        // Forward-compatible partial JSON fills omitted fields with true,
+        // and backward-compatible JSON ignores legacy removed keys (math, decoded).
+        db.preference_set(
+            "clipboard_smart_views",
+            r#"{"urls":false,"json":false,"math":false,"decoded":false}"#,
+        )
+        .unwrap();
         let partial = ClipboardOptions::load(&db).unwrap();
         assert!(!partial.smart_views.urls);
         assert!(!partial.smart_views.json);

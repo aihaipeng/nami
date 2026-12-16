@@ -42,18 +42,10 @@ export const IMAGE_VIEW_TABS = ['image', 'text'] as const;
 export const IMAGE_DATA_VIEW_TABS = ['raw', 'preview'] as const;
 export const FILE_VIEW_TABS = ['file', 'content'] as const;
 export const JSON_VIEW_TABS = ['raw', 'pretty', 'minified'] as const;
-export const DECODED_VIEW_TABS = ['raw', 'decoded'] as const;
 export const MARKDOWN_VIEW_TABS = ['raw', 'preview'] as const;
 export const TABLE_VIEW_TABS = ['raw', 'table'] as const;
 export const CURL_VIEW_TABS = ['raw', 'request'] as const;
 export const URL_VIEW_TABS = ['raw', 'params'] as const;
-
-export const DECODED_TAB_LABEL_KEYS = {
-  base64: 'clipboardDecodedBase64',
-  url: 'clipboardDecodedUrl',
-  html: 'clipboardDecodedHtml',
-  escape: 'clipboardDecodedEscape',
-} as const;
 
 export function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes.toLocaleString('en')} B`;
