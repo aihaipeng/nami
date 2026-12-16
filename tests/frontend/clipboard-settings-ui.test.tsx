@@ -146,7 +146,7 @@ describe('clipboard recording settings', () => {
     expect(screen.queryByRole('group', { name: 'Quick Translate' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Window6' }));
     fireEvent.click(screen.getByRole('button', { name: 'Quick Translate4' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Clipboard14' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard15' }));
 
     const windowEl = screen.getByRole('group', { name: 'Window' });
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
@@ -167,12 +167,12 @@ describe('clipboard recording settings', () => {
     expect(within(clipboardEl).queryAllByRole('checkbox')).toHaveLength(0);
     expect(within(clipboardEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(clipboardEl)).toEqual([
-      'Paste as Plain Text / Path / Image Text', 'Translate', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Delete',
+      'Paste as Plain Text / Path / Image Text', 'Translate', 'Pin / Unpin', 'Bookmark / Unbookmark', 'Delete', 'Clear History',
       'Paste', 'Copy', 'Quick Paste Top 10 Unpinned', 'Quick Paste Pinned Items', 'Preview', 'Open Link, Email, or File',
       'Add / Edit Note', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Bookmark',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
-      '⌘↵', '⌘T', '⌘I', '⌘D', '⌘⌫',
+      '⌘↵', '⌘T', '⌘I', '⌘D', '⌘⌫', '⌥⌘⌫',
       '↵', '⌘C', '⌘1-0', '⌘Letter', 'Space', '⌘O', '⌘N', '⇧Tab', 'Tab', '←/→',
     ]);
 

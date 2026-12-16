@@ -108,21 +108,21 @@
 .clipboard-editor-error button:focus-visible { outline: none; }
 :where(:root:not([data-focus-modality=pointer])) .clipboard-editor-error button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
 .clipboard-editor-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
-.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; line-height: 1; background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
+.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
 .clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
 .clipboard-editor-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
 .clipboard-editor-actions kbd[data-single=true] { width: 17px; padding: 0; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-editor-actions button:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
 .clipboard-editor-actions button:disabled { opacity: .4; }
 .clipboard-editor-actions .clipboard-editor-danger-action { color: var(--history-red, hsl(var(--destructive-text))); }
 .clipboard-editor-actions .clipboard-editor-danger-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions .clipboard-editor-danger-action[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .15); }
 .clipboard-editor-actions .clipboard-editor-danger-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
 .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
 .clipboard-editor-layer.open { opacity: 1; }
 .clipboard-editor-layer.open .clipboard-editor { opacity: 1; transform: translateY(0) scale(1); }
 .clipboard-editor-layer.closing { transition-duration: 140ms; }
@@ -149,12 +149,12 @@
 .clipboard-delete-confirm strong:not(.bookmark-dialog-title) { display: block; font-size: 13px; font-weight: 600; }
 .clipboard-delete-confirm p { margin: 6px 0 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.45; }
 .clipboard-delete-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 12px; }
-.clipboard-delete-confirm-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; line-height: 1; background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
+.clipboard-delete-confirm-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
 .clipboard-delete-confirm-actions button:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm-actions button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-delete-confirm-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
 .clipboard-delete-confirm-actions button:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
 .clipboard-delete-confirm-actions .keycaps { gap: 3px; }
 .clipboard-delete-confirm-actions button:disabled { opacity: .4; cursor: default; }
 .clipboard-delete-confirm p.clipboard-editor-error { color: hsl(var(--destructive-text)); }
@@ -165,7 +165,10 @@
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm .clipboard-delete-confirm-action[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .15); }
 .clipboard-delete-confirm .clipboard-delete-confirm-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
 .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
+.clipboard-clear-dialog { width: min(368px, calc(100vw - 32px)); }
+.clipboard-delete-confirm .clipboard-clear-actions { flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.clipboard-delete-confirm .clipboard-clear-actions button { gap: 5px; padding: 0 8px; white-space: nowrap; flex-shrink: 0; }
 .bookmark-group-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-group-dialog { width: min(312px, 100%); }
 .clipboard-delete-confirm strong.bookmark-dialog-title,
@@ -191,18 +194,6 @@
 :where(:root:not([data-focus-modality=pointer])) .bookmark-swatch-button:focus-visible { box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--foreground) / .65); }
 .bookmark-swatch-check { width: 13px; height: 13px; stroke-width: 2.5; color: var(--swatch-check, #fff); pointer-events: none; }
 .bookmark-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
-:is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary,
-.bookmark-dialog .bookmark-dialog-primary { background: hsl(var(--selection)); color: hsl(var(--primary-foreground)); font-weight: 500; }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) :is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary[data-hovered=true]:not(:disabled),
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .bookmark-dialog .bookmark-dialog-primary[data-hovered=true]:not(:disabled) { background: hsl(var(--selection)); filter: brightness(1.08); }
-:is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary:active:not(:disabled),
-.bookmark-dialog .bookmark-dialog-primary:active:not(:disabled) { background: hsl(var(--selection)); filter: brightness(0.95); }
-:is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary:focus-visible,
-.bookmark-dialog .bookmark-dialog-primary:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) :is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary:focus-visible,
-:where(:root:not([data-focus-modality=pointer])) .bookmark-dialog .bookmark-dialog-primary:focus-visible { background: hsl(var(--selection)); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
-:is(.clipboard-editor-actions, .clipboard-delete-confirm-actions) .clipboard-dialog-primary kbd,
-.bookmark-dialog .bookmark-dialog-primary kbd { background: hsl(var(--primary-foreground) / .2); color: hsl(var(--primary-foreground)); }
 .bookmark-delete-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .bookmark-delete-actions { flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
 .bookmark-delete-actions button { white-space: nowrap; flex-shrink: 0; }

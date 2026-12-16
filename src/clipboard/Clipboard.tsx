@@ -18,7 +18,7 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardClearHistoryKey, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
@@ -30,6 +30,7 @@ import { isTranslatableTextKind } from './contentRecognition';
 import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, clearDetailLinkPreviewCache, resetFaviconSessionCache } from './linkPreview';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
+import { ClipboardClearDialog, type ClipboardClearPreview, type ClipboardClearScope } from './ClipboardClearDialog';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
@@ -225,9 +226,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [pendingDelete, setPendingDelete] = useState<{ record: ClipboardRecord; source: HTMLElement | null; returnToSearch: boolean } | null>(null);
   const [groupDialog, setGroupDialog] = useState<{ mode: 'create'; assignRecordId?: string; returnToSearch?: boolean } | { mode: 'edit'; group: BookmarkGroup } | null>(null);
   const [deleteGroupDialog, setDeleteGroupDialog] = useState<{ group: BookmarkGroup; count: number; busy?: boolean; error?: string | null } | null>(null);
+  const [clearDialog, setClearDialog] = useState<{ preview: ClipboardClearPreview; busy: boolean; returnToSearch: boolean } | null>(null);
   const [pickerTarget, setPickerTarget] = useState<{ record: ClipboardRecord; returnToSearch: boolean } | null>(null);
   const [feedback, setFeedback] = useState<ClipboardFeedbackNotice | null>(null);
   const deletingGroupRef = useRef<string | null>(null);
+  const clearDialogSeqRef = useRef(0);
+  const clearRequestBusyRef = useRef(false);
   const operation = useRef(0);
   const feedbackSeq = useRef(0);
   const feedbackEpoch = useRef(0);
@@ -454,7 +458,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   );
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const bookmarkModalOpen = groupDialog !== null || deleteGroupDialog !== null || pickerTarget !== null;
-  const editorBlocked = editing !== null || bookmarkModalOpen || Boolean(snapshot.window.recordsEditorOpen);
+  const editorBlocked = editing !== null || bookmarkModalOpen || clearDialog !== null || Boolean(snapshot.window.recordsEditorOpen);
   const menuGate = useRef({ active: false, blocked: false });
   menuGate.current.active = active;
   menuGate.current.blocked = editorBlocked || pendingDelete !== null;
@@ -526,7 +530,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     detailVisible: snapshot.window.clipboardDetailVisible,
     enabled: hoverPreviewEnabled,
     delayMs: hoverPreviewDelayMs,
-    blocked: Boolean(editing || menuOpen || pendingDelete || bookmarkModalOpen),
+    blocked: Boolean(editing || menuOpen || pendingDelete || bookmarkModalOpen || clearDialog),
     displayReady: clipboard.displayReady,
     visibleIds,
   };
@@ -702,6 +706,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     setEditing(null);
     setGroupDialog(null);
     setDeleteGroupDialog(null);
+    setClearDialog(null);
+    ++clearDialogSeqRef.current;
+    clearRequestBusyRef.current = false;
     setPickerTarget(null);
     closeMenu();
     setPendingDelete(null);
@@ -765,7 +772,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!native) return;
     let disposed = false;
     const remove = listen<string>('clipboard_note_requested', ({ payload }) => {
-      if (!disposed) { closeMenu(); setPendingDelete(null); setEditing({ id: payload }); }
+      if (!disposed) { closeMenu(); setPendingDelete(null); setClearDialog(null); ++clearDialogSeqRef.current; setEditing({ id: payload }); }
     });
     return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native, closeMenu]);
@@ -952,7 +959,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     windowState: snapshot.window,
     command,
     composing: () => composing.current,
-    localModalOpen: editing !== null || pendingDelete !== null || bookmarkModalOpen,
+    localModalOpen: editing !== null || pendingDelete !== null || bookmarkModalOpen || clearDialog !== null,
     onLocalOverlayEscape: () => {
       if (menuOpen && menuRecord) {
         closeMenu();
@@ -1205,6 +1212,75 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
   }
 
+  async function openClearHistoryDialog(returnToSearch: boolean) {
+    if (!canClearHistory || clearRequestBusyRef.current) return;
+    closeMenu();
+    setFilterDismiss((value) => value + 1);
+    clearRequestBusyRef.current = true;
+    const seq = ++clearDialogSeqRef.current;
+    const op = operation.current;
+    const epoch = feedbackEpoch.current;
+    try {
+      const result = await invoke<{ count: number; token: string; categories?: [number, number, number] }>('clipboard_clear_preview');
+      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
+      if (result.count <= 0) {
+        showFeedback('clearEmpty', epoch);
+        return;
+      }
+      const ordinaryCount = result.categories?.[0] ?? result.count;
+      setClearDialog({
+        preview: {
+          total: result.count,
+          ordinary: ordinaryCount,
+          protectedCount: Math.max(0, result.count - ordinaryCount),
+          token: result.token,
+        },
+        busy: false,
+        returnToSearch,
+      });
+    } catch {
+      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
+      showFeedback('clearFailed', epoch);
+    } finally {
+      clearRequestBusyRef.current = false;
+    }
+  }
+
+  function clearDialogReturnTarget(returnToSearch: boolean) {
+    if (returnToSearch) return { kind: 'search' as const };
+    return keyboardId ? { kind: 'row' as const, id: keyboardId } : { kind: 'search' as const };
+  }
+
+  async function confirmClearHistory(scope: ClipboardClearScope) {
+    if (!clearDialog || clearRequestBusyRef.current) return;
+    if (scope === 'ordinary' && clearDialog.preview.ordinary <= 0) return;
+    if (scope === 'all' && clearDialog.preview.total <= 0) return;
+    clearRequestBusyRef.current = true;
+    const seq = clearDialogSeqRef.current;
+    const op = operation.current;
+    const epoch = feedbackEpoch.current;
+    const token = clearDialog.preview.token;
+    const returnTarget = clearDialogReturnTarget(clearDialog.returnToSearch);
+    setClearDialog((current) => (current ? { ...current, busy: true } : current));
+    try {
+      const result = await invoke<{ removed: number; mediaCleanupFailed?: boolean }>('clipboard_clear_apply', { scope, token });
+      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
+      setClearDialog(null);
+      editorReturn.current = returnTarget;
+      if (result.removed > 0) {
+        showFeedback(scope === 'ordinary' ? 'clearedOrdinary' : 'cleared', epoch);
+      }
+    } catch (error) {
+      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
+      const code = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+      setClearDialog(null);
+      editorReturn.current = returnTarget;
+      showFeedback(code.includes('clipboard_cleanup_changed') ? 'clearChanged' : 'clearFailed', epoch);
+    } finally {
+      clearRequestBusyRef.current = false;
+    }
+  }
+
   function openContextMenu(record: ClipboardRecord, x: number, y: number) {
     const seq = ++menuSeq.current;
     if (record.kind !== 'text' || !usableShortcut('openTarget') || !mayHaveTextOpenTarget(record.text, snapshot.capabilities.platform)) {
@@ -1373,6 +1449,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
           dispatchClipboardDetailAction(detailAction);
         }
       }
+      return;
+    }
+
+    if (!action && isClipboardClearHistoryKey(key, snapshot.capabilities.primaryModifier)) {
+      key.preventDefault();
+      if (!key.repeat && canClearHistory) void openClearHistoryDialog(fromSearch);
       return;
     }
 
@@ -1957,6 +2039,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     [pinnedSource, renderRow, keyboardId],
   );
   const clipboardErrorMessageKey = resolveClipboardErrorKey(clipboard);
+  const isUnfilteredEmpty = !query.trim() && !bookmarkId && !kindFilter && clipboard.displayReady && clipboard.page.totalRecords === 0;
+  const canClearHistory = native && !snapshot.storageError && !clipboard.writeError && !isUnfilteredEmpty;
   const showErrorRetry = !clipboard.searchError || clipboard.searchError === 'timeout';
   const panelStyle = useMemo(() => ({ '--clipboard-image-height': `${imageHeight}px` } as CSSProperties), [imageHeight]);
   return <div className="clipboard-panel-host">
@@ -1972,9 +2056,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onQuery={setQuery}
       search={search}
       onDetailsToggle={() => { void toggleDetails(); }}
+      onClearHistory={() => { void openClearHistoryDialog(document.activeElement === search.current); }}
+      clearHistoryDisabled={!canClearHistory}
       searchHint={windowShortcut('focusSearch')}
       pinHint={windowShortcut('pin')}
-      active={active && !menuOpen && editing === null && pickerTarget === null && !pendingDelete}
+      active={active && !menuOpen && editing === null && pickerTarget === null && !pendingDelete && clearDialog === null}
       bookmarkId={bookmarkId}
       kind={kindFilter}
       onFilterChange={(nextBookmarkId, nextKind) => { applyCategoryFilter(nextBookmarkId, nextKind); }}
@@ -2110,6 +2196,19 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         setDeleteGroupDialog(null);
       }}
       onConfirm={() => { void confirmDeleteBookmarkGroup(deleteGroupDialog.group); }}
+    />}
+    {clearDialog && <ClipboardClearDialog
+      preview={clearDialog.preview}
+      busy={clearDialog.busy}
+      native={native}
+      primaryModifier={primaryModifier}
+      t={t}
+      onCancel={() => {
+        editorReturn.current = clearDialogReturnTarget(clearDialog.returnToSearch);
+        ++clearDialogSeqRef.current;
+        setClearDialog(null);
+      }}
+      onConfirm={(scope) => { void confirmClearHistory(scope); }}
     />}
     {pickerTarget && <BookmarkPickerDialog
       groups={snapshot.bookmarkGroups}

@@ -626,6 +626,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     secondary: true,
   },
   {
+    key: 'shortcuts.clearHistory',
+    page: 'shortcuts',
+    disclosureGroup: 'clipboard',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'clipboardClearHistory',
+    keywords: ['clear', 'delete all', 'cleanup', 'wipe', '清空', '清除全部', '清理历史'],
+    secondary: true,
+  },
+  {
     key: 'shortcuts.clipboardPaste',
     page: 'shortcuts',
     disclosureGroup: 'clipboard',
