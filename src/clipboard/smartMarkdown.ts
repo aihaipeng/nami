@@ -55,6 +55,7 @@ function hasMarkdownHintChar(text: string): boolean {
       || ch === 126 // '~'
       || ch === 124 // '|'
       || ch === 91 // '['
+      || (ch === 35 && text.charCodeAt(i + 1) === 35) // '##'
     ) {
       return true;
     }
@@ -121,12 +122,180 @@ function isRepeatedFenceChar(trimmedLine: string, fenceCode: number, minLen: num
   return true;
 }
 
+function isHorizontalSpace(code: number): boolean {
+  return code === 32 || code === 9;
+}
+
+function isAsciiAlphaNum(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiPunct(code: number): boolean {
+  return (
+    (code >= 33 && code <= 47)
+    || (code >= 58 && code <= 64)
+    || (code >= 91 && code <= 96)
+    || (code >= 123 && code <= 126)
+  );
+}
+
+function exceedsMaxLines(text: string, fromPos: number, countedLines: number): boolean {
+  let lines = countedLines;
+  let pos = fromPos;
+  while (pos <= text.length) {
+    lines += 1;
+    if (lines > MAX_SMART_MARKDOWN_LINES) return true;
+    const nl = text.indexOf('\n', pos);
+    if (nl === -1) return false;
+    pos = nl + 1;
+  }
+  return false;
+}
+
+function finishMarkdownMatch(text: string, fromPos: number, countedLines: number): SmartMarkdown | null {
+  return exceedsMaxLines(text, fromPos, countedLines) ? null : { kind: 'markdown' };
+}
+
+function hasNonWhitespaceSlice(line: string, from: number, to: number): boolean {
+  for (let k = from; k < to; k += 1) {
+    if (!isHorizontalSpace(line.charCodeAt(k))) return true;
+  }
+  return false;
+}
+
+function isSubheadingLine(line: string): boolean {
+  const len = line.length;
+  let i = 0;
+  while (i < len && i < 3 && isHorizontalSpace(line.charCodeAt(i))) {
+    i += 1;
+  }
+  let hashes = 0;
+  while (i < len && line.charCodeAt(i) === 35) {
+    hashes += 1;
+    i += 1;
+    if (hashes > 6) return false;
+  }
+  if (hashes < 2 || i >= len || !isHorizontalSpace(line.charCodeAt(i))) return false;
+
+  let start = i + 1;
+  while (start < len && isHorizontalSpace(line.charCodeAt(start))) start += 1;
+  let end = len;
+  while (end > start && isHorizontalSpace(line.charCodeAt(end - 1))) end -= 1;
+  if (end > start && line.charCodeAt(end - 1) === 35) {
+    let hashStart = end;
+    while (hashStart > start && line.charCodeAt(hashStart - 1) === 35) hashStart -= 1;
+    if (hashStart === start || isHorizontalSpace(line.charCodeAt(hashStart - 1))) {
+      end = hashStart;
+      while (end > start && isHorizontalSpace(line.charCodeAt(end - 1))) end -= 1;
+    }
+  }
+  for (let k = start; k < end; k += 1) {
+    const code = line.charCodeAt(k);
+    if (code >= 0x80 || isAsciiAlphaNum(code)) return true;
+  }
+  return false;
+}
+
+function hasClosedBold(line: string): boolean {
+  let i = line.indexOf('**');
+  if (i === -1) return false;
+  const len = line.length;
+  let openEnd = -1;
+  while (i !== -1 && i + 4 < len) {
+    const prev = i > 0 ? line.charCodeAt(i - 1) : 0;
+    const next = line.charCodeAt(i + 2);
+    if (prev !== 92 && prev !== 42 && !isHorizontalSpace(next) && next !== 42) {
+      openEnd = i + 2;
+      break;
+    }
+    i = line.indexOf('**', i + 2);
+  }
+  if (openEnd === -1) return false;
+
+  let close = line.indexOf('**', openEnd + 1);
+  while (close !== -1) {
+    const beforeClose = line.charCodeAt(close - 1);
+    const afterClose = close + 2 < len ? line.charCodeAt(close + 2) : 0;
+    if (
+      beforeClose !== 92
+      && !isHorizontalSpace(beforeClose)
+      && beforeClose !== 42
+      && afterClose !== 42
+      && !(isAsciiPunct(beforeClose) && isAsciiAlphaNum(afterClose))
+    ) {
+      return true;
+    }
+    close = line.indexOf('**', close + 1);
+  }
+  return false;
+}
+
+function nextSingleBacktick(line: string, from: number): number {
+  const len = line.length;
+  let idx = line.indexOf('`', from);
+  while (idx !== -1) {
+    if (idx + 1 < len && line.charCodeAt(idx + 1) === 96) {
+      while (idx < len && line.charCodeAt(idx) === 96) idx += 1;
+      idx = idx < len ? line.indexOf('`', idx) : -1;
+      continue;
+    }
+    if (idx > 0 && line.charCodeAt(idx - 1) === 96) {
+      idx = line.indexOf('`', idx + 1);
+      continue;
+    }
+    return idx;
+  }
+  return -1;
+}
+
+function hasInlineCodeSpan(line: string): boolean {
+  let open = nextSingleBacktick(line, 0);
+  while (open !== -1) {
+    const prev = open > 0 ? line.charCodeAt(open - 1) : 0;
+    if (prev === 92 || prev === 61) {
+      open = nextSingleBacktick(line, open + 1);
+      continue;
+    }
+    let close = nextSingleBacktick(line, open + 1);
+    while (close !== -1 && line.charCodeAt(close - 1) === 92) {
+      close = nextSingleBacktick(line, close + 1);
+    }
+    if (close === -1) return false;
+    if (hasNonWhitespaceSlice(line, open + 1, close)) return true;
+    open = nextSingleBacktick(line, close + 1);
+  }
+  return false;
+}
+
+function isTopLevelListLine(line: string): boolean {
+  const len = line.length;
+  if (len < 3) return false;
+  const c0 = line.charCodeAt(0);
+  if (c0 === 45 || c0 === 42 || c0 === 43) {
+    return isHorizontalSpace(line.charCodeAt(1)) && hasNonWhitespaceSlice(line, 2, len) && !HR_RE.test(line);
+  }
+  let digits = 0;
+  while (digits < len && digits < 6) {
+    const code = line.charCodeAt(digits);
+    if (code < 48 || code > 57) break;
+    digits += 1;
+  }
+  if (digits >= 1 && digits + 2 < len && line.charCodeAt(digits) === 46) {
+    if (isHorizontalSpace(line.charCodeAt(digits + 1))) {
+      return hasNonWhitespaceSlice(line, digits + 2, len);
+    }
+  }
+  return false;
+}
+
 /**
  * Zero-heuristic Markdown detector (single-pass cursor scan, no array allocation).
  * Matches only unambiguous Markdown anchors:
  * 1. Paired fenced code block (```...``` or ~~~...~~~)
  * 2. GFM table header + separator row (|---|---|)
  * 3. Standard Markdown link/image [label](https://... | http://... | mailto:...)
+ * 4. ATX subheading (##..###### + alphanumeric/non-ASCII title) paired with
+ *    a deterministic companion (closed **bold**, `inline code`, or >= 2 top-level list items)
  */
 export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
   const len = trimmed.length;
@@ -140,6 +309,9 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
   let lineCount = 0;
   let prevLine = '';
   let hasPrevLine = false;
+  let hasSubheading = false;
+  let hasCompanion = false;
+  let topLevelListCount = 0;
   let pos = 0;
 
   while (pos <= len) {
@@ -154,7 +326,7 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
 
     if (inFenceCode !== 0) {
       if (isRepeatedFenceChar(line.trim(), inFenceCode, inFenceLen)) {
-        return { kind: 'markdown' };
+        return finishMarkdownMatch(trimmed, pos, lineCount);
       }
       if (nl === len) break;
       continue;
@@ -170,11 +342,30 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
     }
 
     if (hasPrevLine && prevLine.includes('|') && TABLE_SEP_RE.test(line)) {
-      if (splitTableRow(prevLine).length >= 2) return { kind: 'markdown' };
+      if (splitTableRow(prevLine).length >= 2) {
+        return finishMarkdownMatch(trimmed, pos, lineCount);
+      }
     }
 
     if (line.includes('](') && LINK_SIGNAL_RE.test(line)) {
-      return { kind: 'markdown' };
+      return finishMarkdownMatch(trimmed, pos, lineCount);
+    }
+
+    if (!hasSubheading && isSubheadingLine(line)) {
+      hasSubheading = true;
+    }
+    if (!hasCompanion) {
+      if (hasClosedBold(line) || hasInlineCodeSpan(line)) {
+        hasCompanion = true;
+      } else if (isTopLevelListLine(line)) {
+        topLevelListCount += 1;
+        if (topLevelListCount >= 2) {
+          hasCompanion = true;
+        }
+      }
+    }
+    if (hasSubheading && hasCompanion) {
+      return finishMarkdownMatch(trimmed, pos, lineCount);
     }
 
     prevLine = line;
