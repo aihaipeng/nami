@@ -244,6 +244,7 @@ unsafe fn read_text_fallback(
             return Ok(Some(ClipboardPayload::RichText { text, formatting }));
         }
     }
+    drop(formatting);
     read_fallback_url(board, limits)
 }
 
@@ -765,11 +766,11 @@ unsafe fn read_text_payload(
     objects: Option<&Retained<AnyObject>>,
     limits: CaptureSizeLimits,
     prefer_text_over_image: bool,
-    sampled: Option<&AnyObject>,
+    sampled: Option<RichTextSample>,
 ) -> Result<Option<ClipboardPayload>, &'static str> {
     let plain = match sampled {
-        Some(data) => read_checked_data(
-            data,
+        Some(sample) => read_checked_data(
+            &sample.data,
             limits.max_text_bytes,
             MAX_TEXT_BYTES,
             limits.skip_over_hard_limit,
@@ -865,7 +866,6 @@ unsafe fn read_version_step(
     if sample.as_ref().is_some_and(|s| s.version != initial) {
         return Err("clipboard_changed");
     }
-    let sampled = sample.as_ref().map(|s| &*s.data);
     if version(board) != initial {
         return Err("clipboard_changed");
     }
@@ -879,13 +879,13 @@ unsafe fn read_version_step(
     let payload = if !files.is_empty() {
         Some(ClipboardPayload::Files(files))
     } else if prefer_text_over_image {
-        read_text_payload(board, objects.as_ref(), limits, true, sampled)?
+        read_text_payload(board, objects.as_ref(), limits, true, sample)?
     } else {
         match read_image_payload(board, objects.as_ref(), limits)? {
             ImageReadOutcome::SkippedOversized => None,
             ImageReadOutcome::Accepted(payload) => Some(payload),
             ImageReadOutcome::Missing => {
-                read_text_payload(board, objects.as_ref(), limits, false, sampled)?
+                read_text_payload(board, objects.as_ref(), limits, false, sample)?
             }
         }
     };

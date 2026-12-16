@@ -28,7 +28,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 24;
+const VERSION: i64 = 25;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
@@ -43,6 +43,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_favorite_order: bool,
     pub(crate) has_bookmark_groups: bool,
     pub(crate) has_external_blobs: bool,
+    pub(crate) has_padded_folded: bool,
 }
 
 pub struct HistoryDatabase {
@@ -424,6 +425,21 @@ impl HistoryDatabase {
         if version < 24 {
             migrate_v24(&mut connection)?;
         }
+        if version < 25 {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            if !clipboard::has_column(&tx, "clipboard_contents", "padded_folded")? {
+                tx.execute(
+                    "ALTER TABLE clipboard_contents ADD COLUMN padded_folded TEXT",
+                    [],
+                )
+                .map_err(storage_error)?;
+            }
+            tx.pragma_update(None, "user_version", 25)
+                .map_err(storage_error)?;
+            tx.commit().map_err(storage_error)?;
+        }
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
@@ -669,6 +685,11 @@ impl HistoryDatabase {
             )?,
             has_bookmark_groups: clipboard::has_table(&self.connection, "bookmark_groups")?
                 && clipboard::has_column(&self.connection, "clipboard_records", "bookmark_id")?,
+            has_padded_folded: clipboard::has_column(
+                &self.connection,
+                "clipboard_contents",
+                "padded_folded",
+            )?,
             has_external_blobs: clipboard::has_column(
                 &self.connection,
                 "clipboard_contents",
