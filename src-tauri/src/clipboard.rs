@@ -346,7 +346,7 @@ pub struct ClipboardFileRepresentation {
     pub image_path: String,
 }
 
-pub const MAX_BOOKMARK_GROUPS: usize = 7;
+pub const MAX_BOOKMARK_GROUPS: usize = 5;
 pub const MAX_BOOKMARK_NAME_CHARS: usize = 24;
 pub const BOOKMARK_COLOR_IDS: [&str; 10] = [
     "crimson", "coral", "amber", "emerald", "teal", "azure", "violet", "magenta", "brown", "slate",

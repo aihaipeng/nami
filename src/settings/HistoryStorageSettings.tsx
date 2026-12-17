@@ -8,6 +8,7 @@ import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import { bookmarkColorVar } from '../shared/bookmarks';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import { HistoryIcon } from '../translation/HistoryIcon';
 import {
   formatOutOfRange,
   parseNumberInRange,
@@ -1125,7 +1126,7 @@ export function HistoryStorageSettings({
     </section>
 
     {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
-      title={cleanupDialog.title} description={cleanupDialog.description}
+      title={cleanupDialog.title} icon={<HistoryIcon name="trash" />} description={cleanupDialog.description}
       onClose={close} onConfirm={confirm}>
       <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
         {cleanup.mode === 'target' && cleanup.target === 'bookmarks' && !cleanupDialog.empty && cleanup.preview.bookmarks && (

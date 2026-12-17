@@ -7,6 +7,7 @@ import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import { handleDialogEscape, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 
 const pickerOutsideSwallower = createOutsideInteractionSwallower();
@@ -38,6 +39,7 @@ export function BookmarkPickerDialog({
     }
     return 0;
   });
+  const [scrollable, setScrollable] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const scopedBox = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -72,8 +74,23 @@ export function BookmarkPickerDialog({
   }, [native]);
 
   useLayoutEffect(() => {
+    const element = listRef.current;
+    if (!element) return;
+    const update = () => {
+      const next = element.scrollHeight > element.clientHeight + 1;
+      setScrollable((prev) => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [optionCount]);
+
+  useLayoutEffect(() => {
     const element = scoped ? scopedBox.current : dialog.current;
     if (!element) return;
+    suppressHover();
     pickerOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
@@ -136,6 +153,7 @@ export function BookmarkPickerDialog({
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
       restoreDialogFocus(trigger);
@@ -163,9 +181,6 @@ export function BookmarkPickerDialog({
   const removeOptionIndex = groups.length;
   const hasActiveOption = activeIndex >= 0 && activeIndex < optionCount;
   const isRemoveActive = hasRemoveOption && activeIndex === removeOptionIndex;
-  let confirmLabelKey: 'bookmarkPickerRemoveConfirm' | 'bookmarkPickerDone' | 'bookmarkPickerSelect' = 'bookmarkPickerSelect';
-  if (isRemoveActive) confirmLabelKey = 'bookmarkPickerRemoveConfirm';
-  else if (activeIndex >= 0 && groups[activeIndex]?.id === currentBookmarkId) confirmLabelKey = 'bookmarkPickerDone';
 
   const body = <>
     <div className="bookmark-picker-header">
@@ -176,7 +191,7 @@ export function BookmarkPickerDialog({
         <span>{t('bookmarkPickerTitle')}</span>
       </strong>
     </div>
-    <div ref={listRef} className="bookmark-picker-list" role="listbox" aria-labelledby={titleId}>
+    <div ref={listRef} className="bookmark-picker-list" role="listbox" aria-labelledby={titleId} data-scrollable={scrollable || undefined}>
       {groups.map((group, index) => {
         const assigned = group.id === currentBookmarkId;
         const active = index === activeIndex;
@@ -189,6 +204,7 @@ export function BookmarkPickerDialog({
           data-bookmark-id={group.id}
           className="bookmark-picker-option"
           onPointerMove={(event) => {
+            if (document.documentElement.dataset.windowMoving === 'true') return;
             if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
             pointer.current = { x: event.clientX, y: event.clientY };
             activeIndexRef.current = index;
@@ -223,6 +239,7 @@ export function BookmarkPickerDialog({
           data-bookmark-action="remove"
           className="bookmark-picker-option bookmark-picker-remove-option"
           onPointerMove={(event) => {
+            if (document.documentElement.dataset.windowMoving === 'true') return;
             if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
             pointer.current = { x: event.clientX, y: event.clientY };
             activeIndexRef.current = removeOptionIndex;
@@ -252,12 +269,12 @@ export function BookmarkPickerDialog({
       <button
         type="button"
         data-picker-action="confirm"
-        className={isRemoveActive ? 'clipboard-delete-confirm-action' : 'bookmark-dialog-primary'}
+        className={isRemoveActive ? 'clipboard-delete-confirm-action' : undefined}
         disabled={!hasActiveOption}
         aria-keyshortcuts="Enter"
         onClick={handleConfirm}
       >
-        {t(confirmLabelKey)}
+        {t('bookmarkPickerConfirm')}
         <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
       </button>
     </div>

@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ClipboardClearDialog, clearHistoryDescription, type ClipboardClearPreview } from './ClipboardClearDialog';
+import { BookmarkPickerDialog } from './BookmarkPickerDialog';
+import { ClipboardDeleteConfirm } from './ClipboardDeleteConfirm';
+import { SettingsDialog } from '../settings/SettingsDialog';
+import { MAX_BOOKMARK_GROUPS, type BookmarkGroup } from '../shared/bookmarks';
 import { RecordToolbar } from '../shared/RecordToolbar';
 import { clipboardClearHistoryBinding, isClipboardClearHistoryKey } from '../shared/clipboardShortcuts';
 import { initialSnapshot } from '../shared/contracts';
@@ -51,7 +55,7 @@ describe('clipboard clear history shortcut and copy', () => {
     expect(isClipboardClearHistoryKey(winEvent, 'meta')).toBe(false);
   });
 
-  it('formats clear descriptions across empty, ordinary-only, protected-only, and mixed states', () => {
+  it('formats clear descriptions without dynamic item counts', () => {
     const en = translator('en');
     const zh = translator('zh-CN');
 
@@ -60,18 +64,17 @@ describe('clipboard clear history shortcut and copy', () => {
     expect(clearHistoryDescription(zh, { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) }))
       .toBe('当前没有可清理的历史记录');
 
-    expect(clearHistoryDescription(en, { total: 1, ordinary: 1, protectedCount: 0, token: 'a'.repeat(64) }))
-      .toBe('1 history item. The system clipboard is kept.');
-    expect(clearHistoryDescription(en, { total: 5, ordinary: 5, protectedCount: 0, token: 'a'.repeat(64) }))
-      .toBe('5 history items. The system clipboard is kept.');
-
-    expect(clearHistoryDescription(en, { total: 1, ordinary: 0, protectedCount: 1, token: 'a'.repeat(64) }))
-      .toBe('1 pinned or bookmarked item; no ordinary items to clear. The system clipboard and bookmark groups are kept.');
-    expect(clearHistoryDescription(en, { total: 3, ordinary: 0, protectedCount: 3, token: 'a'.repeat(64) }))
-      .toBe('3 pinned or bookmarked items; no ordinary items to clear. The system clipboard and bookmark groups are kept.');
-
-    expect(clearHistoryDescription(zh, { total: 12, ordinary: 9, protectedCount: 3, token: 'a'.repeat(64) }))
-      .toBe('共 12 条历史记录，其中 3 条已置顶或加入书签。系统剪贴板与书签分组不受影响。');
+    for (const preview of [
+      { total: 1, ordinary: 1, protectedCount: 0, token: 'a'.repeat(64) },
+      { total: 5, ordinary: 5, protectedCount: 0, token: 'a'.repeat(64) },
+      { total: 3, ordinary: 0, protectedCount: 3, token: 'a'.repeat(64) },
+      { total: 515, ordinary: 460, protectedCount: 55, token: 'a'.repeat(64) },
+    ]) {
+      expect(clearHistoryDescription(en, preview))
+        .toBe('This cannot be undone. Keep bookmarked and pinned items, or clear all.');
+      expect(clearHistoryDescription(zh, preview))
+        .toBe('清除后无法恢复。可选择保留收藏和置顶记录，或清除全部。');
+    }
   });
 });
 
@@ -200,7 +203,8 @@ describe('ClipboardClearDialog', () => {
     expect(buttonStyle.lineHeight).toBe('12px');
     expect(clipboardCss).not.toContain('.clipboard-dialog-primary');
     expect(clipboardCss).not.toContain('.bookmark-dialog-primary');
-    expect(clipboardCss).toContain('box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65)');
+    expect(clipboardCss).not.toContain('box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65)');
+    expect(clipboardCss).toContain('.clipboard-editor-actions button:focus-visible { background: hsl(var(--foreground) / .18); }');
   });
 });
 
@@ -264,5 +268,133 @@ describe('RecordToolbar clear button placement', () => {
     const updatedClear = container.querySelector<HTMLButtonElement>('.history-clear')!;
     expect(updatedClear.disabled).toBe(true);
     expect(updatedClear.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+Backspace');
+  });
+});
+
+describe('Unified popup card CSS and interaction invariants', () => {
+  it('aligns BookmarkPickerDialog items to the 16px title baseline, centers its divider, and unifies SettingsDialog metrics', () => {
+    expect(MAX_BOOKMARK_GROUPS).toBe(5);
+
+    const style = document.createElement('style');
+    const rootCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    style.textContent = `${rootCss}\n${clipboardCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+
+    const groups: BookmarkGroup[] = [
+      { id: 'b1', name: 'Work', color: 'azure', position: 0, createdAt: 1 },
+      { id: 'b2', name: 'Notes', color: 'emerald', position: 1, createdAt: 2 },
+    ];
+    const onCancelPicker = vi.fn();
+    render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkId="b1"
+        t={translator('zh-CN')}
+        onCancel={onCancelPicker}
+        onSelect={() => {}}
+      />,
+    );
+
+    const pickerList = document.querySelector<HTMLElement>('.bookmark-picker-list')!;
+    const pickerOption = document.querySelector<HTMLElement>('.bookmark-picker-option')!;
+    const pickerDivider = document.querySelector<HTMLElement>('.bookmark-picker-divider')!;
+    const listStyle = window.getComputedStyle(pickerList);
+    const optionStyle = window.getComputedStyle(pickerOption);
+    const dividerStyle = window.getComputedStyle(pickerDivider);
+    expect(listStyle.marginLeft || listStyle.marginInlineStart).toBe('-8px');
+    expect(listStyle.marginRight || listStyle.marginInlineEnd).toBe('-8px');
+    expect(optionStyle.paddingLeft).toBe('8px');
+    expect(optionStyle.paddingRight).toBe('8px');
+    expect(optionStyle.minHeight).toBe('29px');
+    expect(dividerStyle.marginLeft).toBe('auto');
+    expect(dividerStyle.marginRight).toBe('auto');
+
+    // Verify dialog action buttons have no hover background transitions, context menu has no bare :hover, and settings popover uses 120ms animation.
+    expect(clipboardCss).not.toMatch(/\.clipboard-delete-confirm-actions button,\s*\.clipboard-editor-actions button\s*\{[^}]*transition:/);
+    expect(clipboardCss).not.toMatch(/\.bookmark-picker-option\s*\{[^}]*transition:/);
+    expect(rootCss).not.toContain('.record-context-menu:not(:focus-within) button:hover');
+    expect(settingsCss).not.toContain('settings-popover-in');
+    expect(settingsCss).not.toContain('box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65)');
+    expect(settingsCss).toContain('animation: record-menu-in 120ms cubic-bezier(.2, .9, .3, 1);');
+
+    const onCloseSettings = vi.fn();
+    render(
+      <div className="settings-shell">
+        <SettingsDialog
+          title="清理书签记录？"
+          description="将永久删除所选书签下的记录。"
+          destructive
+          icon={<span data-testid="settings-title-icon" />}
+          onClose={onCloseSettings}
+        >
+          <div className="settings-dialog-actions">
+            <button type="button" data-dialog-action="cancel" className="settings-action" onClick={onCloseSettings}>
+              取消<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+            </button>
+            <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action">
+              清理书签
+            </button>
+          </div>
+        </SettingsDialog>
+      </div>,
+    );
+
+    const settingsDialog = document.querySelector<HTMLDialogElement>('.settings-dialog')!;
+    const settingsTitle = settingsDialog.querySelector<HTMLElement>('h3.bookmark-dialog-title')!;
+    const settingsActions = settingsDialog.querySelector<HTMLElement>('.settings-dialog-actions')!;
+    const settingsCancelBtn = settingsDialog.querySelector<HTMLButtonElement>('[data-dialog-action="cancel"]')!;
+    const settingsConfirmBtn = settingsDialog.querySelector<HTMLButtonElement>('[data-dialog-action="confirm"]')!;
+
+    const sDialogStyle = window.getComputedStyle(settingsDialog);
+    const sTitleStyle = window.getComputedStyle(settingsTitle);
+    const sActionsStyle = window.getComputedStyle(settingsActions);
+    const sBtnStyle = window.getComputedStyle(settingsCancelBtn);
+
+    expect(sDialogStyle.paddingTop).toBe('14px');
+    expect(sDialogStyle.paddingLeft).toBe('16px');
+    expect(sDialogStyle.borderRadius).toBe('10px');
+    expect(sTitleStyle.display).toBe('flex');
+    expect(sTitleStyle.alignItems).toBe('center');
+    expect(sTitleStyle.columnGap || sTitleStyle.gap).toBe('7px');
+    expect(sTitleStyle.fontSize).toBe('13px');
+    expect(sActionsStyle.marginTop).toBe('12px');
+    expect(sActionsStyle.columnGap || sActionsStyle.gap).toBe('6px');
+    expect(sBtnStyle.height).toBe('25px');
+    expect(sBtnStyle.borderRadius).toBe('8px');
+    expect(sBtnStyle.fontSize).toBe('12px');
+
+    // ArrowRight switches focus between action buttons in SettingsDialog.
+    settingsCancelBtn.focus();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(settingsConfirmBtn);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(settingsCancelBtn);
+
+    // Clicking outside SettingsDialog backdrop dismisses it.
+    settingsDialog.getBoundingClientRect = () => ({
+      left: 100, right: 468, top: 100, bottom: 280, width: 368, height: 180, x: 100, y: 100, toJSON: () => {},
+    });
+    fireEvent.pointerDown(settingsDialog, { button: 0, clientX: 20, clientY: 20 });
+    expect(onCloseSettings).toHaveBeenCalledTimes(1);
+
+    // ArrowLeft/ArrowRight also switches focus in ClipboardDeleteConfirm.
+    cleanup();
+    render(
+      <ClipboardDeleteConfirm
+        t={translator('zh-CN')}
+        description="该记录删除后无法恢复。"
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    const delCancel = document.querySelector<HTMLButtonElement>('[data-delete-action="cancel"]')!;
+    const delConfirm = document.querySelector<HTMLButtonElement>('[data-delete-action="confirm"]')!;
+    expect(document.activeElement).toBe(delConfirm);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(delCancel);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(delConfirm);
   });
 });

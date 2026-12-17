@@ -4,9 +4,13 @@ import { X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { focusDialogInitial, isPlainDialogKey, trapDialogTab } from '../shared/dialogFocus';
+import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { focusDialogInitial, handleDialogActionArrows, isPlainDialogKey, trapDialogTab } from '../shared/dialogFocus';
 import { translator, type Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
+
+const editorOutsideSwallower = createOutsideInteractionSwallower();
 
 const fallbackTranslate = translator('en');
 
@@ -59,9 +63,15 @@ export function ClipboardEditor({
   const returnToContentRef = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLayoutEffect(() => {
+    suppressHover();
+    editorOutsideSwallower.clear();
     card.current?.getBoundingClientRect();
     const frame = requestAnimationFrame(() => setEntered(true));
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      editorOutsideSwallower.clear();
+      suppressHover();
+    };
   }, []);
   useEffect(() => { card.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => {
@@ -110,6 +120,7 @@ export function ClipboardEditor({
     };
   }, []);
   useEffect(() => {
+    suppressHover();
     if (navigation && confirmation.current) {
       focusDialogInitial(confirmation.current);
       return;
@@ -221,6 +232,7 @@ export function ClipboardEditor({
       if (!event.repeat) handleEscapeRef.current();
       return;
     }
+    if (navigation && confirmation.current && handleDialogActionArrows(event, confirmation.current)) return;
     if (isPlainDialogKey(event, 'Enter')) {
       if (navigation) {
         event.preventDefault();
@@ -265,6 +277,7 @@ export function ClipboardEditor({
     if (event.button !== 0 || event.target !== event.currentTarget || navigation || savingRef.current || closingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
+    editorOutsideSwallower.swallow(undefined, portalTarget ?? document.querySelector('.app-surface'));
     close();
   }}>
     <form ref={card} className="floating-panel clipboard-editor" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}

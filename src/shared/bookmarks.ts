@@ -1,6 +1,6 @@
 import type { MessageKey } from './i18n';
 
-export const MAX_BOOKMARK_GROUPS = 7;
+export const MAX_BOOKMARK_GROUPS = 5;
 export const MAX_BOOKMARK_NAME_CHARS = 24;
 
 export type BookmarkColorId =

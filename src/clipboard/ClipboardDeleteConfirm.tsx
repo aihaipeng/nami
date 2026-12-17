@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 
 // Module-scoped so the gesture swallower survives dialog unmount on scrim pointerdown.
@@ -52,6 +53,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
   useLayoutEffect(() => {
     const element = scoped ? scopedBox.current : dialog.current;
     if (!element) return;
+    suppressHover();
     deleteConfirmOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
@@ -60,6 +62,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
       if (event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => cancelRef.current())) return;
+      if (handleDialogActionArrows(event, element)) return;
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
@@ -74,6 +77,7 @@ export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, na
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
       restoreDialogFocus(trigger);

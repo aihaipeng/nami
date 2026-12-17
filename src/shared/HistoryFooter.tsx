@@ -9,6 +9,7 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 import type { MessageKey } from './i18n';
 import { ActionTooltipHost } from './ActionTooltip';
 import { createOutsideInteractionSwallower, isEditableOutsideTarget } from './FloatingPanel';
+import { suppressHover } from './windowMoveGuard';
 
 export { createOutsideInteractionSwallower };
 
@@ -224,7 +225,12 @@ export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys,
     onKeyDown={closing ? undefined : handleScrollKeyDown}
   >
     <header className="history-shortcuts-header">
-      <strong>{label}</strong>
+      <strong className="bookmark-dialog-title">
+        <span className="bookmark-dialog-title-icon" data-symbol="keyboard" aria-hidden="true">
+          <HistoryIcon name="keyboard" />
+        </span>
+        <span>{label}</span>
+      </strong>
       {headerKeys && headerKeys.length > 0 && <ShortcutKeycaps chords={[headerKeys]} primaryModifier={primaryModifier} />}
     </header>
     <section className="history-shortcuts-body">
@@ -319,6 +325,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }
   function openPopover() {
     onShortcutsOpen?.();
+    suppressHover();
     clearOutsideSwallow();
     window.clearTimeout(closeTimer.current);
     closeTimer.current = undefined;
@@ -326,9 +333,11 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     setPanelState('open');
   }
   function closePopover(immediate = false) {
+    const wasOpen = panelStateRef.current !== 'closed';
     window.clearTimeout(closeTimer.current);
     closeTimer.current = undefined;
-    if (immediate || panelStateRef.current === 'closed' || prefersReducedMotion()) {
+    if (wasOpen) suppressHover();
+    if (immediate || !wasOpen || prefersReducedMotion()) {
       panelStateRef.current = 'closed';
       setPanelState('closed');
       return;
@@ -403,7 +412,16 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       closePopover();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        closePopover();
+        if (previousFocus.current) restorePreviousFocus();
+        else button.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
       closePopover();
