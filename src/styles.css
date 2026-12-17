@@ -539,7 +539,9 @@
   .history-footer:has(.history-footer-bookmark) .history-record-count { max-width: 76px; }
   .history-footer-bookmark { position: absolute; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 196px); min-width: 0; pointer-events: none; color: var(--history-label); font-size: 11px; line-height: 16px; }
   .history-footer-bookmark-icon { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex-shrink: 0; }
-  .history-footer-bookmark-icon .history-symbol { width: 12px; height: 12px; }
+  .history-footer-bookmark-icon .history-symbol,
+  .history-footer-bookmark-icon .history-filter-svg { width: 12px; height: 12px; stroke-width: 1.65; color: inherit; }
+  .history-footer-bookmark[data-filter-kind] .history-footer-bookmark-icon { color: var(--history-secondary); }
   .history-footer-bookmark-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .history-footer .icon-button,
   .history-footer .history-filters .icon-button { color: var(--history-secondary); background: transparent; }
