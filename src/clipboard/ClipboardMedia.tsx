@@ -709,9 +709,18 @@ function renderSingleFileName(name: string): ReactNode {
   );
 }
 
+export function isFileEntryMissing(entry: FileEntry): boolean {
+  return !entry.exists && !entry.accessDenied;
+}
+
 export function isAllMissingFiles(entries: FileEntry[], totalCount: number): boolean {
   const resolvedTotal = Math.max(totalCount, entries.length);
-  return resolvedTotal === entries.length && entries.every((entry) => !entry.exists);
+  return resolvedTotal === entries.length && entries.every(isFileEntryMissing);
+}
+
+export function isAllAccessDeniedFiles(entries: FileEntry[], totalCount: number): boolean {
+  const resolvedTotal = Math.max(totalCount, entries.length);
+  return entries.length > 0 && resolvedTotal === entries.length && entries.every((entry) => Boolean(entry.accessDenied));
 }
 
 export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons, hideIcon = false, imageFilePreviewEnabled = true }: {
@@ -734,18 +743,19 @@ export function FileList({ entries, totalCount, hasFiles, hasFolders, stackIcons
   };
   const kind = resolveFilesIconKind(payload);
   const allMissing = isAllMissingFiles(entries, resolvedTotal);
+  const allAccessDenied = isAllAccessDeniedFiles(entries, resolvedTotal);
   const single = resolvedTotal === 1 ? entries[0] : null;
   const hasMore = resolvedTotal > entries.length;
   return <span className="clipboard-files" data-file-kind={kind}>
-    <span className="clipboard-file" data-missing={allMissing}>
+    <span className="clipboard-file" data-missing={allMissing} data-access-denied={allAccessDenied || undefined}>
       {!hideIcon && <FileRowIcon payload={payload} imageFilePreviewEnabled={imageFilePreviewEnabled} />}
       <span className="clipboard-file-name">
         {single
-          ? <span className="clipboard-file-name-item" data-missing={!single.exists || undefined}>{renderSingleFileName(single.name)}</span>
+          ? <span className="clipboard-file-name-item" data-missing={isFileEntryMissing(single) || undefined} data-access-denied={single.accessDenied || undefined}>{renderSingleFileName(single.name)}</span>
           : <>
             {entries.map((entry, index) => <Fragment key={`${index}:${entry.path}`}>
               {index > 0 && ', '}
-              <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>{entry.name}</span>
+              <span className="clipboard-file-name-item" data-missing={isFileEntryMissing(entry) || undefined} data-access-denied={entry.accessDenied || undefined}>{entry.name}</span>
             </Fragment>)}
             {hasMore && ', …'}
           </>}
@@ -885,7 +895,7 @@ function SingleImageFileRow({
   hideIcon?: boolean;
 }) {
   return <span className="clipboard-files" data-file-kind="image-file">
-    <span className="clipboard-file" data-missing={!entry.exists}>
+    <span className="clipboard-file" data-missing={isFileEntryMissing(entry)} data-access-denied={entry.accessDenied || undefined}>
       {!hideIcon && <SingleImageFileThumb
         recordId={recordId}
         version={entry.mtimeMs}
@@ -897,7 +907,7 @@ function SingleImageFileRow({
         onError={onThumbError}
       />}
       <span className="clipboard-file-name">
-        <span className="clipboard-file-name-item" data-missing={!entry.exists || undefined}>
+        <span className="clipboard-file-name-item" data-missing={isFileEntryMissing(entry) || undefined} data-access-denied={entry.accessDenied || undefined}>
           {renderSingleFileName(entry.name)}
         </span>
       </span>

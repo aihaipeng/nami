@@ -1,4 +1,4 @@
-import { clipboardOpenTarget, isClipboardFileMissingError, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
+import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, resolveClipboardFileErrorFeedback, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
 import { shouldConsumeRearmedPointer, useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
@@ -888,7 +888,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action });
       if (!mounted.current) return;
-      if (result.code === 'clipboard_file_missing') {
+      if (result.code === 'clipboard_file_missing' || result.code === 'clipboard_file_denied') {
         notifyFileMissing(recordId);
       } else if (result.copyStatus === 'current' && snapshot.clipboardControls.promoteOnPaste !== false) {
         clipboard.noteCopied(recordId);
@@ -925,7 +925,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
       const kind = resolveCopyFeedbackKind(result);
-      if (kind === 'copyFileMissing') notifyFileMissing(recordId);
+      if (kind === 'copyFileMissing' || kind === 'copyFileDenied') notifyFileMissing(recordId);
       if (kind) showFeedback(kind, epoch);
     } catch {
       showFeedback('copyFailed', epoch);
@@ -941,9 +941,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       nativeDrag.current = true;
       await invoke('clipboard_record_drag', { recordId });
     } catch (error) {
-      if (isClipboardFileMissingError(error)) {
+      const fileFeedback = resolveClipboardFileErrorFeedback(error);
+      if (fileFeedback) {
         notifyFileMissing(recordId);
-        showFeedback('copyFileMissing', epoch);
+        showFeedback(fileFeedback, epoch);
       }
     } finally { nativeDrag.current = false; clipboard.thaw(); }
   }
@@ -1327,9 +1328,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       const openedKind = await clipboardOpenTarget(recordId, true);
       if (openedKind) showFeedback('opened', epoch);
     } catch (error) {
-      if (isClipboardFileMissingError(error)) {
+      const fileFeedback = resolveClipboardFileErrorFeedback(error);
+      if (fileFeedback) {
         notifyFileMissing(recordId);
-        showFeedback('copyFileMissing', epoch);
+        showFeedback(fileFeedback, epoch);
       } else {
         showFeedback('actionFailed', epoch);
       }

@@ -105,6 +105,9 @@ pub fn accessibility() -> bool {
 pub fn screen_recording() -> bool {
     false
 }
+pub fn full_disk_access() -> bool {
+    false
+}
 pub fn apply_app_appearance(_mode: nami::model::AppearanceMode) {}
 pub fn apply_app_theme(theme: nami::theme::ThemeId) {
     nami::theme::set_active_theme(theme);
@@ -119,6 +122,9 @@ pub fn request_accessibility() -> bool {
     false
 }
 pub fn request_screen_recording(_: bool) -> bool {
+    false
+}
+pub fn request_full_disk_access() -> bool {
     false
 }
 pub fn selected_text(_: Option<Target>) -> Result<String, &'static str> {

@@ -115,6 +115,7 @@ pub struct Snapshot {
     show_in_menu_bar: bool,
     accessibility: bool,
     screen_recording: bool,
+    full_disk_access: bool,
     shortcut_errors: Vec<String>,
     translation_engine: String,
     translation_preferences: crate::translation::Preferences,
@@ -162,6 +163,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
         screen_recording: platform::screen_recording(),
+        full_disk_access: platform::full_disk_access(),
         shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
         translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
         translation_preferences: nami::lock_or_recover(&state.translation_preferences).clone(),
@@ -774,6 +776,7 @@ pub fn clipboard_feedback_emit(
         "copiedPlainText",
         "pastedPlainText",
         "copyFileMissing",
+        "copyFileDenied",
         "copyFileTooLarge",
         "copyImageMissing",
         "copyNoText",
@@ -1122,6 +1125,12 @@ pub fn permission_request(window: Webview, permission: Option<String>) -> Result
             }
             Ok(platform::request_screen_recording(true))
         }
+        "fullDiskAccess" => {
+            if !caps.full_disk_access_permission {
+                return Err("platform_unavailable".into());
+            }
+            Ok(platform::request_full_disk_access())
+        }
         _ => Err("invalid_argument".into()),
     }
 }
@@ -1245,6 +1254,11 @@ pub async fn clipboard_record_use(
                     emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
                     emit_clipboard_feedback(&app, &window, "copyFileMissing");
                     return Ok(OperationResult::failed("clipboard_file_missing", None, 0));
+                }
+                Err(code) if code == "clipboard_file_denied" => {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileDenied");
+                    return Ok(OperationResult::failed("clipboard_file_denied", None, 0));
                 }
                 Err(code) if code == "clipboard_image_missing" => {
                     emit_clipboard_feedback(&app, &window, "copyImageMissing");
@@ -1427,6 +1441,7 @@ fn copy_feedback_kind(result: &OperationResult) -> Option<&'static str> {
     match result.code {
         Some("cancelled") => None,
         Some("clipboard_file_missing") => Some("copyFileMissing"),
+        Some("clipboard_file_denied") => Some("copyFileDenied"),
         Some("clipboard_image_missing") => Some("copyImageMissing"),
         _ => Some("copyFailed"),
     }
@@ -1439,6 +1454,7 @@ fn paste_feedback_kind(result: &OperationResult, allow_success: bool) -> Option<
     match result.code {
         Some("cancelled") => None,
         Some("clipboard_file_missing") => Some("copyFileMissing"),
+        Some("clipboard_file_denied") => Some("copyFileDenied"),
         Some("clipboard_image_missing") => Some("copyImageMissing"),
         Some("ocr_no_text") => Some("pasteNoText"),
         _ => Some("pasteFailed"),
@@ -1473,6 +1489,9 @@ async fn clipboard_record_copy_inner(
         Ok(resolved) => resolved,
         Err(code) if code == "clipboard_file_missing" => {
             return Ok(OperationResult::failed("clipboard_file_missing", None, 0))
+        }
+        Err(code) if code == "clipboard_file_denied" => {
+            return Ok(OperationResult::failed("clipboard_file_denied", None, 0))
         }
         Err(code) if code == "clipboard_image_missing" => {
             return Ok(OperationResult::failed("clipboard_image_missing", None, 0))
@@ -1531,7 +1550,10 @@ pub async fn clipboard_record_copy(
     let missing_record_id = record_id.clone();
     match clipboard_record_copy_inner(&app, record_id).await {
         Ok(result) => {
-            if result.code == Some("clipboard_file_missing") {
+            if matches!(
+                result.code,
+                Some("clipboard_file_missing" | "clipboard_file_denied")
+            ) {
                 emit_clipboard_file_status_changed(&app, Some(&window), &missing_record_id);
             }
             if let Some(kind) = copy_feedback_kind(&result) {
@@ -1579,7 +1601,12 @@ async fn finalize_clipboard_use<
             drop(write);
             if !matches!(
                 result.code,
-                Some("clipboard_file_missing" | "clipboard_image_missing" | "ocr_no_text")
+                Some(
+                    "clipboard_file_missing"
+                        | "clipboard_file_denied"
+                        | "clipboard_image_missing"
+                        | "ocr_no_text"
+                )
             ) {
                 let reveal_window = !(hid_window && result.copy_status == "current");
                 reveal(result.clone(), reveal_window).await?;
@@ -3468,6 +3495,10 @@ async fn load_single_file_text_for_action(
                     emit_clipboard_file_status_changed(app, Some(window), record_id);
                     ("copyFileMissing", "clipboard_file_missing")
                 }
+                "clipboard_file_denied" => {
+                    emit_clipboard_file_status_changed(app, Some(window), record_id);
+                    ("copyFileDenied", "clipboard_file_denied")
+                }
                 "clipboard_file_too_large" => ("copyFileTooLarge", "clipboard_file_too_large"),
                 _ => (fallback_feedback, "clipboard_file_unpreviewable"),
             };
@@ -3570,6 +3601,9 @@ pub async fn clipboard_record_drag(
                 if error == "clipboard_file_missing" {
                     emit_clipboard_file_status_changed(&app, Some(&window), &drag_record_id);
                     emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                } else if error == "clipboard_file_denied" {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &drag_record_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileDenied");
                 }
                 return Err(error);
             }
@@ -4605,6 +4639,9 @@ pub async fn clipboard_open_target(
                 if error == "clipboard_file_missing" {
                     emit_clipboard_file_status_changed(&app, Some(&window), &missing_record_id);
                     emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                } else if error == "clipboard_file_denied" {
+                    emit_clipboard_file_status_changed(&app, Some(&window), &missing_record_id);
+                    emit_clipboard_feedback(&app, &window, "copyFileDenied");
                 } else {
                     emit_clipboard_feedback(&app, &window, "actionFailed");
                 }

@@ -98,6 +98,7 @@ export interface PlatformCapabilities {
   menuBarToggle: boolean;
   accessibilityPermission: boolean;
   screenRecordingPermission: boolean;
+  fullDiskAccessPermission: boolean;
   primaryModifier: 'meta' | 'control';
 }
 
@@ -203,6 +204,7 @@ export interface AppSnapshot {
   initialSettingsPage?: string;
   accessibility: boolean;
   screenRecording: boolean;
+  fullDiskAccess: boolean;
   shortcutErrors: string[];
   window: WindowState;
 }
@@ -227,7 +229,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
@@ -278,6 +280,7 @@ export const initialSnapshot: AppSnapshot = {
   bookmarkGroups: [],
   accessibility: false,
   screenRecording: false,
+  fullDiskAccess: false,
   shortcutErrors: [],
   window: {
     recordsBrowsing: true,

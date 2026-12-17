@@ -344,6 +344,14 @@ fn probe_local_text_file(path: &Path, metadata: &std::fs::Metadata) -> bool {
     clipboard::looks_like_text_bytes(&probe[..filled], truncated)
 }
 
+fn map_file_text_io_error(err: std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "clipboard_file_missing".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "clipboard_file_denied".to_owned(),
+        _ => "clipboard_file_unpreviewable".to_owned(),
+    }
+}
+
 pub(crate) fn read_single_file_text_preview(
     path: &Path,
 ) -> Result<clipboard::FileTextPreview, String> {
@@ -352,13 +360,7 @@ pub(crate) fn read_single_file_text_preview(
     if !open_target::is_safe_local_file_path(path) {
         return Err("clipboard_file_unpreviewable".into());
     }
-    let metadata = std::fs::metadata(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            "clipboard_file_missing".to_owned()
-        } else {
-            "clipboard_file_unpreviewable".to_owned()
-        }
-    })?;
+    let metadata = std::fs::metadata(path).map_err(map_file_text_io_error)?;
     if !metadata.is_file()
         || metadata.len() == 0
         || clipboard::is_dataless_file(&metadata)
@@ -367,13 +369,7 @@ pub(crate) fn read_single_file_text_preview(
     {
         return Err("clipboard_file_unpreviewable".into());
     }
-    let file = std::fs::File::open(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            "clipboard_file_missing".to_owned()
-        } else {
-            "clipboard_file_unpreviewable".to_owned()
-        }
-    })?;
+    let file = std::fs::File::open(path).map_err(map_file_text_io_error)?;
     let cap = clipboard::MAX_FILE_TEXT_PREVIEW_BYTES;
     let initial_cap = (metadata.len() as usize).min(cap + 1);
     let mut buf = Vec::with_capacity(initial_cap);
@@ -408,13 +404,7 @@ fn read_single_file_text_with_limit(path: &Path, max_bytes: usize) -> Result<Str
     if !open_target::is_safe_local_file_path(path) {
         return Err("clipboard_file_unpreviewable".into());
     }
-    let metadata = std::fs::metadata(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            "clipboard_file_missing".to_owned()
-        } else {
-            "clipboard_file_unpreviewable".to_owned()
-        }
-    })?;
+    let metadata = std::fs::metadata(path).map_err(map_file_text_io_error)?;
     if !metadata.is_file()
         || metadata.len() == 0
         || clipboard::is_dataless_file(&metadata)
@@ -426,13 +416,7 @@ fn read_single_file_text_with_limit(path: &Path, max_bytes: usize) -> Result<Str
     if metadata.len() > max_bytes as u64 {
         return Err("clipboard_file_too_large".into());
     }
-    let file = std::fs::File::open(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            "clipboard_file_missing".to_owned()
-        } else {
-            "clipboard_file_unpreviewable".to_owned()
-        }
-    })?;
+    let file = std::fs::File::open(path).map_err(map_file_text_io_error)?;
     let initial_cap = (metadata.len() as usize).min(max_bytes + 1);
     let mut buf = Vec::with_capacity(initial_cap);
     file.take((max_bytes + 1) as u64)
@@ -540,7 +524,7 @@ pub(crate) fn enrich_with_preview_options(
             if total_count == 1 {
                 if let [entry] = detail.files.as_mut_slice() {
                     let path = Path::new(&entry.path);
-                    let metadata = open_target::is_safe_local_file_path(path)
+                    let metadata = (entry.exists && open_target::is_safe_local_file_path(path))
                         .then(|| std::fs::metadata(path).ok())
                         .flatten()
                         .filter(|metadata| metadata.is_file());
@@ -604,7 +588,9 @@ pub(crate) fn enrich_with_preview_options(
             if resolve_open_target {
                 let kind = match open_target::resolve("text", &detail.text, None) {
                     Ok(Some(open_target::OpenTarget::File(path))) => {
-                        path.exists().then_some("file")
+                        clipboard::probe_local_path_availability(&path)
+                            .is_accessible()
+                            .then_some("file")
                     }
                     Ok(Some(target)) => Some(target.kind()),
                     _ => None,
@@ -1569,6 +1555,26 @@ mod tests {
         cache.clear_text_probes();
         assert_eq!(cache.lookup_local_text(&txt_path), None);
         assert_eq!(cache.lookup_local_text(&extless_png), None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let denied_text = root.join("denied.txt");
+            std::fs::write(&denied_text, b"secret line").unwrap();
+            std::fs::set_permissions(&denied_text, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let enforced = matches!(
+                std::fs::File::open(&denied_text),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+            );
+            let preview_err = read_single_file_text_preview(&denied_text).unwrap_err();
+            let full_err = read_single_file_text_full(&denied_text).unwrap_err();
+            std::fs::set_permissions(&denied_text, std::fs::Permissions::from_mode(0o644)).unwrap();
+            if enforced {
+                assert_eq!(preview_err, "clipboard_file_denied");
+                assert_eq!(full_err, "clipboard_file_denied");
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

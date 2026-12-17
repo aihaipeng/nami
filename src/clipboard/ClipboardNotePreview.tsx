@@ -1,6 +1,6 @@
 import { memo, useMemo } from 'react';
 import type { Translate } from '../shared/i18n';
-import { FilesPreviewContent, FilesPreviewIconSlot, isAllMissingFiles, useFilesPreview } from './ClipboardMedia';
+import { FilesPreviewContent, FilesPreviewIconSlot, isAllAccessDeniedFiles, isAllMissingFiles, useFilesPreview } from './ClipboardMedia';
 import {
   ClipboardRowTypeIcon,
   renderListTextContent,
@@ -49,6 +49,10 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     && filesPreview.preview !== null
     && filesPreview.preview.entries.length > 0
     && isAllMissingFiles(filesPreview.preview.entries, filesPreview.preview.totalCount);
+  const allFilesAccessDenied = useSharedFiles
+    && filesPreview.preview !== null
+    && filesPreview.preview.entries.length > 0
+    && isAllAccessDeniedFiles(filesPreview.preview.entries, filesPreview.preview.totalCount);
 
   let primaryContent;
   if (isRevealed && record.kind === 'text') {
@@ -95,7 +99,7 @@ export const ClipboardNotePreview = memo(function ClipboardNotePreview({
     data-revealed={isRevealed}
   >
     <span className="clipboard-record-title">
-      <span className="clipboard-row-entry clipboard-note-header" data-missing={allFilesMissing || undefined}>
+      <span className="clipboard-row-entry clipboard-note-header" data-missing={allFilesMissing || undefined} data-access-denied={allFilesAccessDenied || undefined}>
         {useSharedFiles
           ? <FilesPreviewIconSlot
             recordId={record.id}

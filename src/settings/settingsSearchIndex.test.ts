@@ -50,6 +50,10 @@ describe('settingsSearchIndex', () => {
     expect(enScreenRecording[0]?.key).toBe('system.screenRecording');
     expect(enScreenRecording[0]?.page).toBe('general');
     expect(enScreenRecording.some((item) => item.key === 'translation.screenRecording' && item.page === 'translation')).toBe(true);
+    const enFullDiskAccess = searchSettingsIndex('Full Disk Access', en);
+    expect(enFullDiskAccess[0]?.key).toBe('system.fullDiskAccess');
+    expect(enFullDiskAccess[0]?.page).toBe('general');
+    expect(searchSettingsIndex('完全磁盘访问', zh)[0]?.key).toBe('system.fullDiskAccess');
     expect(searchSettingsIndex('截图翻译', zh).some((item) => item.key === 'translation.screenshotTranslateEnabled' && item.sectionTitle === '快捷触发与窗口')).toBe(true);
     const zhAccessibility = searchSettingsIndex('辅助功能', zh);
     expect(zhAccessibility[0]?.key).toBe('system.accessibility');

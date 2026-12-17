@@ -3,7 +3,7 @@ import { Check, CircleCheck, ScanQrCode } from 'lucide-react';
 import { swatchCheckColor, swatchTone } from './colorSwatch';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { OpenExternalIcon } from '../shared/OpenExternalIcon';
-import { FileIcon, type FileEntry } from './ClipboardMedia';
+import { FileIcon, isFileEntryMissing, type FileEntry } from './ClipboardMedia';
 import { truncatePreviewByParagraphBytes } from './previewText';
 import {
   formatCopyLabel,
@@ -138,13 +138,16 @@ export const ClipboardFilesCard = memo(function ClipboardFilesCard({ entries, to
     const key = `file-${index}`;
     const openKey = `open-${index}`;
     const openDone = copied === openKey;
+    const accessDenied = Boolean(entry.accessDenied);
+    const missing = isFileEntryMissing(entry);
     return <div className="clipboard-smart-card clipboard-smart-files clipboard-smart-file-item" key={`${index}:${entry.path}`}>
       <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-file-head">
-        <span className="clipboard-file" data-missing={!entry.exists}>
+        <span className="clipboard-file" data-missing={missing} data-access-denied={accessDenied || undefined}>
           <FileIcon entry={entry} />
           <span className="clipboard-file-name">{entry.name}</span>
         </span>
-        {onOpenFile && <button
+        {accessDenied && <span className="clipboard-smart-badge clipboard-smart-badge-denied" data-status="access-denied">{t('clipboardFileAccessDeniedLabel')}</span>}
+        {onOpenFile && !accessDenied && <button
           type="button"
           className={`icon-button clipboard-smart-icon-button${openDone ? ' record-copied' : ''}`}
           data-action="open-file"
@@ -155,7 +158,7 @@ export const ClipboardFilesCard = memo(function ClipboardFilesCard({ entries, to
           {openDone ? <CircleCheck className="copy-success" aria-hidden="true" /> : <OpenExternalIcon />}
         </button>}
       </div>
-      <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={!entry.exists || undefined}>
+      <div className="clipboard-smart-row clipboard-smart-row-wrap clipboard-smart-divider clipboard-smart-file-path" data-missing={missing || undefined} data-access-denied={accessDenied || undefined}>
         <FilePathTextIcon className="clipboard-smart-file-path-icon" data-icon="file-path" />
         <code className={`clipboard-smart-value clipboard-smart-value-wrap${entry.exists ? '' : ' clipboard-smart-value-missing'}`}>{entry.path}</code>
         <SmartCopyButton
