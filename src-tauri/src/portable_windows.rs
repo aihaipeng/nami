@@ -785,6 +785,12 @@ pub fn hide_after_translation_use(app: &AppHandle) -> Result<(), String> {
     layout_standalone_translation(app)
 }
 
+pub fn start_window_drag(window: &Window) -> Result<(), String> {
+    window
+        .start_dragging()
+        .map_err(|_| "window_geometry".into())
+}
+
 pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
     window.show().map_err(|_| "window_show".into())
 }

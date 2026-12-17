@@ -1,5 +1,8 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+
 const DRAG_REGION_ATTR = 'data-tauri-drag-region';
 export const WINDOW_MOVE_SETTLE_MS = 90;
+export const WINDOW_DRAG_THRESHOLD_PX = 3;
 
 const CLICKABLE_TAGS = new Set([
   'A',
@@ -34,6 +37,7 @@ let hoverInactive = false;
 let lastPointerPos: { x: number; y: number } | null = null;
 let suppressedAtPos: { x: number; y: number } | null = null;
 let hoveredButton: HTMLElement | null = null;
+let pendingWindowDrag: { x: number; y: number } | null = null;
 let installedCount = 0;
 let teardownListeners: (() => void) | null = null;
 
@@ -184,6 +188,7 @@ export function resetWindowMoveGuard() {
   hoverInactive = false;
   lastPointerPos = null;
   suppressedAtPos = null;
+  pendingWindowDrag = null;
   setHoveredButton(null);
   syncAttribute();
   syncHoverInactive();
@@ -197,12 +202,27 @@ export function installWindowMoveGuard(): () => void {
       enterMoving(true);
     };
 
+    const isPrimaryDragRegionPress = (event: MouseEvent) =>
+      isTauri() && event.button === 0 && event.detail === 1 && isDragRegionEvent(event);
+
     const onDown = (event: MouseEvent) => {
       setFocusModality('pointer');
+      if (event.type === 'mousedown') {
+        pendingWindowDrag = isPrimaryDragRegionPress(event)
+          ? { x: event.clientX, y: event.clientY }
+          : null;
+      }
       if (event.button === 0 && event.detail <= 2 && isDragRegionEvent(event)) {
         enterMoving(false);
       } else {
         leaveMoving(null);
+      }
+    };
+
+    const onDragRegionBubbleDown = (event: MouseEvent) => {
+      if (isPrimaryDragRegionPress(event)) {
+        event.preventDefault();
+        event.stopPropagation();
       }
     };
 
@@ -213,6 +233,7 @@ export function installWindowMoveGuard(): () => void {
     };
 
     const onUp = () => {
+      pendingWindowDrag = null;
       if (dragPress) {
         leaveMoving(null);
       }
@@ -220,6 +241,15 @@ export function installWindowMoveGuard(): () => void {
 
     const onMove = (event: MouseEvent) => {
       if (typeof PointerEvent !== 'undefined' && event instanceof PointerEvent && event.pointerType === 'touch') return;
+      if (pendingWindowDrag !== null) {
+        if ((event.buttons & 1) === 0) {
+          pendingWindowDrag = null;
+        } else if (Math.hypot(event.clientX - pendingWindowDrag.x, event.clientY - pendingWindowDrag.y) >= WINDOW_DRAG_THRESHOLD_PX) {
+          pendingWindowDrag = null;
+          enterMoving(true);
+          void invoke('window_start_drag').catch(() => {});
+        }
+      }
       const insideViewport = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
         && event.clientX >= 0 && event.clientY >= 0
         && event.clientX <= window.innerWidth && event.clientY <= window.innerHeight;
@@ -253,16 +283,19 @@ export function installWindowMoveGuard(): () => void {
 
     const onBlur = () => {
       dragPress = false;
+      pendingWindowDrag = null;
       suppressHover();
     };
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        pendingWindowDrag = null;
         suppressHover();
       }
     };
 
     const onHoverReset = () => {
+      pendingWindowDrag = null;
       suppressHover();
     };
 
@@ -290,6 +323,7 @@ export function installWindowMoveGuard(): () => void {
     document.addEventListener('visibilitychange', onVisibilityChange);
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('mousedown', onDown, true);
+    document.documentElement.addEventListener('mousedown', onDragRegionBubbleDown);
     document.addEventListener('click', onClick, true);
     document.addEventListener('pointerup', onUp, true);
     document.addEventListener('mouseup', onUp, true);
@@ -309,6 +343,7 @@ export function installWindowMoveGuard(): () => void {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('mousedown', onDown, true);
+      document.documentElement.removeEventListener('mousedown', onDragRegionBubbleDown);
       document.removeEventListener('click', onClick, true);
       document.removeEventListener('pointerup', onUp, true);
       document.removeEventListener('mouseup', onUp, true);

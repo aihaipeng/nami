@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { subscribeWindowMove } from '../../src/shared/windowMoveGuard';
 import { bridge, calls, emit, mount, windowState } from './harness';
+import { subscribeWindowMove } from '../../src/shared/windowMoveGuard';
 
 const source = () => screen.getByRole('textbox', { name: 'Source text' }) as HTMLTextAreaElement;
 const resultRow = (item: 'primary' | 'secondary' | 'source') => document.querySelector<HTMLButtonElement>(`.translation-result-row[data-item="${item}"]`)!;
@@ -363,6 +363,56 @@ describe('native view connection and feedback', () => {
       window.removeEventListener('unhandledrejection', onWindowUnhandled);
       vi.doUnmock('../../src/settings/Settings');
       vi.resetModules();
+    }
+  });
+
+  it('gates drag-region window_start_drag behind pointer movement and shields document bubble from Tauri drag.js', async () => {
+    await mount();
+    const dragStrip = document.querySelector<HTMLElement>('.drag-strip[data-tauri-drag-region]')!;
+    expect(dragStrip).toBeTruthy();
+
+    const documentBubble = vi.fn();
+    document.addEventListener('mousedown', documentBubble);
+    try {
+      // 1) Plain click or < 3px jitter on drag region must NOT start drag and must stop propagation before document bubble.
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 1, clientX: 40, clientY: 8 });
+      expect(documentBubble).not.toHaveBeenCalled();
+      fireEvent.mouseMove(dragStrip, { buttons: 1, clientX: 42, clientY: 8 });
+      expect(calls('window_start_drag')).toHaveLength(0);
+      fireEvent.mouseUp(dragStrip, { button: 0, clientX: 42, clientY: 8 });
+      expect(calls('window_start_drag')).toHaveLength(0);
+
+      // 2) Pressing and moving >= 3px with primary button held invokes window_start_drag exactly once.
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 1, clientX: 40, clientY: 8 });
+      fireEvent.mouseMove(dragStrip, { buttons: 1, clientX: 44, clientY: 8 });
+      fireEvent.mouseMove(dragStrip, { buttons: 1, clientX: 52, clientY: 12 });
+      expect(calls('window_start_drag')).toHaveLength(1);
+      fireEvent.mouseUp(dragStrip, { button: 0, clientX: 52, clientY: 12 });
+
+      // 3) Moving >= 3px after mouse release (buttons=0) or after window blur must NOT start drag.
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 1, clientX: 40, clientY: 8 });
+      fireEvent.mouseMove(dragStrip, { buttons: 0, clientX: 60, clientY: 20 });
+      expect(calls('window_start_drag')).toHaveLength(1);
+
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 1, clientX: 40, clientY: 8 });
+      fireEvent(window, new Event('blur'));
+      fireEvent.mouseMove(dragStrip, { buttons: 1, clientX: 60, clientY: 20 });
+      expect(calls('window_start_drag')).toHaveLength(1);
+
+      // 4) Non-drag-region controls and double-clicks (detail=2) still bubble normally without invoking window_start_drag.
+      fireEvent.mouseDown(source(), { button: 0, detail: 1, clientX: 20, clientY: 20 });
+      expect(documentBubble).toHaveBeenCalledTimes(1);
+      fireEvent.mouseMove(source(), { buttons: 1, clientX: 40, clientY: 20 });
+      expect(calls('window_start_drag')).toHaveLength(1);
+      fireEvent.mouseUp(source(), { button: 0, clientX: 40, clientY: 20 });
+
+      fireEvent.mouseDown(dragStrip, { button: 0, detail: 2, clientX: 40, clientY: 8 });
+      expect(documentBubble).toHaveBeenCalledTimes(2);
+      fireEvent.mouseMove(dragStrip, { buttons: 1, clientX: 60, clientY: 20 });
+      expect(calls('window_start_drag')).toHaveLength(1);
+      fireEvent.mouseUp(dragStrip, { button: 0, clientX: 60, clientY: 20 });
+    } finally {
+      document.removeEventListener('mousedown', documentBubble);
     }
   });
 });

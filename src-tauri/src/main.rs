@@ -962,6 +962,7 @@ fn main() {
             commands::settings_ready,
             commands::settings_close_complete,
             commands::window_pin,
+            commands::window_start_drag,
             commands::records_details_toggle,
             commands::clipboard_details_select,
             commands::clipboard_key_forward,
