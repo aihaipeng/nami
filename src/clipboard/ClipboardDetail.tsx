@@ -1,4 +1,4 @@
-import { clipboardOpenTarget, isClipboardFileMissingError, normalizeTextOpenTargetKind, type TextOpenTargetKind } from './openTarget';
+import { clipboardOpenTarget, normalizeTextOpenTargetKind, resolveClipboardFileErrorFeedback, type TextOpenTargetKind } from './openTarget';
 import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -115,7 +115,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [fileTextPreviewOpen, setFileTextPreviewOpen] = useState(false);
   const [fileTextPreview, setFileTextPreview] = useState<{ key: string; text: string; isCode: boolean; truncated: boolean } | null>(null);
   const [fileTextPreviewLoading, setFileTextPreviewLoading] = useState(false);
-  const [fileTextPreviewError, setFileTextPreviewError] = useState<{ recordId: string; key: string; kind: 'empty' | 'missing' | 'unavailable' } | null>(null);
+  const [fileTextPreviewError, setFileTextPreviewError] = useState<{ recordId: string; key: string; kind: 'empty' | 'missing' | 'denied' | 'unavailable' } | null>(null);
   const [extraFiles, setExtraFiles] = useState<{ recordId: string; entries: FileEntry[] } | null>(null);
   const [loadingMoreFiles, setLoadingMoreFiles] = useState(false);
   const [loadMoreFilesError, setLoadMoreFilesError] = useState(false);
@@ -597,12 +597,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       : null),
     [showingImageDataPreview, current?.id, current?.text],
   );
+  const retainingFilePreviewError = Boolean(
+    fileTextPreviewOpen
+    && fileTextPreviewError
+    && fileTextPreviewError.recordId === current?.id,
+  );
   const singleTextFileKey = current?.kind === 'files'
     && !singleImage
     && current.files.length === 1
-    && (current.files[0].exists || (fileTextPreviewOpen && fileTextPreviewError?.recordId === current.id))
     && !current.files[0].isDir
-    && Boolean(current.files[0].textPreviewable)
+    && ((current.files[0].exists && Boolean(current.files[0].textPreviewable)) || retainingFilePreviewError)
     ? `${current.id}:${current.files[0].path}`
     : null;
   const canPreviewFileText = filePreviewEnabled && Boolean(singleTextFileKey);
@@ -695,9 +699,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       if (operation.current === revision) emitPortableFeedback('opened');
       return operation.current === revision;
     } catch (error) {
-      if (isClipboardFileMissingError(error)) {
+      const fileFeedback = resolveClipboardFileErrorFeedback(error);
+      if (fileFeedback) {
         handleFileMissing(targetRecordId);
-        if (operation.current === revision) emitPortableFeedback('copyFileMissing');
+        if (operation.current === revision) emitPortableFeedback(fileFeedback);
       } else if (operation.current === revision) {
         emitPortableFeedback('actionFailed');
       }
@@ -751,7 +756,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
       const feedbackKind = resolveCopyFeedbackKind(result);
-      if (feedbackKind === 'copyFileMissing') handleFileMissing(recordId);
+      if (feedbackKind === 'copyFileMissing' || feedbackKind === 'copyFileDenied') handleFileMissing(recordId);
       if (feedbackKind && operation.current === revision) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.copyStatus === 'current';
     } catch {
@@ -765,7 +770,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const recordId = current.id;
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action: 'paste' });
-      if (result.code === 'clipboard_file_missing') handleFileMissing(recordId);
+      if (result.code === 'clipboard_file_missing' || result.code === 'clipboard_file_denied') handleFileMissing(recordId);
       const feedbackKind = resolvePasteFeedbackKind(result, Boolean(snapshot.window.clipboardPinned));
       if (feedbackKind && operation.current === revision) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.status === 'dispatched';
@@ -804,7 +809,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     try {
       const result = await invoke<ClipboardResult>('clipboard_file_text_copy', { recordId });
       const feedbackKind = resolveCopyFeedbackKind(result, 'copiedFileContent');
-      if (feedbackKind === 'copyFileMissing') handleFileMissing(recordId);
+      if (feedbackKind === 'copyFileMissing' || feedbackKind === 'copyFileDenied') handleFileMissing(recordId);
       if (feedbackKind && operation.current === revision) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.copyStatus === 'current';
     } catch {
@@ -818,7 +823,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const recordId = current.id;
     try {
       const result = await invoke<ClipboardResult>('clipboard_file_text_paste', { recordId });
-      if (result.code === 'clipboard_file_missing') handleFileMissing(recordId);
+      if (result.code === 'clipboard_file_missing' || result.code === 'clipboard_file_denied') handleFileMissing(recordId);
       const feedbackKind = resolvePasteFeedbackKind(result, Boolean(snapshot.window.clipboardPinned), 'pastedFileContent');
       if (feedbackKind && operation.current === revision) emitPortableFeedback(feedbackKind);
       return operation.current === revision && result.status === 'dispatched';
@@ -895,9 +900,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       return operation.current === revision;
     } catch (error) {
       if (operation.current === revision) {
-        if (isClipboardFileMissingError(error)) {
+        const fileFeedback = resolveClipboardFileErrorFeedback(error);
+        if (fileFeedback) {
           handleFileMissing(targetRecordId);
-          emitDetailFeedback('copyFileMissing');
+          emitDetailFeedback(fileFeedback);
         } else {
           emitDetailFeedback('previewUnavailable');
         }
@@ -1383,11 +1389,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       })
       .catch((error) => {
         if (req !== fileTextPreviewRequestRef.current || op !== operation.current) return;
-        if (isClipboardFileMissingError(error)) {
+        const fileFeedback = resolveClipboardFileErrorFeedback(error);
+        if (fileFeedback) {
           handleFileMissing(targetRecordId);
-          setFileTextPreviewError({ recordId: targetRecordId, key: targetKey, kind: 'missing' });
+          setFileTextPreviewError({
+            recordId: targetRecordId,
+            key: targetKey,
+            kind: fileFeedback === 'copyFileDenied' ? 'denied' : 'missing',
+          });
           setFileTextPreviewOpen(true);
-          emitDetailFeedback('copyFileMissing');
+          emitDetailFeedback(fileFeedback);
         } else {
           setFileTextPreviewError({ recordId: targetRecordId, key: targetKey, kind: 'unavailable' });
           setFileTextPreviewOpen(true);
@@ -1672,7 +1683,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     smartImagePreviewImgRef.current = img;
   }, []);
   const filesResetKey = useMemo(
-    () => (current ? `${current.id}:${current.files.map((f) => `${f.path}:${f.exists ? 1 : 0}:${f.mtimeMs ?? ''}`).join('\0')}` : ''),
+    () => (current ? `${current.id}:${current.files.map((f) => `${f.path}:${f.exists ? 1 : 0}:${f.accessDenied ? 1 : 0}:${f.mtimeMs ?? ''}`).join('\0')}` : ''),
     [current?.id, current?.files],
   );
   const isSingleImageFile = Boolean(imageFilePreviewEnabled && current?.kind === 'files' && isSingleImage(current.files) && !localImageFailed);

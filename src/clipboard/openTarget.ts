@@ -22,6 +22,17 @@ export function isClipboardFileMissingError(error: unknown): boolean {
     || (error instanceof Error && error.message === 'clipboard_file_missing');
 }
 
+export function isClipboardFileDeniedError(error: unknown): boolean {
+  return error === 'clipboard_file_denied'
+    || (error instanceof Error && error.message === 'clipboard_file_denied');
+}
+
+export function resolveClipboardFileErrorFeedback(error: unknown): 'copyFileMissing' | 'copyFileDenied' | null {
+  if (isClipboardFileMissingError(error)) return 'copyFileMissing';
+  if (isClipboardFileDeniedError(error)) return 'copyFileDenied';
+  return null;
+}
+
 export function mayHaveTextOpenTarget(summary: string, platform?: LocalPathPlatform): boolean {
   const truncated = hasAtLeastUnicodeScalars(summary, TEXT_SUMMARY_MAX_CHARS);
   const { leading, trimmed } = trimClassifyNoiseBounds(summary);

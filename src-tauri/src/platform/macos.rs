@@ -1313,6 +1313,45 @@ pub fn screen_recording() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }
 }
 
+fn probe_full_disk_access_paths(paths: &[std::path::PathBuf]) -> bool {
+    for path in paths {
+        match std::fs::File::open(path) {
+            Ok(_) => return true,
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return false,
+            Err(_) => continue,
+        }
+    }
+    false
+}
+
+#[cfg(feature = "ui-tests")]
+static TEST_FULL_DISK_ACCESS: AtomicBool = AtomicBool::new(false);
+
+pub fn full_disk_access() -> bool {
+    #[cfg(feature = "ui-tests")]
+    {
+        TEST_FULL_DISK_ACCESS.load(Ordering::SeqCst)
+    }
+    #[cfg(not(feature = "ui-tests"))]
+    {
+        let mut candidates = Vec::with_capacity(4);
+        candidates.push(std::path::PathBuf::from(
+            "/Library/Application Support/com.apple.TCC/TCC.db",
+        ));
+        candidates.push(std::path::PathBuf::from(
+            "/Library/Preferences/com.apple.TimeMachine.plist",
+        ));
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                let home_dir = std::path::PathBuf::from(&home);
+                candidates.push(home_dir.join("Library/Safari/Bookmarks.plist"));
+                candidates.push(home_dir.join("Library/Application Support/com.apple.TCC/TCC.db"));
+            }
+        }
+        probe_full_disk_access_paths(&candidates)
+    }
+}
+
 #[cfg(feature = "ui-tests")]
 static TEST_LAUNCH_AT_LOGIN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -3819,6 +3858,22 @@ pub fn request_screen_recording(open_settings_if_denied: bool) -> bool {
     granted
 }
 
+pub fn request_full_disk_access() -> bool {
+    let granted = full_disk_access();
+    #[cfg(not(feature = "ui-tests"))]
+    if !granted {
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if let Some(url) = NSURL::URLWithString(ns_string!(
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+            )) {
+                let _: bool = msg_send![workspace, openURL: &*url];
+            }
+        }
+    }
+    granted
+}
+
 // Native UI fixtures never read or replace the user's general pasteboard.
 pub(super) unsafe fn runtime_pasteboard() -> *mut AnyObject {
     #[cfg(feature = "ui-tests")]
@@ -5672,5 +5727,47 @@ mod tests {
             ),
             super::RegularForeground::Unavailable
         ));
+    }
+
+    #[test]
+    fn probe_full_disk_access_paths_handles_readable_missing_and_denied_candidates() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nami-fda-probe-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let missing = temp_dir.join("missing.db");
+        let readable = temp_dir.join("readable.db");
+        let denied = temp_dir.join("denied.db");
+        std::fs::write(&readable, b"ok").unwrap();
+        std::fs::write(&denied, b"secret").unwrap();
+
+        // Readable candidate succeeds immediately.
+        assert!(super::probe_full_disk_access_paths(std::slice::from_ref(
+            &readable
+        )));
+
+        // Missing first candidate falls through to readable fallback.
+        assert!(super::probe_full_disk_access_paths(&[
+            missing.clone(),
+            readable.clone(),
+        ]));
+
+        // All missing returns false.
+        assert!(!super::probe_full_disk_access_paths(&[missing]));
+
+        // PermissionDenied short-circuits immediately instead of falling through.
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let is_denied_enforced = matches!(
+            std::fs::File::open(&denied),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        );
+        let result = super::probe_full_disk_access_paths(&[denied.clone(), readable]);
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if is_denied_enforced {
+            assert!(!result);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

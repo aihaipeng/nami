@@ -250,9 +250,11 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const hasShortcutErrors = snapshot.shortcutErrors.length > 0;
   const canAccessibility = snapshot.capabilities.accessibilityPermission;
   const canScreenRecording = snapshot.capabilities.screenRecordingPermission;
-  const anyPermissionAvailable = canAccessibility || canScreenRecording;
+  const canFullDiskAccess = snapshot.capabilities.fullDiskAccessPermission;
+  const anyPermissionAvailable = canAccessibility || canScreenRecording || canFullDiskAccess;
   const hasUngrantedPermission = (canAccessibility && !snapshot.accessibility)
-    || (canScreenRecording && !snapshot.screenRecording);
+    || (canScreenRecording && !snapshot.screenRecording)
+    || (page === 'general' && canFullDiskAccess && !snapshot.fullDiskAccess);
   const appleSelected = snapshot.translationPreferences.engine === 'apple';
   const appleAvailable = snapshot.capabilities.appleTranslation;
   const quickTranslateEnabled = snapshot.translationPreferences.quickTranslateEnabled ?? true;
@@ -274,6 +276,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       if (item.key === 'translation.appleLanguages' && !(appleSelected && appleAvailable)) return false;
       if (item.key === 'system.accessibility' && !canAccessibility) return false;
       if (item.key === 'system.screenRecording' && !canScreenRecording) return false;
+      if (item.key === 'system.fullDiskAccess' && !canFullDiskAccess) return false;
       if (item.key === 'translation.accessibility' && !showQuickTranslateAccessibilityBanner) return false;
       if (item.key === 'translation.screenRecording' && !showQuickTranslateScreenRecordingBanner) return false;
       return true;
@@ -297,6 +300,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     appleAvailable,
     canAccessibility,
     canScreenRecording,
+    canFullDiskAccess,
     showQuickTranslateAccessibilityBanner,
     showQuickTranslateScreenRecordingBanner,
   ]);

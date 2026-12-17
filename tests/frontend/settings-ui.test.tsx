@@ -43,11 +43,12 @@ describe('Settings', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'About' })).toBeTruthy();
   });
 
-  it('categorizes Accessibility and Screen Recording permissions under General, requests each independently, auto-refreshes until granted, and maps legacy routes', async () => {
+  it('categorizes Accessibility, Screen Recording, and Full Disk Access permissions under General, requests each independently, auto-refreshes until granted, and maps legacy routes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       bridge.snapshot.accessibility = true;
       bridge.snapshot.screenRecording = false;
+      bridge.snapshot.fullDiskAccess = false;
       await mount('settings');
 
       const permissions = screen.getByRole('region', { name: 'System Permissions' });
@@ -56,28 +57,39 @@ describe('Settings', () => {
       expect(Array.from(rows, (row) => row.dataset.settingKey)).toEqual([
         'system.accessibility',
         'system.screenRecording',
+        'system.fullDiskAccess',
       ]);
       expect(within(rows[0]).getByText('Accessibility')).toBeTruthy();
+      expect(within(rows[0]).getByText('Allow the app to paste automatically, read selected text, and locate the text cursor')).toBeTruthy();
       expect(within(rows[0]).queryByText('Recommended')).toBeNull();
       const accessibilityBadge = within(rows[0]).getByText('Granted');
       expect(accessibilityBadge.dataset.state).toBe('granted');
       expect(within(rows[0]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
       expect(within(rows[1]).getByText('Screen Recording')).toBeTruthy();
       expect(within(rows[1]).queryByText('Optional')).toBeNull();
-      expect(within(rows[1]).getByText('Used for Screenshot Translate')).toBeTruthy();
+      expect(within(rows[1]).getByText('Allow the app to capture screen regions for Screenshot Translate')).toBeTruthy();
       const screenRecordingBadge = within(rows[1]).getByText('Not Granted');
       expect(screenRecordingBadge.dataset.state).toBeUndefined();
+      expect(within(rows[2]).getByText('Full Disk Access')).toBeTruthy();
+      expect(within(rows[2]).getByText('Allow the app to access files and folders protected by macOS')).toBeTruthy();
+      const fullDiskAccessBadge = within(rows[2]).getByText('Not Granted');
+      expect(fullDiskAccessBadge.dataset.state).toBeUndefined();
 
       fireEvent.click(within(rows[1]).getByRole('button', { name: 'Request Permission' }));
       await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
+      fireEvent.click(within(rows[2]).getByRole('button', { name: 'Open Settings' }));
+      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'fullDiskAccess' }));
 
       // Polls silently every 2s while an ungranted permission exists, then stops polling once all are granted.
       bridge.snapshot.screenRecording = true;
+      bridge.snapshot.fullDiskAccess = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       await waitFor(() => {
         const grantedBadge = within(rows[1]).getByText('Granted');
         expect(grantedBadge.dataset.state).toBe('granted');
         expect(within(rows[1]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
+        expect(within(rows[2]).getByText('Granted').dataset.state).toBe('granted');
+        expect(within(rows[2]).queryByRole('button', { name: 'Open Settings' })).toBeNull();
       });
 
       const snapshotsAfterAllGranted = calls('app_snapshot').length;
@@ -758,7 +770,10 @@ describe('Settings', () => {
     expect(within(zhAbout).queryByRole('checkbox', { name: '自动更新' })).toBeNull();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
-    expect(within(screen.getByRole('region', { name: '系统权限' })).getByText('用于截图翻译')).toBeTruthy();
+    const zhPerms = screen.getByRole('region', { name: '系统权限' });
+    expect(within(zhPerms).getByText('允许应用执行自动粘贴、读取选中文本及定位输入光标')).toBeTruthy();
+    expect(within(zhPerms).getByText('允许应用捕获屏幕区域以进行截图翻译')).toBeTruthy();
+    expect(within(zhPerms).getByText('允许应用读取受 macOS 保护的文件和文件夹')).toBeTruthy();
     await emit('locale_changed', 'en');
     view.unmount();
 
@@ -852,6 +867,15 @@ describe('Settings', () => {
       expect(await screen.findByRole('heading', { level: 1, name: '高级' })).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole('button', { name: /代理协议/ }));
       await emit('locale_changed', 'en');
+
+      // Search finds system.fullDiskAccess in both English and zh-CN.
+      fireEvent.change(searchInput, { target: { value: 'full disk access' } });
+      expect(within(screen.getByRole('listbox', { name: 'Search results' })).getByRole('option', { name: /Full Disk Access/ })).toBeTruthy();
+      await emit('locale_changed', 'zh-CN');
+      fireEvent.change(searchInput, { target: { value: '完全磁盘访问' } });
+      expect(within(screen.getByRole('listbox', { name: '搜索结果' })).getByRole('option', { name: /完全磁盘访问权限/ })).toBeTruthy();
+      await emit('locale_changed', 'en');
+      fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
 
       // Escape inside search input clears query.
       fireEvent.keyDown(searchInput, { key: 'Escape', code: 'Escape' });

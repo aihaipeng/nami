@@ -748,6 +748,24 @@ fn effective_link_preview_enabled(app: &AppHandle) -> bool {
         .effective_link_preview_enabled()
 }
 
+fn probe_local_media_metadata(path: &Path) -> Result<std::fs::Metadata, String> {
+    if !nami::clipboard::open_target::is_safe_local_file_path(path) {
+        return Err("invalid_argument".into());
+    }
+    let metadata =
+        std::fs::metadata(path).map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
+    if !metadata.is_file() {
+        return Err("invalid_argument".into());
+    }
+    if nami::clipboard::is_dataless_file(&metadata) {
+        return Err("clipboard_file_unavailable".into());
+    }
+    if let Err(err) = std::fs::File::open(path) {
+        return Err(nami::clipboard::map_local_file_io_error(&err).into());
+    }
+    Ok(metadata)
+}
+
 pub(crate) async fn load_enlarged_image(
     app: &AppHandle,
     record_id: String,
@@ -773,17 +791,7 @@ pub(crate) async fn load_enlarged_image(
             platform::clipboard_image_enlarge_from_path(&path, budget).map_err(str::to_owned)
         }
         PreviewSource::LocalFile { path } => {
-            if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
-                return Err("invalid_argument".into());
-            }
-            let metadata = std::fs::metadata(&path)
-                .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
-            if !metadata.is_file() {
-                return Err("invalid_argument".into());
-            }
-            if nami::clipboard::is_dataless_file(&metadata) {
-                return Err("clipboard_file_unavailable".into());
-            }
+            let metadata = probe_local_media_metadata(&path)?;
             if metadata.len() > MAX_IMAGE_BYTES as u64 {
                 return Err("clipboard_image_limit".into());
             }
@@ -946,18 +954,12 @@ fn try_read_cached_preview_fast(
             stored_image_cache_key(relative, max_pixels, max_height, fit)?
         }
         PreviewSource::LocalFile { path } => {
-            if !nami::clipboard::open_target::is_safe_local_file_path(path)
-                || nami::clipboard::is_svg_path(path)
-            {
+            if nami::clipboard::is_svg_path(path) {
                 return None;
             }
-            let metadata = std::fs::metadata(path).ok()?;
-            if !metadata.is_file()
-                || nami::clipboard::is_dataless_file(&metadata)
-                || metadata.len() > MAX_IMAGE_BYTES as u64
-            {
-                return None;
-            }
+            let metadata = probe_local_media_metadata(path)
+                .ok()
+                .filter(|metadata| metadata.len() <= MAX_IMAGE_BYTES as u64)?;
             file_image_cache_key(path, &metadata, max_pixels, max_height, fit)
         }
     };
@@ -1041,17 +1043,7 @@ fn load_preview_payload_with_cache(
                 render_and_cache(&path, cache_key.as_deref(), Some((w, h)))
             }
             PreviewSource::LocalFile { path } => {
-                if !nami::clipboard::open_target::is_safe_local_file_path(&path) {
-                    return Err("invalid_argument".into());
-                }
-                let metadata = std::fs::metadata(&path)
-                    .map_err(|err| nami::clipboard::map_local_file_io_error(&err))?;
-                if !metadata.is_file() {
-                    return Err("invalid_argument".into());
-                }
-                if nami::clipboard::is_dataless_file(&metadata) {
-                    return Err("clipboard_file_unavailable".into());
-                }
+                let metadata = probe_local_media_metadata(&path)?;
                 if let Some(svg) = try_load_local_svg(&path)? {
                     return Ok(svg);
                 }
@@ -2423,6 +2415,24 @@ mod tests {
             nami::clipboard::map_local_file_io_error(&missing),
             "clipboard_file_missing"
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let unreadable = base.join("unreadable.png");
+            std::fs::write(&unreadable, b"png").unwrap();
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let enforced = matches!(
+                std::fs::File::open(&unreadable),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+            );
+            let probe_res = probe_local_media_metadata(&unreadable);
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+            if enforced {
+                assert_eq!(probe_res.unwrap_err(), "clipboard_file_denied");
+            }
+        }
 
         std::fs::remove_dir_all(base).unwrap();
     }

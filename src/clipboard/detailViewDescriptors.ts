@@ -32,9 +32,10 @@ export interface FileTextPreviewPayload {
   truncated: boolean;
 }
 
-export const FILE_TEXT_PREVIEW_ERROR_KEYS: Record<'empty' | 'missing' | 'unavailable', MessageKey> = {
+export const FILE_TEXT_PREVIEW_ERROR_KEYS: Record<'empty' | 'missing' | 'denied' | 'unavailable', MessageKey> = {
   empty: 'clipboardFileContentEmpty',
   missing: 'clipboardFeedbackCopyFileMissing',
+  denied: 'clipboardFileContentDenied',
   unavailable: 'clipboardFileContentUnavailable',
 };
 

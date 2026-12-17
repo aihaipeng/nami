@@ -889,7 +889,9 @@ pub fn any_existing_file_after(paths: &[String], start_index: usize) -> bool {
             break;
         }
         let file = Path::new(path);
-        if open_target::is_safe_local_file_path(file) && std::fs::metadata(file).is_ok() {
+        if open_target::is_safe_local_file_path(file)
+            && probe_local_path_availability(file).is_accessible()
+        {
             return true;
         }
     }
@@ -946,6 +948,79 @@ pub fn file_mtime_ms(metadata: &std::fs::Metadata) -> Option<u64> {
     let modified = metadata.modified().ok()?;
     let duration = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     u64::try_from(duration.as_millis()).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalPathAvailability {
+    Exists,
+    Missing,
+    AccessDenied,
+}
+
+impl LocalPathAvailability {
+    pub fn is_accessible(self) -> bool {
+        matches!(self, Self::Exists)
+    }
+}
+
+fn is_open_permission_denied(path: &Path, metadata: &std::fs::Metadata) -> bool {
+    if metadata.is_file() {
+        if is_dataless_file(metadata) {
+            return false;
+        }
+        matches!(
+            std::fs::File::open(path),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        )
+    } else if metadata.is_dir() {
+        matches!(
+            std::fs::read_dir(path),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        )
+    } else {
+        false
+    }
+}
+
+pub fn probe_local_path_availability(path: &Path) -> LocalPathAvailability {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            if is_open_permission_denied(path, &metadata) {
+                LocalPathAvailability::AccessDenied
+            } else {
+                LocalPathAvailability::Exists
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            LocalPathAvailability::AccessDenied
+        }
+        Err(_) => LocalPathAvailability::Missing,
+    }
+}
+
+pub fn retain_accessible_paths<T>(
+    items: Vec<T>,
+    mut as_path: impl FnMut(&T) -> &Path,
+) -> Result<(Vec<T>, bool), &'static str> {
+    let total = items.len();
+    let mut kept = Vec::with_capacity(total);
+    let mut saw_denied = false;
+    for item in items {
+        match probe_local_path_availability(as_path(&item)) {
+            LocalPathAvailability::Exists => kept.push(item),
+            LocalPathAvailability::AccessDenied => saw_denied = true,
+            LocalPathAvailability::Missing => {}
+        }
+    }
+    if kept.is_empty() {
+        return Err(if saw_denied {
+            "clipboard_file_denied"
+        } else {
+            "clipboard_file_missing"
+        });
+    }
+    let skipped = kept.len() < total;
+    Ok((kept, skipped))
 }
 
 pub fn map_local_file_io_error(error: &std::io::Error) -> &'static str {
@@ -1018,21 +1093,29 @@ fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileE
     }
     let (metadata, access_denied) = if open_target::is_safe_local_file_path(file) {
         match std::fs::metadata(file) {
-            Ok(meta) => (Some(meta), false),
+            Ok(meta) => {
+                let denied = is_open_permission_denied(file, &meta);
+                (Some(meta), denied)
+            }
             Err(err) => (None, err.kind() == std::io::ErrorKind::PermissionDenied),
         }
     } else {
         (None, false)
     };
+    let exists = metadata.is_some() && !access_denied;
     let is_dir = match &metadata {
         Some(value) => value.is_dir(),
         None => known_dir_set.contains(path.as_str()),
     };
     let is_image = !is_dir && is_image_file_path(file);
-    let mtime_ms = metadata
-        .as_ref()
-        .filter(|meta| meta.is_file())
-        .and_then(file_mtime_ms);
+    let mtime_ms = if exists {
+        metadata
+            .as_ref()
+            .filter(|meta| meta.is_file())
+            .and_then(file_mtime_ms)
+    } else {
+        None
+    };
     Ok(FileEntry {
         name: file
             .file_name()
@@ -1040,7 +1123,7 @@ fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileE
             .unwrap_or(&path)
             .to_owned(),
         path,
-        exists: metadata.is_some(),
+        exists,
         is_dir,
         is_image,
         previewable: None,
@@ -3100,6 +3183,89 @@ mod file_display_tests {
         assert!(!any_existing_file_after(&paths, 0));
         // Existing file inside the 256-probe window is still detected.
         assert!(any_existing_file_after(&paths, 200));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_and_retain_accessible_paths_distinguish_denied_from_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("nami_access_probe_{}", uuid::Uuid::new_v4()));
+        let locked_dir = root.join("locked");
+        let denied_file = locked_dir.join("secret.txt");
+        let ok_file = root.join("ok.txt");
+        let missing_file = root.join("missing.txt");
+        std::fs::create_dir_all(&locked_dir).unwrap();
+        std::fs::write(&denied_file, b"secret").unwrap();
+        std::fs::write(&ok_file, b"ok").unwrap();
+
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied_probe = probe_local_path_availability(&denied_file);
+        let denied_only =
+            retain_accessible_paths(vec![denied_file.clone()], std::path::PathBuf::as_path);
+        let mixed = retain_accessible_paths(
+            vec![denied_file, missing_file.clone(), ok_file.clone()],
+            std::path::PathBuf::as_path,
+        );
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        if matches!(denied_probe, LocalPathAvailability::AccessDenied) {
+            assert_eq!(denied_only.unwrap_err(), "clipboard_file_denied");
+            assert_eq!(mixed.unwrap(), (vec![ok_file], true));
+        }
+        assert_eq!(
+            probe_local_path_availability(&missing_file),
+            LocalPathAvailability::Missing
+        );
+        assert_eq!(
+            retain_accessible_paths(vec![missing_file], std::path::PathBuf::as_path).unwrap_err(),
+            "clipboard_file_missing"
+        );
+
+        // File in readable directory whose open fails with PermissionDenied (mirrors macOS TCC).
+        let tcc_style_file = root.join("tcc-like.db");
+        let tcc_style_dir = root.join("tcc-like-dir");
+        std::fs::write(&tcc_style_file, b"tcc").unwrap();
+        std::fs::create_dir_all(&tcc_style_dir).unwrap();
+        std::fs::set_permissions(&tcc_style_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&tcc_style_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let file_open_denied = matches!(
+            std::fs::File::open(&tcc_style_file),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        );
+        let dir_open_denied = matches!(
+            std::fs::read_dir(&tcc_style_dir),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        );
+        let file_probe = probe_local_path_availability(&tcc_style_file);
+        let dir_probe = probe_local_path_availability(&tcc_style_dir);
+        let file_entry = build_file_entry(
+            tcc_style_file.to_string_lossy().into_owned(),
+            &std::collections::HashSet::new(),
+        )
+        .unwrap();
+        let dir_entry = build_file_entry(
+            tcc_style_dir.to_string_lossy().into_owned(),
+            &std::collections::HashSet::new(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tcc_style_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&tcc_style_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if file_open_denied {
+            assert_eq!(file_probe, LocalPathAvailability::AccessDenied);
+            assert!(!file_entry.exists);
+            assert!(file_entry.access_denied);
+            assert!(!file_entry.is_dir);
+            assert!(file_entry.mtime_ms.is_none());
+        }
+        if dir_open_denied {
+            assert_eq!(dir_probe, LocalPathAvailability::AccessDenied);
+            assert!(!dir_entry.exists);
+            assert!(dir_entry.access_denied);
+            assert!(dir_entry.is_dir);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -1505,8 +1505,9 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    expect(screen.getByText('Used for auto-paste, selected-text autofill, and Follow Text Cursor')).toBeTruthy();
-    expect(screen.getByText('Used for Screenshot Translate')).toBeTruthy();
+    expect(screen.getByText('Allow the app to paste automatically, read selected text, and locate the text cursor')).toBeTruthy();
+    expect(screen.getByText('Allow the app to capture screen regions for Screenshot Translate')).toBeTruthy();
+    expect(screen.getByText('Allow the app to access files and folders protected by macOS')).toBeTruthy();
     const launch = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
     fireEvent.click(screen.getByText('Launch at Login'));
     await waitFor(() => expect(launch.checked).toBe(false));

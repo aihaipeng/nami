@@ -284,12 +284,11 @@ pub(crate) async fn payload_for_delivery(
                     image_fallback: false,
                     ..
                 } => {
-                    let total = paths.len();
-                    paths.retain(|path| Path::new(path).exists());
-                    if paths.is_empty() {
-                        return Err("clipboard_file_missing".into());
-                    }
-                    skipped_missing = paths.len() < total;
+                    let taken = std::mem::take(paths);
+                    let (kept, skipped) = clipboard::retain_accessible_paths(taken, Path::new)
+                        .map_err(str::to_owned)?;
+                    *paths = kept;
+                    skipped_missing = skipped;
                 }
                 _ => (),
             }
@@ -407,8 +406,7 @@ fn prepare_drag_payload_with_status(
             if paths.is_empty() || paths.len() > clipboard::MAX_FILE_COUNT {
                 return Err("storage_corrupt".into());
             }
-            let total = paths.len();
-            let mut resolved = Vec::with_capacity(total);
+            let mut candidates = Vec::with_capacity(paths.len());
             for path in paths {
                 if path.contains('\0') {
                     return Err("storage_corrupt".into());
@@ -417,14 +415,11 @@ fn prepare_drag_payload_with_status(
                 if !candidate.is_absolute() {
                     return Err("storage_corrupt".into());
                 }
-                if candidate.exists() {
-                    resolved.push(candidate);
-                }
+                candidates.push(candidate);
             }
-            if resolved.is_empty() {
-                return Err("clipboard_file_missing".into());
-            }
-            let skipped_missing = resolved.len() < total;
+            let (resolved, skipped_missing) =
+                clipboard::retain_accessible_paths(candidates, PathBuf::as_path)
+                    .map_err(str::to_owned)?;
             let preview_image = (resolved.len() == 1)
                 .then(|| resolved[0].clone())
                 .filter(|path| path.is_file() && clipboard::is_raster_image_path(path));
@@ -3818,6 +3813,35 @@ mod tests {
             .collect();
         remaining.sort();
         assert_eq!(remaining, vec!["export-3.png", "export-4.png"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_drag_payload_reports_clipboard_file_denied_when_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("nami_drag_denied_{}", uuid::Uuid::new_v4()));
+        let locked = dir.join("locked");
+        let denied = locked.join("secret.txt");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(&denied, b"secret").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let enforced = matches!(
+            std::fs::metadata(&denied),
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+        );
+        let drag_res = prepare_drag_payload_with_status(
+            &dir,
+            platform::ClipboardPayload::Files(vec![denied.to_string_lossy().into_owned()]),
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if enforced {
+            match drag_res {
+                Err(code) => assert_eq!(code, "clipboard_file_denied"),
+                Ok(_) => panic!("expected clipboard_file_denied"),
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

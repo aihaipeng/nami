@@ -2,7 +2,7 @@ import { Check } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { SettingsField } from './SettingsField';
 
-type SystemPermissionId = 'accessibility' | 'screenRecording';
+type SystemPermissionId = 'accessibility' | 'screenRecording' | 'fullDiskAccess';
 
 export function SystemPermissionsSection({
   t,
@@ -18,6 +18,7 @@ export function SystemPermissionsSection({
       settingKey: 'system.accessibility',
       label: t('accessibility'),
       subtitle: t('accessibilityPermissionSubtitle'),
+      actionLabel: t('requestPermission'),
     },
     {
       id: 'screenRecording' as const,
@@ -26,6 +27,16 @@ export function SystemPermissionsSection({
       settingKey: 'system.screenRecording',
       label: t('screenRecording'),
       subtitle: t('screenRecordingPermissionSubtitle'),
+      actionLabel: t('requestPermission'),
+    },
+    {
+      id: 'fullDiskAccess' as const,
+      available: snapshot.capabilities.fullDiskAccessPermission,
+      granted: snapshot.fullDiskAccess,
+      settingKey: 'system.fullDiskAccess',
+      label: t('fullDiskAccess'),
+      subtitle: t('fullDiskAccessPermissionSubtitle'),
+      actionLabel: t('openSystemSettings'),
     },
   ].filter((row) => row.available);
 
@@ -50,7 +61,7 @@ export function SystemPermissionsSection({
               disabled={!native}
               onClick={() => request(row.id)}
             >
-              {t('requestPermission')}
+              {row.actionLabel}
             </button>}
           </div>
         </SettingsField>

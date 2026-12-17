@@ -774,6 +774,15 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: ['screen recording', 'screen capture', 'screenshot', 'permission', '屏幕录制', '录屏', '截图', '权限'],
     parentKey: 'system.accessibility',
   },
+  {
+    key: 'system.fullDiskAccess',
+    page: 'general',
+    sectionTitleKey: 'systemPermission',
+    titleKey: 'fullDiskAccess',
+    subtitleKey: 'fullDiskAccessPermissionSubtitle',
+    keywords: ['full disk access', 'disk', 'files', 'folders', 'permission', 'protected', '完全磁盘访问权限', '完全磁盘访问', '磁盘', '文件', '文件夹', '权限'],
+    parentKey: 'system.accessibility',
+  },
 
   // Advanced — Proxy, Diagnostics
   {

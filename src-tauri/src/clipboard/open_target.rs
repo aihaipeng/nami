@@ -187,12 +187,15 @@ pub fn resolve_execution(
         OpenTarget::Link(url) => Ok(Some(OpenExecution::Link(url))),
         OpenTarget::Email(url) => Ok(Some(OpenExecution::Email(url))),
         OpenTarget::File(path) => {
-            if (execute || record_kind == "text") && !path.exists() {
-                return if execute {
-                    Err("clipboard_file_missing".into())
-                } else {
-                    Ok(None)
+            if execute || record_kind == "text" {
+                let err = match super::probe_local_path_availability(&path) {
+                    super::LocalPathAvailability::Exists => None,
+                    super::LocalPathAvailability::AccessDenied => Some("clipboard_file_denied"),
+                    super::LocalPathAvailability::Missing => Some("clipboard_file_missing"),
                 };
+                if let Some(code) = err {
+                    return if execute { Err(code.into()) } else { Ok(None) };
+                }
             }
             if should_fallback_to_reveal(&path) {
                 Ok(Some(OpenExecution::RevealFiles(vec![path])))
@@ -202,11 +205,8 @@ pub fn resolve_execution(
         }
         OpenTarget::Files(paths) => {
             if execute {
-                let existing: Vec<PathBuf> =
-                    paths.into_iter().filter(|path| path.exists()).collect();
-                if existing.is_empty() {
-                    return Err("clipboard_file_missing".into());
-                }
+                let (existing, _) = super::retain_accessible_paths(paths, PathBuf::as_path)
+                    .map_err(str::to_owned)?;
                 Ok(Some(OpenExecution::RevealFiles(existing)))
             } else {
                 Ok(Some(OpenExecution::RevealFiles(paths)))
@@ -733,6 +733,28 @@ mod tests {
             resolve_execution(OpenTarget::File(missing), "text", true),
             Err("clipboard_file_missing".into())
         );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let locked = dir.join("locked");
+            let denied = locked.join("protected.txt");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::write(&denied, b"protected").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let enforced = matches!(
+                std::fs::metadata(&denied),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied
+            );
+            let single_res = resolve_execution(OpenTarget::File(denied.clone()), "files", true);
+            let list_res = resolve_execution(OpenTarget::Files(vec![denied]), "files", true);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if enforced {
+                assert_eq!(single_res, Err("clipboard_file_denied".into()));
+                assert_eq!(list_res, Err("clipboard_file_denied".into()));
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

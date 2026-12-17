@@ -614,7 +614,10 @@ fn valid_existing_paths(paths: &[String]) -> Option<String> {
     }
     paths
         .iter()
-        .all(|path| std::path::Path::new(path).exists())
+        .all(|path| {
+            nami::clipboard::probe_local_path_availability(std::path::Path::new(path))
+                .is_accessible()
+        })
         .then(|| paths.join("\n"))
 }
 

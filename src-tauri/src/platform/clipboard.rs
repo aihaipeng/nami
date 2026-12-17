@@ -1,7 +1,7 @@
 use super::{ClipboardCapture, ClipboardPayload, ClipboardRichSettleProbe};
 use nami::clipboard::{
-    CaptureSizeLimits, ClipboardTextFormatting, MAX_FILE_COUNT, MAX_IMAGE_BYTES,
-    MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
+    probe_local_path_availability, CaptureSizeLimits, ClipboardTextFormatting,
+    LocalPathAvailability, MAX_FILE_COUNT, MAX_IMAGE_BYTES, MAX_RICH_TEXT_BYTES, MAX_TEXT_BYTES,
 };
 use objc2::{
     class, msg_send,
@@ -1540,9 +1540,13 @@ unsafe fn write(
                 }
                 for (index, path) in paths.iter().enumerate() {
                     let filesystem_path = std::path::Path::new(path);
-                    let exists = filesystem_path.exists();
+                    let availability = probe_local_path_availability(filesystem_path);
+                    let exists = availability.is_accessible();
                     if !exists && !image.is_some_and(|(_, _, fallback)| fallback) {
-                        return Err("clipboard_file_missing");
+                        return Err(match availability {
+                            LocalPathAvailability::AccessDenied => "clipboard_file_denied",
+                            _ => "clipboard_file_missing",
+                        });
                     }
                     let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
                     if exists && !image.is_some_and(|(_, _, fallback)| fallback) {

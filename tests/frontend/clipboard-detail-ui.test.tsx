@@ -4122,7 +4122,7 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   const pdfPath = '/Users/apple/Desktop/report.pdf';
   const htmlContent = '<!doctype html>\n<html lang="zh-CN">\n<title>Nami Preview</title>\n</html>';
   const mdContent = '# Notes\n\nPlain prose paragraph.';
-  let failPreview = false;
+  let failPreview: false | 'missing' | 'denied' = false;
 
   records[0] = {
     ...first(),
@@ -4195,8 +4195,24 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   });
 
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_record_detail') {
+      const recordId = (args as { recordId?: string })?.recordId;
+      if (recordId === 'second' && failPreview) {
+        return {
+          ...records[1],
+          size: null,
+          files: [{
+            ...records[1].files[0],
+            exists: false,
+            accessDenied: failPreview === 'denied',
+            textPreviewable: undefined,
+          }],
+        };
+      }
+    }
     if (name === 'clipboard_file_text_preview') {
-      if (failPreview) throw new Error('clipboard_file_missing');
+      if (failPreview === 'denied') throw new Error('clipboard_file_denied');
+      if (failPreview === 'missing') throw new Error('clipboard_file_missing');
       const recordId = (args as { recordId?: string })?.recordId;
       if (recordId === 'first') return { text: htmlContent, isCode: true, truncated: false };
       if (recordId === 'second') return { text: mdContent, isCode: false, truncated: false };
@@ -4259,16 +4275,31 @@ it('previews single text/code files on demand via Eye/Undo2 and exits both file 
   fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
 
-  // Simulate cache invalidation + file disappearing before click: keeps File | Content tabs mounted, syncs missing status, and shows File not found.
-  failPreview = true;
+  // Simulate cache invalidation + file becoming permission-denied OR disappearing before click (including reloaded detail losing textPreviewable):
+  // keeps File | Content tabs mounted so the error state does not vanish on reload.
   await emit('clipboard_changed', 10);
   await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' })).toBeTruthy());
+  failPreview = 'missing';
   fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
   await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('File not found'));
+  await waitFor(() => expect(calls('clipboard_record_detail').length).toBeGreaterThanOrEqual(4));
   expect(within(pane()).getByRole('tab', { name: 'File' })).toBeTruthy();
   expect(within(pane()).getByRole('tab', { name: 'Content' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(pane()).getByRole('status').textContent).toBe('File not found');
   fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
   await waitFor(() => expect(pane().querySelector('.clipboard-smart-file-item')).toBeTruthy());
+
+  // Same reload regression check for clipboard_file_denied.
+  failPreview = false;
+  await emit('clipboard_changed', 11);
+  await waitFor(() => expect(within(pane()).getByRole('tab', { name: 'Content' })).toBeTruthy());
+  failPreview = 'denied';
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'Content' }));
+  await waitFor(() => expect(within(pane()).getByRole('status').textContent).toBe('Permission required to read file content'));
+  await act(async () => { await Promise.resolve(); });
+  expect(within(pane()).getByRole('status').textContent).toBe('Permission required to read file content');
+  fireEvent.click(within(pane()).getByRole('tab', { name: 'File' }));
+  await waitFor(() => expect(within(pane()).getByText('Access Denied')).toBeTruthy());
   failPreview = false;
 
   // 6. Non-text binary file (.pdf) does not show File | Content tabs.
@@ -7683,4 +7714,108 @@ describe('detail link preview lifecycle', () => {
     expect(result.current.activeLinkPreviewImage).toBe('/second');
     expect(result.current.linkPreviewLoading).toBe(false);
   });
+});
+
+it('renders access-denied files without missing strikethrough, styles the right-aligned red denied badge, maps denied feedback, and verifies real computed CSS', async () => {
+  const { ClipboardFilesCard } = await import('../../src/clipboard/ClipboardSmartDetail');
+  const { FileList } = await import('../../src/clipboard/ClipboardMedia');
+  const { resolveCopyFeedbackKind, resolvePasteFeedbackKind } = await import('../../src/clipboard/clipboardFeedback');
+  const { isClipboardFileDeniedError, resolveClipboardFileErrorFeedback } = await import('../../src/clipboard/openTarget');
+  const { FILE_TEXT_PREVIEW_ERROR_KEYS } = await import('../../src/clipboard/detailViewDescriptors');
+  const { translator } = await import('../../src/shared/i18n');
+
+  expect(resolveCopyFeedbackKind({ status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_denied' })).toBe('copyFileDenied');
+  expect(resolvePasteFeedbackKind({ status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_denied' }, true)).toBe('copyFileDenied');
+  expect(isClipboardFileDeniedError('clipboard_file_denied')).toBe(true);
+  expect(resolveClipboardFileErrorFeedback('clipboard_file_denied')).toBe('copyFileDenied');
+  expect(FILE_TEXT_PREVIEW_ERROR_KEYS.denied).toBe('clipboardFileContentDenied');
+
+  const deniedEntry = {
+    name: 'Protected.pdf',
+    path: '/Users/apple/Library/Mail/V10/Protected.pdf',
+    exists: false,
+    isDir: false,
+    isImage: false,
+    accessDenied: true,
+    iconDataUrl: null,
+  };
+  const missingEntry = {
+    name: 'Deleted.pdf',
+    path: '/tmp/Deleted.pdf',
+    exists: false,
+    isDir: false,
+    isImage: false,
+    accessDenied: false,
+    iconDataUrl: null,
+  };
+
+  const stylesCss = readFileSync('src/styles.css', 'utf8');
+  const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+  expect(clipboardCss).not.toContain('.clipboard-smart-files-permission-banner');
+  expect(clipboardCss).not.toContain('.clipboard-note-header[data-access-denied=true] .clipboard-note-title-text');
+  expect(clipboardCss).not.toContain('.clipboard-note-header[data-access-denied=true] :is(.clipboard-row-truncate-start');
+
+  const styleTag = document.createElement('style');
+  styleTag.textContent = `${stylesCss}\n${clipboardCss}`;
+  document.head.appendChild(styleTag);
+
+  const { unmount } = render(
+    <div>
+      <div data-testid="list-denied">
+        <FileList entries={[deniedEntry]} totalCount={1} />
+      </div>
+      <div data-testid="list-missing">
+        <FileList entries={[missingEntry]} totalCount={1} />
+      </div>
+      <div data-testid="note-denied">
+        <span className="clipboard-row-entry clipboard-note-header" data-access-denied="true">
+          <span className="clipboard-row-entry-text clipboard-note-title-text">Protected Note</span>
+        </span>
+      </div>
+      <div data-testid="note-normal">
+        <span className="clipboard-row-entry clipboard-note-header">
+          <span className="clipboard-row-entry-text clipboard-note-title-text">Normal Note</span>
+        </span>
+      </div>
+      <ClipboardFilesCard
+        entries={[deniedEntry]}
+        totalCount={1}
+        canCopy
+        onCopy={vi.fn().mockResolvedValue(true)}
+        onOpenFile={vi.fn()}
+        openLabel="Open File"
+        t={translator('zh-CN')}
+      />
+    </div>,
+  );
+
+  try {
+    const listDeniedFile = screen.getByTestId('list-denied').querySelector<HTMLElement>('.clipboard-file')!;
+    expect(listDeniedFile.dataset.missing).toBe('false');
+    expect(listDeniedFile.dataset.accessDenied).toBe('true');
+    const listDeniedName = screen.getByTestId('list-denied').querySelector<HTMLElement>('.clipboard-file-name-item')!;
+    expect(listDeniedName.dataset.missing).toBeUndefined();
+    expect(listDeniedName.dataset.accessDenied).toBe('true');
+    expect(window.getComputedStyle(listDeniedName).textDecorationLine).not.toBe('line-through');
+
+    const listMissingName = screen.getByTestId('list-missing').querySelector<HTMLElement>('.clipboard-file-name-item')!;
+    expect(listMissingName.dataset.missing).toBe('true');
+    expect(window.getComputedStyle(listMissingName).textDecorationLine).toBe('line-through');
+
+    const deniedBadge = screen.getByText('无访问权限');
+    expect(deniedBadge).toBeTruthy();
+    expect(deniedBadge.classList.contains('clipboard-smart-badge-denied')).toBe(true);
+    expect(clipboardCss).toContain('.clipboard-smart-badge-denied { color: var(--history-red, hsl(var(--destructive-text))); background: hsl(var(--destructive) / .14); }');
+    expect(window.getComputedStyle(deniedBadge).marginTop).toBe('3px');
+    expect(window.getComputedStyle(deniedBadge).marginLeft).toBe('auto');
+    expect(deniedBadge.nextElementSibling).toBeNull();
+    expect(document.querySelector('[data-action="open-file"]')).toBeNull();
+    expect(document.querySelector('.clipboard-smart-files-permission-banner')).toBeNull();
+    const noteDeniedTitle = screen.getByTestId('note-denied').querySelector<HTMLElement>('.clipboard-note-title-text')!;
+    const noteNormalTitle = screen.getByTestId('note-normal').querySelector<HTMLElement>('.clipboard-note-title-text')!;
+    expect(window.getComputedStyle(noteDeniedTitle).color).toBe(window.getComputedStyle(noteNormalTitle).color);
+  } finally {
+    unmount();
+    styleTag.remove();
+  }
 });
