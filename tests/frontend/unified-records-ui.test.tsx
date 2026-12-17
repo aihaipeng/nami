@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { bridge, calls, emit, mount, windowState } from './harness';
+import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { createRef, useRef, useState } from 'react';
 import { HistoryList, type HistoryListHandle } from '../../src/shared/HistoryList';
 import { DEFAULT_ROW_HEIGHT } from '../../src/shared/virtualList';
@@ -553,6 +553,59 @@ describe('unified records workspace', () => {
     await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(row);
     expect(calls('window_hide')).toHaveLength(0);
+  });
+
+  it('does not trap focus on the filter trigger after pointer open/dismiss so Space keeps toggling preview instead of looping the filter menu', async () => {
+    bridge.snapshot.clipboardControls.recordsOpenFocus = 'list';
+    await mount('clipboard');
+    const user = userEvent.setup();
+    const row = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
+    const trigger = filterTrigger();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+
+    // 1. Open filter menu via mouse click from a focused row, then dismiss by clicking outside.
+    await user.click(trigger);
+    expect(await screen.findByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    fireEvent.pointerDown(row, { button: 0 });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    await flushFrames();
+    expect(document.activeElement).not.toBe(trigger);
+    expect(document.activeElement).toBe(row);
+
+    // 2. Open filter menu via mouse click when focus is on document.body (e.g. hover browsing),
+    //    then dismiss via outside click, Escape, and re-selecting the active option; Space must toggle preview, never loop the menu.
+    row.blur();
+    expect(document.activeElement).toBe(document.body);
+    await user.click(trigger);
+    expect(await screen.findByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    fireEvent.pointerDown(panel(), { button: 0 });
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    await flushFrames();
+    expect(document.activeElement).not.toBe(trigger);
+
+    await user.keyboard(' ');
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    expect(calls('records_details_toggle')).toHaveLength(1);
+    await user.keyboard(' ');
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    expect(calls('records_details_toggle')).toHaveLength(2);
+
+    // Dismissing a pointer-opened menu with Escape or re-selecting unchanged option also must not park focus on trigger.
+    await user.click(trigger);
+    expect(await screen.findByRole('listbox', { name: 'Filter records' })).toBeTruthy();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    expect(document.activeElement).not.toBe(trigger);
+
+    await user.click(trigger);
+    const listbox = await screen.findByRole('listbox', { name: 'Filter records' });
+    await user.click(within(listbox).getByRole('option', { name: 'All' }));
+    await waitFor(() => expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull());
+    expect(document.activeElement).not.toBe(trigger);
+
+    await user.keyboard(' ');
+    expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
+    expect(calls('records_details_toggle')).toHaveLength(3);
   });
 
   it('keeps an explicitly bound record shortcut ahead of the browser default guard', async () => {

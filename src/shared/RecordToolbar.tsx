@@ -95,6 +95,8 @@ export function RecordToolbar({
   const filterList = useRef<HTMLDivElement>(null);
   const filterPointer = useRef<{ x: number; y: number } | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const openedFromTriggerKeyboardRef = useRef(false);
+  const pointerTriggerPressRef = useRef(false);
   const lastToggleSignalRef = useRef(filterToggleSignal);
   const lastFocusTargetSeqRef = useRef(filterFocusTarget?.seq ?? 0);
   const pendingFocusOptionRef = useRef<FilterOptionId | null>(null);
@@ -118,12 +120,32 @@ export function RecordToolbar({
     ];
   }, [filterOpen, bookmarkGroups, canAddBookmark]);
 
+  function clearFilterOrigin() {
+    previousFocusRef.current = null;
+    openedFromTriggerKeyboardRef.current = false;
+  }
+
+  function captureFilterOrigin(fromPointerClick: boolean) {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const isTriggerFocused = activeEl === filterTrigger.current;
+    openedFromTriggerKeyboardRef.current = !fromPointerClick && isTriggerFocused;
+    previousFocusRef.current = activeEl && activeEl !== document.body && !isTriggerFocused
+      ? activeEl
+      : null;
+  }
+
   useEffect(() => {
-    if (!active) setFilterOpen(false);
+    if (!active) {
+      clearFilterOrigin();
+      setFilterOpen(false);
+    }
   }, [active]);
 
   useEffect(() => {
-    if (dismissSignal > 0) setFilterOpen(false);
+    if (dismissSignal > 0) {
+      clearFilterOrigin();
+      setFilterOpen(false);
+    }
   }, [dismissSignal]);
 
   useEffect(() => {
@@ -133,7 +155,7 @@ export function RecordToolbar({
     setFilterOpen((current) => {
       const next = !current;
       if (next) {
-        previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        captureFilterOrigin(false);
         setFilterActiveId(activeFilterId);
       }
       return next;
@@ -203,12 +225,15 @@ export function RecordToolbar({
 
   function restoreFilterFocus() {
     const prev = previousFocusRef.current;
-    previousFocusRef.current = null;
+    const returnToTrigger = openedFromTriggerKeyboardRef.current;
+    clearFilterOrigin();
     if (prev && prev.isConnected && !prev.closest('[inert], [hidden]')) {
       prev.focus({ preventScroll: true });
       return;
     }
-    restorePanelFocus(filterTrigger.current);
+    if (returnToTrigger) {
+      restorePanelFocus(filterTrigger.current);
+    }
   }
 
   function activateOption(id: FilterOptionId) {
@@ -225,7 +250,7 @@ export function RecordToolbar({
       restoreFilterFocus();
       return;
     }
-    previousFocusRef.current = null;
+    clearFilterOrigin();
     onFilterChange?.(nextBookmarkId, nextKind);
   }
 
@@ -240,7 +265,7 @@ export function RecordToolbar({
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>
     <HistoryWordmark />
-    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => setFilterOpen(false)} onChange={(event) => onQuery(event.target.value)} />
+    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => { clearFilterOrigin(); setFilterOpen(false); }} onChange={(event) => onQuery(event.target.value)} />
       <button type="button" hidden={!query} aria-label={t('clearSearch')} onClick={() => { onQuery(''); search.current?.focus(); }}><X aria-hidden="true" /></button>
     </label>
     {onFilterChange && <button
@@ -255,12 +280,18 @@ export function RecordToolbar({
       aria-expanded={filterOpen}
       aria-controls={filterOpen ? filterListboxId : undefined}
       aria-keyshortcuts="Shift+Tab"
-      onPointerDown={(event) => { filterPointer.current = { x: event.clientX, y: event.clientY }; }}
-      onClick={() => {
+      onPointerDown={(event) => {
+        filterPointer.current = { x: event.clientX, y: event.clientY };
+        pointerTriggerPressRef.current = true;
+      }}
+      onKeyDown={() => { pointerTriggerPressRef.current = false; }}
+      onClick={(event) => {
+        const fromPointer = pointerTriggerPressRef.current || event.detail > 0;
+        pointerTriggerPressRef.current = false;
         setFilterOpen((current) => {
           const next = !current;
           if (next) {
-            previousFocusRef.current = null;
+            captureFilterOrigin(fromPointer);
             setFilterActiveId(activeFilterId);
           }
           return next;
