@@ -278,10 +278,10 @@ function describeDow(dow: CronField, locale: 'zh-CN' | 'en'): string {
     return locale === 'zh-CN' ? '工作日' : 'Mon–Fri';
   }
   if (vals.length === 2 && vals[0] === 0 && vals[1] === 6) {
-    return locale === 'zh-CN' ? '周末' : 'Weekends';
+    return locale === 'zh-CN' ? '周末' : 'weekends';
   }
   if (vals.length === 1) {
-    return locale === 'zh-CN' ? `每${ZH_DOW[vals[0]]}` : `Every ${EN_DOW_FULL[vals[0]]}`;
+    return locale === 'zh-CN' ? `每${ZH_DOW[vals[0]]}` : `every ${EN_DOW_FULL[vals[0]]}`;
   }
   const range = parseSimpleRange(dow.raw, DOW_ALIASES);
   if (range) {
@@ -294,9 +294,14 @@ function describeDow(dow: CronField, locale: 'zh-CN' | 'en'): string {
     : vals.map((d) => EN_DOW_SHORT[d]).join(', ');
 }
 
+function formatEveryEn(step: number, unit: string, capitalize = false): string {
+  const prefix = capitalize ? 'Every' : 'every';
+  return step === 1 ? `${prefix} ${unit}` : `${prefix} ${step} ${unit}s`;
+}
+
 function describeMonth(month: CronField, locale: 'zh-CN' | 'en'): string {
   const step = parseStepOnly(month.raw);
-  if (step !== null) return locale === 'zh-CN' ? `每 ${step} 个月` : `every ${step} months`;
+  if (step !== null) return locale === 'zh-CN' ? `每 ${step} 个月` : formatEveryEn(step, 'month');
   if (month.values.length === 1) {
     return locale === 'zh-CN' ? `${month.values[0]} 月` : EN_MONTHS[month.values[0]];
   }
@@ -311,7 +316,7 @@ function describeMonth(month: CronField, locale: 'zh-CN' | 'en'): string {
 
 function describeDom(dom: CronField, locale: 'zh-CN' | 'en'): string {
   const step = parseStepOnly(dom.raw);
-  if (step !== null) return locale === 'zh-CN' ? `每 ${step} 天` : `every ${step} days`;
+  if (step !== null) return locale === 'zh-CN' ? `每 ${step} 天` : formatEveryEn(step, 'day');
   if (dom.values.length === 1) {
     return locale === 'zh-CN' ? `${dom.values[0]} 日` : `day ${dom.values[0]}`;
   }
@@ -334,14 +339,14 @@ function describeTime(minute: CronField, hour: CronField, locale: 'zh-CN' | 'en'
   }
   if (minStep !== null && hour.wildcard) {
     return {
-      text: locale === 'zh-CN' ? `每 ${minStep} 分钟` : (minStep === 1 ? 'Every minute' : `Every ${minStep} minutes`),
+      text: locale === 'zh-CN' ? `每 ${minStep} 分钟` : formatEveryEn(minStep, 'minute', true),
       needsDailyPrefix: false,
     };
   }
   if (minStep !== null && hourRange) {
     const span = `${pad2(hourRange[0])}:00–${pad2(hourRange[1])}:59`;
     return {
-      text: locale === 'zh-CN' ? `${span} 每 ${minStep} 分钟` : `Every ${minStep} minutes, ${span}`,
+      text: locale === 'zh-CN' ? `${span} 每 ${minStep} 分钟` : `${formatEveryEn(minStep, 'minute', true)}, ${span}`,
       needsDailyPrefix: false,
     };
   }
@@ -355,16 +360,17 @@ function describeTime(minute: CronField, hour: CronField, locale: 'zh-CN' | 'en'
   }
   if (minute.values.length === 1 && hourStep !== null) {
     const m = minute.values[0];
-    if (m === 0) {
-      return {
-        text: locale === 'zh-CN' ? `每 ${hourStep} 小时` : (hourStep === 1 ? 'Every hour' : `Every ${hourStep} hours`),
-        needsDailyPrefix: false,
-      };
+    if (locale === 'zh-CN') {
+      const hourPrefix = hourStep === 1 ? '每小时' : `每 ${hourStep} 小时`;
+      return { text: m === 0 ? hourPrefix : `${hourPrefix}第 ${m} 分`, needsDailyPrefix: false };
     }
-    return {
-      text: locale === 'zh-CN' ? `每 ${hourStep} 小时第 ${m} 分` : `At minute ${m}, every ${hourStep} hours`,
-      needsDailyPrefix: false,
-    };
+    if (m === 0) {
+      return { text: formatEveryEn(hourStep, 'hour', true), needsDailyPrefix: false };
+    }
+    const text = hourStep === 1
+      ? `At minute ${m} of every hour`
+      : `At minute ${m}, ${formatEveryEn(hourStep, 'hour')}`;
+    return { text, needsDailyPrefix: false };
   }
   if (minute.values.length === 1 && hour.values.length === 1) {
     const hhmm = `${pad2(hour.values[0])}:${pad2(minute.values[0])}`;
@@ -377,18 +383,25 @@ function describeTime(minute: CronField, hour: CronField, locale: 'zh-CN' | 'en'
       needsDailyPrefix: true,
     };
   }
-  const minPart = minute.wildcard
-    ? (locale === 'zh-CN' ? '每分钟' : 'every minute')
-    : minStep !== null
-      ? (locale === 'zh-CN' ? `每 ${minStep} 分钟` : `every ${minStep} minutes`)
-      : (locale === 'zh-CN' ? `第 ${minute.raw} 分` : `minute ${minute.raw}`);
-  const hourPart = hour.wildcard
-    ? ''
-    : hourRange
-      ? `${pad2(hourRange[0])}:00–${pad2(hourRange[1])}:59`
-      : hourStep !== null
-        ? (locale === 'zh-CN' ? `每 ${hourStep} 小时` : `every ${hourStep} hours`)
-        : (locale === 'zh-CN' ? `${hour.raw} 时` : `hour ${hour.raw}`);
+  let minPart: string;
+  if (minute.wildcard) {
+    minPart = locale === 'zh-CN' ? '每分钟' : 'every minute';
+  } else if (minStep !== null) {
+    minPart = locale === 'zh-CN' ? `每 ${minStep} 分钟` : formatEveryEn(minStep, 'minute');
+  } else {
+    minPart = locale === 'zh-CN' ? `第 ${minute.raw} 分` : `minute ${minute.raw}`;
+  }
+
+  let hourPart = '';
+  if (!hour.wildcard) {
+    if (hourRange) {
+      hourPart = `${pad2(hourRange[0])}:00–${pad2(hourRange[1])}:59`;
+    } else if (hourStep !== null) {
+      hourPart = locale === 'zh-CN' ? `每 ${hourStep} 小时` : formatEveryEn(hourStep, 'hour');
+    } else {
+      hourPart = locale === 'zh-CN' ? `${hour.raw} 时` : `hour ${hour.raw}`;
+    }
+  }
   if (locale === 'zh-CN') {
     return { text: hourPart ? `${hourPart} ${minPart}` : minPart, needsDailyPrefix: false };
   }
