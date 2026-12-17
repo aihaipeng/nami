@@ -162,18 +162,18 @@ describe('unified records workspace', () => {
   it('keeps one favorite icon element and switches between outline and filled states with color', () => {
     const props = { t: translator('en'), native: true, pinned: false, deleteLabel: 'Delete', onUpdate: vi.fn(), onNote: vi.fn() };
     const view = render(<RecordActions {...props} favorite={false} noted={false} />);
-    const icon = screen.getByRole('button', { name: 'Bookmark' }).firstElementChild;
+    const icon = screen.getByRole('button', { name: 'Tag' }).firstElementChild;
     expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
     view.rerender(<RecordActions {...props} favorite noted />);
-    const favorite = screen.getByRole('button', { name: 'Bookmark', pressed: true });
+    const favorite = screen.getByRole('button', { name: 'Tag', pressed: true });
     expect(favorite.firstElementChild).toBe(icon);
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(icon?.getAttribute('data-symbol')).toBe('bookmark.fill');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(true);
     view.rerender(<RecordActions {...props} favorite={false} noted={false} />);
-    expect(screen.getByRole('button', { name: 'Bookmark' }).firstElementChild).toBe(icon);
-    expect(screen.getByRole('button', { name: 'Bookmark' }).classList.contains('record-favorite')).toBe(false);
+    expect(screen.getByRole('button', { name: 'Tag' }).firstElementChild).toBe(icon);
+    expect(screen.getByRole('button', { name: 'Tag' }).classList.contains('record-favorite')).toBe(false);
     expect(icon?.getAttribute('data-symbol')).toBe('bookmark');
     expect(screen.getByRole('button', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
   });
@@ -200,7 +200,7 @@ describe('unified records workspace', () => {
       expect(element).toBeTruthy(); return element!;
     });
     fireEvent.contextMenu(row);
-    const favorite = screen.getByRole('menuitem', { name: 'Bookmark' });
+    const favorite = screen.getByRole('menuitem', { name: 'Tag' });
     expect(favorite.querySelector('[data-symbol="bookmark.fill"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(screen.getByRole('menuitem', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
@@ -242,7 +242,7 @@ describe('unified records workspace', () => {
   it('blocks conflicting deletion during processing while keeping independent actions available', () => {
     render(<RecordActions t={translator('en')} native favorite={false} pinned={false} deleteLabel="Delete" onUpdate={vi.fn()} onNote={vi.fn()} onTranslate={vi.fn()} busy />);
     for (const label of ['Delete', 'Translate']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(true);
-    for (const label of ['Note', 'Bookmark', 'Pin']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
+    for (const label of ['Note', 'Tag', 'Pin']) expect((screen.getByRole('button', { name: label }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('suppresses very short activity without mounting glow layers and cancels its delayed reveal', () => {

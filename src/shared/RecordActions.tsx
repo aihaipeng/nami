@@ -93,7 +93,7 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
   ];
   const trailingActions = [
     ...(!detailMode ? translateAction : []),
-    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true, announcement: t('pastedToApp') }); } }] : []),
+    ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true, announcement: t('clipboardFeedbackPasted') }); } }] : []),
     ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true, announcement: t('copiedToClipboard') }); } }] : []),
     ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
     ...(showBookmark ? [{ id: 'favorite', label: t('bookmarkMenuManage'), icon: favorite ? 'bookmark.fill' as const : 'bookmark' as const, ...(bookmarkOpensDialog ? { haspopup: 'dialog' as const } : { pressed: favorite }), onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('unfavorite') : t('favorite') }); } }] : []),

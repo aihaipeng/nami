@@ -87,7 +87,7 @@ describe('settingsSearchIndex', () => {
     expect(enShortcutHint.some((item) => item.key === 'shortcuts.pastePlain' && item.page === 'shortcuts' && item.disclosureGroup === 'clipboard')).toBe(true);
     expect(enShortcutHint.some((item) => item.key === 'clipboard.autoImageOcr' && item.page === 'capture')).toBe(true);
     expect(searchSettingsIndex('自动识别图片文字', zh)[0]?.key).toBe('clipboard.autoImageOcr');
-    expect(searchSettingsIndex('自动识别图片文字', zh)[0]?.sectionTitle).toBe('采集');
+    expect(searchSettingsIndex('自动识别图片文字', zh)[0]?.sectionTitle).toBe('自动记录');
     expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.clipboardPaste' && item.sectionTitle === 'Clipboard' && item.disclosureGroup === 'clipboard')).toBe(true);
     expect(searchSettingsIndex('Paste', en).some((item) => item.key === 'shortcuts.quickTranslatePaste' && item.sectionTitle === 'Quick Translate' && item.disclosureGroup === 'quickTranslate')).toBe(true);
     expect(searchSettingsIndex('Copy', en).some((item) => item.key === 'shortcuts.clipboardCopy' && item.sectionTitle === 'Clipboard')).toBe(true);
@@ -111,13 +111,13 @@ describe('settingsSearchIndex', () => {
     expect(searchSettingsIndex('跟随系统', zh).some((item) => item.key === 'general.locale')).toBe(false);
 
     expect(searchSettingsIndex('Record Clipboard History', en)[0]?.sectionTitle).toBe('Capture');
-    expect(searchSettingsIndex('开启剪贴板记录', zh)[0]?.sectionTitle).toBe('采集');
+    expect(searchSettingsIndex('开启剪贴板记录', zh)[0]?.sectionTitle).toBe('自动记录');
     expect(searchSettingsIndex('Paste Format', en)[0]?.sectionTitle).toBe('Paste & Actions');
     expect(searchSettingsIndex('粘贴格式', zh)[0]?.sectionTitle).toBe('粘贴与操作');
     expect(searchSettingsIndex('Thumbnail Height', en)[0]?.sectionTitle).toBe('Display & Preview');
     expect(searchSettingsIndex('缩略图高度', zh)[0]?.sectionTitle).toBe('显示与预览');
     expect(searchSettingsIndex('Link Previews', en)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: 'URLs' });
-    expect(searchSettingsIndex('网页链接预览', zh)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: '网址' });
+    expect(searchSettingsIndex('链接预览', zh)[0]).toMatchObject({ key: 'smartViews.linkPreview', page: 'smartViews', sectionTitle: '网址' });
     expect(searchSettingsIndex('File Content Preview', en)[0]).toMatchObject({ key: 'smartViews.filePreview', page: 'smartViews', sectionTitle: 'Documents & Utilities' });
     expect(searchSettingsIndex('Image File Preview', en)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: 'Images & Colors' });
     expect(searchSettingsIndex('图片文件预览', zh)[0]).toMatchObject({ key: 'smartViews.imageFilePreview', page: 'smartViews', sectionTitle: '图像与色彩' });
@@ -134,6 +134,13 @@ describe('settingsSearchIndex', () => {
     expect(zhWindowPosition[0]?.sectionTitle).toBe('窗口与搜索');
     expect(zhWindowPosition[1]?.sectionTitle).toBe('快捷触发与窗口');
     expect(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.key === 'general.windowPosition')).toBe(false);
+
+    // Aliases match legacy terms quietly without exposing retired wording in matchHint.
+    const legacyTagMatch = searchSettingsIndex('书签', zh).find((item) => item.key === 'clipboard.keepFilterOnHide');
+    expect(legacyTagMatch).toBeTruthy();
+    expect(legacyTagMatch?.matchHint).not.toBe('书签');
+    expect(searchSettingsIndex('Switch Detail View', en).some((item) => item.key === 'shortcuts.switchDetailView')).toBe(true);
+    expect(searchSettingsIndex('悬停', zh).some((item) => item.key === 'clipboard.autoPreview')).toBe(true);
   });
 
   it('ranks exact title matches ahead of subtitle and section matches', () => {

@@ -564,7 +564,7 @@ describe('translation reliability', () => {
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert').textContent).toBe('Apple Translate language pack not downloaded');
     expect(screen.getAllByRole('button', { name: 'Open System Settings' })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: 'Retry with Apple Translate' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: 'Retry with Apple' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry with Google' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
     expect(document.querySelectorAll('.result-error .translation-error-actions')).toHaveLength(1);

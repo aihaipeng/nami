@@ -89,9 +89,11 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     && snapshot.capabilities.screenRecordingPermission
     && !snapshot.screenRecording;
   const popupDimmed = !quickTranslateEnabled && !screenshotTranslateEnabled;
-  const autoFallbackSubtitle = appleSelected && autoFallback
-    ? `${t('translationAutoFallbackSubtitle')}；${t('translationAppleFallbackCloudNote')}`
-    : t('translationAutoFallbackSubtitle');
+  const autoFallbackSubtitle = t(
+    appleSelected && autoFallback
+      ? 'translationAutoFallbackAppleSubtitle'
+      : 'translationAutoFallbackSubtitle',
+  );
 
   useEffect(() => { setOpen(null); }, [snapshot.locale]);
   useEffect(() => { setOptimisticOrder(null); }, [savedResultOrder]);

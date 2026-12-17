@@ -228,7 +228,7 @@ export function HotKeySettings({
           {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
         </>)}
 
-        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 15 : 13, <>
+        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 16 : 14, <>
           {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
             recordUnavailable('pastePlain'))}
           {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],

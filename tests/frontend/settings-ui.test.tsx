@@ -295,7 +295,7 @@ describe('Settings', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(dialog.textContent).toContain('Nami_Backup_2026-11-24.namibak');
-    expect(dialog.textContent).toContain('Merge adds missing items, images, and bookmarks');
+    expect(dialog.textContent).toContain('Merge adds missing items, images, and tags');
     fireEvent.click(within(dialog).getByRole('button', { name: /Merge/ }));
     expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-backup-1', mode: 'merge' });
     await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete') && node.textContent?.includes('2 duplicates skipped'))).toBe(true));
@@ -503,7 +503,7 @@ describe('Settings', () => {
     expect(hostInput.closest('.settings-subrow')).toBeNull();
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' }).disabled).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).disabled).toBe(true);
 
     // Pasting a full URL populates protocol, host, and port while keeping the Server label visible and enabling scopes.
     fireEvent.change(hostInput, { target: { value: 'socks5://127.0.0.1:1082' } });
@@ -512,7 +512,7 @@ describe('Settings', () => {
     expect(portInput.value).toBe('1082');
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' }).disabled).toBe(false);
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' }).disabled).toBe(false);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).disabled).toBe(false);
     expect(label?.isConnected).toBe(true);
     expect(label?.textContent).toBe('Server');
 
@@ -640,11 +640,11 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
-    // 1) Bookmark Cleanup: switch to By Status -> open Bookmarks dialog -> focuses first enabled checkbox -> Space selects -> bare Enter on checkbox does not trigger destructive delete -> Enter on Clean Up applies.
+    // 1) Tag Cleanup: switch to By Status -> open Tags dialog -> focuses first enabled checkbox -> Space selects -> bare Enter on checkbox does not trigger destructive delete -> Enter on Clean Up applies.
     fireEvent.click(screen.getByRole('button', { name: 'Storage breakdown view: Overview' }));
     fireEvent.click(screen.getByRole('option', { name: 'By Status' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Bookmarks' }));
-    const bookmarkDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Bookmarks?' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Tags' }));
+    const bookmarkDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Tagged Items?' });
     const workBox = within(bookmarkDialog).getByRole<HTMLInputElement>('checkbox', { name: /Work/ });
     expect(document.activeElement).toBe(workBox);
     await user.keyboard(' ');
@@ -835,7 +835,7 @@ describe('Settings', () => {
       fireEvent.change(searchInput, { target: { value: 'preview delay' } });
       fireEvent.keyDown(searchInput, { key: 'Enter', code: 'Enter' });
       expect(await screen.findByRole('heading', { level: 1, name: 'Clipboard' })).toBeTruthy();
-      const delayInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Preview Delay' });
+      const delayInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Hover Preview Delay' });
       expect(delayInput.disabled).toBe(false);
       const delayRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.previewDelay"]')!;
       expect(delayRow.dataset.searchHighlight).toBe('true');
@@ -1213,7 +1213,7 @@ describe('Settings', () => {
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.queryByRole('group', { name: 'Clipboard' })).toBeNull();
 
-    const clipboardToggle = screen.getByRole('button', { name: 'Clipboard15' });
+    const clipboardToggle = screen.getByRole('button', { name: 'Clipboard16' });
     expect(clipboardToggle.getAttribute('aria-expanded')).toBe('false');
     await user.click(clipboardToggle);
     expect(clipboardToggle.getAttribute('aria-expanded')).toBe('true');

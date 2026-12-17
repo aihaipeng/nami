@@ -1544,11 +1544,11 @@ describe('clipboard detail translate view', () => {
       await waitFor(() => expect(actionsLive().textContent).toBe('Copied to Clipboard'));
       expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
 
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Bookmark'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Tag' }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Add tag'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
-      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Bookmark', pressed: true }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Remove bookmark'));
+      fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Tag', pressed: true }));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Remove tag'));
 
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin' }));
       await waitFor(() => expect(actionsLive().textContent).toBe('Pin'));

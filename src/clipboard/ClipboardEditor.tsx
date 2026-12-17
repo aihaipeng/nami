@@ -260,7 +260,6 @@ export function ClipboardEditor({
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const nonEditable = detail !== null && detail.kind !== 'text';
-  const content = nonEditable ? t('editorNonEditable') : text;
   const isDeleteConfirm = confirmMode === 'delete' || willDelete;
   const confirmHeading = isDeleteConfirm ? t('clipboardDeleteMarkedTitle') : t('editorUnsavedHeading');
   const confirmMessage = confirmMode === 'delete'
@@ -313,7 +312,7 @@ export function ClipboardEditor({
           </span>
         </label>
         {!nonEditable && (
-          <label><span className="clipboard-editor-label">{t('editorContent')}</span><textarea aria-label={t('editorContent')} aria-description={!saveTitle ? t('editorNewlineHint') : undefined} value={content} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!saveTitle) setText(event.target.value); }} disabled={!detail || saving || closing} /></label>
+          <label><span className="clipboard-editor-label">{t('editorContent')}</span><textarea aria-label={t('editorContent')} aria-description={!saveTitle ? t('editorNewlineHint') : undefined} value={text} readOnly={!!saveTitle || detail?.kind !== 'text'} onChange={(event) => { if (!saveTitle) setText(event.target.value); }} disabled={!detail || saving || closing} /></label>
         )}
       </div>
       {error && !navigation && <p role="alert" className="clipboard-editor-error">{detail ? failedMessage : t('editorLoadFailed')}{!detail && <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t('retry')}</button>}</p>}

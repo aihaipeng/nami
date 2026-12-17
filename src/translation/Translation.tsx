@@ -145,7 +145,7 @@ function resolveTargetRowPreview(
   failedLabel: string,
   loadingLabel: string,
 ): string {
-  if (showOcrEmpty) return '-';
+  if (showOcrEmpty) return '—';
   if (errored) return failedLabel;
   if (pending) return loadingLabel;
   return visible ? previewSingleLine(text) : '';
@@ -1727,7 +1727,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       </button>
       <span>{t('translationRetryHintMiddle')}</span>
       <kbd className="translation-retry-keycap">Space</kbd>
-      <span>{t('translationRetryHintSuffix')}</span>
+      {t.locale !== 'zh-CN' && <span>to retry</span>}
     </div>
   );
   const displayedSlotError = localizeTranslationError(activeSlotError, t);
@@ -1853,7 +1853,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         })()
         : await invoke<ClipboardResult>('clipboard_text_paste', { text });
       const dispatched = copyPasteRevision.current === revision && result.status === 'dispatched';
-      if (dispatched) announce(t('pastedToApp'));
+      if (dispatched) announce(t('clipboardFeedbackPasted'));
       return dispatched;
     } catch {
       return false;
@@ -2662,7 +2662,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                           t={t}
                           searchable={false}
                           menuWidth={216}
-                          triggerTitle={t('switchTranslationEngine')}
+                          triggerTitle={t('switchTranslationService')}
                           triggerClassName="translation-detail-select"
                           showTooltip={false}
                           iconTrigger={<>
@@ -2862,7 +2862,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   {serviceErrorKind !== null && (
                     <div className="translation-error-actions">
                       <button type="button" onClick={() => void command('window_show', { target: 'settings', page: 'permissions' })}>
-                        {t('openSettingsAction')}
+                        {t('openSettings')}
                       </button>
                     </div>
                   )}

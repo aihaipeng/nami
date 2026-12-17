@@ -260,7 +260,7 @@ export function ClipboardDetailTranslate({
         emitTranslateFeedback('copyFailed');
       }
     } else if (pasteEnabled) {
-      void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') });
+      void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('clipboardFeedbackPasted') });
     } else {
       emitTranslateFeedback('pasteFailed');
     }
@@ -348,7 +348,7 @@ export function ClipboardDetailTranslate({
             className={doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
             aria-label={activePasteTooltip}
             disabled={!pasteEnabled}
-            onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('pastedToApp') }); }}>
+            onClick={() => { void run('paste', pasteCurrentText, { lockWhileDone: true, announcement: t('clipboardFeedbackPasted') }); }}>
             {doneKey === 'paste' ? <CircleCheck className="copy-success" aria-hidden="true" /> : <ClipboardPaste aria-hidden="true" />}
           </button>
         </span>}
@@ -394,7 +394,7 @@ export function ClipboardDetailTranslate({
             t={t}
             searchable={false}
             menuWidth={216}
-            triggerTitle={t('switchTranslationEngine')}
+            triggerTitle={t('switchTranslationService')}
             iconTrigger={serviceMeta.icon
               ? <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="clipboard-translate-service-icon" />
               : <ArrowLeftRight aria-hidden="true" />}
