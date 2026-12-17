@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { mergeWindow, reloadWindow, ORDINARY_LIMIT, ORDINARY_PAGE_SIZE, type Band, type PageDirection, type WindowPosition } from './ordinaryWindow';
+import { jumpWindow, mergeWindow, reloadWindow, ORDINARY_LIMIT, ORDINARY_PAGE_SIZE, type Band, type PageDirection, type WindowPosition } from './ordinaryWindow';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
@@ -80,6 +80,8 @@ export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence:
 export interface ClipboardPage {
   firstOrdinaryCursor?: ClipboardCursor | null;
   lastOrdinaryCursor?: ClipboardCursor | null;
+  ordinaryOffset?: number;
+  windowStartIndex?: number;
   bands?: Band[];
   hasNewer?: boolean;
   homeSlotIds?: string[];
@@ -88,7 +90,7 @@ export interface ClipboardPage {
   hasMore: boolean;
   totalRecords: number;
 }
-interface ClipboardWirePage extends Omit<ClipboardPage, 'records' | 'bands' | 'hasNewer' | 'homeSlotIds'> {
+interface ClipboardWirePage extends Omit<ClipboardPage, 'records' | 'bands' | 'hasNewer' | 'homeSlotIds' | 'windowStartIndex'> {
   records: (Omit<ClipboardRecord, 'sourceApp' | 'imagePath'> & { sourceAppId: number | null })[];
   sources: Record<string, NonNullable<ClipboardRecord['sourceApp']>>;
 }
@@ -221,6 +223,9 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const loadedFilters = useRef({ query, bookmarkId, kind, searchKey });
   const morePending = useRef(false);
   const resetPending = useRef(false);
+  const jumpPendingRef = useRef(false);
+  const pendingJumpOffsetRef = useRef<number | null>(null);
+  const jumpToOffsetRef = useRef<(rawOffset: number) => void>(() => {});
   const pages = useRef(new Map<string, ClipboardPage>());
   const invalidPages = useRef(new Map<string, number>());
   // Same bound as the browser's saved category positions. No record payloads here.
@@ -231,7 +236,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       || (value.firstOrdinaryCursor === null && value.records.length > ORDINARY_PAGE_SIZE)) {
       const { input = null, direction = 'older' } = value.bands?.[0] ?? {};
       const count = value.records.reduce((n, row) => n + Number(!row.isPinned), 0);
-      positions.current.set(key, { edge: { input, direction }, count, pins: value.records.length - count });
+      positions.current.set(key, { edge: { input, direction }, count, pins: value.records.length - count, startIndex: value.windowStartIndex ?? 0 });
       if (positions.current.size > 16) positions.current.delete(positions.current.keys().next().value!);
     }
     pages.current.delete(key);
@@ -286,7 +291,12 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const queryFilters = { ...filters.current };
     const cacheRevision = defaultRevision.current;
     if (append) morePending.current = true;
-    else { resetPending.current = true; morePending.current = false; }
+    else {
+      resetPending.current = true;
+      morePending.current = false;
+      pendingJumpOffsetRef.current = null;
+      jumpPendingRef.current = false;
+    }
     setLoading(true); setShowActivity(animate); setQueryError(null);
     try {
       const targetKey = cacheKey(queryFilters.kind, queryFilters.bookmarkId);
@@ -352,9 +362,70 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
         if (append) morePending.current = false;
         else resetPending.current = false;
         setLoading(false); setShowActivity(false);
+        const queuedJump = pendingJumpOffsetRef.current;
+        if (queuedJump !== null && !jumpPendingRef.current) {
+          pendingJumpOffsetRef.current = null;
+          jumpToOffsetRef.current(queuedJump);
+        }
       }
     }
-  }, [native]);
+  }, [native, setCachedPage]);
+
+  const jumpToOffset = useCallback((rawOffset: number) => {
+    if (!native || !active.current || !ready.current) return;
+    const offset = Math.max(0, Math.floor(rawOffset));
+    if (jumpPendingRef.current || resetPending.current || morePending.current) {
+      pendingJumpOffsetRef.current = offset;
+      return;
+    }
+    jumpPendingRef.current = true;
+    pendingJumpOffsetRef.current = null;
+    const current = request.current;
+    const queryFilters = { ...filters.current };
+    const targetKey = cacheKey(queryFilters.kind, queryFilters.bookmarkId);
+    const cacheRevision = defaultRevision.current;
+    void (async () => {
+      try {
+        const result = await invoke<{ page: ClipboardWirePage }>('clipboard_query', {
+          query: queryFilters.query,
+          favoritesOnly: Boolean(queryFilters.bookmarkId),
+          ...(queryFilters.bookmarkId ? { bookmarkId: queryFilters.bookmarkId } : {}),
+          ...(queryFilters.kind ? { kind: queryFilters.kind } : {}),
+          cursor: null,
+          ...(offset > 0 ? { ordinaryOffset: offset } : {}),
+        });
+        if (!active.current || current !== request.current) return;
+        const hydrated = hydrate(result.page);
+        const nextPage = offset > 0
+          ? jumpWindow(latest.current, hydrated, offset)
+          : mergeWindow(null, hydrated, null, 'older');
+        if (offset === 0 && !queryFilters.bookmarkId && !nextPage.hasNewer && !queryFilters.query && !queryFilters.kind && nextPage.records.length <= 100 && cacheRevision === defaultRevision.current) {
+          defaultPage.current = { page: nextPage, revision: cacheRevision };
+        }
+        loadedFilters.current = queryFilters;
+        setCachedPage(targetKey, nextPage);
+        invalidPages.current.delete(targetKey);
+        setCaptureError(false);
+        latest.current = nextPage;
+        setPage(nextPage);
+      } catch {
+        // Transient jump errors will be surfaced if normal pagination fails.
+      } finally {
+        if (active.current && current === request.current) {
+          jumpPendingRef.current = false;
+          const queued = pendingJumpOffsetRef.current;
+          pendingJumpOffsetRef.current = null;
+          if (queued !== null && queued !== offset) {
+            jumpToOffsetRef.current(queued);
+          }
+        } else {
+          jumpPendingRef.current = false;
+          pendingJumpOffsetRef.current = null;
+        }
+      }
+    })();
+  }, [native, setCachedPage]);
+  jumpToOffsetRef.current = jumpToOffset;
 
   useEffect(() => {
     active.current = true;
@@ -400,7 +471,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       ready.current = true;
       await fetchPage();
     })().catch(() => { if (!disposed) { setQueryError('load'); setLoading(false); setShowActivity(false); } });
-    return () => { disposed = true; active.current = false; ready.current = false; pages.current.clear(); invalidPages.current.clear(); defaultPage.current = null; ++defaultRevision.current; ++request.current; removers.forEach((remove) => remove()); };
+    return () => { disposed = true; active.current = false; ready.current = false; jumpPendingRef.current = false; pendingJumpOffsetRef.current = null; pages.current.clear(); invalidPages.current.clear(); defaultPage.current = null; ++defaultRevision.current; ++request.current; removers.forEach((remove) => remove()); };
   }, [native, fetchPage, connection]);
 
   useEffect(() => {
@@ -419,6 +490,8 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       hiddenDirty.current ||= trim || resetPending.current || invalidPages.current.has(key) || deferred.current === 'external';
       morePending.current = false;
       resetPending.current = false;
+      jumpPendingRef.current = false;
+      pendingJumpOffsetRef.current = null;
       setLoading(false); setShowActivity(false);
 
       // A sliced prefix has no authoritative continuation cursor until the first page is fetched again.
@@ -454,6 +527,8 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     filters.current = { query, bookmarkId, kind, searchKey };
     resetPending.current = true;
     ++request.current;
+    pendingJumpOffsetRef.current = null;
+    jumpPendingRef.current = false;
     if (!ready.current) return;
     const targetKey = cacheKey(kind, bookmarkId);
     const cached = (!queryChanged && !invalidPages.current.has(targetKey) ? pages.current.get(targetKey) : undefined)
@@ -966,5 +1041,5 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     pages.current.clear(); invalidPages.current.clear();
     void fetchPage(false, false);
   }
-  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), thaw, forgetWindow, refresh };
+  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), jumpToOffset, thaw, forgetWindow, refresh };
 }

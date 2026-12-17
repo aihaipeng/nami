@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Vitest runs in Node; the app's TypeScript configuration includes browser types only.
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -397,13 +399,14 @@ describe('unified records workspace', () => {
     expect(pane.querySelector('.history-viewport')?.querySelectorAll('.history-list')).toHaveLength(1);
   });
 
-  it('preserves row instances across oversized pins, uses one scroll owner and maps the thumb to the full track', () => {
+  it('preserves row instances across oversized pins, keeps the scrollbar below pinned rows normally, and switches to full track on overflow', () => {
     const list = createRef<HTMLDivElement>(); const pinnedList = createRef<HTMLDivElement>();
     const onNearEnd = vi.fn();
     const view = render(<HistoryList list={list} pinnedList={pinnedList} pinned={[<article key="p" data-testid="p">Pinned</article>]} onNearEnd={onNearEnd}><article data-testid="r">Ordinary</article></HistoryList>);
     const viewport = view.container.querySelector<HTMLElement>('.history-viewport')!;
     const frame = view.container.querySelector<HTMLElement>('.history-list-frame')!;
     const content = view.container.querySelector<HTMLElement>('.history-unpinned')!;
+    const scrollbar = () => view.container.querySelector<HTMLElement>('.history-scrollbar')!;
     let pinnedHeight = 80;
     Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 200 });
     Object.defineProperty(pinnedList.current, 'offsetHeight', { configurable: true, get: () => pinnedHeight });
@@ -412,7 +415,8 @@ describe('unified records workspace', () => {
     const pinnedRow = screen.getByTestId('p'); const ordinaryRow = screen.getByTestId('r');
     fireEvent.scroll(content);
     expect(list.current).toBe(content);
-    expect(view.container.querySelector<HTMLElement>('.history-scrollbar-thumb')!.style.height).toBe('60px');
+    expect(scrollbar().style.top).toBe('80px');
+    expect(view.container.querySelector<HTMLElement>('.history-scrollbar-thumb')!.style.height).toBe('36px');
     fireEvent.wheel(pinnedRow, { deltaY: 3, deltaMode: 1 });
     expect(content.scrollTop).toBe(48);
     pinnedHeight = 240; fireEvent.scroll(content);
@@ -420,6 +424,7 @@ describe('unified records workspace', () => {
     expect(frame.scrollTop).toBe(48);
     expect(frame.contains(pinnedRow)).toBe(true);
     expect(view.container.querySelectorAll('.history-list')).toHaveLength(1);
+    expect(scrollbar().style.top).toBe('');
     fireEvent.scroll(frame);
     expect(onNearEnd.mock.calls.at(-1)?.[0]).toBe(frame);
     frame.scrollTop = 100;
@@ -427,8 +432,36 @@ describe('unified records workspace', () => {
     expect(list.current).toBe(content);
     expect(content.scrollTop).toBe(100);
     expect(frame.scrollTop).toBe(0);
+    expect(scrollbar().style.top).toBe('80px');
     expect(screen.getByTestId('p')).toBe(pinnedRow);
     expect(screen.getByTestId('r')).toBe(ordinaryRow);
+  });
+
+  it('aligns the real CSS scrollbar track top below the pinned separator padding in normal mode', () => {
+    const styles = readFileSync('src/styles.css', 'utf8');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = styles;
+    document.head.appendChild(styleEl);
+    try {
+      const list = createRef<HTMLDivElement>(); const pinnedList = createRef<HTMLDivElement>();
+      const view = render(<HistoryList list={list} pinnedList={pinnedList} pinned={[<article key="p" data-testid="p">Pinned</article>]} onNearEnd={() => {}}><article data-testid="r">Ordinary</article></HistoryList>);
+      const viewport = view.container.querySelector<HTMLElement>('.history-viewport')!;
+      const content = view.container.querySelector<HTMLElement>('.history-unpinned')!;
+      expect(getComputedStyle(content).paddingTop).toBe('4px');
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 320 });
+      Object.defineProperty(pinnedList.current, 'offsetHeight', { configurable: true, value: 80 });
+      Object.defineProperties(content, { clientHeight: { configurable: true, value: 240 }, scrollHeight: { configurable: true, value: 600 } });
+      fireEvent.scroll(content);
+      const scrollbar = view.container.querySelector<HTMLElement>('.history-scrollbar')!;
+      const computed = getComputedStyle(scrollbar);
+      expect(computed.position).toBe('absolute');
+      expect(computed.right).toBe('0px');
+      expect(computed.width).toBe('12px');
+      expect(computed.top).toBe('84px');
+      view.unmount();
+    } finally {
+      styleEl.remove();
+    }
   });
 
   it('uses standard arrow keys for navigation and category switching without hijacking search typing', async () => {

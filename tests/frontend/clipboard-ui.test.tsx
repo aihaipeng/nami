@@ -23,7 +23,7 @@ import { useRecordBrowser } from '../../src/shared/useRecordBrowser';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
 
 let records: ClipboardRecord[];
-let queryHandler: ((args: { direction?: 'older' | 'newer'; query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown }) => Promise<ClipboardPage>) | undefined;
+let queryHandler: ((args: { direction?: 'older' | 'newer'; query: string; favoritesOnly: boolean; bookmarkId?: string; kind?: ClipboardKind; cursor: unknown; ordinaryOffset?: number }) => Promise<ClipboardPage>) | undefined;
 const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
 function page(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
   const onlyBookmarked = Boolean(favoritesOnly || bookmarkId);
@@ -7875,6 +7875,115 @@ describe('clipboard open target', () => {
     expect(invalidPages.has('image:')).toBe(false);
     expect(invalidPages.has('files:')).toBe(false);
     expect(invalidPages.has('text:')).toBe(true);
+  });
+  it('keeps old/newer cursor seek working and jumps via ordinaryOffset when dragging scrollbar into unloaded history', async () => {
+    const pinCount = 2;
+    const count = 400;
+    const data = Array.from({ length: pinCount + count }, (_, i) => ({
+      ...records[0],
+      id: `jump-${i}`,
+      text: `Jump record ${i}`,
+      isPinned: i < pinCount,
+    }));
+    const boundary = (i: number) => ({ pinned: i < pinCount, createdAt: 123, sequence: i + 701, favoriteOrder: 1701 - i });
+    queryHandler = async ({ cursor, direction, ordinaryOffset }) => {
+      if (typeof ordinaryOffset === 'number' && ordinaryOffset > 0) {
+        const clampedOffset = Math.min(ordinaryOffset, Math.max(0, count - 50));
+        const start = pinCount + clampedOffset;
+        const end = Math.min(data.length, start + 50);
+        const rows = data.slice(start, end);
+        const hasMore = end < data.length;
+        return {
+          records: rows,
+          totalRecords: data.length,
+          hasMore,
+          ordinaryOffset: clampedOffset,
+          cursor: hasMore ? boundary(end - 1) : null,
+          firstOrdinaryCursor: rows.length ? boundary(start) : null,
+          lastOrdinaryCursor: rows.length ? boundary(end - 1) : null,
+        };
+      }
+      const edge = cursor ? (cursor as ReturnType<typeof boundary>).sequence - 701 : -1;
+      const newer = direction === 'newer';
+      const start = newer ? Math.max(pinCount, edge - 50) : edge + 1;
+      const end = newer ? edge : Math.min(data.length, start + 50);
+      const rows = data.slice(start, end);
+      const hasMore = newer ? start > pinCount : end < data.length;
+      const first = Math.max(pinCount, start);
+      return {
+        records: rows,
+        totalRecords: data.length,
+        hasMore,
+        cursor: hasMore ? boundary(newer ? start : end - 1) : null,
+        firstOrdinaryCursor: first < end ? boundary(first) : null,
+        lastOrdinaryCursor: first < end ? boundary(end - 1) : null,
+      };
+    };
+
+    const view = await mount('clipboard');
+    await waitFor(() => expect(document.querySelector('.history-items')?.getAttribute('data-loaded-count')).toBe('48'));
+    const viewport = document.querySelector<HTMLElement>('.history-viewport')!;
+    const pinnedEl = document.querySelector<HTMLElement>('.history-pinned')!;
+    const scroller = document.querySelector<HTMLElement>('.history-list')!;
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(pinnedEl, 'offsetHeight', { configurable: true, value: 76 });
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 324 },
+      scrollHeight: { configurable: true, value: 48 * 34 },
+    });
+    fireEvent.scroll(scroller);
+
+    // Scrollbar starts below pinned rows and reflects global range (~400 rows, not 48).
+    const scrollbar = screen.getByRole('scrollbar');
+    expect(scrollbar.style.top).toBe('76px');
+    const thumb = scrollbar.firstElementChild as HTMLElement;
+    const thumbYMatch = () => {
+      const m = /translateY\(([-0-9.]+)px\)/.exec(thumb.style.transform);
+      return m ? Number(m[1]) : 0;
+    };
+
+    // Scrolling near bottom of page 1 must not saturate the thumb at 100%, and loading page 2 must not bounce upward.
+    scroller.scrollTop = 48 * 34 - 324;
+    fireEvent.scroll(scroller);
+    const maxTravel = 324 - parseFloat(thumb.style.height);
+    const yAfterPage1 = thumbYMatch();
+    expect(yAfterPage1).toBeLessThan(maxTravel * 0.4);
+    await waitFor(() => expect(document.querySelector('.history-items')?.getAttribute('data-loaded-count')).toBe('98'));
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 324 },
+      scrollHeight: { configurable: true, value: 98 * 34 },
+    });
+    fireEvent.scroll(scroller);
+    expect(Math.abs(thumbYMatch() - yAfterPage1)).toBeLessThan(3);
+
+    // Clicking deep on the scrollbar track issues ordinaryOffset query and stays bounded (<= 250).
+    Object.defineProperty(scrollbar, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ left: 0, right: 12, top: 76, bottom: 400, width: 12, height: 324 }),
+    });
+    fireEvent.pointerDown(scrollbar, { pointerId: 4, button: 0, clientY: 340 });
+    fireEvent.lostPointerCapture(scrollbar, { pointerId: 4 });
+    await waitFor(() => expect(calls('clipboard_query').some(([, args]) => typeof (args as { ordinaryOffset?: number }).ordinaryOffset === 'number')).toBe(true));
+    const loadedCount = Number(document.querySelector('.history-items')?.getAttribute('data-loaded-count'));
+    expect(loadedCount).toBeLessThanOrEqual(250);
+    expect(document.querySelectorAll('.history-pinned .history-row')).toHaveLength(pinCount);
+    view.unmount();
+  });
+
+  it('skips DOM row anchor scans in useRecordBrowser when trackDomAnchor returns false', () => {
+    const element = document.createElement('div');
+    const querySpy = vi.spyOn(element, 'querySelectorAll');
+    const list = { current: element };
+    element.scrollTop = 180;
+    const hook = renderHook(
+      ({ track }) => useRecordBrowser(1, true, list, () => true, () => true, null, undefined, false, () => track),
+      { initialProps: { track: false } },
+    );
+    act(() => hook.result.current.remember());
+    expect(querySpy).not.toHaveBeenCalled();
+    hook.rerender({ track: true });
+    act(() => hook.result.current.remember());
+    expect(querySpy).toHaveBeenCalled();
   });
 });
 

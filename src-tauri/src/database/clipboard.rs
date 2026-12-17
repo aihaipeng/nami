@@ -1476,6 +1476,7 @@ struct ClipboardPageScope<'a> {
     cursor: Option<&'a ClipboardCursor>,
     limit: usize,
     pinned: Option<bool>,
+    ordinary_offset: Option<usize>,
 }
 
 struct AdvancedSearchBudget {
@@ -1832,7 +1833,38 @@ impl HistoryDatabase {
         options: ClipboardSearchOptions,
         direction: ClipboardPageDirection,
     ) -> Result<ClipboardKeysetPage, String> {
+        self.clipboard_keyset_page_with_offset(
+            query,
+            favorites_only,
+            bookmark_id,
+            kind,
+            cursor,
+            limit,
+            options,
+            direction,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn clipboard_keyset_page_with_offset(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        bookmark_id: Option<&str>,
+        kind: Option<&str>,
+        cursor: Option<&ClipboardCursor>,
+        limit: usize,
+        options: ClipboardSearchOptions,
+        direction: ClipboardPageDirection,
+        ordinary_offset: Option<usize>,
+    ) -> Result<ClipboardKeysetPage, String> {
         if direction == ClipboardPageDirection::Newer && cursor.is_none_or(|c| c.pinned) {
+            return Err("invalid_argument".into());
+        }
+        if ordinary_offset.is_some()
+            && (cursor.is_some() || direction == ClipboardPageDirection::Newer)
+        {
             return Err("invalid_argument".into());
         }
         if query.chars().count() > 4096 || !(1..=200).contains(&limit) || !options.has_scope() {
@@ -1855,6 +1887,7 @@ impl HistoryDatabase {
             cursor,
             limit,
             pinned: None,
+            ordinary_offset,
         };
         let budget = OnceCell::new();
         if options.mode != ClipboardSearchMode::Mixed || query.is_empty() {
@@ -1918,6 +1951,26 @@ impl HistoryDatabase {
                 None,
             )
         };
+        if ordinary_offset.is_some() {
+            let pinned_total = if has_pinned_records {
+                section(ClipboardPageScope {
+                    pinned: Some(true),
+                    limit: 1,
+                    ordinary_offset: None,
+                    ..scope
+                })?
+                .page
+                .total_records
+            } else {
+                0
+            };
+            let mut ordinary = section(ClipboardPageScope {
+                pinned: Some(false),
+                ..scope
+            })?;
+            ordinary.page.total_records += pinned_total;
+            return Ok(ordinary);
+        }
         let mut pinned = if has_pinned_records {
             section(ClipboardPageScope {
                 pinned: Some(true),
@@ -2030,6 +2083,7 @@ impl HistoryDatabase {
             cursor,
             limit,
             pinned,
+            ordinary_offset,
         } = scope;
         let needle = search.needle;
         let schema = self.schema_flags()?;
@@ -2188,31 +2242,29 @@ impl HistoryDatabase {
                 filters.push((":hits", ids));
             }
         }
-        let total_records = if needle.is_empty() && unfiltered && !self.read_only {
-            self.clipboard_total_records
+        let matches = if hits.is_some() {
+            Some(HIT_IDS.to_owned())
+        } else if broad {
+            Some(candidates)
+        } else if !needle.is_empty()
+            && !search.advanced
+            && !(short_literal && pinned == Some(true) && search.options.body)
+        {
+            Some(
+                search
+                    .projections(schema.has_padded_folded)
+                    .map(|(table, _, original)| {
+                        let predicate = search.predicate(table, original);
+                        format!("SELECT p.sequence FROM {table} p WHERE {predicate}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" UNION ALL "),
+            )
         } else {
-            // Avoid a second full body scan for Mixed's pinned section. Without body search,
-            // keep scanning just the enabled (potentially sparse) note/OCR projections.
-            let count_from_pins = short_literal && pinned == Some(true) && search.options.body;
-            let matches = if hits.is_some() {
-                Some(HIT_IDS.to_owned())
-            } else if broad {
-                Some(candidates)
-            } else if !needle.is_empty() && !search.advanced && !count_from_pins {
-                Some(
-                    search
-                        .projections(schema.has_padded_folded)
-                        .map(|(table, _, original)| {
-                            let predicate = search.predicate(table, original);
-                            format!("SELECT p.sequence FROM {table} p WHERE {predicate}")
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" UNION ALL "),
-                )
-            } else {
-                None
-            };
-            let mut count_filters = base_filters;
+            None
+        };
+        let count_rows = |extra_pin: &str, count_unfiltered: bool| -> Result<usize, String> {
+            let mut count_filters = base_filters.clone();
             if !needle.is_empty() && !search.advanced {
                 if let Some(ids) = &hits {
                     count_filters.push((":hits", ids));
@@ -2222,22 +2274,28 @@ impl HistoryDatabase {
                     count_filters.push((":needle", &needle));
                 }
             }
-            let sql = match matches {
-                Some(matches) if unfiltered => {
+            let sql = match &matches {
+                Some(matches) if count_unfiltered => {
                     format!("SELECT count(DISTINCT sequence) FROM ({matches})")
                 }
                 Some(matches) => format!(
-                    "SELECT count(*) FROM clipboard_records WHERE sequence IN ({matches}){favorite}{kind_filter}{pin}"
+                    "SELECT count(*) FROM clipboard_records WHERE sequence IN ({matches}){favorite}{kind_filter}{extra_pin}"
                 ),
                 None => format!(
-                    "SELECT count(*) FROM clipboard_records WHERE 1=1{favorite}{kind_filter}{pin}{filter}"
+                    "SELECT count(*) FROM clipboard_records WHERE 1=1{favorite}{kind_filter}{extra_pin}{filter}"
                 ),
             };
             self.connection
                 .prepare_cached(&sql)
                 .map_err(storage_error)?
                 .query_row(count_filters.as_slice(), |row| row.get::<_, i64>(0))
-                .map_err(storage_error)? as usize
+                .map_err(storage_error)
+                .map(|count| count as usize)
+        };
+        let total_records = if needle.is_empty() && unfiltered && !self.read_only {
+            self.clipboard_total_records
+        } else {
+            count_rows(pin, unfiltered)?
         };
         let newer = direction == ClipboardPageDirection::Newer;
         if total_records == 0 || (newer && pinned == Some(true)) {
@@ -2246,6 +2304,7 @@ impl HistoryDatabase {
                     total_records,
                     ..Default::default()
                 },
+                ordinary_offset: ordinary_offset.map(|_| 0),
                 ..Default::default()
             });
         }
@@ -2263,36 +2322,43 @@ impl HistoryDatabase {
         let mut out_cursor = None;
         let mut has_more = false;
         let mut first_ordinary = None;
-        let mut run_section = |hint: &str,
-                               keyset_where: &str,
-                               extra_where: &str,
-                               order_inner: &str,
-                               order_outer: &str,
-                               use_favorite_cursor: bool,
-                               start_pinned: Option<i64>,
-                               start_primary: i64,
-                               start_sequence: i64,
-                               section_limit: usize,
-                               records: &mut Vec<crate::clipboard::ClipboardSummary>,
-                               out_cursor: &mut Option<ClipboardCursor>,
-                               has_more: &mut bool|
+        let run_section = |hint: &str,
+                           keyset_where: &str,
+                           extra_where: &str,
+                           order_inner: &str,
+                           order_outer: &str,
+                           use_favorite_cursor: bool,
+                           start_pinned: Option<i64>,
+                           start_primary: i64,
+                           start_sequence: i64,
+                           section_limit: usize,
+                           offset: usize,
+                           records: &mut Vec<crate::clipboard::ClipboardSummary>,
+                           out_cursor: &mut Option<ClipboardCursor>,
+                           first_ordinary: &mut Option<ClipboardCursor>,
+                           has_more: &mut bool|
          -> Result<(), String> {
+            let offset_clause = if offset > 0 { " OFFSET :offset" } else { "" };
             let sql = format!(
-                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
+                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit{offset_clause}) ORDER BY {order_outer}"
             );
             let mut statement = self
                 .connection
                 .prepare_cached(&sql)
                 .map_err(storage_error)?;
             let take = section_limit as i64 + 1;
+            let offset_val = offset as i64;
             let mut bindings: Vec<(&str, &dyn rusqlite::ToSql)> =
-                Vec::with_capacity(4 + filters.len());
+                Vec::with_capacity(5 + filters.len());
             if let Some(ref pinned_val) = start_pinned {
                 bindings.push((":pinned", pinned_val));
             }
             bindings.push((":created", &start_primary));
             bindings.push((":sequence", &start_sequence));
             bindings.push((":limit", &take));
+            if offset > 0 {
+                bindings.push((":offset", &offset_val));
+            }
             bindings.extend_from_slice(&filters);
             let mut rows = statement
                 .query(bindings.as_slice())
@@ -2337,7 +2403,7 @@ impl HistoryDatabase {
                         .transpose()?,
                 });
                 if !record.is_pinned && first_ordinary.is_none() {
-                    first_ordinary = out_cursor.clone();
+                    *first_ordinary = out_cursor.clone();
                 }
                 records.push(record);
             }
@@ -2348,109 +2414,162 @@ impl HistoryDatabase {
             }
             Ok(())
         };
-        if effective_favorites && schema.has_favorite_order {
-            let fav_order_hint = if bookmark_id.is_some() || (indexed && !broad) {
-                ""
-            } else if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
-                " INDEXED BY clipboard_kind_subtype_favorites_order"
-            } else if kind.is_some() {
-                " INDEXED BY clipboard_kind_favorites_order"
-            } else {
-                " INDEXED BY clipboard_favorites_order"
-            };
-            let run_pinned =
-                !newer && pinned.is_none_or(|value| value) && cursor.is_none_or(|c| c.pinned);
-            if run_pinned {
-                let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
-                let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
+        let mut resolved_offset = ordinary_offset.unwrap_or(0);
+        let run_page_query = |offset: usize,
+                              records: &mut Vec<crate::clipboard::ClipboardSummary>,
+                              out_cursor: &mut Option<ClipboardCursor>,
+                              first_ordinary: &mut Option<ClipboardCursor>,
+                              has_more: &mut bool|
+         -> Result<(), String> {
+            if effective_favorites && schema.has_favorite_order {
+                let fav_order_hint = if bookmark_id.is_some() || (indexed && !broad) {
+                    ""
+                } else if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype)
+                {
+                    " INDEXED BY clipboard_kind_subtype_favorites_order"
+                } else if kind.is_some() {
+                    " INDEXED BY clipboard_kind_favorites_order"
+                } else {
+                    " INDEXED BY clipboard_favorites_order"
+                };
+                let run_pinned = ordinary_offset.is_none()
+                    && !newer
+                    && pinned.is_none_or(|value| value)
+                    && cursor.is_none_or(|c| c.pinned);
+                if run_pinned {
+                    let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
+                    let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
+                    run_section(
+                        hint,
+                        "(created_at,sequence)<(:created,:sequence)",
+                        " AND is_pinned=1",
+                        "created_at DESC,sequence DESC",
+                        "r.created_at DESC,r.sequence DESC",
+                        false,
+                        None,
+                        start_created,
+                        start_seq,
+                        limit,
+                        0,
+                        records,
+                        out_cursor,
+                        first_ordinary,
+                        has_more,
+                    )?;
+                }
+                let run_unpinned = pinned != Some(true) && !*has_more;
+                if run_unpinned {
+                    let remaining = limit - records.len();
+                    let (start_fav, start_seq) = if let Some(c) = cursor.filter(|c| !c.pinned) {
+                        (c.favorite_order.unwrap_or(c.created_at), c.sequence)
+                    } else {
+                        (i64::MAX, i64::MAX)
+                    };
+                    run_section(
+                        fav_order_hint,
+                        if newer {
+                            "(favorite_order,sequence)>(:created,:sequence)"
+                        } else {
+                            "(favorite_order,sequence)<(:created,:sequence)"
+                        },
+                        " AND is_pinned=0",
+                        if newer {
+                            "favorite_order ASC,sequence ASC"
+                        } else {
+                            "favorite_order DESC,sequence DESC"
+                        },
+                        if newer {
+                            "r.favorite_order ASC,r.sequence ASC"
+                        } else {
+                            "r.favorite_order DESC,r.sequence DESC"
+                        },
+                        true,
+                        None,
+                        start_fav,
+                        start_seq,
+                        remaining,
+                        offset,
+                        records,
+                        out_cursor,
+                        first_ordinary,
+                        has_more,
+                    )?;
+                }
+            } else if newer {
+                let anchor = cursor.ok_or("invalid_argument")?;
                 run_section(
                     hint,
-                    "(created_at,sequence)<(:created,:sequence)",
-                    " AND is_pinned=1",
-                    "created_at DESC,sequence DESC",
-                    "r.created_at DESC,r.sequence DESC",
+                    "(created_at,sequence)>(:created,:sequence)",
+                    " AND is_pinned=0",
+                    "created_at ASC,sequence ASC",
+                    "r.created_at ASC,r.sequence ASC",
                     false,
                     None,
+                    anchor.created_at,
+                    anchor.sequence,
+                    limit,
+                    0,
+                    records,
+                    out_cursor,
+                    first_ordinary,
+                    has_more,
+                )?;
+            } else {
+                let start_pinned = cursor.map_or(2i64, |c| i64::from(c.pinned));
+                let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
+                let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
+                let extra_pin = if ordinary_offset.is_some() {
+                    " AND is_pinned=0"
+                } else {
+                    pin
+                };
+                run_section(
+                    hint,
+                    "(is_pinned,created_at,sequence)<(:pinned,:created,:sequence)",
+                    extra_pin,
+                    "is_pinned DESC,created_at DESC,sequence DESC",
+                    "r.is_pinned DESC,r.created_at DESC,r.sequence DESC",
+                    false,
+                    Some(start_pinned),
                     start_created,
                     start_seq,
                     limit,
+                    offset,
+                    records,
+                    out_cursor,
+                    first_ordinary,
+                    has_more,
+                )?;
+            }
+            Ok(())
+        };
+        run_page_query(
+            resolved_offset,
+            &mut records,
+            &mut out_cursor,
+            &mut first_ordinary,
+            &mut has_more,
+        )?;
+        if ordinary_offset.is_some()
+            && records.is_empty()
+            && resolved_offset > 0
+            && total_records > 0
+        {
+            let ordinary_total = count_rows(" AND is_pinned=0", false)?;
+            let clamped = ordinary_total.saturating_sub(limit);
+            if clamped < resolved_offset {
+                resolved_offset = clamped;
+                out_cursor = None;
+                has_more = false;
+                first_ordinary = None;
+                run_page_query(
+                    resolved_offset,
                     &mut records,
                     &mut out_cursor,
+                    &mut first_ordinary,
                     &mut has_more,
                 )?;
             }
-            let run_unpinned = pinned != Some(true) && !has_more;
-            if run_unpinned {
-                let remaining = limit - records.len();
-                let (start_fav, start_seq) = if let Some(c) = cursor.filter(|c| !c.pinned) {
-                    (c.favorite_order.unwrap_or(c.created_at), c.sequence)
-                } else {
-                    (i64::MAX, i64::MAX)
-                };
-                run_section(
-                    fav_order_hint,
-                    if newer {
-                        "(favorite_order,sequence)>(:created,:sequence)"
-                    } else {
-                        "(favorite_order,sequence)<(:created,:sequence)"
-                    },
-                    " AND is_pinned=0",
-                    if newer {
-                        "favorite_order ASC,sequence ASC"
-                    } else {
-                        "favorite_order DESC,sequence DESC"
-                    },
-                    if newer {
-                        "r.favorite_order ASC,r.sequence ASC"
-                    } else {
-                        "r.favorite_order DESC,r.sequence DESC"
-                    },
-                    true,
-                    None,
-                    start_fav,
-                    start_seq,
-                    remaining,
-                    &mut records,
-                    &mut out_cursor,
-                    &mut has_more,
-                )?;
-            }
-        } else if newer {
-            let anchor = cursor.ok_or("invalid_argument")?;
-            run_section(
-                hint,
-                "(created_at,sequence)>(:created,:sequence)",
-                " AND is_pinned=0",
-                "created_at ASC,sequence ASC",
-                "r.created_at ASC,r.sequence ASC",
-                false,
-                None,
-                anchor.created_at,
-                anchor.sequence,
-                limit,
-                &mut records,
-                &mut out_cursor,
-                &mut has_more,
-            )?;
-        } else {
-            let start_pinned = cursor.map_or(2i64, |c| i64::from(c.pinned));
-            let start_created = cursor.map_or(i64::MAX, |c| c.created_at);
-            let start_seq = cursor.map_or(i64::MAX, |c| c.sequence);
-            run_section(
-                hint,
-                "(is_pinned,created_at,sequence)<(:pinned,:created,:sequence)",
-                pin,
-                "is_pinned DESC,created_at DESC,sequence DESC",
-                "r.is_pinned DESC,r.created_at DESC,r.sequence DESC",
-                false,
-                Some(start_pinned),
-                start_created,
-                start_seq,
-                limit,
-                &mut records,
-                &mut out_cursor,
-                &mut has_more,
-            )?;
         }
         let mut last_ordinary = out_cursor.as_ref().filter(|c| !c.pinned).cloned();
         if newer {
@@ -2508,6 +2627,7 @@ impl HistoryDatabase {
             },
             first_ordinary_cursor: first_ordinary,
             last_ordinary_cursor: last_ordinary,
+            ordinary_offset: ordinary_offset.map(|_| resolved_offset),
         })
     }
 
@@ -5709,6 +5829,262 @@ mod tests {
         for key in ["cursor", "firstOrdinaryCursor", "lastOrdinaryCursor"] {
             assert!(wire.get(key).unwrap().is_null());
         }
+    }
+
+    #[test]
+    fn ordinary_offset_seeks_across_filters_clamps_bounds_and_keeps_keyset_sql_offset_free() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group = db.bookmark_group_create("JumpTag", "crimson").unwrap();
+        for i in 1..=20usize {
+            let mut item = record(&format!("ord-{i}"), &format!("a.b item {i}"));
+            if i % 4 == 0 {
+                item.kind = "image".into();
+                item.image_path = Some(format!("origin/ab/{i:064x}.png"));
+            }
+            db.clipboard_insert(&item).unwrap();
+            if i <= 12 {
+                db.clipboard_set_bookmark(&item.id, Some(&group.id))
+                    .unwrap();
+            }
+        }
+        for i in 1..=3usize {
+            let mut pin = record(&format!("pin-{i}"), &format!("a.b pinned {i}"));
+            pin.is_pinned = true;
+            db.clipboard_insert(&pin).unwrap();
+            db.clipboard_set_bookmark(&pin.id, Some(&group.id)).unwrap();
+        }
+
+        // Normal keyset path must never emit OFFSET and omits ordinaryOffset on the wire.
+        KEYSET_SQL.set(Some(String::new()));
+        let keyset_first = db
+            .clipboard_keyset_page(
+                "",
+                false,
+                None,
+                None,
+                None,
+                5,
+                Default::default(),
+                ClipboardPageDirection::Older,
+            )
+            .unwrap();
+        let sql = KEYSET_SQL.take().unwrap();
+        assert!(
+            !sql.contains("OFFSET"),
+            "unexpected OFFSET in keyset SQL: {sql}"
+        );
+        assert!(keyset_first.ordinary_offset.is_none());
+        let first_wire = serde_json::to_value(&keyset_first).unwrap();
+        assert!(first_wire.get("ordinaryOffset").is_none());
+
+        // Unfiltered ordinary offset skips pinned rows and reports exact cursors + offset.
+        let jumped = db
+            .clipboard_keyset_page_with_offset(
+                "",
+                false,
+                None,
+                None,
+                None,
+                4,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(6),
+            )
+            .unwrap();
+        assert_eq!(jumped.page.total_records, 23);
+        assert_eq!(jumped.ordinary_offset, Some(6));
+        assert!(jumped.page.has_more);
+        let jumped_ids: Vec<_> = jumped.page.records.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(jumped_ids, ["ord-14", "ord-13", "ord-12", "ord-11"]);
+        assert_eq!(
+            jumped.first_ordinary_cursor.as_ref().map(|c| c.sequence),
+            db.clipboard_record("ord-14").ok().map(|_| 14)
+        );
+        assert_eq!(
+            jumped.last_ordinary_cursor.as_ref().map(|c| c.sequence),
+            Some(11)
+        );
+
+        // Keyset continuation from the jumped page's first/last cursors works in both directions.
+        let next = db
+            .clipboard_keyset_page(
+                "",
+                false,
+                None,
+                None,
+                jumped.last_ordinary_cursor.as_ref(),
+                2,
+                Default::default(),
+                ClipboardPageDirection::Older,
+            )
+            .unwrap();
+        assert_eq!(
+            next.page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-10", "ord-9"]
+        );
+        let prev = db
+            .clipboard_keyset_page(
+                "",
+                false,
+                None,
+                None,
+                jumped.first_ordinary_cursor.as_ref(),
+                2,
+                Default::default(),
+                ClipboardPageDirection::Newer,
+            )
+            .unwrap();
+        assert_eq!(
+            prev.page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-16", "ord-15"]
+        );
+
+        // Out-of-bounds offset clamps cleanly to the tail page instead of returning empty.
+        let clamped = db
+            .clipboard_keyset_page_with_offset(
+                "",
+                false,
+                None,
+                None,
+                None,
+                4,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(999),
+            )
+            .unwrap();
+        assert_eq!(clamped.ordinary_offset, Some(16));
+        assert!(!clamped.page.has_more);
+        assert_eq!(
+            clamped
+                .page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-4", "ord-3", "ord-2", "ord-1"]
+        );
+
+        // Kind-filtered offset query.
+        let kind_jumped = db
+            .clipboard_keyset_page_with_offset(
+                "",
+                false,
+                None,
+                Some("image"),
+                None,
+                2,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(2),
+            )
+            .unwrap();
+        assert_eq!(kind_jumped.page.total_records, 5);
+        assert_eq!(kind_jumped.ordinary_offset, Some(2));
+        assert!(kind_jumped.page.has_more);
+        assert_eq!(
+            kind_jumped
+                .page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-12", "ord-8"]
+        );
+
+        // Bookmark-filtered offset query skips pinned rows and counts all matches.
+        let bookmark_jumped = db
+            .clipboard_keyset_page_with_offset(
+                "",
+                true,
+                Some(&group.id),
+                None,
+                None,
+                3,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(4),
+            )
+            .unwrap();
+        assert_eq!(bookmark_jumped.page.total_records, 15);
+        assert_eq!(bookmark_jumped.ordinary_offset, Some(4));
+        assert!(bookmark_jumped.page.has_more);
+        assert_eq!(
+            bookmark_jumped
+                .page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-8", "ord-7", "ord-6"]
+        );
+
+        // Mixed search mode with ordinary_offset sums pinned + ordinary totalRecords and omits pinned rows.
+        let mixed_jumped = db
+            .clipboard_keyset_page_with_offset(
+                "a.b",
+                false,
+                None,
+                None,
+                None,
+                4,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(5),
+            )
+            .unwrap();
+        assert_eq!(mixed_jumped.page.total_records, 23);
+        assert_eq!(mixed_jumped.ordinary_offset, Some(5));
+        assert!(mixed_jumped.page.records.iter().all(|r| !r.is_pinned));
+        assert_eq!(
+            mixed_jumped
+                .page
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ord-15", "ord-14", "ord-13", "ord-12"]
+        );
+
+        // Invalid argument rejections.
+        assert_eq!(
+            db.clipboard_keyset_page_with_offset(
+                "",
+                false,
+                None,
+                None,
+                jumped.last_ordinary_cursor.as_ref(),
+                4,
+                Default::default(),
+                ClipboardPageDirection::Older,
+                Some(2),
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_keyset_page_with_offset(
+                "",
+                false,
+                None,
+                None,
+                None,
+                4,
+                Default::default(),
+                ClipboardPageDirection::Newer,
+                Some(2),
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
     }
 
     struct KeysetFixture(std::path::PathBuf);
@@ -10126,6 +10502,7 @@ mod tests {
             cursor: None,
             limit: 10,
             pinned: None,
+            ordinary_offset: None,
         };
         let options = ClipboardSearchOptions {
             mode: ClipboardSearchMode::Fuzzy,

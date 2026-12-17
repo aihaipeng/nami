@@ -3094,11 +3094,12 @@ pub async fn clipboard_query(
     kind: Option<String>,
     cursor: Option<nami::clipboard::ClipboardCursor>,
     direction: Option<nami::clipboard::ClipboardPageDirection>,
+    ordinary_offset: Option<usize>,
 ) -> Result<nami::clipboard::ClipboardQueryResult<nami::clipboard::ClipboardKeysetPage>, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database_read(&app, move |database| {
-        let mut page = database.clipboard_keyset_page(
+        let mut page = database.clipboard_keyset_page_with_offset(
             &query,
             favorites_only,
             bookmark_id.as_deref(),
@@ -3107,6 +3108,7 @@ pub async fn clipboard_query(
             crate::database::PAGE_SIZE,
             search,
             direction.unwrap_or_default(),
+            ordinary_offset,
         )?;
         crate::media::rewrite_page_source_icons(&mut page.page);
         Ok(nami::clipboard::ClipboardQueryResult {

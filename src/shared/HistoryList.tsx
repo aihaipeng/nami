@@ -1,13 +1,19 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type UIEvent } from 'react';
 import {
-  averageRowHeight,
   buildOffsets,
+  computeGlobalScrollbarMetrics,
   computeScrollTargetForIndex,
   computeVirtualWindow,
+  DEFAULT_ROW_HEIGHT,
   findIndexAtOffset,
+  fractionalIndexToOffset,
+  offsetToFractionalIndex,
   ROW_GAP_PX,
   VIRTUALIZE_THRESHOLD,
+  type VirtualScrollRange,
 } from './virtualList';
+
+export type { VirtualScrollRange };
 
 export const DETAIL_PAGE_SCROLL_RATIO = 0.85;
 
@@ -51,6 +57,7 @@ export interface VirtualItemsConfig<T> {
   allItems?: readonly T[];
   itemKey: (item: T) => string;
   renderItem: (item: T, tabbable: boolean, detachedTop?: number) => ReactNode;
+  estimateItemHeight?: (item: T) => number;
   tabStopId?: string;
   resetKey?: unknown;
   threshold?: number;
@@ -64,6 +71,7 @@ export function HistoryList<T = never>({
   pinnedCount = pinned.length,
   children,
   virtualItems,
+  virtualRange,
   handleRef,
   onNearEnd,
   onScroll,
@@ -82,8 +90,9 @@ export function HistoryList<T = never>({
   pinnedCount?: number;
   children?: ReactNode;
   virtualItems?: VirtualItemsConfig<T>;
+  virtualRange?: VirtualScrollRange;
   handleRef?: RefObject<HistoryListHandle | null>;
-  onNearEnd: (element: HTMLDivElement) => void;
+  onNearEnd: (element: HTMLDivElement, itemsOffsetTop?: number) => void;
   onScroll?: () => void;
   onScrollOwnerChange?: () => void;
   activeDragId?: string | null;
@@ -116,7 +125,7 @@ export function HistoryList<T = never>({
     dragging.current = false; focused.current = false;
     dragCleanup.current?.();
     setScrollbarVisible(false);
-  }, [active]);
+  }, [active, virtualItems?.resetKey]);
   useLayoutEffect(() => () => { list.current = null; }, [list]);
 
   const viewport = useRef<HTMLDivElement>(null);
@@ -125,8 +134,8 @@ export function HistoryList<T = never>({
   const itemsRef = useRef<HTMLDivElement>(null);
   const scrollbarRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLSpanElement>(null);
-  const scrollRef = useRef({ top: 0, height: 0, content: 0, track: 0, pinnedOffset: 0, overflow: false });
-  const [layout, setLayout] = useState({ height: 0, track: 0, pinnedOffset: 0, overflow: false, hasScrollbar: false, windowTop: 0 });
+  const scrollRef = useRef({ top: 0, height: 0, content: 0, track: 0, trackTop: 0, pinnedOffset: 0, overflow: false });
+  const [layout, setLayout] = useState({ height: 0, track: 0, trackTop: 0, pinnedOffset: 0, overflow: false, hasScrollbar: false, windowTop: 0 });
   const heightsRef = useRef(new Map<string, number>());
   const [heightRevision, setHeightRevision] = useState(0);
   const resetKey = virtualItems?.resetKey;
@@ -138,6 +147,7 @@ export function HistoryList<T = never>({
 
   const visibleList = virtualItems?.items;
   const itemKey = virtualItems?.itemKey;
+  const estimateItemHeight = virtualItems?.estimateItemHeight;
   const virtualThreshold = virtualItems?.threshold ?? VIRTUALIZE_THRESHOLD;
   const ids = useMemo(
     () => (visibleList && itemKey ? visibleList.map(itemKey) : []),
@@ -149,15 +159,19 @@ export function HistoryList<T = never>({
     return map;
   }, [ids]);
 
-  const fallbackHeight = useMemo(
-    () => averageRowHeight(heightsRef.current),
+  const fallbackHeight = DEFAULT_ROW_HEIGHT;
+  const estimatedHeights = useMemo(
+    () => (visibleList && estimateItemHeight ? visibleList.map(estimateItemHeight) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [heightRevision, resetKey],
+    [visibleList, estimateItemHeight, resetKey],
   );
+  const hasRemoteRange = Boolean(virtualRange && (virtualRange.hasMore || virtualRange.hasNewer));
   const memoizedOffsets = useMemo(
-    () => (virtualItems && ids.length > virtualThreshold ? buildOffsets(ids, heightsRef.current, fallbackHeight) : null),
+    () => (virtualItems && (ids.length > virtualThreshold || hasRemoteRange)
+      ? buildOffsets(ids, heightsRef.current, fallbackHeight, estimatedHeights)
+      : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [Boolean(virtualItems), ids, heightRevision, fallbackHeight, virtualThreshold],
+    [Boolean(virtualItems), ids, heightRevision, estimatedHeights, virtualThreshold, hasRemoteRange],
   );
   const itemsOffsetTop = layout.pinnedOffset;
   const relativeScrollTop = Math.max(0, layout.windowTop - itemsOffsetTop);
@@ -167,18 +181,20 @@ export function HistoryList<T = never>({
       heights: heightsRef.current,
       offsets: memoizedOffsets,
       fallbackHeight,
+      estimatedHeights,
       scrollTop: relativeScrollTop,
       viewportHeight: layout.height,
       threshold: virtualThreshold,
     })
     : { virtualized: false, start: 0, end: 0, visibleStart: 0, paddingTop: 0, paddingBottom: 0, totalHeight: 0 }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [Boolean(virtualItems), ids, memoizedOffsets, fallbackHeight, relativeScrollTop, layout.height, virtualThreshold]);
+  ), [Boolean(virtualItems), ids, memoizedOffsets, estimatedHeights, relativeScrollTop, layout.height, virtualThreshold]);
   const virtualMetaRef = useRef({
     hasVirtual: Boolean(virtualItems),
     ids,
     offsets: memoizedOffsets,
     fallbackHeight,
+    estimatedHeights,
     threshold: virtualThreshold,
     virtual,
   });
@@ -187,30 +203,65 @@ export function HistoryList<T = never>({
     ids,
     offsets: memoizedOffsets,
     fallbackHeight,
+    estimatedHeights,
     threshold: virtualThreshold,
     virtual,
   };
+  const virtualRangeRef = useRef(virtualRange);
+  virtualRangeRef.current = virtualRange;
+  const dragOverrideRef = useRef<{ translateY: number; targetGlobalIndex: number } | null>(null);
+  useLayoutEffect(() => {
+    dragOverrideRef.current = null;
+  }, [active, resetKey]);
   const contentPaddingRef = useRef(0);
-  const lastScrollbarDomRef = useRef({ max: -1, now: -1, thumbSize: -1, translateY: -1 });
+  const contentPaddingTopRef = useRef(0);
+  const lastScrollbarDomRef = useRef({ max: -1, now: -1, thumbSize: -1, translateY: -1, trackTop: -1 });
 
   function syncContentPadding() {
     if (!content.current) {
       contentPaddingRef.current = 0;
+      contentPaddingTopRef.current = 0;
       return;
     }
     const style = getComputedStyle(content.current);
-    contentPaddingRef.current = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const top = parseFloat(style.paddingTop) || 0;
+    const bottom = parseFloat(style.paddingBottom) || 0;
+    contentPaddingTopRef.current = top;
+    contentPaddingRef.current = top + bottom;
+  }
+
+  function computeScrollbarMetrics(
+    metrics: typeof scrollRef.current,
+    offsets: Float64Array | null,
+    range: VirtualScrollRange | undefined = virtualRangeRef.current,
+  ) {
+    return computeGlobalScrollbarMetrics({
+      top: metrics.top,
+      height: metrics.height,
+      content: metrics.content,
+      track: metrics.track,
+      pinnedOffset: metrics.pinnedOffset,
+      overflow: metrics.overflow,
+      offsets,
+      virtualRange: range,
+    });
   }
 
   function syncScrollbarDom(metrics: typeof scrollRef.current) {
-    const max = Math.max(0, metrics.content - metrics.height);
-    const thumbSize = Math.min(metrics.track, Math.max(24, metrics.track * metrics.height / Math.max(1, metrics.content)));
-    const travelRange = metrics.track - thumbSize;
-    const roundedMax = Math.round(max);
-    const roundedNow = Math.round(metrics.top);
-    const translateY = max ? metrics.top / max * travelRange : 0;
+    const computed = computeScrollbarMetrics(metrics, virtualMetaRef.current.offsets);
+    const thumbSize = computed.thumbSize;
+    const override = dragOverrideRef.current;
+    const translateY = computed.useGlobal && override
+      ? Math.max(0, Math.min(Math.max(0, metrics.track - thumbSize), override.translateY))
+      : computed.translateY;
+    const roundedMax = computed.max;
+    const roundedNow = computed.now;
     const prev = lastScrollbarDomRef.current;
     if (scrollbarRef.current) {
+      if (prev.trackTop !== metrics.trackTop) {
+        scrollbarRef.current.style.top = metrics.trackTop > 0 ? `${metrics.trackTop}px` : '';
+        prev.trackTop = metrics.trackTop;
+      }
       if (prev.max !== roundedMax) {
         scrollbarRef.current.setAttribute('aria-valuemax', String(roundedMax));
         prev.max = roundedMax;
@@ -244,21 +295,26 @@ export function HistoryList<T = never>({
     let overflow = currentOverflow;
     if (height > 0) {
       if (pinnedHeight > 0) {
-        overflow = pinnedHeight + contentPaddingRef.current >= height;
+        const minUnpinned = Math.max(contentPaddingRef.current, Math.min(96, Math.floor(height * 0.3)));
+        overflow = pinnedHeight + minUnpinned >= height;
       } else overflow = false;
     }
     const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    const trackTop = !overflow && pinnedHeight > 0 ? pinnedHeight + contentPaddingTopRef.current : 0;
+    const fullTrack = height || element.clientHeight;
     const next = {
       top: Math.max(0, Math.min(maxTop, element.scrollTop)),
       height: element.clientHeight,
       content: element.scrollHeight,
-      track: height || element.clientHeight,
+      track: Math.max(0, fullTrack - trackTop),
+      trackTop,
       pinnedOffset: overflow ? pinnedHeight : 0,
       overflow,
     };
     scrollRef.current = next;
 
-    const hasScrollbar = maxTop > 0;
+    const range = virtualRangeRef.current;
+    const hasScrollbar = maxTop > 0 || Boolean(range && !overflow && (range.hasMore || range.hasNewer));
     const meta = virtualMetaRef.current;
     let nextWindowTop = next.top;
     let windowChanged = false;
@@ -268,6 +324,7 @@ export function HistoryList<T = never>({
         heights: heightsRef.current,
         offsets: meta.offsets,
         fallbackHeight: meta.fallbackHeight,
+        estimatedHeights: meta.estimatedHeights,
         scrollTop: Math.max(0, next.top - next.pinnedOffset),
         viewportHeight: next.height,
         threshold: meta.threshold,
@@ -282,6 +339,7 @@ export function HistoryList<T = never>({
       if (
         old.height === next.height
         && old.track === next.track
+        && old.trackTop === next.trackTop
         && old.pinnedOffset === next.pinnedOffset
         && old.overflow === next.overflow
         && old.hasScrollbar === hasScrollbar
@@ -293,6 +351,7 @@ export function HistoryList<T = never>({
       return {
         height: next.height,
         track: next.track,
+        trackTop: next.trackTop,
         pinnedOffset: next.pinnedOffset,
         overflow: next.overflow,
         hasScrollbar,
@@ -310,7 +369,7 @@ export function HistoryList<T = never>({
     const rows = container.querySelectorAll<HTMLElement>(':scope > .history-row:not([hidden])');
     if (rows.length === 0) return;
     const offsets = virtual.virtualized
-      ? (memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight))
+      ? (memoizedOffsets ?? buildOffsets(ids, heightsRef.current, fallbackHeight, estimatedHeights))
       : null;
     let changed = false;
     let scrollCorrection = 0;
@@ -323,7 +382,7 @@ export function HistoryList<T = never>({
       if (rawHeight <= 0) continue;
       const measured = rawHeight + (index < ids.length - 1 ? ROW_GAP_PX : 0);
       const previous = heightsRef.current.get(id);
-      const effectivePrevious = previous ?? fallbackHeight;
+      const effectivePrevious = previous ?? estimatedHeights?.[index] ?? fallbackHeight;
       if (previous === undefined || Math.abs(measured - previous) >= 0.5) {
         if (offsets && !dragging.current && scroller && scroller.scrollTop > 0 && (itemsOffsetTop + offsets[index]) < scroller.scrollTop) {
           scrollCorrection += measured - effectivePrevious;
@@ -543,7 +602,25 @@ export function HistoryList<T = never>({
   useLayoutEffect(() => {
     measureRef.current();
     if (!scrollOnly) measureRowsRef.current();
-  }, [active, layout.overflow, visibleList, ids, virtual.start, virtual.end, virtual.virtualized, pinnedCount, resetKey, contentKey, scrollOnly]);
+  }, [active, layout.overflow, visibleList, ids, virtual.start, virtual.end, virtual.virtualized, pinnedCount, resetKey, contentKey, scrollOnly, virtualRange?.totalCount, virtualRange?.windowStartIndex, virtualRange?.hasMore, virtualRange?.hasNewer]);
+
+  useLayoutEffect(() => {
+    const override = dragOverrideRef.current;
+    const scroller = list.current;
+    const offsetsForJump = memoizedOffsetsRef.current;
+    if (!override || !scroller || !offsetsForJump || offsetsForJump.length <= 1) return;
+    const loadedCount = offsetsForJump.length - 1;
+    const aboveCount = virtualRange?.hasNewer ? Math.max(1, virtualRange.windowStartIndex) : 0;
+    if (override.targetGlobalIndex >= aboveCount && override.targetGlobalIndex <= aboveCount + loadedCount) {
+      const liveMax = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const localMaxTopIndex = offsetToFractionalIndex(offsetsForJump, Math.max(0, liveMax - scrollRef.current.pinnedOffset));
+      const clampedLocalIdx = Math.max(0, Math.min(localMaxTopIndex, override.targetGlobalIndex - aboveCount));
+      const targetScrollTop = Math.max(0, Math.min(liveMax, scrollRef.current.pinnedOffset + fractionalIndexToOffset(offsetsForJump, clampedLocalIdx)));
+      if (!dragging.current) dragOverrideRef.current = null;
+      scroller.scrollTo({ top: targetScrollTop });
+      measureRef.current();
+    }
+  }, [ids, virtualRange?.windowStartIndex, virtualRange?.hasNewer, virtualRange?.hasMore]);
 
   useLayoutEffect(() => {
     syncContentPadding();
@@ -619,10 +696,15 @@ export function HistoryList<T = never>({
     if (activeDragId) onVirtualWindowSync?.();
   }, [activeDragId, virtual.start, virtual.end, virtual.virtualized, ids, onVirtualWindowSync]);
 
+  const memoizedOffsetsRef = useRef(memoizedOffsets);
+  memoizedOffsetsRef.current = memoizedOffsets;
   const metrics = scrollRef.current;
-  const maximum = Math.max(0, metrics.content - metrics.height);
-  const thumb = Math.min(metrics.track, Math.max(24, metrics.track * metrics.height / Math.max(1, metrics.content)));
-  const travel = metrics.track - thumb;
+  const scrollbarMetrics = computeScrollbarMetrics(metrics, memoizedOffsets, virtualRange);
+  const maximum = scrollbarMetrics.max;
+  const thumb = scrollbarMetrics.thumbSize;
+  const effectiveTranslateY = scrollbarMetrics.useGlobal && dragOverrideRef.current
+    ? Math.max(0, Math.min(Math.max(0, metrics.track - thumb), dragOverrideRef.current.translateY))
+    : scrollbarMetrics.translateY;
   function move(top: number) {
     const liveMax = Math.max(0, scrollRef.current.content - scrollRef.current.height);
     list.current?.scrollTo({ top: Math.max(0, Math.min(liveMax, top)) });
@@ -630,7 +712,7 @@ export function HistoryList<T = never>({
   function handleScroll(event: UIEvent<HTMLDivElement>) {
     if (event.currentTarget !== list.current) return;
     // Read-phase listeners run before measure() mutates scrollbar styles to avoid forced reflow.
-    if (active) { onScroll?.(); onNearEnd(event.currentTarget); }
+    if (active) { onScroll?.(); onNearEnd(event.currentTarget, scrollRef.current.pinnedOffset); }
     measure();
   }
 
@@ -659,13 +741,17 @@ export function HistoryList<T = never>({
   }
 
   return <div ref={viewport} className="history-viewport" onWheel={(event) => {
+    if (!dragging.current) dragOverrideRef.current = null;
     showScrollbar();
     if (!layout.overflow && pinnedList.current?.contains(event.target as Node) && list.current) {
       list.current.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.current.clientHeight : 1);
     }
-  }} onTouchMove={showScrollbar} onKeyDownCapture={(event) => {
+  }} onTouchMove={() => { if (!dragging.current) dragOverrideRef.current = null; showScrollbar(); }} onKeyDownCapture={(event) => {
     const keys = scrollOnly ? ['PageDown', 'PageUp'] : ['ArrowDown', 'ArrowUp'];
-    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && keys.includes(event.key)) showScrollbar();
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && keys.includes(event.key)) {
+      if (!dragging.current) dragOverrideRef.current = null;
+      showScrollbar();
+    }
   }} onKeyDown={(event) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Home' || event.key === 'End') {
@@ -696,7 +782,7 @@ export function HistoryList<T = never>({
         </div>
       </div>
     </div>
-    {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label={scrollLabel} aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={Math.round(maximum)} aria-valuenow={Math.round(metrics.top)} tabIndex={virtualItems ? -1 : 0}
+    {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} style={layout.trackTop > 0 ? { top: layout.trackTop } : undefined} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label={scrollLabel} aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={maximum} aria-valuenow={scrollbarMetrics.now} tabIndex={virtualItems ? -1 : 0}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Home' || event.key === 'End') {
@@ -732,21 +818,75 @@ export function HistoryList<T = never>({
         event.preventDefault();
         dragging.current = true; showScrollbar();
         const live = scrollRef.current;
-        const liveMax = Math.max(0, live.content - live.height);
-        const liveThumb = Math.min(live.track, Math.max(24, live.track * live.height / Math.max(1, live.content)));
-        const liveTravel = live.track - liveThumb;
+        const startMetrics = computeScrollbarMetrics(live, memoizedOffsetsRef.current);
         const track = event.currentTarget;
         track.setPointerCapture(event.pointerId);
         const startY = event.clientY;
         const onThumb = (event.target as HTMLElement).classList.contains('history-scrollbar-thumb');
-        const startTop = onThumb ? live.top : Math.max(0, Math.min(liveMax, (event.clientY - track.getBoundingClientRect().top - liveThumb / 2) / Math.max(1, liveTravel) * liveMax));
-        move(startTop);
-        const drag = (next: PointerEvent) => { if (next.pointerId === event.pointerId) { showScrollbar(); move(startTop + (next.clientY - startY) / Math.max(1, liveTravel) * liveMax); } };
+        const applyGlobalTrackPosition = (desiredTranslateY: number) => {
+          const currentLive = scrollRef.current;
+          const currentOffsets = memoizedOffsetsRef.current;
+          const currentRange = virtualRangeRef.current;
+          const currentMetrics = computeScrollbarMetrics(currentLive, currentOffsets, currentRange);
+          const currentTravel = Math.max(0, currentLive.track - currentMetrics.thumbSize);
+          const clampedY = Math.max(0, Math.min(currentTravel, desiredTranslateY));
+          if (!currentMetrics.useGlobal || !currentOffsets) {
+            const localMax = Math.max(0, currentLive.content - currentLive.height);
+            const frac = currentTravel > 0 ? clampedY / currentTravel : 0;
+            dragOverrideRef.current = null;
+            move(frac * localMax);
+            return;
+          }
+          const frac = currentTravel > 0 ? clampedY / currentTravel : 0;
+          const targetGlobalIndex = frac * currentMetrics.maxGlobalRow;
+          const loadedEndIndex = currentMetrics.aboveCount + currentMetrics.localMaxTopIndex;
+          if (targetGlobalIndex >= currentMetrics.aboveCount && targetGlobalIndex <= loadedEndIndex) {
+            dragOverrideRef.current = null;
+            const localOffset = fractionalIndexToOffset(currentOffsets, targetGlobalIndex - currentMetrics.aboveCount);
+            move(currentLive.pinnedOffset + localOffset);
+            return;
+          }
+          dragOverrideRef.current = { translateY: clampedY, targetGlobalIndex };
+          if (thumbRef.current) {
+            thumbRef.current.style.transform = `translateY(${clampedY}px)`;
+            lastScrollbarDomRef.current.translateY = clampedY;
+          }
+          const seekOffset = Math.max(0, Math.min(currentMetrics.totalLogicalRows - 1, Math.round(targetGlobalIndex)));
+          currentRange?.onJumpToIndex?.(seekOffset);
+        };
+        const liveMax = Math.max(0, live.content - live.height);
+        const liveThumb = startMetrics.thumbSize;
+        const liveTravel = Math.max(0, live.track - liveThumb);
+        const rawPointerOffset = onThumb ? 0 : event.clientY - track.getBoundingClientRect().top - liveThumb / 2;
+        const startTranslateY = onThumb
+          ? (dragOverrideRef.current?.translateY ?? startMetrics.translateY)
+          : Math.max(0, Math.min(liveTravel, rawPointerOffset));
+        const startTop = onThumb ? live.top : Math.max(0, Math.min(liveMax, rawPointerOffset / Math.max(1, liveTravel) * liveMax));
+        if (startMetrics.useGlobal) {
+          if (!onThumb) applyGlobalTrackPosition(startTranslateY);
+        } else {
+          dragOverrideRef.current = null;
+          move(startTop);
+        }
+        const drag = (next: PointerEvent) => {
+          if (next.pointerId !== event.pointerId) return;
+          showScrollbar();
+          const currentRange = virtualRangeRef.current;
+          if (startMetrics.useGlobal || (currentRange && !scrollRef.current.overflow && (currentRange.hasMore || currentRange.hasNewer))) {
+            applyGlobalTrackPosition(startTranslateY + (next.clientY - startY));
+          } else {
+            const currentLive = scrollRef.current;
+            const currentMax = Math.max(0, currentLive.content - currentLive.height);
+            const currentThumb = Math.min(currentLive.track, Math.max(24, currentLive.track * currentLive.height / Math.max(1, currentLive.content)));
+            const currentTravel = Math.max(1, currentLive.track - currentThumb);
+            move(startTop + (next.clientY - startY) / currentTravel * currentMax);
+          }
+        };
         const cleanup = () => { track.removeEventListener('pointermove', drag); track.removeEventListener('lostpointercapture', end); dragCleanup.current = undefined; };
         const end = () => { dragging.current = false; showScrollbar(); cleanup(); };
         track.addEventListener('pointermove', drag);
         track.addEventListener('lostpointercapture', end);
         dragCleanup.current = cleanup;
-      }}><span ref={thumbRef} className="history-scrollbar-thumb" style={{ height: thumb, transform: `translateY(${maximum ? metrics.top / maximum * travel : 0}px)` }} /></div>}
+      }}><span ref={thumbRef} className="history-scrollbar-thumb" style={{ height: thumb, transform: `translateY(${effectiveTranslateY}px)` }} /></div>}
   </div>;
 }
