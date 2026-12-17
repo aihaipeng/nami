@@ -5,8 +5,9 @@ import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import type { BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 
 const deleteDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -57,6 +58,7 @@ export function BookmarkDeleteDialog({
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
+    suppressHover();
     deleteDialogOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (element instanceof HTMLDialogElement) element.showModal();
@@ -66,6 +68,7 @@ export function BookmarkDeleteDialog({
       if (event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!busyRef.current) cancelRef.current(); })) return;
+      if (handleDialogActionArrows(event, element)) return;
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
@@ -80,6 +83,7 @@ export function BookmarkDeleteDialog({
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onKey, true);
       if (element instanceof HTMLDialogElement) element.close();
       restoreDialogFocus(trigger);

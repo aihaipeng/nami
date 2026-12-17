@@ -156,20 +156,20 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(within(listbox).getByRole('option', { name: 'Add Bookmark' }).dataset.filterOption).toBe('add-bookmark');
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
 
-    // Fill to MAX_BOOKMARK_GROUPS (7): + Add bookmark disappears.
-    const seven = Array.from({ length: MAX_BOOKMARK_GROUPS }, (_, i) => ({
+    // Fill to MAX_BOOKMARK_GROUPS (5): + Add bookmark disappears.
+    const fullGroups = Array.from({ length: MAX_BOOKMARK_GROUPS }, (_, i) => ({
       id: `bm-${i + 1}`,
       name: `Bookmark ${i + 1}`,
       color: BOOKMARK_COLORS[i].id,
       position: i,
       createdAt: i + 1,
     }));
-    groups = seven;
-    await emit('bookmark_groups_changed', seven);
+    groups = fullGroups;
+    await emit('bookmark_groups_changed', fullGroups);
     fireEvent.click(filterTrigger());
     const fullListbox = screen.getByRole('listbox', { name: 'Filter records' });
     expect(within(fullListbox).queryByRole('option', { name: 'Add Bookmark' })).toBeNull();
-    expect(fullListbox.querySelectorAll('[data-filter-option^="bookmark:"]')).toHaveLength(7);
+    expect(fullListbox.querySelectorAll('[data-filter-option^="bookmark:"]')).toHaveLength(5);
     const stylesCss = readFileSync('src/styles.css', 'utf8');
     expect(stylesCss).toMatch(/\.history-filter-popover\s+\.language-options\s*\{[^}]*max-height:\s*none;/);
   });
@@ -355,7 +355,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect((activeOnOpen[0] as HTMLElement).dataset.bookmarkId).toBe('bm-1');
     expect(picker.querySelectorAll('.bookmark-picker-actions button')).toHaveLength(2);
     expect(within(picker).getByRole('button', { name: 'Cancel' })).toBeTruthy();
-    expect(within(picker).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     const removeOpt = picker.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!;
     expect(removeOpt).toBeTruthy();
     expect(removeOpt.querySelector('[data-symbol="bookmark.slash"]')).toBeTruthy();
@@ -374,7 +374,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const activeAfterDown = picker2.querySelectorAll('.bookmark-picker-option[data-active="true"]');
     expect(activeAfterDown).toHaveLength(1);
     expect((activeAfterDown[0] as HTMLElement).dataset.bookmarkId).toBe('bm-2');
-    expect(within(picker2).getByRole('button', { name: 'Select' })).toBeTruthy();
+    expect(within(picker2).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-brown)'));
@@ -387,11 +387,11 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker3 = await screen.findByRole('dialog', { name: '书签管理' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-2');
-    expect(within(picker3).getByRole('button', { name: '完成' })).toBeTruthy();
+    expect(within(picker3).getByRole('button', { name: '确定' })).toBeTruthy();
     expect(within(picker3).getByRole('option', { name: '移出书签' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('remove');
-    const zhRemoveBtn = within(picker3).getByRole('button', { name: '移出' });
+    const zhRemoveBtn = within(picker3).getByRole('button', { name: '确定' });
     expect(zhRemoveBtn.classList.contains('clipboard-delete-confirm-action')).toBe(true);
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -554,7 +554,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
   });
 
-  it('keeps BookmarkDeleteDialog open with alert on delete error and switches picker confirm to Remove in EN', async () => {
+  it('keeps BookmarkDeleteDialog open with alert on delete error and keeps picker confirm label stable as Confirm in EN', async () => {
     groups = [
       { id: 'bm-1', name: 'Work', color: 'emerald', position: 0, createdAt: 1 },
       { id: 'bm-2', name: 'Read', color: 'azure', position: 1, createdAt: 2 },
@@ -571,15 +571,15 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('rec-1')).toBeTruthy());
 
-    // Picker confirm flips Select -> Remove when Remove option is highlighted in English.
+    // Picker confirm keeps fixed Confirm label across all options while turning red on Remove Bookmark.
     rowButton('rec-1').focus();
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
-    expect(within(picker).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'End', code: 'End' });
-    expect(within(picker).getByRole('button', { name: 'Done' })).toBeTruthy();
+    expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' });
-    const removeConfirmBtn = within(picker).getByRole('button', { name: 'Remove' });
+    const removeConfirmBtn = within(picker).getByRole('button', { name: 'Confirm' });
     expect(removeConfirmBtn.classList.contains('clipboard-delete-confirm-action')).toBe(true);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

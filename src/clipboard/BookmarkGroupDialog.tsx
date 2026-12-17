@@ -20,6 +20,7 @@ import {
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
 import { handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 
 const groupDialogOutsideSwallower = createOutsideInteractionSwallower();
 
@@ -90,6 +91,7 @@ export function BookmarkGroupDialog({
   useLayoutEffect(() => {
     const element = scoped ? scopedBox.current : dialog.current;
     if (!element) return;
+    suppressHover();
     groupDialogOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (!scoped && element instanceof HTMLDialogElement) element.showModal();
@@ -114,6 +116,7 @@ export function BookmarkGroupDialog({
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onKey, true);
       if (!scoped && element instanceof HTMLDialogElement) element.close();
       restoreDialogFocus(trigger);
@@ -259,7 +262,6 @@ export function BookmarkGroupDialog({
             type="submit"
             disabled={saving || localError !== null}
             aria-keyshortcuts="Enter"
-            className="bookmark-dialog-primary"
           >
             {t(mode === 'edit' ? 'bookmarkSaveConfirm' : 'bookmarkCreateConfirm')}
             <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>

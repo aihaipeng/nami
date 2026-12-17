@@ -4,8 +4,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
+import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
 
 const clearDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -21,20 +22,7 @@ export interface ClipboardClearPreview {
 
 export function clearHistoryDescription(t: Translate, preview: ClipboardClearPreview) {
   if (preview.total <= 0) return t('clipboardClearEmpty');
-  const totalText = preview.total.toLocaleString('en');
-  if (preview.protectedCount <= 0) {
-    return (preview.total === 1
-      ? t('clipboardClearDescriptionOrdinaryOnlyOne')
-      : t('clipboardClearDescriptionOrdinaryOnly')).replace('{total}', totalText);
-  }
-  if (preview.ordinary <= 0) {
-    return (preview.total === 1
-      ? t('clipboardClearDescriptionProtectedOnlyOne')
-      : t('clipboardClearDescriptionProtectedOnly')).replace('{total}', totalText);
-  }
-  return t('clipboardClearDescriptionMixed')
-    .replace('{total}', totalText)
-    .replace('{protected}', preview.protectedCount.toLocaleString('en'));
+  return t('clipboardClearDescription');
 }
 
 export function ClipboardClearDialog({
@@ -90,6 +78,7 @@ export function ClipboardClearDialog({
   useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
+    suppressHover();
     clearDialogOutsideSwallower.clear();
     const trigger = document.activeElement;
     if (element instanceof HTMLDialogElement) element.showModal();
@@ -112,22 +101,7 @@ export function ClipboardClearDialog({
         return;
       }
 
-      if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-        && (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-        const buttons = [...element.querySelectorAll<HTMLButtonElement>('.clipboard-delete-confirm-actions button:not(:disabled)')];
-        if (buttons.length > 0) {
-          event.preventDefault();
-          event.stopPropagation();
-          const activeEl = document.activeElement;
-          const currentIndex = activeEl instanceof HTMLButtonElement ? buttons.indexOf(activeEl) : -1;
-          const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
-          const nextIndex = currentIndex < 0
-            ? (step > 0 ? 0 : buttons.length - 1)
-            : (currentIndex + step + buttons.length) % buttons.length;
-          buttons[nextIndex]?.focus({ preventScroll: true });
-        }
-        return;
-      }
+      if (handleDialogActionArrows(event, element, '.clipboard-delete-confirm-actions button:not(:disabled)', true)) return;
 
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
@@ -150,6 +124,7 @@ export function ClipboardClearDialog({
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onKey, true);
       if (element instanceof HTMLDialogElement) element.close();
       restoreDialogFocus(trigger);

@@ -1,11 +1,16 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, type KeyboardEventHandler, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ActivityBeam, type ActivityTracker } from '../shared/ActivityBeam';
-import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
+import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { suppressHover } from '../shared/windowMoveGuard';
+
+const settingsDialogOutsideSwallower = createOutsideInteractionSwallower();
 
 export const SettingsModalBeamContext = createContext<ActivityTracker | undefined>(undefined);
 
 export function SettingsDialog({
   title,
+  icon,
   description,
   onClose,
   onConfirm,
@@ -21,6 +26,7 @@ export function SettingsDialog({
   role?: 'dialog' | 'alertdialog';
   destructive?: boolean;
   title: string;
+  icon?: ReactNode;
   description?: string;
   onClose: () => void;
   onConfirm?: () => void;
@@ -47,6 +53,8 @@ export function SettingsDialog({
   }, [loading, suppressBeam]);
   useLayoutEffect(() => {
     const element = dialog.current!;
+    suppressHover();
+    settingsDialogOutsideSwallower.clear();
     const trigger = document.activeElement;
     element.showModal();
     focusDialogInitial(element);
@@ -54,6 +62,7 @@ export function SettingsDialog({
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!loadingRef.current) closeRef.current(); })) return;
+      if (handleDialogActionArrows(event, element, '.settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])')) return;
     };
     const onWindowBubble = (event: KeyboardEvent) => {
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
@@ -106,6 +115,7 @@ export function SettingsDialog({
     window.addEventListener('keydown', onWindowCapture, true);
     window.addEventListener('keydown', onWindowBubble, false);
     return () => {
+      suppressHover();
       window.removeEventListener('keydown', onWindowCapture, true);
       window.removeEventListener('keydown', onWindowBubble, false);
       element.close();
@@ -113,11 +123,28 @@ export function SettingsDialog({
     };
   }, []);
 
+  function dismissFromBackdrop(event: ReactPointerEvent<HTMLDialogElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    settingsDialogOutsideSwallower.swallow(undefined, document.querySelector('.settings-shell'));
+    if (!loadingRef.current) closeRef.current();
+  }
+
   return <dialog ref={dialog} tabIndex={-1} className={className ? `settings-dialog ${className}` : 'settings-dialog'} role={role}
     aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} aria-busy={loading || undefined}
+    onPointerDown={(event) => {
+      if (event.button !== 0 || event.target !== event.currentTarget) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (rect.width > 0 && (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom)) {
+        dismissFromBackdrop(event);
+      }
+    }}
     onKeyDown={onKeyDown} onCancel={(event) => { event.preventDefault(); if (!loadingRef.current) closeRef.current(); }}>
     <ActivityBeam label={loadingLabel} active={loading} />
-    <h3 id={`${id}-title`}>{title}</h3>
+    <h3 id={`${id}-title`} className="bookmark-dialog-title">
+      {icon && <span className={`bookmark-dialog-title-icon${destructive ? ' clipboard-dialog-title-danger' : ''}`} aria-hidden="true">{icon}</span>}
+      <span>{title}</span>
+    </h3>
     {description && <p id={`${id}-description`}>{description}</p>}
     {children}
   </dialog>;

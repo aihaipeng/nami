@@ -74,3 +74,32 @@ export function restoreDialogFocus(trigger: Element | null) {
   if ('disabled' in trigger && Boolean((trigger as HTMLButtonElement).disabled)) return;
   trigger.focus({ preventScroll: true });
 }
+
+export function handleDialogActionArrows(
+  event: KeyboardEvent,
+  container: HTMLElement,
+  selector = '.clipboard-delete-confirm-actions button:not(:disabled), .settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])',
+  allowVertical = false,
+): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  const isNext = event.key === 'ArrowRight' || (allowVertical && event.key === 'ArrowDown');
+  const isPrev = event.key === 'ArrowLeft' || (allowVertical && event.key === 'ArrowUp');
+  if (!isNext && !isPrev) return false;
+  const activeEl = document.activeElement;
+  if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLSelectElement) {
+    return false;
+  }
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>(selector)]
+    .filter((btn) => !btn.hidden && !btn.closest('[inert], [hidden]'));
+  if (buttons.length < 2) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const currentIndex = activeEl instanceof HTMLButtonElement ? buttons.indexOf(activeEl) : -1;
+  const step = isNext ? 1 : -1;
+  const nextIndex = currentIndex < 0
+    ? (step > 0 ? 0 : buttons.length - 1)
+    : (currentIndex + step + buttons.length) % buttons.length;
+  buttons[nextIndex]?.focus({ preventScroll: true });
+  return true;
+}

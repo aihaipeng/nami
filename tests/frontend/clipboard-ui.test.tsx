@@ -269,7 +269,7 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Open Selection': '↵', 'Switch Item': '↑ ↓', 'Quick Translate': 'F1', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type or Bookmark');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');

@@ -10882,18 +10882,18 @@ mod tests {
             "bookmark_name_duplicate"
         );
 
-        // Duplicate color is allowed across different names; cap at MAX_BOOKMARK_GROUPS (7).
+        // Duplicate color is allowed across different names; cap at MAX_BOOKMARK_GROUPS (5).
         let g2 = db.bookmark_group_create("Read", "crimson").unwrap();
         assert_eq!(g2.color, "crimson");
-        for i in 3..=7 {
+        for i in 3..=5 {
             let color = crate::clipboard::BOOKMARK_COLOR_IDS
                 [(i - 1) % crate::clipboard::BOOKMARK_COLOR_IDS.len()];
             db.bookmark_group_create(&format!("Tag {i}"), color)
                 .unwrap();
         }
-        assert_eq!(db.bookmark_groups().unwrap().len(), 7);
+        assert_eq!(db.bookmark_groups().unwrap().len(), 5);
         assert_eq!(
-            db.bookmark_group_create("Eighth", "teal").unwrap_err(),
+            db.bookmark_group_create("Sixth", "teal").unwrap_err(),
             "bookmark_limit_reached"
         );
 
@@ -11087,6 +11087,10 @@ mod tests {
                 .color,
             "brown"
         );
+        // Free a slot (cap is MAX_BOOKMARK_GROUPS = 5) so we can also verify creating a slate group.
+        reopened
+            .bookmark_group_delete("g-brown", false, None)
+            .unwrap();
         assert_eq!(
             reopened
                 .bookmark_group_create("NewSlate", "slate")

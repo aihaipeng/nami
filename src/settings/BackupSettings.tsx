@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { FolderOpen } from 'lucide-react';
+import { AlertTriangle, Download, FolderOpen, Lock, Upload } from 'lucide-react';
 import type { ActivityTracker } from '../shared/ActivityBeam';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SettingsDialog } from './SettingsDialog';
@@ -430,6 +430,7 @@ export function BackupSettings({
         loading={resettingDataDir}
         loadingLabel={t('working')}
         title={t('storageResetFolderHeading')}
+        icon={<AlertTriangle />}
         description={t('storageResetFolderDescription')}
         onClose={closeResetDirDialog}
         onConfirm={() => void executeResetDataDir()}
@@ -447,6 +448,7 @@ export function BackupSettings({
 
     {exportOpen && <SettingsDialog
       title={t('backupExportHeading')}
+      icon={<Download />}
       onClose={closeExportDialog}
       onConfirm={() => void handleExportSubmit()}
       className="settings-backup-dialog"
@@ -508,6 +510,7 @@ export function BackupSettings({
 
     {preview && !preview.summary && <SettingsDialog
       title={t('backupUnlockHeading')}
+      icon={<Lock />}
       description={preview.fileName}
       onClose={closeImportDialog}
       onConfirm={() => void handleImportUnlock()}
@@ -545,6 +548,7 @@ export function BackupSettings({
 
     {preview && preview.summary && !replaceConfirming && <SettingsDialog
       title={t('backupImportHeading')}
+      icon={<Upload />}
       description={previewDescription}
       onClose={closeImportDialog}
       onConfirm={() => void handleImportApply('merge')}
@@ -573,6 +577,7 @@ export function BackupSettings({
       role="alertdialog"
       destructive
       title={t('backupImportReplaceConfirmHeading')}
+      icon={<AlertTriangle />}
       description={t('backupImportReplaceHint')}
       onClose={() => { if (!importing) setReplaceConfirming(false); }}
       onConfirm={() => void handleImportApply('replace')}

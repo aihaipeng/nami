@@ -84,8 +84,8 @@
 .clipboard-editor.floating-panel { position: relative; width: min(340px, 100%); max-height: calc(100vh - 32px); padding: 14px 16px; overflow: auto; opacity: 0; transform: translateY(5px) scale(.98); transition: opacity 160ms ease-out, transform 160ms cubic-bezier(.2,.8,.2,1); }
 .clipboard-editor-layer.scoped .clipboard-editor.floating-panel { max-height: calc(100% - 32px); }
 .clipboard-editor-title { margin-bottom: 10px; }
-.clipboard-editor-label { display: block; width: 100%; font-weight: 600; }
-.clipboard-editor label { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; color: hsl(var(--muted-foreground)); font-size: 11px; }
+.clipboard-editor-label { display: block; width: 100%; font-weight: 500; }
+.clipboard-editor label { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; color: hsl(var(--foreground) / .78); font-size: 12px; font-weight: 500; }
 .clipboard-editor input, .clipboard-editor textarea { width: 100%; border: 1px solid hsl(var(--foreground) / .12); border-radius: 8px; background: hsl(var(--foreground) / .04); color: hsl(var(--foreground)); font: inherit; font-size: 13px; font-weight: 400; outline: none; transition: border-color 140ms, box-shadow 140ms; user-select: text; -webkit-user-select: text; }
 .clipboard-editor input { height: 30px; padding: 0 9px; }
 .clipboard-editor textarea { padding: 6px 9px; }
@@ -102,27 +102,11 @@
 .clipboard-editor textarea:read-only:focus { border-color: hsl(var(--foreground) / .1); box-shadow: none; }
 .clipboard-editor label:first-child { margin-top: 0; }
 .clipboard-editor-error { font-size: 12px; color: hsl(var(--destructive-text)); }
-.clipboard-editor-error button { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; margin-left: 8px; padding: 0 11px; border: 0; border-radius: 7px; font-size: 12px; line-height: 1; background: hsl(var(--foreground) / .08); color: var(--foreground); transition: background-color 120ms ease-out; }
+.clipboard-editor-error button { display: inline-flex; align-items: center; justify-content: center; min-height: 26px; margin-left: 8px; padding: 0 11px; border: 0; border-radius: 7px; font-size: 12px; line-height: 1; background: hsl(var(--foreground) / .08); color: var(--foreground); }
 .clipboard-editor-error button:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-error button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
 .clipboard-editor-error button:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-error button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .24); }
-.clipboard-editor-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
-.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
-.clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
-.clipboard-editor-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
-.clipboard-editor-actions kbd[data-single=true] { width: 17px; padding: 0; }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
-.clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
-.clipboard-editor-actions button:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
-.clipboard-editor-actions button:disabled { opacity: .4; }
-.clipboard-editor-actions .clipboard-editor-danger-action { color: var(--history-red, hsl(var(--destructive-text))); }
-.clipboard-editor-actions .clipboard-editor-danger-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions .clipboard-editor-danger-action[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .15); }
-.clipboard-editor-actions .clipboard-editor-danger-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
-.clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-error button:focus-visible { background: hsl(var(--foreground) / .18); }
 .clipboard-editor-layer.open { opacity: 1; }
 .clipboard-editor-layer.open .clipboard-editor { opacity: 1; transform: translateY(0) scale(1); }
 .clipboard-editor-layer.closing { transition-duration: 140ms; }
@@ -133,14 +117,6 @@
   .clipboard-link-preview-image { transition: none !important; }
 }
 
-@keyframes clipboard-confirm-in {
-  from { opacity: 0; transform: translateY(5px) scale(.98); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
-@keyframes clipboard-backdrop-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 .clipboard-delete-confirm { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; border: 1px solid var(--popover-border); border-radius: 10px; background: var(--popover-glass); color: hsl(var(--foreground)); box-shadow: var(--popover-highlight), var(--popover-shadow); -webkit-backdrop-filter: blur(28px) saturate(160%); backdrop-filter: blur(28px) saturate(160%); outline: none; animation: clipboard-confirm-in 160ms cubic-bezier(.2, .8, .2, 1); }
 .clipboard-delete-confirm-layer { position: absolute; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; border-radius: inherit; background: var(--scrim); animation: clipboard-backdrop-in 140ms ease-out; }
 .clipboard-delete-confirm-layer > .clipboard-delete-confirm { position: relative; width: min(312px, 100%); margin: 0; }
@@ -148,34 +124,48 @@
 .clipboard-delete-confirm::backdrop { background: var(--scrim); animation: clipboard-backdrop-in 140ms ease-out; }
 .clipboard-delete-confirm strong:not(.bookmark-dialog-title) { display: block; font-size: 13px; font-weight: 600; }
 .clipboard-delete-confirm p { margin: 6px 0 0; color: hsl(var(--muted-foreground)); font-size: 12px; line-height: 1.45; }
-.clipboard-delete-confirm-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 12px; }
-.clipboard-delete-confirm-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); transition: background-color 120ms ease-out; }
-.clipboard-delete-confirm-actions button:not(:disabled) { cursor: pointer; }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm-actions button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
-.clipboard-delete-confirm-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
-.clipboard-delete-confirm-actions button:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm-actions button:focus-visible { background: hsl(var(--foreground) / .14); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
-.clipboard-delete-confirm-actions .keycaps { gap: 3px; }
-.clipboard-delete-confirm-actions button:disabled { opacity: .4; cursor: default; }
+.clipboard-delete-confirm-actions,
+.clipboard-editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 12px; }
+.clipboard-delete-confirm-actions button,
+.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); }
+.clipboard-delete-confirm-actions button:not(:disabled),
+.clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm-actions button[data-hovered=true]:not(:disabled),
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
+.clipboard-delete-confirm-actions button:active:not(:disabled),
+.clipboard-editor-actions button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
+.clipboard-delete-confirm-actions button:focus-visible,
+.clipboard-editor-actions button:focus-visible { outline: none; }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm-actions button:focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions button:focus-visible { background: hsl(var(--foreground) / .18); }
+.clipboard-delete-confirm-actions .keycaps,
+.clipboard-editor-actions .keycaps { gap: 3px; }
+.clipboard-delete-confirm-actions button:disabled,
+.clipboard-editor-actions button:disabled { opacity: .4; cursor: default; }
 .clipboard-delete-confirm p.clipboard-editor-error { color: hsl(var(--destructive-text)); }
-.clipboard-delete-confirm-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
-.clipboard-delete-confirm-actions kbd[data-single=true] { width: 17px; padding: 0; }
-.clipboard-delete-confirm .clipboard-delete-confirm-action { color: var(--history-red, hsl(var(--destructive-text))); }
-.clipboard-delete-confirm .clipboard-delete-confirm-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm .clipboard-delete-confirm-action[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .15); }
-.clipboard-delete-confirm .clipboard-delete-confirm-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
-.clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { outline: none; }
-:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible { background: hsl(var(--destructive) / .15); box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65); }
+.clipboard-delete-confirm-actions kbd,
+.clipboard-editor-actions kbd { min-width: 17px; height: 17px; padding: 0 4.5px; border: 0; border-radius: 4.5px; background: var(--keycap-bg); color: var(--keycap-color); font-family: var(--keycap-font); font-size: 10px; font-weight: 500; line-height: 1; }
+.clipboard-delete-confirm-actions kbd[data-single=true],
+.clipboard-editor-actions kbd[data-single=true] { width: 17px; padding: 0; }
+.clipboard-delete-confirm .clipboard-delete-confirm-action,
+.clipboard-editor-actions .clipboard-editor-danger-action { color: var(--history-red, hsl(var(--destructive-text))); }
+.clipboard-delete-confirm .clipboard-delete-confirm-action kbd,
+.clipboard-editor-actions .clipboard-editor-danger-action kbd { background: hsl(var(--destructive) / .11); color: hsl(var(--destructive-text) / .82); }
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm .clipboard-delete-confirm-action[data-hovered=true]:not(:disabled),
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-editor-actions .clipboard-editor-danger-action[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .15); }
+.clipboard-delete-confirm .clipboard-delete-confirm-action:active:not(:disabled),
+.clipboard-editor-actions .clipboard-editor-danger-action:active:not(:disabled) { background: hsl(var(--destructive) / .23); }
+.clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible,
+.clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .2); }
 .clipboard-clear-dialog { width: min(368px, calc(100vw - 32px)); }
 .clipboard-delete-confirm .clipboard-clear-actions { flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .clipboard-delete-confirm .clipboard-clear-actions button { gap: 5px; padding: 0 8px; white-space: nowrap; flex-shrink: 0; }
 .bookmark-group-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-group-dialog { width: min(312px, 100%); }
-.clipboard-delete-confirm strong.bookmark-dialog-title,
-.bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }
-.bookmark-dialog-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex-shrink: 0; color: currentColor; }
-.clipboard-dialog-title-danger { color: var(--history-red, hsl(var(--destructive-text))); }
-.bookmark-dialog-title-icon .history-symbol { width: 15px; height: 15px; }
+.clipboard-delete-confirm strong.bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }
+.clipboard-delete-confirm .clipboard-dialog-title-danger { color: var(--history-red, hsl(var(--destructive-text))); }
 .bookmark-dialog-fields { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 12px; margin-top: 12px; align-items: start; }
 .bookmark-dialog-label { font-size: 12px; font-weight: 500; color: hsl(var(--foreground) / .78); line-height: 30px; white-space: nowrap; }
 .bookmark-dialog-color-label { align-self: center; line-height: 1.2; padding-top: 0; }
@@ -199,10 +189,11 @@
 .bookmark-delete-actions button { white-space: nowrap; flex-shrink: 0; }
 .bookmark-picker-dialog { width: min(268px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-picker-dialog { width: min(268px, 100%); }
-.bookmark-picker-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; max-height: min(240px, 45vh); overflow-y: auto; scrollbar-width: none; }
+.bookmark-picker-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; margin-inline: -8px; max-height: min(240px, 45vh); overflow-y: auto; scrollbar-width: none; }
+.bookmark-picker-list[data-scrollable=true] { padding-block: 4px; -webkit-mask-image: linear-gradient(to bottom, transparent, black 6px, black calc(100% - 6px), transparent); mask-image: linear-gradient(to bottom, transparent, black 6px, black calc(100% - 6px), transparent); }
 .bookmark-picker-list::-webkit-scrollbar { display: none; }
-.bookmark-picker-divider { margin: 3px 4px; }
-.bookmark-picker-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 29px; padding: 0 8px; border-radius: 6px; font-size: 12px; text-align: left; cursor: pointer; transition: background-color 90ms ease-out; }
+.bookmark-picker-divider { margin: 3px auto; }
+.bookmark-picker-option { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 29px; padding: 0 8px; border-radius: 6px; font-size: 12px; text-align: left; cursor: pointer; }
 .bookmark-picker-option:focus,
 .bookmark-picker-option:focus-visible { outline: none; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .bookmark-picker-option:not([data-active=true]):hover:not(:disabled) { background: transparent; }

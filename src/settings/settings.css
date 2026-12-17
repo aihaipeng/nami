@@ -2302,49 +2302,101 @@ html:root[data-window="settings"] *:focus-visible {
   padding-inline: 12px;
 }
 
-/* Dialogs & Popovers */
+/* Dialogs & Popovers — unified with Clipboard modal card system */
 .settings-dialog {
   box-sizing: border-box;
-  width: min(400px, calc(100% - 32px));
+  width: min(368px, calc(100% - 32px));
   max-height: calc(100% - 32px);
-  padding: 20px;
-  border: 1px solid var(--s-dialog-border);
-  border-radius: 12px;
-  background: var(--s-dialog-bg);
-  color: var(--s-text-primary);
-  box-shadow: var(--s-dialog-shadow);
+  padding: 14px 16px;
+  border: 1px solid var(--popover-border);
+  border-radius: 10px;
+  background: var(--popover-glass);
+  color: hsl(var(--foreground));
+  box-shadow: var(--popover-highlight), var(--popover-shadow);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(160%);
+  outline: none;
 }
 
 .settings-dialog::backdrop {
   background: var(--s-dialog-backdrop);
+  animation: clipboard-backdrop-in 140ms ease-out;
 }
 
 .settings-dialog h3 {
-  margin: 0 0 6px;
-  font-size: 15px;
-  line-height: 20px;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.35;
   font-weight: 600;
+  color: hsl(var(--foreground));
 }
 
 .settings-dialog p {
-  margin: 0;
-  color: var(--s-text-secondary);
+  margin: 6px 0 0;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .settings-dialog-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 16px;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.settings-shell .settings-dialog-actions .settings-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 25px;
+  min-height: 25px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: hsl(var(--foreground) / .07);
+  color: hsl(var(--foreground));
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1;
+  white-space: nowrap;
+  transition: none;
+}
+
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-shell .settings-dialog-actions .settings-action:not(:disabled, [aria-disabled=true]):hover {
+  background: hsl(var(--foreground) / .07);
+}
+
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-shell .settings-dialog-actions .settings-action[data-hovered=true]:not(:disabled, [aria-disabled=true]) {
+  background: hsl(var(--foreground) / .14);
+}
+
+.settings-shell .settings-dialog-actions .settings-action:not(:disabled, [aria-disabled=true]):active {
+  background: hsl(var(--foreground) / .2);
+  opacity: 1;
+}
+
+.settings-shell .settings-dialog-actions .settings-action:is(:disabled, [aria-disabled=true]) {
+  opacity: .4;
+  cursor: default;
 }
 
 .settings-dialog-actions .settings-action:focus-visible {
   outline: none;
 }
 
-:where(:root:not([data-focus-modality=pointer])) .settings-dialog-actions .settings-action:focus-visible {
-  box-shadow: 0 0 0 2px var(--s-dialog-bg), 0 0 0 3.5px color-mix(in srgb, var(--s-accent) 65%, transparent);
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-dialog-actions .settings-action:not(:disabled, [aria-disabled=true]):focus-visible {
+  background: hsl(var(--foreground) / .18);
+}
+
+.settings-dialog-actions .keycaps {
+  gap: 3px;
 }
 
 .settings-dialog-actions kbd {
@@ -2378,9 +2430,26 @@ html:root[data-window="settings"] *:focus-visible {
   color: var(--s-red);
 }
 
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-shell .settings-dialog-actions .clipboard-confirm-action:not(:disabled, [aria-disabled=true]):hover {
+  background: hsl(var(--foreground) / .07);
+}
+
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-shell .settings-dialog-actions .clipboard-confirm-action[data-hovered=true]:not(:disabled, [aria-disabled=true]) {
+  background: hsl(var(--destructive) / .15);
+}
+
+.settings-shell .settings-dialog-actions .clipboard-confirm-action:not(:disabled, [aria-disabled=true]):active {
+  background: hsl(var(--destructive) / .23);
+  opacity: 1;
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-dialog-actions .clipboard-confirm-action:not(:disabled, [aria-disabled=true]):focus-visible {
+  background: hsl(var(--destructive) / .2);
+}
+
 .settings-shell .clipboard-confirm-action kbd {
-  background: color-mix(in srgb, var(--s-red) 14%, transparent);
-  color: var(--s-red);
+  background: hsl(var(--destructive) / .11);
+  color: hsl(var(--destructive-text) / .82);
 }
 
 /* ==========================================================================
@@ -2623,17 +2692,16 @@ html:root[data-window="settings"] *:focus-visible {
   height: 14px;
 }
 
-.settings-cleanup-dialog {
-  padding: 16px;
-}
-
 .settings-cleanup-dialog .clipboard-cleanup-categories {
-  margin-top: 8px;
+  margin: 8px -8px 0;
 }
 
 .settings-cleanup-dialog .clipboard-cleanup-category {
-  min-height: 30px;
-  padding-block: 3px;
+  min-height: 29px;
+  padding: 0 8px;
+  border-radius: 6px;
+  gap: 7px;
+  font-size: 12px;
 }
 
 .storage-cleanup-bookmark-dot {
@@ -2678,48 +2746,52 @@ html:root[data-window="settings"] *:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--s-divider);
-  font-size: 12.5px;
-  line-height: 17px;
+  font-size: 12px;
+  line-height: 1.4;
   cursor: pointer;
 }
 
-.settings-cleanup-dialog .settings-dialog-actions {
-  margin-top: 12px;
-  gap: 6px;
-}
-
 .settings-dialog .settings-backup-summary {
-  margin-top: 8px;
-  font-size: 12.5px;
-  color: var(--s-text-secondary);
+  margin-top: 6px;
+  font-size: 12px;
+  color: hsl(var(--foreground) / .82);
 }
 
 .settings-dialog .settings-field-note {
-  margin-top: 8px;
-  font-size: 12px;
+  margin-top: 6px;
+  font-size: 11.5px;
   line-height: 1.45;
-  color: var(--s-text-tertiary);
+  color: hsl(var(--muted-foreground));
 }
 
 .settings-backup-form {
   display: grid;
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .settings-backup-field {
   display: grid;
   gap: 5px;
   font-size: 12px;
-  color: var(--s-text-secondary);
+  font-weight: 500;
+  color: hsl(var(--foreground) / .78);
 }
 
 .settings-shell .settings-backup-input {
+  width: 100%;
+  height: 30px;
+  min-height: 30px;
   text-align: start;
-  padding-inline: 10px;
+  padding: 0 9px;
+  border: 1px solid hsl(var(--foreground) / .12);
+  border-radius: 8px;
+  background: hsl(var(--foreground) / .04);
+  font-size: 13px;
+  font-weight: 400;
 }
 
 /* ==========================================================================
@@ -2796,10 +2868,13 @@ html:root[data-window="settings"] *:focus-visible {
     transition-duration: 0s;
   }
   .settings-popover {
-    animation: settings-popover-in 250ms cubic-bezier(.3, .7, 0, 1.26);
+    animation: record-menu-in 120ms cubic-bezier(.2, .9, .3, 1);
+  }
+  .settings-popover[data-side=top] {
+    animation-name: record-menu-in-top;
   }
   .settings-dialog[open] {
-    animation: settings-appear 140ms ease-out;
+    animation: clipboard-confirm-in 160ms cubic-bezier(.2, .8, .2, 1);
   }
   .storage-usage-segment {
     transition: width 180ms ease-out;
@@ -2815,13 +2890,6 @@ html:root[data-window="settings"] *:focus-visible {
   }
   .settings-group .settings-search-row[data-search-highlight=true] {
     animation: settings-search-row-flash 2000ms ease-out forwards;
-  }
-  @keyframes settings-appear {
-    from { opacity: .68; transform: scale(.98); }
-  }
-  @keyframes settings-popover-in {
-    from { opacity: 0; transform: scale(.95); }
-    to { opacity: 1; transform: scale(1); }
   }
   @keyframes settings-spin {
     to { transform: rotate(360deg); }
@@ -2857,7 +2925,9 @@ html:root[data-window="settings"] *:focus-visible {
     -webkit-mask-image: none;
     mask-image: none;
   }
-  .settings-toast {
+  .settings-toast,
+  .settings-dialog,
+  .settings-popover {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     background: var(--s-dialog-bg);

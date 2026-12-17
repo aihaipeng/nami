@@ -2750,10 +2750,10 @@ mod tests {
             Some(g_work.id.as_str())
         );
 
-        // Merge mode reuses same-name groups, respects MAX_BOOKMARK_GROUPS (7), and unbookmarks overflow groups.
+        // Merge mode reuses same-name groups, respects MAX_BOOKMARK_GROUPS (5), and unbookmarks overflow groups.
         let mut dst_merge = HistoryDatabase::open(&root.join("merge.sqlite3")).unwrap();
         let existing_work = dst_merge.bookmark_group_create("work", "crimson").unwrap();
-        for i in 2..=7 {
+        for i in 2..=5 {
             dst_merge
                 .bookmark_group_create(&format!("Fill {i}"), "teal")
                 .unwrap();
@@ -2761,8 +2761,8 @@ mod tests {
         dst_merge
             .import_backup(&backup_file, &dst_img, BackupImportMode::Merge)
             .unwrap();
-        assert_eq!(dst_merge.bookmark_groups().unwrap().len(), 7);
-        // "Work" remapped to destination's existing "work" group id; "Read" overflowed 7-cap so r-read becomes unbookmarked.
+        assert_eq!(dst_merge.bookmark_groups().unwrap().len(), 5);
+        // "Work" remapped to destination's existing "work" group id; "Read" overflowed 5-cap so r-read becomes unbookmarked.
         assert_eq!(
             dst_merge
                 .clipboard_detail("r-work")
