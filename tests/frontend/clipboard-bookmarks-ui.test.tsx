@@ -406,25 +406,74 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-    // Filter cycling with ←/→ includes both bookmark groups, syncs trigger color, and displays centered bookmark badge in footer ONLY for bookmark groups.
+    // Filter cycling with ←/→ includes built-in kinds and bookmark groups, syncs trigger color, and displays centered badge in footer for both built-in kinds and tags (leaving All blank).
+    const builtInFooterCases: Record<'text' | 'image' | 'files' | 'link' | 'email' | 'color', { label: string; symbol?: string; svg?: boolean }> = {
+      text: { label: 'Text', svg: true },
+      image: { label: 'Images', symbol: 'image' },
+      files: { label: 'Files', symbol: 'files' },
+      link: { label: 'Links', svg: true },
+      email: { label: 'Emails', svg: true },
+      color: { label: 'Colors', svg: true },
+    };
     rowButton('rec-1').focus();
     expect(document.querySelector('.history-footer-bookmark')).toBeNull();
-    for (const expected of ['text', 'image', 'files', 'link', 'email', 'color', 'bookmark:bm-1', 'bookmark:bm-2', 'all']) {
+    for (const expected of ['text', 'image', 'files', 'link', 'email', 'color', 'bookmark:bm-1', 'bookmark:bm-2', 'all'] as const) {
       fireEvent.keyDown(document.activeElement ?? rowButton('rec-1'), { key: 'ArrowRight', code: 'ArrowRight' });
       await waitFor(() => expect(filterTrigger().dataset.filter).toBe(expected));
-      if (expected === 'bookmark:bm-1') {
+      if (expected === 'all') {
+        expect(document.querySelector('.history-footer-bookmark')).toBeNull();
+      } else if (expected === 'bookmark:bm-1' || expected === 'bookmark:bm-2') {
         const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
         expect(badge).toBeTruthy();
-        expect(badge.textContent).toBe('Work');
-        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-emerald)');
-      } else if (expected === 'bookmark:bm-2') {
-        expect(filterTrigger().style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-brown)');
-        const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
-        expect(badge.textContent).toBe('Read');
-        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe('var(--bookmark-color-brown)');
+        const isFirst = expected === 'bookmark:bm-1';
+        const expectedColor = isFirst ? 'var(--bookmark-color-emerald)' : 'var(--bookmark-color-brown)';
+        if (!isFirst) {
+          expect(filterTrigger().style.getPropertyValue('--action-bookmark-color')).toBe(expectedColor);
+        }
+        expect(badge.dataset.bookmarkId).toBe(isFirst ? 'bm-1' : 'bm-2');
+        expect(badge.dataset.filterKind).toBeUndefined();
+        expect(badge.textContent).toBe(isFirst ? 'Work' : 'Read');
+        expect(badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')?.style.color).toBe(expectedColor);
       } else {
-        expect(document.querySelector('.history-footer-bookmark')).toBeNull();
+        const spec = builtInFooterCases[expected];
+        const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
+        expect(badge).toBeTruthy();
+        expect(badge.dataset.filterKind).toBe(expected);
+        expect(badge.dataset.bookmarkId).toBeUndefined();
+        expect(badge.textContent).toBe(spec.label);
+        const icon = badge.querySelector<HTMLElement>('.history-footer-bookmark-icon')!;
+        expect(icon.style.color).toBe('');
+        if (spec.svg) {
+          expect(icon.querySelector('svg.history-filter-svg')).toBeTruthy();
+        } else {
+          expect(icon.querySelector(`.history-symbol[data-symbol="${spec.symbol}"]`)).toBeTruthy();
+        }
       }
+    }
+
+    // Real-CSS getComputedStyle check for built-in kind footer badge & SVG sizing.
+    const stylesCssText = readFileSync('src/styles.css', 'utf8');
+    const styleTag = document.createElement('style');
+    styleTag.textContent = stylesCssText;
+    document.head.appendChild(styleTag);
+    try {
+      fireEvent.keyDown(document.activeElement ?? rowButton('rec-1'), { key: 'ArrowRight', code: 'ArrowRight' });
+      await waitFor(() => expect(filterTrigger().dataset.filter).toBe('text'));
+      const badge = document.querySelector<HTMLElement>('.history-footer-bookmark')!;
+      const svg = badge.querySelector<SVGElement>('svg.history-filter-svg')!;
+      const badgeStyle = window.getComputedStyle(badge);
+      const svgStyle = window.getComputedStyle(svg);
+      expect(badgeStyle.position).toBe('absolute');
+      expect(badgeStyle.display).toBe('flex');
+      expect(badgeStyle.alignItems).toBe('center');
+      expect(badgeStyle.columnGap || badgeStyle.gap).toBe('4px');
+      expect(badgeStyle.fontSize).toBe('11px');
+      expect(badgeStyle.lineHeight).toBe('16px');
+      expect(svgStyle.width).toBe('12px');
+      expect(svgStyle.height).toBe('12px');
+      expect(svgStyle.strokeWidth).toBe('1.65');
+    } finally {
+      styleTag.remove();
     }
   });
 

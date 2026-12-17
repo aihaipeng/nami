@@ -32,7 +32,7 @@ export const HISTORY_FILTER_OPTIONS: readonly HistoryFilterOption[] = [
   { id: 'color', kind: 'color', label: 'clipboardColors' },
 ];
 
-function FilterCategoryIcon({ id }: { id: 'all' | ClipboardKind }) {
+export function FilterCategoryIcon({ id }: { id: 'all' | ClipboardKind }) {
   if (id === 'all') return <HistoryIcon name="list.bullet" />;
   if (id === 'text') return <Type className="history-filter-svg" aria-hidden="true" />;
   if (id === 'image' || id === 'files') return <HistoryIcon name={id} />;

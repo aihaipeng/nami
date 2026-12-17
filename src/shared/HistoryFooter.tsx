@@ -6,6 +6,7 @@ import { translationShortcutEnabled } from './contracts';
 import { ariaKeyShortcuts, editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import { FilterCategoryIcon } from './RecordToolbar';
 import type { MessageKey } from './i18n';
 import { ActionTooltipHost } from './ActionTooltip';
 import { createOutsideInteractionSwallower, isEditableOutsideTarget } from './FloatingPanel';
@@ -539,11 +540,20 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   }}>
     <span className="history-record-count">{recordCountText}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
-    {clipboard && bookmarkGroup && <span className="history-footer-bookmark" data-bookmark-id={bookmarkGroup.id}>
-      <span className="history-footer-bookmark-icon" style={{ color: bookmarkColorVar(bookmarkGroup.color) } as CSSProperties}>
-        <HistoryIcon name="bookmark.fill" />
+    {clipboard && (bookmarkGroup || kind) && <span
+      className="history-footer-bookmark"
+      data-bookmark-id={bookmarkGroup?.id}
+      data-filter-kind={bookmarkGroup ? undefined : kind ?? undefined}
+    >
+      <span
+        className="history-footer-bookmark-icon"
+        style={bookmarkGroup ? ({ color: bookmarkColorVar(bookmarkGroup.color) } as CSSProperties) : undefined}
+      >
+        {bookmarkGroup ? <HistoryIcon name="bookmark.fill" /> : <FilterCategoryIcon id={kind!} />}
       </span>
-      <span className="history-footer-bookmark-name">{bookmarkGroup.name}</span>
+      <span className="history-footer-bookmark-name">
+        {bookmarkGroup ? bookmarkGroup.name : t(KIND_FILTER_LABELS[kind!])}
+      </span>
     </span>}
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
       <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name={favoritesOnly ? 'bookmark.fill' : 'bookmark'} /></button>
