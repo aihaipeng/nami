@@ -518,6 +518,9 @@ pub struct ClipboardKeysetPage {
     pub first_ordinary_cursor: Option<ClipboardCursor>,
     /// Last displayed non-pinned row; pass to `older` to append its neighbors.
     pub last_ordinary_cursor: Option<ClipboardCursor>,
+    /// Resolved non-pinned row offset when queried via `ordinary_offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinary_offset: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

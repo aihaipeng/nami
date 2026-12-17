@@ -4532,11 +4532,12 @@ const p=document.querySelector('.record-view:not([hidden]) .history-panel'),list
 const a=p.querySelector('.history-viewport').getBoundingClientRect(),b=pinned.getBoundingClientRect(),c=list.getBoundingClientRect(),style=getComputedStyle(pinned),line=getComputedStyle(pinned,'::after');
 const rows=[...pinned.querySelectorAll('.history-row:not([hidden])')],first=rows[0].getBoundingClientRect(),last=rows.at(-1).getBoundingClientRect();
 const ys=[a.top+1,first.bottom+1,last.bottom+1,b.bottom-1];
+const sb=p.querySelector('.history-scrollbar').getBoundingClientRect(),contentTop=c.top+parseFloat(getComputedStyle(list).paddingTop||0);
 return {ready:rows.length>1,mode:p.id==='translation-history'?'translation':'clipboard',scroll:list.scrollTop,maximum:list.scrollHeight-list.clientHeight,topGap:b.top-a.top,leftGap:b.left-a.left,rightGap:a.right-b.right,
 covered:ys.map(y=>pinned.contains(document.elementFromPoint(a.left+a.width/2,y))),
 position:style.position,background:style.backgroundColor,ordinaryBackground:getComputedStyle(items.querySelector('.history-row')).backgroundColor,opacity:style.opacity,blur:style.webkitBackdropFilter,clipped:c.top>=b.bottom&&getComputedStyle(list).overflowY==='auto',
 borders:rows.map(row=>getComputedStyle(row).borderTopColor),line:{content:line.content,height:line.height,bottom:line.bottom,gradient:line.backgroundImage},
-singleOwner:pinned.parentElement===list.parentElement&&items.parentElement===list,fullTrack:Math.abs(p.querySelector('.history-scrollbar').getBoundingClientRect().height-a.height)<1};
+singleOwner:pinned.parentElement===list.parentElement&&items.parentElement===list,unpinnedTrack:Math.abs(sb.top-contentTop)<1&&Math.abs(sb.bottom-a.bottom)<1&&sb.top>=b.bottom-0.5};
 "#,
                 )?;
                 samples.push(sample.clone());
@@ -4563,7 +4564,7 @@ singleOwner:pinned.parentElement===list.parentElement&&items.parentElement===lis
                 if sample["position"] != "relative"
                     || sample["clipped"] != true
                     || sample["singleOwner"] != true
-                    || sample["fullTrack"] != true
+                    || sample["unpinnedTrack"] != true
                 {
                     return Err(format!(
                         "{mode}: pinned or scrollbar geometry changed: {sample}"

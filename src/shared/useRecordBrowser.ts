@@ -11,6 +11,7 @@ export function useRecordBrowser(
   filterKey: string | null = null,
   onScrollRestored?: () => void,
   keepQueryOnReset = false,
+  trackDomAnchor: boolean | (() => boolean) = true,
 ) {
   const [query, setQuery] = useState('');
   const [bookmarkId, setBookmarkId] = useState<string | null>(null);
@@ -32,6 +33,11 @@ export function useRecordBrowser(
       if (oldest !== undefined) positions.current.delete(oldest);
     }
     if (!element || scrollTop <= 0) {
+      anchor.current = null;
+      return;
+    }
+    const shouldTrackAnchor = typeof trackDomAnchor === 'function' ? trackDomAnchor() : trackDomAnchor;
+    if (!shouldTrackAnchor) {
       anchor.current = null;
       return;
     }

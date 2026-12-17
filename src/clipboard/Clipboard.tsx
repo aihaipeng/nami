@@ -51,6 +51,23 @@ function resolveQuickHintPlacement(record: ClipboardRecord): QuickHintPlacement 
   return 'replace';
 }
 
+function estimateClipboardRowHeight(record: ClipboardRecord, imageHeight: number): number {
+  if (record.title || record.kind === 'files') return 34;
+  if (record.kind === 'image') return Math.max(34, imageHeight + 12);
+  const text = record.text;
+  if (!text) return 34;
+  let lines = 1;
+  const firstNl = text.indexOf('\n');
+  if (firstNl >= 0) {
+    lines = text.indexOf('\n', firstNl + 1) >= 0 ? 3 : 2;
+  }
+  if (lines < 3) {
+    if (text.length > 105) lines = 3;
+    else if (lines < 2 && text.length > 48) lines = 2;
+  }
+  return lines === 1 ? 34 : lines === 2 ? 52 : 70;
+}
+
 function isQuickPasteModifier(event: KeyboardEvent) {
   return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
@@ -375,6 +392,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     kindFilter,
     () => listHandle.current?.syncScroll(),
     keepSearchOnHide,
+    () => !clipboard.page.bands,
   );
   const { query, setQuery, resetQuery, bookmarkId, setBookmarkId, resetBookmark, remember, restoreScroll, clearPosition, clearPositions } = browser;
   const searchOptions = snapshot.clipboardControls.search;
@@ -1722,11 +1740,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (next instanceof Element && next.closest('.clipboard-panel .history-row')) return;
     suppressedHoverRow.current = null;
   }
-  function loadNearEnd(element: HTMLDivElement) {
+  function loadNearEnd(element: HTMLDivElement, itemsOffsetTop = 0) {
     if (!element.clientHeight) return;
-    const top = listHandle.current?.getVirtualMetrics().itemsOffsetTop ?? 0;
-    if (clipboard.page.hasNewer && element.scrollTop - top < 180) void clipboard.loadMore('newer');
-    else if (element.scrollHeight - element.scrollTop - element.clientHeight < 180) void clipboard.loadMore();
+    const prefetchMargin = Math.max(
+      180,
+      Math.round(Math.min(element.clientHeight * 1.25, element.scrollHeight * 0.45)),
+    );
+    if (clipboard.page.hasNewer && element.scrollTop - itemsOffsetTop < prefetchMargin) void clipboard.loadMore('newer');
+    else if (element.scrollHeight - element.scrollTop - element.clientHeight < prefetchMargin) void clipboard.loadMore();
   }
   const draggableRows = native && snapshot.capabilities.clipboardDrag && !editorBlocked && !menuOpen;
   const canReorderBase = native && !query.trim() && !editorBlocked && !menuOpen && !pendingDelete && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError && processing === null;
@@ -2023,6 +2044,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     platform,
     t,
   ]);
+  const estimateClipboardItemHeight = useCallback(
+    (record: ClipboardRecord) => estimateClipboardRowHeight(record, imageHeight),
+    [imageHeight],
+  );
+  const virtualRange = useMemo(() => ({
+    totalCount: Math.max(ordinary.length, clipboard.page.totalRecords - pinned.length),
+    windowStartIndex: clipboard.page.windowStartIndex ?? 0,
+    hasMore: clipboard.page.hasMore,
+    hasNewer: Boolean(clipboard.page.hasNewer),
+    onJumpToIndex: clipboard.jumpToOffset,
+  }), [ordinary.length, clipboard.page.totalRecords, pinned.length, clipboard.page.windowStartIndex, clipboard.page.hasMore, clipboard.page.hasNewer, clipboard.jumpToOffset]);
   const pinnedSource = useMemo(
     () => (retainedPins.length <= VIRTUALIZE_THRESHOLD ? retainedPins : pinned),
     [retainedPins, pinned],
@@ -2079,11 +2111,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       pinned={pinnedRows}
       activeDragId={reorder.activeDragId}
       onVirtualWindowSync={reorder.syncVirtualWindow}
+      virtualRange={virtualRange}
       virtualItems={{
         items: ordinary,
         allItems: allUnpinned,
         itemKey: clipboardRecordKey,
         renderItem: renderRow,
+        estimateItemHeight: estimateClipboardItemHeight,
         tabStopId: pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId,
         resetKey: String(imageHeight),
       }}

@@ -7,6 +7,7 @@ export interface WindowPosition {
   edge: Pick<Band, 'input' | 'direction'>;
   count: number;
   pins: number;
+  startIndex?: number;
 }
 export type PageDirection = 'older' | 'newer';
 export interface Band {
@@ -33,10 +34,10 @@ export function mergeWindow(previous: ClipboardPage | null, page: ClipboardPage,
   const band = incoming.length && page.firstOrdinaryCursor && page.lastOrdinaryCursor
     ? { input, direction, first: page.firstOrdinaryCursor, last: page.lastOrdinaryCursor, ids: incoming.map(row => row.id) } : null;
   if (!previous?.bands && (!band || previous?.records.some(row => !row.isPinned))) {
-    if (!previous) return page;
+    if (!previous) return { ...page, windowStartIndex: page.ordinaryOffset ?? page.windowStartIndex ?? 0 };
     const rows = new Map(previous.records.map(row => [row.id, row]));
     for (const row of page.records) if (!rows.has(row.id)) rows.set(row.id, row);
-    return { ...page, records: [...rows.values()] };
+    return { ...page, records: [...rows.values()], windowStartIndex: previous.windowStartIndex ?? 0 };
   }
   // A record can move between requests. Give the incoming page ownership once,
   // so evicting its former page cannot remove it from the surviving one.
@@ -54,24 +55,81 @@ export function mergeWindow(previous: ClipboardPage | null, page: ClipboardPage,
   const add = (rows: readonly ClipboardRecord[]) => {
     for (const row of rows) (row.isPinned ? pins : ordinary).set(row.id, row);
   };
+  let prevOrdinaryCount = 0;
+  if (previous) {
+    for (const row of previous.records) {
+      if (!row.isPinned && !incomingIds.has(row.id)) prevOrdinaryCount += 1;
+    }
+  }
   if (newer) add(page.records);
   if (previous) add(previous.records.filter(row => !incomingIds.has(row.id)));
   if (!newer) add(page.records);
   for (const id of pins.keys()) ordinary.delete(id);
+  const prependedCount = newer ? Math.max(0, ordinary.size - prevOrdinaryCount) : 0;
   let hasNewer = newer ? page.hasMore : previous?.hasNewer ?? false;
   let hasMore = newer ? previous?.hasMore ?? true : page.hasMore;
+  let windowStartIndex = 0;
+  if (!previous) {
+    windowStartIndex = page.ordinaryOffset ?? 0;
+  } else if (newer) {
+    windowStartIndex = hasNewer ? Math.max(0, (previous.windowStartIndex ?? 0) - prependedCount) : 0;
+  } else {
+    windowStartIndex = previous.windowStartIndex ?? 0;
+  }
   let slots = previous?.homeSlotIds;
   while (ordinary.size > ORDINARY_LIMIT && bands.length > 1) {
     if (!hasNewer && !newer) slots = homeSlots(ordinary.values());
     const evicted = newer ? bands.pop()! : bands.shift()!;
-    for (const id of evicted.ids) ordinary.delete(id);
-    if (newer) hasMore = true; else hasNewer = true;
+    let evictedCount = 0;
+    for (const id of evicted.ids) {
+      if (ordinary.delete(id)) evictedCount += 1;
+    }
+    if (newer) hasMore = true;
+    else {
+      hasNewer = true;
+      windowStartIndex += evictedCount;
+    }
   }
   const first = bands[0]?.first;
   const last = bands.at(-1)?.last;
   return { ...page, records: [...pins.values(), ...ordinary.values()], bands: bands.length ? bands : undefined,
     firstOrdinaryCursor: first, lastOrdinaryCursor: last, hasNewer, hasMore, homeSlotIds: hasNewer ? slots : undefined,
-    cursor: hasMore ? last ?? page.cursor : null };
+    windowStartIndex, cursor: hasMore ? last ?? page.cursor : null };
+}
+
+export function jumpWindow(previous: ClipboardPage | null, page: ClipboardPage, requestedOffset: number): ClipboardPage {
+  const pins = new Map<string, ClipboardRecord>();
+  if (previous) {
+    for (const row of previous.records) {
+      if (row.isPinned) pins.set(row.id, row);
+    }
+  }
+  const ordinary: ClipboardRecord[] = [];
+  for (const row of page.records) {
+    if (row.isPinned) pins.set(row.id, row);
+    else ordinary.push(row);
+  }
+  const windowStartIndex = page.ordinaryOffset ?? Math.max(0, Math.floor(requestedOffset));
+  const hasNewer = windowStartIndex > 0;
+  const hasMore = page.hasMore;
+  const slots = hasNewer
+    ? (previous?.homeSlotIds ?? (previous && !previous.hasNewer ? homeSlots(previous.records) : undefined))
+    : undefined;
+  const bands: Band[] | undefined = ordinary.length && page.firstOrdinaryCursor && page.lastOrdinaryCursor
+    ? [{ input: null, direction: 'older', first: page.firstOrdinaryCursor, last: page.lastOrdinaryCursor, ids: ordinary.map(row => row.id) }]
+    : undefined;
+  return {
+    ...page,
+    records: [...pins.values(), ...ordinary],
+    bands,
+    firstOrdinaryCursor: page.firstOrdinaryCursor,
+    lastOrdinaryCursor: page.lastOrdinaryCursor,
+    hasNewer,
+    hasMore,
+    homeSlotIds: slots,
+    windowStartIndex,
+    cursor: hasMore ? page.lastOrdinaryCursor ?? page.cursor : null,
+  };
 }
 
 // Exclusive keysets: restart at the saved request boundary, not page 1 of history.
@@ -106,6 +164,7 @@ export async function reloadWindow(
     if (!window.bands || (!slots.length && head.hasMore)) return { ...head, records: [...pins.values(), ...head.records] };
     window.hasNewer = window.records.find(row => !row.isPinned)?.id !== slots[0];
     window.homeSlotIds = window.hasNewer ? slots : undefined;
+    window.windowStartIndex = window.hasNewer ? (position.startIndex ?? window.windowStartIndex ?? 0) : 0;
     window.records = [...pins.values(), ...window.records.filter(row => !row.isPinned && !pins.has(row.id))];
   }
   const wanted = Math.min(ORDINARY_LIMIT, position?.count ?? reloadCount);

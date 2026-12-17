@@ -2,14 +2,17 @@
 import { createElement, createRef } from 'react';
 import { act, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { HistoryList } from './HistoryList';
+import { HistoryList, type HistoryListHandle } from './HistoryList';
 import {
   averageRowHeight,
   buildOffsets,
+  computeGlobalScrollbarMetrics,
   computeScrollTargetForIndex,
   computeVirtualWindow,
   DEFAULT_ROW_HEIGHT,
   findIndexAtOffset,
+  fractionalIndexToOffset,
+  offsetToFractionalIndex,
   VIRTUALIZE_THRESHOLD,
 } from './virtualList';
 
@@ -172,6 +175,7 @@ describe('virtualList', () => {
     try {
       const listRef = createRef<HTMLDivElement>();
       const pinnedRef = createRef<HTMLDivElement>();
+      const handleRef = createRef<HistoryListHandle>();
       const items = Array.from({ length: VIRTUALIZE_THRESHOLD + 20 }, (_, i) => ({ id: `row-${i}`, text: `Item ${i}` }));
       type RowItem = { id: string; text: string };
       const TypedHistoryList = HistoryList<RowItem>;
@@ -179,6 +183,7 @@ describe('virtualList', () => {
         createElement(TypedHistoryList, {
           list: listRef,
           pinnedList: pinnedRef,
+          handleRef,
           pinned: [],
           onNearEnd: () => {},
           virtualItems: {
@@ -213,15 +218,18 @@ describe('virtualList', () => {
         expect(itemsBox.style.paddingBottom).toBe(initialPaddingBottom);
       }
 
-      // Once animation settles and data-animating is cleared, the deferred rebuild applies the final height (120 + 2 = 122).
+      // Once animation settles and data-animating is cleared, the deferred rebuild applies ONLY row-0 (122px)
+      // while leaving all unmeasured rows strictly at DEFAULT_ROW_HEIGHT (34px) so paddingBottom never explodes.
       row0.querySelector('.clipboard-record-body')!.removeAttribute('data-animating');
       act(() => {
         vi.advanceTimersByTime(50);
       });
       expect(itemsBox.style.paddingBottom).not.toBe(initialPaddingBottom);
       const settledPadding = parseFloat(itemsBox.style.paddingBottom);
-      // With only row-0 measured at 122px, averageRowHeight becomes 122 (vs default 34).
-      expect(settledPadding % 122).toBe(0);
+      expect(settledPadding % DEFAULT_ROW_HEIGHT).toBe(0);
+      let metrics = handleRef.current!.getVirtualMetrics();
+      expect(metrics.heights.get('row-0')).toBe(122);
+      expect(metrics.offsets![2] - metrics.offsets![1]).toBe(DEFAULT_ROW_HEIGHT);
 
       // Without data-animating, multiple synchronous ResizeObserver callbacks coalesce into the next frame.
       currentHeight = 160;
@@ -230,15 +238,105 @@ describe('virtualList', () => {
         fireAllObservers();
         fireAllObservers();
       });
-      expect(parseFloat(itemsBox.style.paddingBottom)).toBe(settledPadding);
+      expect(handleRef.current!.getVirtualMetrics().heights.get('row-0')).toBe(122);
       act(() => {
         vi.advanceTimersByTime(20);
       });
-      expect(parseFloat(itemsBox.style.paddingBottom) % 162).toBe(0);
+      metrics = handleRef.current!.getVirtualMetrics();
+      expect(metrics.heights.get('row-0')).toBe(162);
+      expect(metrics.offsets![2] - metrics.offsets![1]).toBe(DEFAULT_ROW_HEIGHT);
       view.unmount();
     } finally {
       vi.stubGlobal('ResizeObserver', originalRO);
       vi.useRealTimers();
     }
+  });
+
+  it('uses deterministic per-item height estimates without global average drift and keeps global scrollbar progress invariant across paging', () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `row-${i}`);
+    const estimates = ids.map((_, i) => (i % 4 === 0 ? 76 : 34));
+    const heights = new Map<string, number>([['row-0', 120]]);
+    const offsets = buildOffsets(ids, heights, DEFAULT_ROW_HEIGHT, estimates);
+    expect(offsets[1]).toBe(120);
+    expect(offsets[2] - offsets[1]).toBe(34);
+    expect(offsets[5] - offsets[4]).toBe(76);
+
+    // Continuous fractional index round-trip.
+    const frac = offsetToFractionalIndex(offsets, 120 + 17);
+    expect(frac).toBeCloseTo(1.5, 4);
+    expect(fractionalIndexToOffset(offsets, frac)).toBeCloseTo(120 + 17, 4);
+
+    // Appending page 2 and evicting head page 1 keeps thumb position steady instead of bouncing to 100% and jumping up.
+    const page1Ids = Array.from({ length: 50 }, (_, i) => `r-${i}`);
+    const page1Offsets = buildOffsets(page1Ids, new Map(), 34);
+    const page1Content = page1Offsets[50]; // 1700
+    const viewport = 400;
+    const atPage1Bottom = computeGlobalScrollbarMetrics({
+      top: page1Content - viewport,
+      height: viewport,
+      content: page1Content,
+      track: viewport,
+      pinnedOffset: 0,
+      overflow: false,
+      offsets: page1Offsets,
+      virtualRange: { totalCount: 1000, windowStartIndex: 0, hasMore: true, hasNewer: false },
+    });
+    expect(atPage1Bottom.useGlobal).toBe(true);
+    // Nowhere near 100% (track - thumbSize) when 950 rows still remain below.
+    expect(atPage1Bottom.translateY).toBeLessThan(30);
+
+    const page2Ids = Array.from({ length: 100 }, (_, i) => `r-${i}`);
+    const page2Offsets = buildOffsets(page2Ids, new Map(), 34);
+    const afterPage2Append = computeGlobalScrollbarMetrics({
+      top: page1Content - viewport,
+      height: viewport,
+      content: page2Offsets[100],
+      track: viewport,
+      pinnedOffset: 0,
+      overflow: false,
+      offsets: page2Offsets,
+      virtualRange: { totalCount: 1000, windowStartIndex: 0, hasMore: true, hasNewer: false },
+    });
+    expect(afterPage2Append.translateY).toBeCloseTo(atPage1Bottom.translateY, 1);
+
+    // Sliding window eviction of 50 head rows preserves exact thumb position.
+    const preEvictIds = Array.from({ length: 250 }, (_, i) => `r-${i}`);
+    const preEvictOffsets = buildOffsets(preEvictIds, new Map(), 34);
+    const preEvict = computeGlobalScrollbarMetrics({
+      top: 120 * 34,
+      height: viewport,
+      content: preEvictOffsets[250],
+      track: viewport,
+      pinnedOffset: 0,
+      overflow: false,
+      offsets: preEvictOffsets,
+      virtualRange: { totalCount: 1000, windowStartIndex: 0, hasMore: true, hasNewer: false },
+    });
+    const postEvictIds = Array.from({ length: 250 }, (_, i) => `r-${i + 50}`);
+    const postEvictOffsets = buildOffsets(postEvictIds, new Map(), 34);
+    const postEvict = computeGlobalScrollbarMetrics({
+      top: 70 * 34,
+      height: viewport,
+      content: postEvictOffsets[250],
+      track: viewport,
+      pinnedOffset: 0,
+      overflow: false,
+      offsets: postEvictOffsets,
+      virtualRange: { totalCount: 1000, windowStartIndex: 50, hasMore: true, hasNewer: true },
+    });
+    expect(postEvict.translateY).toBeCloseTo(preEvict.translateY, 1);
+
+    // Reaches bottom only when !hasMore.
+    const atTail = computeGlobalScrollbarMetrics({
+      top: page1Content - viewport,
+      height: viewport,
+      content: page1Content,
+      track: viewport,
+      pinnedOffset: 0,
+      overflow: false,
+      offsets: page1Offsets,
+      virtualRange: { totalCount: 1000, windowStartIndex: 950, hasMore: false, hasNewer: true },
+    });
+    expect(atTail.translateY).toBeCloseTo(viewport - atTail.thumbSize, 1);
   });
 });
