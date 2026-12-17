@@ -3397,7 +3397,7 @@ window.__groupRestore=null;
   document.querySelector('#record-shortcuts-heading').parentElement.querySelector('button').click();
   p=await waitRestored(snapshot=>snapshot.clipboardControls.shortcuts.preview.binding?.code==='Space');
   t=p.translationPreferences;c=p.clipboardControls.shortcuts;
-  if(c.pin.binding.code!=='KeyI'||!c.pin.enabled||c.preview.binding.code!=='Space'||c.preview.binding.modifiers.length!==0||!c.preview.enabled)throw Error('record action defaults were not restored');
+  if(c.pin.binding.code!=='KeyP'||!c.pin.enabled||c.preview.binding.code!=='Space'||c.preview.binding.modifiers.length!==0||!c.preview.enabled)throw Error('record action defaults were not restored');
   if(t.shortcuts.focusSearch.code!=='KeyU'||t.selectionEnabled)throw Error('record action restore changed another section');
   if(document.querySelector('#translation-shortcuts-heading'))throw Error('retired translation shortcuts section still rendered');
   document.querySelector('#global-shortcuts-heading').parentElement.querySelector('button').click();

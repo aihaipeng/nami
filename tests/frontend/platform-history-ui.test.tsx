@@ -85,9 +85,9 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('uses Control shortcuts without treating Super as Control', async () => {
     portable(); await mount();
-    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', metaKey: true });
+    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', metaKey: true, altKey: true });
     expect(calls('window_pin')).toHaveLength(0);
-    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', ctrlKey: true });
+    fireEvent.keyDown(source(), { key: 'p', code: 'KeyP', ctrlKey: true, altKey: true });
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'translation', pinned: true });
     fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', metaKey: true });
     fireEvent.keyDown(source(), { key: 'w', code: 'KeyW', ctrlKey: true });
@@ -162,7 +162,6 @@ describe('shared clipboard host and platform capabilities', () => {
         search={search}
         total={3}
         clipboard
-        shortcutsHint="K"
         primaryModifier="meta"
       />,
     );
@@ -171,7 +170,7 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
     fireEvent.click(btn);
     let dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
-    expect(within(dialog).getByText('Quick Paste Top 10 Unpinned Items').nextElementSibling?.textContent).toBe('⌘ 1-0');
+    expect(within(dialog).getByText('Quick Paste Top 9 Items').nextElementSibling?.textContent).toBe('⌘ 1-9');
 
     const ctrlSnapshot = structuredClone(macSnapshot);
     ctrlSnapshot.capabilities = { ...ctrlSnapshot.capabilities, primaryModifier: 'control' };
@@ -185,13 +184,12 @@ describe('shared clipboard host and platform capabilities', () => {
         search={search}
         total={3}
         clipboard
-        shortcutsHint="K"
         primaryModifier="control"
       />,
     );
     expect(btn.getAttribute('aria-keyshortcuts')).toBe('Control+K');
     dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
-    expect(within(dialog).getByText('Quick Paste Top 10 Unpinned Items').nextElementSibling?.textContent).toBe('Ctrl 1-0');
+    expect(within(dialog).getByText('Quick Paste Top 9 Items').nextElementSibling?.textContent).toBe('Ctrl 1-9');
     expect(dialog.textContent).not.toContain('⌘');
     view.unmount();
   });

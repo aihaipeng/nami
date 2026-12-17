@@ -27,7 +27,7 @@ export function defaultTranslationShortcuts(primary: 'meta' | 'control'): Transl
   return {
     openTranslation: { code: 'F1', modifiers: [] },
     screenshotTranslation: { code: 'F2', modifiers: [] },
-    pin: key('KeyP'),
+    pin: key('KeyP', 'alt'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),
     openSettings: key('Comma'),
@@ -82,11 +82,26 @@ export function matchesBinding(binding: KeyBinding | null, event: { code?: strin
   return Boolean(binding && pressed && sameBinding(binding, pressed));
 }
 
-export function commandKeyLabel(binding: KeyBinding | null, macos: boolean, t: Translate) {
+const ARIA_MODIFIER_MAP: Readonly<Record<ShortcutModifier, string>> = {
+  control: 'Control',
+  alt: 'Alt',
+  shift: 'Shift',
+  meta: 'Meta',
+};
+
+export function ariaKeyShortcuts(binding: KeyBinding | null | undefined, primaryModifier?: 'meta' | 'control') {
   const value = binding && normalizeBinding(binding);
-  if (!value || value.modifiers.length !== 1 || value.modifiers[0] !== 'meta') return;
-  const key = keycapLabels(value, macos, t).at(-1);
-  return key && [...key].length === 1 ? key : undefined;
+  if (!value) return undefined;
+  let key = value.code;
+  if (key.startsWith('Key')) key = key.slice(3);
+  else if (key.startsWith('Digit')) key = key.slice(5);
+  const modifiers = new Set<ShortcutModifier>(
+    primaryModifier === 'control'
+      ? value.modifiers.map((modifier) => (modifier === 'meta' ? 'control' : modifier))
+      : value.modifiers,
+  );
+  const ordered = modifierOrder.filter((modifier) => modifiers.has(modifier));
+  return [...ordered.map((modifier) => ARIA_MODIFIER_MAP[modifier]), key].join('+');
 }
 
 const ERROR_MODIFIER_MAP: Readonly<Record<string, ShortcutModifier>> = {

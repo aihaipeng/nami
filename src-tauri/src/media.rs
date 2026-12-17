@@ -1867,7 +1867,6 @@ mod tests {
             cursor: None,
             has_more: false,
             total_records: 0,
-            pin_paste_keys: Vec::new(),
         };
         rewrite_page_source_icons(&mut page);
         assert_eq!(

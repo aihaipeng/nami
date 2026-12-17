@@ -171,14 +171,6 @@ fn emit_changed(app: &AppHandle, immediate: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) async fn sync_pin_paste_keys(app: &AppHandle) -> Result<(), String> {
-    let changed_keys = database(app, HistoryDatabase::reconcile_pin_paste_keys).await?;
-    if changed_keys {
-        changed_immediate(app)?;
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum PayloadMode {
     Stored,

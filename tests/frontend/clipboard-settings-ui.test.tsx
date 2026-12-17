@@ -146,7 +146,7 @@ describe('clipboard recording settings', () => {
     expect(screen.queryByRole('group', { name: 'Quick Translate' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Window6' }));
     fireEvent.click(screen.getByRole('button', { name: 'Quick Translate4' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Clipboard16' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard15' }));
 
     const windowEl = screen.getByRole('group', { name: 'Window' });
     expect(within(windowEl).queryAllByRole('checkbox')).toHaveLength(0);
@@ -154,7 +154,7 @@ describe('clipboard recording settings', () => {
     expect(allRowTitles(windowEl)).toEqual([
       'Hide Window', 'Focus Input', 'Switch Item', 'Pin / Unpin Window', 'Show Shortcuts', 'Open Settings',
     ]);
-    expect(allRowKeys(windowEl)).toEqual(['Esc', '⌘F', '↑/↓', '⌘P', '⌘K', '⌘,']);
+    expect(allRowKeys(windowEl)).toEqual(['Esc', '⌘F', '↑/↓', '⌥⌘P', '⌘K', '⌘,']);
     expect(document.querySelectorAll('.settings-shortcut-sep')).toHaveLength(2);
 
     const quickTranslateEl = screen.getByRole('group', { name: 'Quick Translate' });
@@ -168,12 +168,12 @@ describe('clipboard recording settings', () => {
     expect(within(clipboardEl).queryAllByRole('button')).toHaveLength(0);
     expect(allRowTitles(clipboardEl)).toEqual([
       'Paste as Plain Text / Path / Image Text', 'Translate', 'Pin / Unpin', 'Add / Remove Tag', 'Delete', 'Clear History',
-      'Paste', 'Copy', 'Quick Paste Top 10 Unpinned Items', 'Quick Paste Pinned Items', 'Preview', 'Open Link, Email, or File',
+      'Paste', 'Copy', 'Quick Paste Top 9 Items', 'Preview', 'Open Link, Email, or File',
       'Add / Edit Note', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Tag',
     ]);
     expect(allRowKeys(clipboardEl)).toEqual([
-      '⌘↵', '⌘T', '⌘I', '⌘D', '⌘⌫', '⌥⌘⌫',
-      '↵', '⌘C', '⌘1-0', '⌘Letter', 'Space', '⌘O', '⌘N', '⇧Tab', 'Tab', '←/→',
+      '⌘↵', '⌘T', '⌘P', '⌘D', '⌘⌫', '⌥⌘⌫',
+      '↵', '⌘C', '⌘1-9', 'Space', '⌘O', '⌘N', '⇧Tab', 'Tab', '←/→',
     ]);
 
     expect(screen.queryByRole('group', { name: 'Record Actions' })).toBeNull();

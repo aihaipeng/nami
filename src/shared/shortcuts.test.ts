@@ -12,7 +12,8 @@ describe('translation shortcuts', () => {
     expect(defaultTranslationShortcuts('control').screenshotTranslation).toEqual({ code: 'F2', modifiers: [] });
     expect(shortcuts.showShortcuts).toEqual({ code: 'KeyK', modifiers: ['meta'] });
     expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
-    expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['meta'] });
+    expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['alt', 'meta'] });
+    expect(defaultTranslationShortcuts('control').pin).toEqual({ code: 'KeyP', modifiers: ['control', 'alt'] });
     expect(defaultTranslationShortcuts('control').focusSearch).toEqual({ code: 'KeyF', modifiers: ['control'] });
   });
 
@@ -27,7 +28,7 @@ describe('translation shortcuts', () => {
 
   it('matches a keyboard event and rejects reserved, clipboard, and duplicate bindings', () => {
     expect(matchesBinding(shortcuts.focusSearch, { key: 'f', code: 'KeyF', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true);
-    expect(matchesBinding(shortcuts.pin, { key: 'p', code: 'KeyP', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true);
+    expect(matchesBinding(shortcuts.pin, { key: 'p', code: 'KeyP', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBe(true);
     expect(shortcutError('pin', { code: 'KeyW', modifiers: ['meta'] }, shortcuts)).toBeNull();
     expect(shortcutError('pin', { code: 'KeyZ', modifiers: ['meta', 'shift'] }, shortcuts)).toBeNull();
     expect(shortcutError('focusSearch', { code: 'Backquote', modifiers: ['control'] }, shortcuts)).toBe('shortcut_clipboard');

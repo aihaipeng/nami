@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { Check, Mail, Pencil, Pipette, Plus, Type, X } from 'lucide-react';
 import type { ViewProps } from '../App';
+import { translationShortcutEnabled } from './contracts';
 import { WebUrlIcon } from '../clipboard/TextKindIcons';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -8,6 +9,7 @@ import { bookmarkColorVar, MAX_BOOKMARK_GROUPS, type BookmarkGroup } from './boo
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { HistoryWordmark } from './HistoryWordmark';
 import type { MessageKey } from './i18n';
+import { ariaKeyShortcuts } from './shortcuts';
 import { suppressHover } from './windowMoveGuard';
 
 export type HistoryFilterId = 'all' | ClipboardKind | `bookmark:${string}`;
@@ -39,10 +41,6 @@ function FilterCategoryIcon({ id }: { id: 'all' | ClipboardKind }) {
   return <Pipette className="history-filter-svg" aria-hidden="true" />;
 }
 
-function CommandHint({ letter }: { letter: string }) {
-  return <span className="history-command-hint" aria-hidden="true">{letter}</span>;
-}
-
 export function RecordToolbar({
   t,
   snapshot,
@@ -53,8 +51,6 @@ export function RecordToolbar({
   onDetailsToggle,
   onClearHistory,
   clearHistoryDisabled = false,
-  searchHint,
-  pinHint,
   active = true,
   bookmarkId = null,
   kind = null,
@@ -71,7 +67,6 @@ export function RecordToolbar({
   query: string; onQuery: (value: string) => void;
   search: RefObject<HTMLInputElement | null>; onDetailsToggle?: () => void;
   onClearHistory?: () => void; clearHistoryDisabled?: boolean;
-  searchHint?: string; pinHint?: string;
   active?: boolean; bookmarkId?: string | null; kind?: ClipboardKind | null;
   bookmarkGroups?: readonly BookmarkGroup[];
   onFilterChange?: (bookmarkId: string | null, kind: ClipboardKind | null) => void;
@@ -86,8 +81,13 @@ export function RecordToolbar({
   const state = snapshot.window;
   const detailSide = state.clipboardDetailSide ?? 'right';
   const detailsChevron = state.clipboardDetailVisible !== (detailSide === 'left') ? 'chevron.left' : 'chevron.right';
-  const keyShortcutModifier = snapshot.capabilities.primaryModifier === 'control' ? 'Control' : 'Meta';
   const clearShortcutAria = snapshot.capabilities.primaryModifier === 'control' ? 'Control+Alt+Backspace' : 'Alt+Meta+Backspace';
+  const focusSearchAria = translationShortcutEnabled(snapshot.translationPreferences, 'focusSearch')
+    ? ariaKeyShortcuts(snapshot.translationPreferences.shortcuts.focusSearch, snapshot.capabilities.primaryModifier)
+    : undefined;
+  const pinWindowAria = translationShortcutEnabled(snapshot.translationPreferences, 'pin')
+    ? ariaKeyShortcuts(snapshot.translationPreferences.shortcuts.pin, snapshot.capabilities.primaryModifier)
+    : undefined;
   const searchLabel = t('searchClipboard');
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterActiveId, setFilterActiveId] = useState<FilterOptionId>('all');
@@ -265,7 +265,7 @@ export function RecordToolbar({
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
   }}>
     <HistoryWordmark />
-    <label className="history-search">{searchHint ? <CommandHint letter={searchHint} /> : <HistoryIcon name="magnifyingglass" />}<input ref={search} type="search" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={searchHint ? `${keyShortcutModifier}+${searchHint}` : undefined} value={query} onFocus={() => { clearFilterOrigin(); setFilterOpen(false); }} onChange={(event) => onQuery(event.target.value)} />
+    <label className="history-search"><HistoryIcon name="magnifyingglass" /><input ref={search} type="search" autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} aria-label={searchLabel} placeholder={searchLabel} aria-keyshortcuts={focusSearchAria} value={query} onFocus={() => { clearFilterOrigin(); setFilterOpen(false); }} onChange={(event) => onQuery(event.target.value)} />
       <button type="button" hidden={!query} aria-label={t('clearSearch')} onClick={() => { onQuery(''); search.current?.focus(); }}><X aria-hidden="true" /></button>
     </label>
     {onFilterChange && <button
@@ -508,7 +508,7 @@ export function RecordToolbar({
       disabled={clearHistoryDisabled}
       onClick={onClearHistory}
     ><HistoryIcon name="trash" /></button>}
-    <button type="button" className="icon-button history-pin" aria-label={t(state.clipboardPinned ? 'unpin' : 'pin')} aria-pressed={state.clipboardPinned} aria-keyshortcuts={pinHint ? `${keyShortcutModifier}+${pinHint}` : undefined} onClick={() => void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned })}>{pinHint ? <CommandHint letter={pinHint} /> : <HistoryIcon name={state.clipboardPinned ? 'pin.fill' : 'pin'} />}</button>
+    <button type="button" className="icon-button history-pin" aria-label={t(state.clipboardPinned ? 'unpin' : 'pin')} aria-pressed={state.clipboardPinned} aria-keyshortcuts={pinWindowAria} onClick={() => void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned })}><HistoryIcon name={state.clipboardPinned ? 'pin.fill' : 'pin'} /></button>
     <button type="button" className="icon-button records-details" aria-label={t(state.clipboardDetailVisible ? 'collapseDetails' : 'expandDetails')} aria-expanded={state.clipboardDetailVisible} data-detail-side={detailSide} onClick={onDetailsToggle ?? (() => { void command('records_details_toggle'); })}><HistoryIcon name={detailsChevron} /></button>
   </header>;
 }

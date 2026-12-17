@@ -667,16 +667,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     disclosureGroup: 'clipboard',
     sectionTitleKey: 'clipboard',
     titleKey: 'clipboardQuickPaste',
-    titleArgs: { count: '10' },
-    secondary: true,
-  },
-  {
-    key: 'shortcuts.quickPastePinned',
-    page: 'shortcuts',
-    disclosureGroup: 'clipboard',
-    sectionTitleKey: 'clipboard',
-    titleKey: 'clipboardQuickPastePinned',
-    keywords: ['pinned', 'quick paste', 'letter', '置顶', '字母', '快速粘贴'],
+    titleArgs: { count: '9' },
+    keywords: ['quick paste', 'pinned', '快速粘贴', '置顶'],
     secondary: true,
   },
   {

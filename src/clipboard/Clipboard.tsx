@@ -19,8 +19,7 @@ import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/H
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardClearHistoryKey, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
-import { translationShortcutEnabled } from '../shared/contracts';
-import { commandKeyLabel, editsText, matchesBinding, sameBinding, shortcutActions, type KeyBinding } from '../shared/shortcuts';
+import { matchesBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { clearMediaSessionCache, ClipboardMedia, invalidateAllFilesPreviews, invalidateFilesPreview, notifyClipboardListScroll } from './ClipboardMedia';
@@ -455,10 +454,24 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       isFavorite: editingBookmarkMarked,
     })
     : undefined;
-  const quickPasteCandidates = useMemo(
-    () => clipboard.page.homeSlotIds ?? ordinary.slice(0, QUICK_PASTE_DIGITS.length).map(row => row.id),
-    [ordinary, clipboard.page.homeSlotIds],
-  );
+  const quickPasteCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const row of pinned) {
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+      ids.push(row.id);
+      if (ids.length === QUICK_PASTE_DIGITS.length) return ids;
+    }
+    const ordinaryTop = clipboard.page.homeSlotIds ?? ordinary.map((row) => row.id);
+    for (const id of ordinaryTop) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      if (ids.length === QUICK_PASTE_DIGITS.length) break;
+    }
+    return ids;
+  }, [pinned, ordinary, clipboard.page.homeSlotIds]);
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const bookmarkModalOpen = groupDialog !== null || deleteGroupDialog !== null || pickerTarget !== null;
   const editorBlocked = editing !== null || bookmarkModalOpen || clearDialog !== null || Boolean(snapshot.window.recordsEditorOpen);
@@ -466,19 +479,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   menuGate.current.active = active;
   menuGate.current.blocked = editorBlocked || pendingDelete !== null;
   const showQuickPasteHints = commandHeld && quickPaste;
-  const commandHints = commandHeld && !menuOpen && !editorBlocked && !pendingDelete;
   const shortcuts = useMemo(() => clipboardPanelShortcuts(snapshot), [snapshot]);
-  const commandLetter = (binding: KeyBinding | null) => {
-    if (!binding) return;
-    const letter = commandKeyLabel(binding, snapshot.capabilities.platform === 'macos', t);
-    if (!letter) return;
-    const blocked = shortcuts.some((local) => local.enabled && !local.globalConflict && local.binding && clipboardShortcutAvailable(snapshot, native, local.action) && sameBinding(local.binding, binding));
-    return blocked ? undefined : letter;
-  };
-  const windowShortcut = (action: 'pin' | 'focusSearch' | 'showShortcuts') => {
-    const binding = snapshot.translationPreferences.shortcuts[action];
-    return commandHints && translationShortcutEnabled(snapshot.translationPreferences, action) ? commandLetter(binding) : undefined;
-  };
   const first = useMemo(() => records.find((record) => !record.isPinned) ?? records[0], [records]);
   const targetOnMouseMove = useRecordPointer();
   const lockPointerHover = useCallback(() => {
@@ -1487,17 +1488,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (!key.repeat && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError && id) void useRecord(id, 'paste');
       return;
     }
-    const letter = /^Key([BEGHIJLMQRUY])$/.exec(key.code)?.[1];
-    const pinPaste = letter && (clipboard.page.pinPasteKeys ?? []).find((item) => item.key === letter);
-    const letterTaken = editsText(key)
-      || Boolean(action)
-      || globalBinding
-      || shortcutActions.some((action) => translationShortcutEnabled(snapshot.translationPreferences, action) && matchesBinding(snapshot.translationPreferences.shortcuts[action], key));
-    if (quickPaste && pinPaste && isQuickPasteModifier(key) && !letterTaken) {
-      key.preventDefault();
-      if (!key.repeat && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError) void useRecord(pinPaste.id, 'paste');
-      return;
-    }
 
     const categoryDirection = clipboardCategoryArrowDirection(shortcuts, snapshot, key, input);
     if (categoryDirection) {
@@ -1973,7 +1963,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const renderRow = useCallback((record: ClipboardRecord, tabbable: boolean, detachedTop?: number) => {
     const visible = visibleIds.has(record.id);
     const quickKey = quickPaste && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError
-      ? (record.isPinned ? record.pinPasteKey : quickSlotById.get(record.id))
+      ? quickSlotById.get(record.id)
       : undefined;
     const quickHint = showHintsNow ? quickKey : undefined;
     const reorderable = record.isPinned ? canReorderPinned : (canReorderFavorites && record.isFavorite);
@@ -2061,8 +2051,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onDetailsToggle={() => { void toggleDetails(); }}
       onClearHistory={() => { void openClearHistoryDialog(document.activeElement === search.current); }}
       clearHistoryDisabled={!canClearHistory}
-      searchHint={windowShortcut('focusSearch')}
-      pinHint={windowShortcut('pin')}
       active={active && !menuOpen && editing === null && pickerTarget === null && !pendingDelete && clearDialog === null}
       bookmarkId={bookmarkId}
       kind={kindFilter}
@@ -2111,7 +2099,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard shortcutsHint={windowShortcut('showShortcuts')} primaryModifier={primaryModifier} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
+    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canCopy={native && !snapshot.storageError && snapshot.capabilities.clipboardWrite} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={() => closeMenu()} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action, pointer) => {
       closeMenu(pointer);
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);

@@ -14,7 +14,7 @@ import {
   isClipboardCopyKey,
   quickPasteDigitSlot,
 } from './clipboardShortcuts';
-import { editsText, matchesBinding, recordWindowActions, sameBinding, shortcutActions } from './shortcuts';
+import { matchesBinding, recordWindowActions, sameBinding } from './shortcuts';
 
 export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm, .bookmark-dialog';
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
@@ -130,15 +130,6 @@ export function classifyClipboardRightKey(
   if (!inTranslateView && quickPaste && isQuickPasteModifier(event)) {
     if (quickPasteDigitSlot(event.code, shortcuts, snapshot) !== null) {
       return { focusClipboard: false, repeatable: false };
-    }
-    if (/^Key([BEGHIJLMQRUY])$/.test(event.code)) {
-      const letterTaken = editsText(event)
-        || Boolean(action)
-        || globalBinding
-        || shortcutActions.some((name) => translationShortcutEnabled(preferences, name) && matchesBinding(preferences.shortcuts[name], event));
-      if (!letterTaken) {
-        return { focusClipboard: false, repeatable: false };
-      }
     }
   }
 

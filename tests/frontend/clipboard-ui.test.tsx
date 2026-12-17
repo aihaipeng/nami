@@ -28,8 +28,7 @@ const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
 function page(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
   const onlyBookmarked = Boolean(favoritesOnly || bookmarkId);
   const matches = records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId || record.isFavorite) && (!onlyBookmarked || record.isFavorite || Boolean(record.bookmarkId)) && (!kind || recordFilterKind(record) === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
-  const pinPasteKeys = records.flatMap((record) => record.isPinned && record.pinPasteKey ? [{ id: record.id, key: record.pinPasteKey }] : []);
-  return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length, ...(pinPasteKeys.length ? { pinPasteKeys } : {}) };
+  return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };
 }
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-record-id="${id}"]`)!;
 const clickRowMenu = (id: string, name: string) => {
@@ -231,7 +230,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 10 Unpinned Items': '⌘ 1-0', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Items': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -243,15 +242,15 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste', 'Copy', 'Quick Paste Top 10 Unpinned Items', 'Preview', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Tag',
+        'Paste', 'Copy', 'Quick Paste Top 9 Items', 'Preview', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Tag',
         'Paste as Plain Text / Path / Image Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Add / Remove Tag', 'Add / Edit Note', 'Delete', 'Clear History',
       ],
       ['Delete Tag in Menu', 'Edit Tag in Menu'],
       ['Open Clipboard History', 'Hide Window', 'Focus Search', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
     ]);
-    const quickPaste = within(dialog).getByText('Quick Paste Top 10 Unpinned Items').nextElementSibling!;
+    const quickPaste = within(dialog).getByText('Quick Paste Top 9 Items').nextElementSibling!;
     const quickCaps = Array.from(quickPaste.querySelectorAll<HTMLElement>('.history-shortcut-keycap'));
-    expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-0']);
+    expect(quickCaps.map((node) => node.textContent)).toEqual(['⌘', '1-9']);
     expect(quickCaps.map((node) => node.dataset.single)).toEqual(['true', undefined]);
     const deleteBmCap = within(dialog).getByText('Delete Tag in Menu').nextElementSibling!.querySelector<HTMLElement>('.history-shortcut-keycap')!;
     expect(deleteBmCap.textContent).toBe('⌫');
@@ -260,7 +259,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Item').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开筛选菜单': '⇧ Tab', '切换详情视图': 'Tab', '切换类型或标签': '← →', '快速粘贴前 10 条未置顶记录': '⌘ 1-0', '打开链接、邮件或文件': '⌘ O', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换条目': '↑ ↓', '打开筛选菜单': '⇧ Tab', '切换详情视图': 'Tab', '切换类型或标签': '← →', '快速粘贴前 9 条记录': '⌘ 1-9', '打开链接、邮件或文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '标签', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -1239,7 +1238,7 @@ describe('database clipboard history', () => {
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
       ['Translate', '⌘T'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(items.every((item) => item.children.length === 3)).toBe(true);
     expect(items.at(-1)?.classList.contains('clipboard-menu-delete')).toBe(true);
@@ -1352,13 +1351,13 @@ describe('database clipboard history', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Image Text', '⌘↵'], ['Copy', '⌘C'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/',
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/',
       ['Delete', '⌘⌫'],
     ]);
     const pinItem = within(menu).getByRole('menuitem', { name: 'Pin' });
     expect([...pinItem.querySelectorAll<HTMLElement>('.record-shortcut-modifiers > span')].map((key) => [key.textContent, key.dataset.single])).toEqual([['⌘', 'true']]);
     const pinKey = pinItem.querySelector<HTMLElement>('.record-shortcut-key')!;
-    expect(pinKey.textContent).toBe('I');
+    expect(pinKey.textContent).toBe('P');
     expect(pinKey.classList.contains('history-shortcut-keycap')).toBe(true);
     expect(pinKey.dataset.single).toBe('true');
     fireEvent.scroll(menu);
@@ -2241,7 +2240,7 @@ describe('database clipboard history', () => {
     expect(hook.result.current.page.records).toHaveLength(130);
   });
 
-  it('pastes the first nine unpinned results using fixed Command digits in each group', async () => {
+  it('pastes the top nine results sequentially from pinned items downward using Command digits in each group', async () => {
     records.splice(0, 0, records.pop()!);
     for (let index = 2; index <= 10; index++) records.push({ ...records[1], id: `item-${index}`, kind: index % 2 === 0 ? 'image' : 'text', isFavorite: index === 4, bookmarkId: index === 4 ? 'bm-1' : null });
     await mount('clipboard');
@@ -2249,19 +2248,23 @@ describe('database clipboard history', () => {
     const search = screen.getByRole('searchbox');
     const digit = (number: number, extra = {}) => fireEvent.keyDown(search, { key: String(number), code: `Digit${number}`, metaKey: true, ...extra });
     await act(async () => { for (let index = 1; index <= 9; index++) digit(index); });
+    const expectedIds = ['pinned', 'first', 'item-2', 'item-3', 'item-4', 'item-5', 'item-6', 'item-7', 'item-8'];
     for (let index = 1; index <= 9; index++) {
-      expect(calls('clipboard_record_use')[index - 1]?.[1]).toEqual({ recordId: index === 1 ? 'first' : `item-${index}`, action: 'paste' });
+      expect(calls('clipboard_record_use')[index - 1]?.[1]).toEqual({ recordId: expectedIds[index - 1], action: 'paste' });
     }
-    digit(1, { repeat: true }); digit(1, { isComposing: true }); digit(1, { shiftKey: true });
+    digit(1, { repeat: true }); digit(1, { isComposing: true }); digit(1, { shiftKey: true }); digit(0);
     expect(calls('clipboard_record_use')).toHaveLength(9);
     selectFooterFilter('image');
     await waitFor(() => expect(listRows()).toHaveLength(5));
     await act(async () => { digit(2); digit(6); });
-    expect(calls('clipboard_record_use').slice(9).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
+    expect(calls('clipboard_record_use').slice(9).map(([, args]) => args)).toEqual([{ recordId: 'item-2', action: 'paste' }]);
     selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    await act(async () => { digit(1); digit(2); });
-    expect(calls('clipboard_record_use').slice(10).map(([, args]) => args)).toEqual([{ recordId: 'item-4', action: 'paste' }]);
+    await act(async () => { digit(1); digit(2); digit(3); });
+    expect(calls('clipboard_record_use').slice(10).map(([, args]) => args)).toEqual([
+      { recordId: 'pinned', action: 'paste' },
+      { recordId: 'item-4', action: 'paste' },
+    ]);
   });
 
   it('refreshes an active query after search preferences change and never pastes a stale numbered result', async () => {
@@ -2319,12 +2322,13 @@ describe('database clipboard history', () => {
     const hold = () => fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
     expect(hint('first')).toBeUndefined();
     hold();
-    expect(hint('first')).toBe('1');
-    expect(hint('image')).toBe('2');
-    expect(hint('pinned')).toBeUndefined();
+    expect(hint('pinned')).toBe('1');
+    expect(hint('first')).toBe('2');
+    expect(hint('image')).toBe('3');
     selectFooterFilter('image');
     await waitFor(() => expect(hint('image')).toBe('1'));
     expect(hint('first')).toBeUndefined();
+    expect(hint('pinned')).toBeUndefined();
     fireEvent.keyUp(search, { key: '1', code: 'Digit1', metaKey: true });
     expect(hint('image')).toBe('1');
     fireEvent.keyUp(search, { key: 'Meta', code: 'MetaLeft' });
@@ -2335,7 +2339,7 @@ describe('database clipboard history', () => {
     expect(hint('image')).toBeUndefined();
   });
 
-  it('replaces the pin, search, and shortcut icons with their Command letters while Command is held', async () => {
+  it('keeps search, pin, and shortcut chrome icons unchanged while Command is held, leaving only row number badges', async () => {
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(2));
     const pin = () => screen.getByRole('button', { name: 'Pin window' });
@@ -2348,23 +2352,21 @@ describe('database clipboard history', () => {
     expect(screen.getByRole('button', { name: 'Expand preview' }).querySelector('.history-symbol')).toBeTruthy();
     const hold = (extra: Record<string, boolean> = {}) => fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true, ...extra });
     hold();
-    expect(pin().querySelector('.history-command-hint')?.textContent).toBe('P');
-    expect(searchIcon()?.textContent).toBe('F');
-    expect(keys().querySelector('.history-command-hint')?.textContent).toBe('K');
-    expect(pin().querySelector('.history-symbol')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Expand preview' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('chevron.right');
-    fireEvent.keyDown(search, { key: 'Shift', code: 'ShiftLeft', metaKey: true, shiftKey: true });
-    expect(pin().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
     expect(document.querySelector('.history-command-hint')).toBeNull();
-    hold();
-    fireEvent.keyUp(search, { key: 'Meta', code: 'MetaLeft' });
     expect(pin().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
+    expect(searchIcon()?.getAttribute('data-symbol')).toBe('magnifyingglass');
+    expect(keys().querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
+    expect(screen.getByRole('button', { name: 'Expand preview' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('chevron.right');
+    expect(row('pinned').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('1');
+    expect(row('first').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('2');
+    fireEvent.keyUp(search, { key: 'Meta', code: 'MetaLeft' });
+    expect(row('pinned').querySelector('.clipboard-quick-paste-hint')).toBeNull();
     hold();
     fireEvent.blur(window);
-    expect(document.querySelector('.history-command-hint')).toBeNull();
+    expect(row('pinned').querySelector('.clipboard-quick-paste-hint')).toBeNull();
   });
 
-  it('keeps a chrome icon when its shortcut is not an available plain Command letter', async () => {
+  it('retains chrome icons even across remapped or disabled window shortcuts while Command is held', async () => {
     const preferences = bridge.snapshot.translationPreferences;
     preferences.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['meta'] };
     preferences.shortcuts.pin = { code: 'KeyP', modifiers: ['alt', 'meta'] };
@@ -2376,11 +2378,13 @@ describe('database clipboard history', () => {
     expect(document.querySelector('.history-search > .history-symbol')?.getAttribute('data-symbol')).toBe('magnifyingglass');
     expect(screen.getByRole('button', { name: 'Pin window' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('pin');
     expect(screen.getByRole('button', { name: 'Shortcuts' }).querySelector('.history-symbol')?.getAttribute('data-symbol')).toBe('keyboard');
+    expect(document.querySelector('.history-command-hint')).toBeNull();
     preferences.shortcuts.focusSearch = { code: 'KeyJ', modifiers: ['meta'] };
     bridge.snapshot.clipboardControls.shortcuts.favorite.binding = { code: 'KeyD', modifiers: ['meta'] };
     await emit('clipboard_controls_changed', bridge.snapshot.clipboardControls);
     await emit('translation_preferences_changed', preferences);
-    expect(document.querySelector('.history-search > .history-command-hint')?.textContent).toBe('J');
+    expect(document.querySelector('.history-command-hint')).toBeNull();
+    expect(document.querySelector('.history-search > .history-symbol')?.getAttribute('data-symbol')).toBe('magnifyingglass');
   });
 
   it('replaces row icons with centered 18px Command badges and overlays top-left on iconless image or expanded note rows', async () => {
@@ -2405,8 +2409,8 @@ describe('database clipboard history', () => {
       { id: 'img-file', date: '2026-11-16T00:00:03Z', kind: 'files', text: '["/Users/demo/Pictures/photo.png"]', title: '', isFavorite: false, isPinned: false },
       { id: 'note-text', date: '2026-11-16T00:00:02Z', kind: 'text', text: 'Expanded body line 1\nExpanded body line 2', title: 'Text note', isFavorite: false, isPinned: false },
       { id: 'note-image', date: '2026-11-16T00:00:01Z', kind: 'image', text: '', title: 'Image note', isFavorite: false, isPinned: false },
-      { id: 'pinned', date: '2026-11-15T00:00:02Z', kind: 'files', text: '["/tmp/missing.txt"]', title: '', isFavorite: true, isPinned: true, pinPasteKey: 'B' },
-      { id: 'pinned-note-file', date: '2026-11-15T00:00:01Z', kind: 'files', text: '["/tmp/kept.txt"]', title: 'File note', isFavorite: false, isPinned: true, pinPasteKey: 'E' },
+      { id: 'pinned', date: '2026-11-15T00:00:02Z', kind: 'files', text: '["/tmp/missing.txt"]', title: '', isFavorite: true, isPinned: true },
+      { id: 'pinned-note-file', date: '2026-11-15T00:00:01Z', kind: 'files', text: '["/tmp/kept.txt"]', title: 'File note', isFavorite: false, isPinned: true },
     ];
     const filesById: Record<string, { path: string; name: string; exists: boolean; isDir: boolean; isImage: boolean; iconDataUrl: null }[]> = {
       pinned: [{ path: '/tmp/missing.txt', name: 'missing.txt', exists: false, isDir: false, isImage: false, iconDataUrl: null }],
@@ -2439,7 +2443,7 @@ describe('database clipboard history', () => {
 
       // Text row: flat 18x18 centered replacement with underlying icon kept mounted at opacity 0.
       const firstBadge = badge('first')!;
-      expect(firstBadge.textContent).toBe('1');
+      expect(firstBadge.textContent).toBe('3');
       expect(firstBadge.getAttribute('aria-hidden')).toBe('true');
       expect(row('first').dataset.quickHint).toBe('replace');
       const firstStyle = getComputedStyle(firstBadge);
@@ -2456,15 +2460,16 @@ describe('database clipboard history', () => {
 
       // Missing file & single-image file rows: icon stack / thumb kept mounted and fully hidden.
       expect(row('pinned').dataset.quickHint).toBe('replace');
-      expect(badge('pinned')?.textContent).toBe('B');
+      expect(badge('pinned')?.textContent).toBe('1');
       expect(opacityOf(missingFileIconBefore)).toBe('0');
+      expect(badge('pinned-note-file')?.textContent).toBe('2');
       expect(row('img-file').dataset.quickHint).toBe('replace');
-      expect(badge('img-file')?.textContent).toBe('3');
+      expect(badge('img-file')?.textContent).toBe('5');
       expect(opacityOf(imageFileThumbBefore)).toBe('0');
 
       // Pure image row: top-left overlay aligned on the same x-axis; image stays visible.
       const imageBadge = badge('image-row')!;
-      expect(imageBadge.textContent).toBe('2');
+      expect(imageBadge.textContent).toBe('4');
       expect(row('image-row').dataset.quickHint).toBe('overlay');
       const imageBadgeStyle = getComputedStyle(imageBadge);
       expect(imageBadgeStyle.left).toBe('8px');
@@ -2502,8 +2507,7 @@ describe('database clipboard history', () => {
     } finally { style.remove(); }
   });
 
-  it('pastes a pinned record from its saved Command letter, including when that row is filtered out', async () => {
-    records[1].pinPasteKey = 'B';
+  it('assigns 1..9 sequentially from pinned items across unfiltered and filtered lists and ignores legacy letter paste', async () => {
     records.push({ ...records[0], id: 'second', text: 'Second text' });
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
@@ -2513,37 +2517,39 @@ describe('database clipboard history', () => {
     // while visual badges appear only while Command is pressed.
     expect(hint('pinned')).toBeUndefined();
     expect(hint('first')).toBeUndefined();
-    expect(row('pinned').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+B');
-    expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
-    expect(row('second').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
+    expect(row('pinned').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
+    expect(row('first').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
+    expect(row('second').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+3');
     fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
-    expect(hint('pinned')).toBe('B');
-    expect(hint('first')).toBe('1');
-    expect(hint('second')).toBe('2');
-    expect(row('pinned').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+B');
+    expect(hint('pinned')).toBe('1');
+    expect(hint('first')).toBe('2');
+    expect(hint('second')).toBe('3');
+    expect(row('pinned').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
     const press = (code: string, extra = {}) => fireEvent.keyDown(search, { key: code.slice(3).toLowerCase(), code, metaKey: true, ...extra });
-    press('KeyB');
-    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'paste' });
     fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'paste' });
+    fireEvent.keyDown(search, { key: '2', code: 'Digit2', metaKey: true });
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'paste' });
+    press('KeyB');
     press('KeyB', { repeat: true });
-    press('KeyB', { isComposing: true });
-    press('KeyB', { shiftKey: true });
-    press('KeyA');
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true, repeat: true });
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true, isComposing: true });
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true, shiftKey: true });
     expect(calls('clipboard_record_use')).toHaveLength(2);
     clickRowMenu('pinned', 'Delete');
     await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-    press('KeyB');
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
     expect(calls('clipboard_record_use')).toHaveLength(2);
     fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     fireEvent.change(search, { target: { value: 'Second' } });
     await waitFor(() => expect(listRows()).toHaveLength(1));
     expect(row('pinned').hidden).toBe(true);
-    press('KeyB');
-    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'paste' });
-    const { shortcuts } = bridge.snapshot.clipboardControls;
-    await emit('clipboard_controls_changed', { shortcuts: { ...shortcuts, favorite: { ...shortcuts.favorite, binding: { code: 'KeyB', modifiers: ['meta'] } } } });
+    fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+    expect(hint('second')).toBe('1');
+    expect(row('second').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'second', action: 'paste' });
     press('KeyB');
     expect(calls('clipboard_record_use')).toHaveLength(3);
   });
@@ -2584,7 +2590,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', shiftKey: true });
     fireEvent.keyDown(search, { key: 'd', code: 'KeyD', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkId: null }));
-    fireEvent.keyDown(search, { key: 'i', code: 'KeyI', metaKey: true });
+    fireEvent.keyDown(search, { key: 'p', code: 'KeyP', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pin' }));
     expect(calls('records_details_toggle')).toHaveLength(1);
     expect(calls('clipboard_record_use').map(([, args]) => args)).toEqual([{ recordId: 'pinned', action: 'activate' }]);
@@ -4251,7 +4257,7 @@ describe('database clipboard history', () => {
     expect(document.activeElement).toBe(first);
     expect(calls('clipboard_query')).toHaveLength(2);
     const retry = within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' });
-    const quickPaste = () => fireEvent.keyDown(first, { key: '1', code: 'Digit1', metaKey: true });
+    const quickPaste = () => fireEvent.keyDown(first, { key: '2', code: 'Digit2', metaKey: true });
     quickPaste();
     expect(calls('clipboard_record_use')).toHaveLength(0);
     await user.click(retry);
@@ -4398,7 +4404,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_open_target').at(-1)?.[1]).toEqual({ recordId: 'link-row', execute: false, fileIndex: undefined });
     expect(menuLayout(linkMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open Link', '⌘O'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(linkMenu).getByRole('menuitem', { name: 'Open Link' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'link-row', execute: true }));
@@ -4408,7 +4414,7 @@ describe('clipboard open target', () => {
     const mailMenu = await screen.findByRole('menu');
     expect(menuLayout(mailMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Send Email', '⌘O'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     const sendEmailItem = within(mailMenu).getByRole('menuitem', { name: 'Send Email' });
     expect(sendEmailItem.querySelector('svg.lucide-send')).toBeTruthy();
@@ -4421,7 +4427,7 @@ describe('clipboard open target', () => {
     const colorMenu = await screen.findByRole('menu');
     expect(menuLayout(colorMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -4435,7 +4441,7 @@ describe('clipboard open target', () => {
     const pathMenu = await screen.findByRole('menu');
     expect(menuLayout(pathMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.click(within(pathMenu).getByRole('menuitem', { name: 'Open' }));
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'path-row', execute: true }));
@@ -4445,7 +4451,7 @@ describe('clipboard open target', () => {
     const missingPathMenu = await screen.findByRole('menu');
     expect(menuLayout(missingPathMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -4455,7 +4461,7 @@ describe('clipboard open target', () => {
     const truncatedMenu = await screen.findByRole('menu');
     expect(menuLayout(truncatedMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     fireEvent.pointerDown(document.body);
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
@@ -4466,7 +4472,7 @@ describe('clipboard open target', () => {
     const slashMenu = screen.getByRole('menu');
     expect(menuLayout(slashMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforeSlash);
     fireEvent.pointerDown(document.body);
@@ -4479,7 +4485,7 @@ describe('clipboard open target', () => {
     const winMenu = screen.getByRole('menu');
     expect(menuLayout(winMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforeWin);
     fireEvent.pointerDown(document.body);
@@ -4491,7 +4497,7 @@ describe('clipboard open target', () => {
     const plainMenu = screen.getByRole('menu');
     expect(menuLayout(plainMenu)).toEqual([
       ['Paste', '↵'], ['Paste as Plain Text', '⌘↵'], ['Copy', '⌘C'], '/', ['Translate', '⌘T'], '/',
-      ['Tag', '⌘D'], ['Pin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(calls('clipboard_open_target')).toHaveLength(callsBeforePlain);
     expect(calls('clipboard_record_use')).toHaveLength(0);
@@ -4656,7 +4662,7 @@ describe('clipboard open target', () => {
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
       ['Paste', '↵'], ['Paste as Path', '⌘↵'], ['Copy', '⌘C'], '/', ['Open', '⌘O'], '/',
-      ['Tag', '⌘D'], ['Unpin', '⌘I'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
+      ['Tag', '⌘D'], ['Unpin', '⌘P'], ['Note', '⌘N'], '/', ['Delete', '⌘⌫'],
     ]);
     expect(within(menu).getByRole('menuitem', { name: 'Open' }).querySelector('svg.lucide-square-arrow-up-right-exit')).toBeTruthy();
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Paste as Path' }));
@@ -6107,16 +6113,14 @@ describe('clipboard open target', () => {
     expect(stylesCss).not.toMatch(/\.history-row-actions\s+\.icon-button[^{]*\{[^}]*transition:[^;]*background-color/);
   });
 
-  it('reconciles pin paste keys and enforces page tail bounds during scrolled in-place pin/unpin/delete patches', async () => {
-    let pinKeys = [{ id: 'pinned-old', key: 'B' }];
+  it('updates unified 1..9 quick-paste slots and enforces page tail bounds during scrolled in-place pin/unpin/delete patches', async () => {
     records = [
-      { id: 'pinned-old', kind: 'text', text: 'Old pinned', date: '2026-01-01T00:00:00Z', isFavorite: false, isPinned: true, pinPasteKey: 'B' },
+      { id: 'pinned-old', kind: 'text', text: 'Old pinned', date: '2026-01-01T00:00:00Z', isFavorite: false, isPinned: true },
       { id: 'recent-1', kind: 'text', text: 'Recent 1', date: '2026-11-30T10:00:00Z', isFavorite: false, isPinned: false },
       { id: 'recent-2', kind: 'text', text: 'Recent 2', date: '2026-11-30T09:00:00Z', isFavorite: false, isPinned: false },
     ];
     queryHandler = async () => ({
       records: structuredClone(records),
-      pinPasteKeys: structuredClone(pinKeys),
       cursor,
       hasMore: true,
       totalRecords: 50,
@@ -6125,14 +6129,7 @@ describe('clipboard open target', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_record_update') {
         const { recordId, action } = args as { recordId: string; action: string };
-        if (action === 'pin' && recordId === 'recent-1') {
-          pinKeys = [{ id: 'pinned-old', key: 'B' }, { id: 'recent-1', key: 'E' }];
-        } else if (action === 'pin' && recordId === 'pinned-old') {
-          pinKeys = [{ id: 'recent-1', key: 'E' }];
-        } else if (action === 'delete' && recordId === 'recent-1') {
-          pinKeys = [];
-        }
-        return Promise.resolve({ pinPasteKeys: structuredClone(pinKeys) });
+        return Promise.resolve(action === 'pin' ? { isPinned: recordId === 'recent-1' } : {});
       }
       return defaultInvoke(name, args);
     });
@@ -6140,38 +6137,39 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(3));
 
     const search = screen.getByRole('searchbox');
-    const pressMeta = (code: string) => fireEvent.keyDown(search, { key: code.slice(3).toLowerCase(), code, metaKey: true });
+    const pressDigit = (digit: number) => fireEvent.keyDown(search, { key: String(digit), code: `Digit${digit}`, metaKey: true });
 
     // Scroll down so updates take the deferred in-place patch path.
     const scroller = document.querySelector<HTMLElement>('.history-list')!;
     Object.defineProperty(scroller, 'scrollTop', { value: 120, writable: true, configurable: true });
     fireEvent.scroll(scroller);
 
-    // 1) Pin recent-1 while scrolled -> receives 'E' badge when holding Meta and ⌘E quick-pastes recent-1.
+    // 1) Pin recent-1 while scrolled -> sorted ahead of pinned-old by date and receives slot 1 while Meta is held.
     clickRowMenu('recent-1', 'Pin');
     await waitFor(() => expect(row('recent-1').classList.contains('pinned')).toBe(true));
     fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
-    expect(row('recent-1').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('E');
-    expect(row('recent-1').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+E');
-    pressMeta('KeyE');
+    expect(row('recent-1').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('1');
+    expect(row('pinned-old').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('2');
+    expect(row('recent-2').querySelector('.clipboard-quick-paste-hint')?.textContent).toBe('3');
+    expect(row('recent-1').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
+    pressDigit(1);
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'recent-1', action: 'paste' });
     fireEvent.keyUp(search, { key: 'Meta', code: 'MetaLeft', metaKey: false });
 
-    // 2) Unpin pinned-old (date 2026-01-01 < tail 2026-11-30 with hasMore=true) -> removed from current page & ⌘B no longer pastes it.
+    // 2) Unpin pinned-old (date 2026-01-01 < tail 2026-11-30 with hasMore=true) -> removed from current page; recent-2 becomes slot 2.
     clickRowMenu('pinned-old', 'Unpin');
     await waitFor(() => expect(document.querySelector('[data-record-id="pinned-old"]')).toBeNull());
-    const usesBeforeB = calls('clipboard_record_use').length;
-    pressMeta('KeyB');
-    expect(calls('clipboard_record_use')).toHaveLength(usesBeforeB);
+    expect(row('recent-2').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+2');
 
-    // 3) Delete pinned recent-1 -> ⌘E no longer hits the deleted record.
+    // 3) Delete pinned recent-1 -> recent-2 becomes slot 1; slot 2 is now empty.
     clickRowMenu('recent-1', 'Delete');
     await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(document.querySelector('[data-record-id="recent-1"]')).toBeNull());
-    const usesBeforeE = calls('clipboard_record_use').length;
-    pressMeta('KeyE');
-    expect(calls('clipboard_record_use')).toHaveLength(usesBeforeE);
+    expect(row('recent-2').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBe('Meta+1');
+    const usesBefore2 = calls('clipboard_record_use').length;
+    pressDigit(2);
+    expect(calls('clipboard_record_use')).toHaveLength(usesBefore2);
   });
 
   it('preserves restored scroll position when revisiting a scrolled virtualized category instead of snapping to top', async () => {
@@ -7196,12 +7194,10 @@ describe('clipboard open target', () => {
       query: '',
       onQuery: vi.fn(),
       search: { current: null },
-      searchHint: 'F',
-      pinHint: 'P',
     };
     const toolbarRender = render(<RecordToolbar {...toolbarProps} />);
     expect(within(toolbarRender.container).getByRole('searchbox').getAttribute('aria-keyshortcuts')).toBe('Control+F');
-    expect(within(toolbarRender.container).getByRole('button', { name: 'Pin window' }).getAttribute('aria-keyshortcuts')).toBe('Control+P');
+    expect(within(toolbarRender.container).getByRole('button', { name: 'Pin window' }).getAttribute('aria-keyshortcuts')).toBe('Control+Alt+P');
     toolbarRender.unmount();
 
     // RB-20 & UX-19: clipboard_search_timeout maps to distinct timeout message with Retry; load and capture errors show distinct messages.
@@ -7692,11 +7688,12 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(listRows()).toHaveLength(1));
   });
 
-  it('shows quick-paste badges 1..9 and 0 for the first 10 ordinary items, honors custom shortcut precedence, and keeps pinned pinPasteKey unaffected', async () => {
+  it('shows quick-paste badges 1..9 sequentially from pinned items across top 9 rows, keeps visual order on reorder, and ignores ⌘0/⌘B', async () => {
     bridge.snapshot.clipboardControls.promoteOnPaste = false;
     records = [
-      { id: 'pin-b', kind: 'text', text: 'Pinned B', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, pinPasteKey: 'B' },
-      ...Array.from({ length: 11 }, (_, i) => ({
+      { id: 'pin-a', kind: 'text', text: 'Pinned A', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
+      { id: 'pin-b', kind: 'text', text: 'Pinned B', date: '2026-11-16T11:30:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
+      ...Array.from({ length: 10 }, (_, i) => ({
         id: `ord-${i + 1}`,
         kind: 'text' as const,
         text: `Ordinary ${i + 1}`,
@@ -7711,20 +7708,33 @@ describe('clipboard open target', () => {
     const search = screen.getByRole('searchbox');
     const hint = (id: string) => row(id).querySelector('.clipboard-quick-paste-hint')?.textContent;
 
-    // Holding Meta shows 1..9, 0 badges on the first 10 ordinary rows, none on the 11th, and B on pinned row.
+    // Holding Meta shows 1..9 starting at pin-a (1), pin-b (2), ord-1 (3) ... ord-7 (9), none on ord-8..ord-10.
     fireEvent.keyDown(search, { key: 'Meta', code: 'MetaLeft', metaKey: true });
-    expect(hint('pin-b')).toBe('B');
-    expect(hint('ord-1')).toBe('1');
-    expect(hint('ord-9')).toBe('9');
-    expect(hint('ord-10')).toBe('0');
-    expect(hint('ord-11')).toBeUndefined();
+    expect(hint('pin-a')).toBe('1');
+    expect(hint('pin-b')).toBe('2');
+    expect(hint('ord-1')).toBe('3');
+    expect(hint('ord-7')).toBe('9');
+    expect(hint('ord-8')).toBeUndefined();
+    expect(hint('ord-10')).toBeUndefined();
 
-    // Cmd+3 pastes ord-3 and Cmd+0 pastes the 10th ordinary item (ord-10).
-    fireEvent.keyDown(search, { key: '3', code: 'Digit3', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-3', action: 'paste' }));
+    // Cmd+1 pastes pin-a, Cmd+9 pastes ord-7, Cmd+0 and Cmd+B do not trigger quick paste.
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-a', action: 'paste' }));
+    fireEvent.keyDown(search, { key: '9', code: 'Digit9', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-7', action: 'paste' }));
+    const usesAfter9 = calls('clipboard_record_use').length;
     fireEvent.keyDown(search, { key: '0', code: 'Digit0', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-10', action: 'paste' }));
-    const usesAfter10 = calls('clipboard_record_use').length;
+    fireEvent.keyDown(search, { key: 'b', code: 'KeyB', metaKey: true });
+    expect(calls('clipboard_record_use')).toHaveLength(usesAfter9);
+
+    // Reordering pinned items swaps rows in records, while visual slots stay 1 then 2 from top to bottom.
+    [records[0], records[1]] = [records[1], records[0]];
+    await emit('clipboard_changed', { revision: 99, immediate: true });
+    await waitFor(() => expect(hint('pin-b')).toBe('1'));
+    expect(hint('pin-a')).toBe('2');
+    fireEvent.keyDown(search, { key: '1', code: 'Digit1', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-b', action: 'paste' }));
+    const usesAfterReorder = calls('clipboard_record_use').length;
 
     // User-bound Cmd+2 for favorite takes precedence over quick-paste slot 2 and omits slot 2 badge.
     await emit('clipboard_controls_changed', {
@@ -7734,17 +7744,13 @@ describe('clipboard open target', () => {
         favorite: { enabled: true, binding: { code: 'Digit2', modifiers: ['meta'] } },
       },
     });
-    expect(hint('ord-1')).toBe('1');
-    expect(hint('ord-2')).toBeUndefined();
-    expect(hint('ord-10')).toBe('0');
+    expect(hint('pin-b')).toBe('1');
+    expect(hint('pin-a')).toBeUndefined();
+    expect(hint('ord-7')).toBe('9');
     const updatesBefore2 = calls('clipboard_record_update').length;
     fireEvent.keyDown(search, { key: '2', code: 'Digit2', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(updatesBefore2 + 1));
-    expect(calls('clipboard_record_use')).toHaveLength(usesAfter10);
-
-    // Pinned Cmd+B continues to work.
-    fireEvent.keyDown(search, { key: 'b', code: 'KeyB', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pin-b', action: 'paste' }));
+    expect(calls('clipboard_record_use')).toHaveLength(usesAfterReorder);
   });
 
   it('deletes unmarked text records directly when ClipboardEditor content is cleared, and confirms pinned records', async () => {
@@ -7907,7 +7913,7 @@ describe('ordinary keyset window', () => {
     const deep = ordinary();
     expect(deep).toEqual(data.slice(800, 1050).map(row => row.id));
     expect(hook.result.current.page.records.filter(row => row.isPinned)).toEqual(data.slice(0, pinCount).map(row => ({ ...row, sourceApp: null })));
-    expect(hook.result.current.page.homeSlotIds).toEqual(data.slice(pinCount, pinCount + 10).map(row => row.id));
+    expect(hook.result.current.page.homeSlotIds).toEqual(data.slice(pinCount, pinCount + 9).map(row => row.id));
     const before = calls('clipboard_query').length;
     await act(async () => Promise.all([hook.result.current.loadMore('newer'), hook.result.current.loadMore('newer')]).then(() => {}));
     expect(calls('clipboard_query')).toHaveLength(before + 1);
@@ -7998,6 +8004,8 @@ describe('ordinary keyset window', () => {
     await waitFor(() => expect(items.dataset.loadedCount).toBe('250'));
     expect(list.scrollTop).toBe(anchoredTop);
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: '1', code: 'Digit1', metaKey: true });
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'key-0', action: 'paste' });
+    fireEvent.keyDown(screen.getByRole('searchbox'), { key: '3', code: 'Digit3', metaKey: true });
     expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'key-2', action: 'paste' });
   });
 

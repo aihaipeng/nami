@@ -103,10 +103,15 @@ pub struct TranslationShortcuts {
 
 impl TranslationShortcuts {
     pub fn defaults(primary: &str) -> Self {
+        let pin_modifiers: [&str; 2] = if primary == "meta" {
+            ["alt", "meta"]
+        } else {
+            [primary, "alt"]
+        };
         Self {
             open_translation: Some(KeyBinding::new("F1", &[])),
             screenshot_translation: Some(KeyBinding::new("F2", &[])),
-            pin: Some(KeyBinding::new("KeyP", &[primary])),
+            pin: Some(KeyBinding::new("KeyP", &pin_modifiers)),
             show_shortcuts: Some(KeyBinding::new("KeyK", &[primary])),
             focus_search: Some(KeyBinding::new("KeyF", &[primary])),
             open_settings: Some(KeyBinding::new("Comma", &[primary])),
@@ -312,7 +317,7 @@ impl Default for ClipboardRecordShortcuts {
             open_target: enabled("KeyO", &[primary]),
             translate: enabled("KeyT", &[primary]),
             favorite: enabled("KeyD", &[primary]),
-            pin: enabled("KeyI", &[primary]),
+            pin: enabled("KeyP", &[primary]),
             delete: enabled("Backspace", &[primary]),
             paste_plain: enabled("Enter", &[primary]),
         }
@@ -452,7 +457,7 @@ pub fn upgrade_legacy_pin_defaults(
         "control"
     };
     let old_window = KeyBinding::new("KeyP", &[primary, "shift"]);
-    let next_window = KeyBinding::new("KeyP", &[primary]);
+    let next_window = TranslationShortcuts::defaults(primary).pin.unwrap();
     if translation
         .pin
         .as_ref()
@@ -664,7 +669,7 @@ fn validate_window_reservation(binding: &KeyBinding) -> Result<(), String> {
 pub fn validate_quick_paste_reservation(binding: &KeyBinding) -> Result<(), String> {
     if cfg!(target_os = "macos") && binding.modifiers == ["meta"] {
         if let Some(rest) = binding.code.strip_prefix("Digit") {
-            if matches!(rest.as_bytes(), [b'0'..=b'9']) {
+            if matches!(rest.as_bytes(), [b'1'..=b'9']) {
                 return Err("shortcut_reserved_quick_paste".into());
             }
         }
@@ -704,86 +709,6 @@ pub fn validate_fixed_builtin_reservation(
         return Err("shortcut_reserved_fixed".into());
     }
     Ok(())
-}
-
-/// Letters a pinned clipboard record may keep for Command-paste.
-/// Skips letters already used by Command chords, including text editing.
-pub const PIN_PASTE_LETTERS: &str = "BEGHIJLMQRUY";
-
-pub fn pin_paste_letter(binding: &KeyBinding) -> Option<char> {
-    let binding = normalize_binding(binding.clone()).ok()?;
-    if binding.modifiers != ["meta"] {
-        return None;
-    }
-    let mut chars = binding.code.strip_prefix("Key")?.chars();
-    let letter = chars.next()?;
-    if chars.next().is_some() {
-        return None;
-    }
-    normalize_pin_paste_letter(&letter.to_string())
-}
-
-pub fn normalize_pin_paste_letter(value: &str) -> Option<char> {
-    let mut chars = value.chars();
-    let letter = chars.next()?;
-    if chars.next().is_some() || !PIN_PASTE_LETTERS.contains(letter) {
-        return None;
-    }
-    Some(letter)
-}
-
-pub fn blocked_pin_paste_letters(
-    read: impl Fn(&str) -> Option<String>,
-) -> std::collections::HashSet<char> {
-    let mut blocked = std::collections::HashSet::new();
-    let primary = if cfg!(target_os = "macos") {
-        "meta"
-    } else {
-        "control"
-    };
-    let records = ClipboardRecordShortcuts::from_store(read("clipboard_record_shortcuts"));
-    for (_, slot) in records.entries() {
-        if slot.enabled {
-            if let Some(letter) = slot.binding.as_ref().and_then(pin_paste_letter) {
-                blocked.insert(letter);
-            }
-        }
-    }
-    let translation = TranslationShortcuts::from_store(&read, primary);
-    let disabled: Vec<ShortcutAction> = read("translation_disabled_shortcuts")
-        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|action| ShortcutAction::parse(action).ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    let (quick_translate_enabled, _) = resolve_quick_translate_state(&read, &disabled);
-    let screenshot_translate_enabled =
-        read("translation_screenshot_translate_enabled").as_deref() != Some("false");
-    for action in TRANSLATION_ACTIONS {
-        let enabled = match action {
-            ShortcutAction::OpenTranslation => quick_translate_enabled,
-            ShortcutAction::ScreenshotTranslation => screenshot_translate_enabled,
-            _ => true,
-        };
-        if enabled {
-            if let Some(letter) = translation.get(action).and_then(pin_paste_letter) {
-                blocked.insert(letter);
-            }
-        }
-    }
-    if read("clipboard_shortcut_enabled").as_deref() != Some("false") {
-        let binding = match read("clipboard_shortcut") {
-            Some(value) => serde_json::from_str::<Option<KeyBinding>>(&value).unwrap_or(None),
-            None => Some(clipboard_binding()),
-        };
-        if let Some(letter) = binding.as_ref().and_then(pin_paste_letter) {
-            blocked.insert(letter);
-        }
-    }
-    blocked
 }
 
 fn is_function_key(code: &str) -> bool {
@@ -992,7 +917,7 @@ mod tests {
     #[test]
     fn fixed_clipboard_digits_reserve_the_panel_across_global_and_window_actions() {
         let shortcuts = TranslationShortcuts::defaults("meta");
-        for digit_code in ["Digit1", "Digit4", "Digit5", "Digit9", "Digit0"] {
+        for digit_code in ["Digit1", "Digit4", "Digit5", "Digit9"] {
             let digit = KeyBinding::new(digit_code, &["meta"]);
             assert_eq!(
                 assign_shortcut(
@@ -1008,6 +933,7 @@ mod tests {
                 Err("invalid_argument".into())
             );
         }
+        assert!(validate_quick_paste_reservation(&KeyBinding::new("Digit0", &["meta"])).is_ok());
         assert!(
             validate_quick_paste_reservation(&KeyBinding::new("Digit5", &["meta", "shift"]))
                 .is_ok()
@@ -1084,7 +1010,14 @@ mod tests {
             shortcuts.focus_search,
             Some(KeyBinding::new("KeyF", &["meta"]))
         );
-        assert_eq!(shortcuts.pin, Some(KeyBinding::new("KeyP", &["meta"])));
+        assert_eq!(
+            shortcuts.pin,
+            Some(KeyBinding::new("KeyP", &["alt", "meta"]))
+        );
+        assert_eq!(
+            TranslationShortcuts::defaults("control").pin,
+            Some(KeyBinding::new("KeyP", &["control", "alt"]))
+        );
         assert_eq!(
             TranslationShortcuts::defaults("control").show_shortcuts,
             Some(KeyBinding::new("KeyK", &["control"]))
@@ -1367,7 +1300,10 @@ mod tests {
             only_global.focus_search,
             Some(KeyBinding::new("KeyF", &["meta"]))
         );
-        assert_eq!(only_global.pin, Some(KeyBinding::new("KeyP", &["meta"])));
+        assert_eq!(
+            only_global.pin,
+            Some(KeyBinding::new("KeyP", &["alt", "meta"]))
+        );
     }
 
     #[test]
@@ -1421,19 +1357,6 @@ mod tests {
             "meta",
         );
         assert_eq!(loaded.open_translation, None);
-    }
-
-    #[test]
-    fn blocked_pin_paste_letters_ignores_retired_disabled_shortcuts() {
-        let mut translation = TranslationShortcuts::defaults("meta");
-        translation.pin = Some(KeyBinding::new("KeyB", &["meta"]));
-        let translation_json = serde_json::to_string(&translation).unwrap();
-        let blocked = blocked_pin_paste_letters(|key| match key {
-            "translation_shortcuts" => Some(translation_json.clone()),
-            "translation_disabled_shortcuts" => Some(r#"["copyPrimary","translate","pin"]"#.into()),
-            _ => None,
-        });
-        assert!(!blocked.contains(&'B'));
     }
 
     #[test]

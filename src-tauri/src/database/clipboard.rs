@@ -283,115 +283,6 @@ pub(super) fn has_column(
         .map_err(storage_error)
 }
 
-pub(super) fn sync_pin_paste_keys(connection: &Connection) -> Result<bool, String> {
-    if !has_column(connection, "clipboard_records", "pin_paste_key")? {
-        return Ok(false);
-    }
-    let mut preferences = connection
-        .prepare("SELECT key, value FROM preferences")
-        .map_err(storage_error)?;
-    let stored = preferences
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(storage_error)?
-        .collect::<Result<std::collections::HashMap<_, _>, _>>()
-        .map_err(storage_error)?;
-    drop(preferences);
-    let blocked = crate::shortcuts::blocked_pin_paste_letters(|key| stored.get(key).cloned());
-    let mut statement = connection
-        .prepare(
-            "SELECT id, pin_paste_key FROM clipboard_records WHERE is_pinned=1 ORDER BY created_at ASC, sequence ASC",
-        )
-        .map_err(storage_error)?;
-    let pinned = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })
-        .map_err(storage_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(storage_error)?;
-    drop(statement);
-    let mut used = std::collections::HashSet::new();
-    let mut kept = std::collections::HashMap::new();
-    for (id, key) in &pinned {
-        let Some(letter) = key
-            .as_deref()
-            .and_then(crate::shortcuts::normalize_pin_paste_letter)
-            .filter(|letter| !blocked.contains(letter) && used.insert(*letter))
-        else {
-            continue;
-        };
-        kept.insert(id.clone(), letter);
-    }
-    let free = crate::shortcuts::PIN_PASTE_LETTERS
-        .chars()
-        .filter(|letter| !blocked.contains(letter) && !used.contains(letter))
-        .collect::<Vec<_>>();
-    let mut next_free = 0;
-    let desired = pinned
-        .iter()
-        .map(|(id, _)| {
-            if let Some(letter) = kept.get(id) {
-                return (id.clone(), Some(letter.to_string()));
-            }
-            let letter = free.get(next_free).copied();
-            if letter.is_some() {
-                next_free += 1;
-            }
-            (id.clone(), letter.map(|value| value.to_string()))
-        })
-        .collect::<Vec<_>>();
-    let stray: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE is_pinned=0 AND pin_paste_key IS NOT NULL)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(storage_error)?;
-    let unchanged = !stray
-        && desired
-            .iter()
-            .zip(&pinned)
-            .all(|((id, letter), (current_id, current))| {
-                id == current_id && letter.as_deref() == current.as_deref()
-            });
-    if unchanged {
-        return Ok(false);
-    }
-    connection
-        .execute("SAVEPOINT pin_paste_keys", [])
-        .map_err(storage_error)?;
-    let write = (|| {
-        connection
-            .execute(
-                "UPDATE clipboard_records SET pin_paste_key=NULL WHERE pin_paste_key IS NOT NULL",
-                [],
-            )
-            .map_err(storage_error)?;
-        for (id, letter) in &desired {
-            if let Some(letter) = letter {
-                connection
-                    .execute(
-                        "UPDATE clipboard_records SET pin_paste_key=?1 WHERE id=?2",
-                        params![letter, id],
-                    )
-                    .map_err(storage_error)?;
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = write {
-        let _ = connection.execute("ROLLBACK TO pin_paste_keys", []);
-        let _ = connection.execute("RELEASE pin_paste_keys", []);
-        return Err(error);
-    }
-    connection
-        .execute("RELEASE pin_paste_keys", [])
-        .map_err(storage_error)?;
-    Ok(true)
-}
-
 pub(super) fn migrate(connection: &mut rusqlite::Connection) -> Result<(), String> {
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1978,14 +1869,10 @@ impl HistoryDatabase {
                 scope,
                 &budget,
                 None,
-                None,
             );
         }
 
-        // Fetch pin paste keys once for the entire Mixed search and reuse across sections.
-        // Check pinned record existence explicitly via covering index instead of inferring
-        // from `pin_paste_keys`, which can be empty when all shortcut letters are occupied.
-        let pin_paste_keys = self.clipboard_pin_paste_keys()?;
+        // Check pinned record existence explicitly via covering index.
         let has_pinned_records: bool = self
             .connection
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE is_pinned=1)")
@@ -2007,7 +1894,6 @@ impl HistoryDatabase {
                     ClipboardSearchOptions { mode, ..options },
                     scope,
                     &budget,
-                    Some(&pin_paste_keys),
                     Some(&exact_fts_empty),
                 ) {
                     Ok(page) if page.page.total_records > 0 => return Ok(page),
@@ -2029,7 +1915,6 @@ impl HistoryDatabase {
                 },
                 scope,
                 &budget,
-                Some(&pin_paste_keys),
                 None,
             )
         };
@@ -2058,7 +1943,6 @@ impl HistoryDatabase {
             pinned.page.records.extend(ordinary.page.records);
             pinned.page.sources.extend(ordinary.page.sources);
         }
-        pinned.page.pin_paste_keys = pin_paste_keys;
         Ok(pinned)
     }
 
@@ -2068,7 +1952,6 @@ impl HistoryDatabase {
         options: ClipboardSearchOptions,
         scope: ClipboardPageScope<'_>,
         budget: &OnceCell<Arc<AdvancedSearchBudget>>,
-        shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
     ) -> Result<ClipboardKeysetPage, String> {
         let folded = (options.mode != ClipboardSearchMode::Regex).then(|| query.to_lowercase());
@@ -2079,7 +1962,7 @@ impl HistoryDatabase {
             advanced: !query.is_empty() && options.mode != ClipboardSearchMode::Exact,
         };
         if !search.advanced {
-            return self.query_clipboard_page(&search, scope, shared_pin_keys, exact_fts_empty);
+            return self.query_clipboard_page(&search, scope, exact_fts_empty);
         }
         let matcher = match options.mode {
             ClipboardSearchMode::Fuzzy => AdvancedMatch::Fuzzy(needle.chars().collect()),
@@ -2120,7 +2003,7 @@ impl HistoryDatabase {
                 },
             )
             .map_err(storage_error)?;
-        let result = self.query_clipboard_page(&search, scope, shared_pin_keys, None);
+        let result = self.query_clipboard_page(&search, scope, None);
         self.connection
             .remove_function(ADVANCED_MATCH, 1)
             .map_err(storage_error)?;
@@ -2137,7 +2020,6 @@ impl HistoryDatabase {
         &self,
         search: &ClipboardSearch<'_>,
         scope: ClipboardPageScope<'_>,
-        shared_pin_keys: Option<&[crate::clipboard::PinPasteKey]>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
     ) -> Result<ClipboardKeysetPage, String> {
         let ClipboardPageScope {
@@ -2213,17 +2095,7 @@ impl HistoryDatabase {
                 if let Some(flag) = exact_fts_empty {
                     flag.set(true);
                 }
-                let pin_paste_keys = match shared_pin_keys {
-                    Some(_) => Vec::new(),
-                    None => self.clipboard_pin_paste_keys()?,
-                };
-                return Ok(ClipboardKeysetPage {
-                    page: ClipboardPage {
-                        pin_paste_keys,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
+                return Ok(ClipboardKeysetPage::default());
             }
             hits
         } else {
@@ -2369,14 +2241,9 @@ impl HistoryDatabase {
         };
         let newer = direction == ClipboardPageDirection::Newer;
         if total_records == 0 || (newer && pinned == Some(true)) {
-            let pin_paste_keys = match shared_pin_keys {
-                Some(_) => Vec::new(),
-                None => self.clipboard_pin_paste_keys()?,
-            };
             return Ok(ClipboardKeysetPage {
                 page: ClipboardPage {
                     total_records,
-                    pin_paste_keys,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -2411,7 +2278,7 @@ impl HistoryDatabase {
                                has_more: &mut bool|
          -> Result<(), String> {
             let sql = format!(
-                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},r.pin_paste_key,{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
+                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit) ORDER BY {order_outer}"
             );
             let mut statement = self
                 .connection
@@ -2439,7 +2306,7 @@ impl HistoryDatabase {
                 taken += 1;
                 let kind: String = row.get(2).map_err(storage_error)?;
                 let text_subtype = if kind == "text" {
-                    row.get::<_, Option<String>>(15)
+                    row.get::<_, Option<String>>(14)
                         .map_err(storage_error)?
                         .filter(|value| !value.is_empty())
                 } else {
@@ -2453,30 +2320,20 @@ impl HistoryDatabase {
                     text: row.get(3).map_err(storage_error)?,
                     date: row.get(4).map_err(storage_error)?,
                     is_favorite: row.get(5).map_err(storage_error)?,
-                    bookmark_id: row.get(17).map_err(storage_error)?,
+                    bookmark_id: row.get(16).map_err(storage_error)?,
                     is_pinned: row.get(6).map_err(storage_error)?,
                     source_app_id: row.get(7).map_err(storage_error)?,
                     image_text_match: row.get(10).map_err(storage_error)?,
                     has_file_paths: row.get(11).map_err(storage_error)?,
                     has_rich_text: row.get(12).map_err(storage_error)?,
                     image_text_empty: row.get(13).map_err(storage_error)?,
-                    pin_paste_key: (|| {
-                        let pinned = row.get::<_, bool>(6).map_err(storage_error)?;
-                        row.get::<_, Option<String>>(14)
-                            .map_err(storage_error)
-                            .map(|key| {
-                                key.filter(|_| pinned).filter(|value| {
-                                    crate::shortcuts::normalize_pin_paste_letter(value).is_some()
-                                })
-                            })
-                    })()?,
                 };
                 *out_cursor = Some(ClipboardCursor {
                     pinned: record.is_pinned,
                     created_at: row.get(8).map_err(storage_error)?,
                     sequence: row.get(0).map_err(storage_error)?,
                     favorite_order: use_favorite_cursor
-                        .then(|| row.get(16).map_err(storage_error))
+                        .then(|| row.get(15).map_err(storage_error))
                         .transpose()?,
                 });
                 if !record.is_pinned && first_ordinary.is_none() {
@@ -2641,10 +2498,6 @@ impl HistoryDatabase {
                 return Err("storage_corrupt".into());
             }
         }
-        let pin_paste_keys = match shared_pin_keys {
-            Some(_) => Vec::new(),
-            None => self.clipboard_pin_paste_keys()?,
-        };
         Ok(ClipboardKeysetPage {
             page: ClipboardPage {
                 records,
@@ -2652,31 +2505,10 @@ impl HistoryDatabase {
                 has_more,
                 total_records,
                 sources,
-                pin_paste_keys,
             },
             first_ordinary_cursor: first_ordinary,
             last_ordinary_cursor: last_ordinary,
         })
-    }
-
-    pub fn clipboard_pin_paste_keys(&self) -> Result<Vec<crate::clipboard::PinPasteKey>, String> {
-        let mut keys = self
-            .connection
-            .prepare_cached(
-                "SELECT id, pin_paste_key FROM clipboard_records WHERE pin_paste_key IS NOT NULL ORDER BY pin_paste_key",
-            )
-            .map_err(storage_error)?;
-        let rows = keys
-            .query_map([], |row| {
-                Ok(crate::clipboard::PinPasteKey {
-                    id: row.get(0)?,
-                    key: row.get(1)?,
-                })
-            })
-            .map_err(storage_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(storage_error);
-        rows
     }
 
     pub fn clipboard_record(&self, id: &str) -> Result<ClipboardRecord, String> {
@@ -3441,9 +3273,6 @@ impl HistoryDatabase {
                         .map_err(storage_error)?;
                 }
             }
-            if inserted && record.is_pinned {
-                sync_pin_paste_keys(&transaction)?;
-            }
             transaction.commit().map_err(storage_error)?;
             Ok((
                 ClipboardRecordMeta {
@@ -3934,10 +3763,6 @@ impl HistoryDatabase {
         }
     }
 
-    pub fn reconcile_pin_paste_keys(&mut self) -> Result<bool, String> {
-        sync_pin_paste_keys(&self.connection)
-    }
-
     pub fn bookmark_groups(&self) -> Result<Vec<BookmarkGroup>, String> {
         if !self.schema_flags()?.has_bookmark_groups {
             return Ok(Vec::new());
@@ -4129,13 +3954,6 @@ impl HistoryDatabase {
             return Ok((0, false, false, Vec::new()));
         }
 
-        let had_pinned: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE bookmark_id=?1 AND is_pinned=1)",
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
         let had_files: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE bookmark_id=?1 AND kind='files')",
@@ -4200,9 +4018,6 @@ impl HistoryDatabase {
         let removed = tx
             .execute("DELETE FROM clipboard_records WHERE bookmark_id=?1", [id])
             .map_err(storage_error)?;
-        if had_pinned {
-            sync_pin_paste_keys(&tx)?;
-        }
         tx.execute("DELETE FROM bookmark_groups WHERE id=?1", [id])
             .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
@@ -4415,7 +4230,6 @@ impl HistoryDatabase {
                         )
                         .map_err(storage_error)?;
                 }
-                sync_pin_paste_keys(&transaction)?;
                 transaction.commit().map_err(storage_error)?;
                 Ok(())
             }
@@ -4430,9 +4244,6 @@ impl HistoryDatabase {
                 transaction
                     .execute("DELETE FROM clipboard_records WHERE id=?1", [id])
                     .map_err(storage_error)?;
-                if pinned {
-                    sync_pin_paste_keys(&transaction)?;
-                }
                 transaction.commit().map_err(storage_error)?;
                 self.clipboard_total_records = self.clipboard_total_records.saturating_sub(1);
                 Ok(())
@@ -5648,7 +5459,6 @@ fn delete_sequences_in_tx(
     let mut collected_bytes = 0;
     let mut removed_links_overflowed = false;
     let mut removed_files = false;
-    let mut deleted_pinned = false;
     {
         let (subtype_filter, link_text) = if has_text_subtype {
             (
@@ -5660,7 +5470,7 @@ fn delete_sequences_in_tx(
         };
         // The contents lookup is conditional and stops after the first omitted link.
         let sql = format!(
-            "SELECT r.kind, r.is_pinned, r.image_path, f.image_path,
+            "SELECT r.kind, r.image_path, f.image_path,
                 CASE WHEN ?2 AND r.kind = 'text' {subtype_filter} THEN (
                     SELECT {link_text} FROM clipboard_contents c WHERE c.sequence = r.sequence
                 ) END
@@ -5670,16 +5480,15 @@ fn delete_sequences_in_tx(
         );
         let mut record_query = transaction.prepare_cached(&sql).map_err(storage_error)?;
         for &seq in sequences {
-            if let Some((kind, is_pinned, primary, file_rep, link)) = record_query
+            if let Some((kind, primary, file_rep, link)) = record_query
                 .query_row(
                     params![seq, !removed_links_overflowed, MAX_LINK_UTF8_BYTES as i64],
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
-                            row.get::<_, bool>(1)?,
+                            row.get::<_, Option<String>>(1)?,
                             row.get::<_, Option<String>>(2)?,
                             row.get::<_, Option<String>>(3)?,
-                            row.get::<_, Option<String>>(4)?,
                         ))
                     },
                 )
@@ -5688,9 +5497,6 @@ fn delete_sequences_in_tx(
             {
                 if kind == "files" {
                     removed_files = true;
-                }
-                if is_pinned {
-                    deleted_pinned = true;
                 }
                 if let Some(path) = primary {
                     images.insert(path);
@@ -5752,9 +5558,6 @@ fn delete_sequences_in_tx(
         for &seq in sequences {
             removed += delete_stmt.execute([seq]).map_err(storage_error)?;
         }
-    }
-    if removed > 0 && deleted_pinned {
-        sync_pin_paste_keys(transaction)?;
     }
     let mut unreferenced = Vec::new();
     for image in images {
@@ -6495,105 +6298,6 @@ mod tests {
         assert!(db.clipboard_record("favorite").unwrap().is_favorite);
         assert!(db.clipboard_record("pin").unwrap().is_pinned);
         assert_eq!(db.clipboard_history_policy().unwrap(), policy);
-    }
-
-    #[test]
-    fn pinned_records_keep_a_stable_command_letter() {
-        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
-        let key = |db: &HistoryDatabase, id: &str| {
-            db.connection
-                .query_row(
-                    "SELECT pin_paste_key FROM clipboard_records WHERE id=?1",
-                    [id],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .unwrap()
-        };
-        for id in ["oldest", "middle", "newest"] {
-            db.clipboard_insert(&record(id, id)).unwrap();
-            db.clipboard_update(id, "pin").unwrap();
-        }
-        assert_eq!(key(&db, "oldest").as_deref(), Some("B"));
-        assert_eq!(key(&db, "middle").as_deref(), Some("E"));
-        assert_eq!(key(&db, "newest").as_deref(), Some("G"));
-        db.clipboard_update("oldest", "pin").unwrap();
-        assert_eq!(key(&db, "oldest"), None);
-        assert_eq!(key(&db, "middle").as_deref(), Some("E"));
-        assert_eq!(key(&db, "newest").as_deref(), Some("G"));
-        db.clipboard_update("oldest", "pin").unwrap();
-        assert_eq!(key(&db, "oldest").as_deref(), Some("B"));
-        db.clipboard_insert(&record("plain", "plain")).unwrap();
-        assert_eq!(key(&db, "plain"), None);
-        let hidden = db.clipboard_page("middle", false, None, 100).unwrap();
-        assert_eq!(hidden.records.len(), 1);
-        assert!(hidden
-            .pin_paste_keys
-            .iter()
-            .any(|item| item.id == "oldest" && item.key == "B"));
-        assert_eq!(
-            hidden
-                .records
-                .iter()
-                .find(|item| item.id == "middle")
-                .and_then(|item| item.pin_paste_key.as_deref()),
-            Some("E")
-        );
-
-        db.preference_set(
-            "clipboard_shortcut",
-            &serde_json::to_string(&crate::shortcuts::KeyBinding::new("KeyB", &["alt", "meta"]))
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(!db.reconcile_pin_paste_keys().unwrap());
-        assert_eq!(key(&db, "oldest").as_deref(), Some("B"));
-
-        db.preference_set(
-            "clipboard_shortcut",
-            &serde_json::to_string(&crate::shortcuts::KeyBinding::new("KeyB", &["meta"])).unwrap(),
-        )
-        .unwrap();
-        assert!(db.reconcile_pin_paste_keys().unwrap());
-        assert_eq!(key(&db, "oldest").as_deref(), Some("H"));
-        assert_eq!(key(&db, "middle").as_deref(), Some("E"));
-        assert_eq!(key(&db, "newest").as_deref(), Some("G"));
-        for index in 0..10 {
-            let id = format!("extra-{index}");
-            db.clipboard_insert(&record(&id, &id)).unwrap();
-            db.clipboard_update(&id, "pin").unwrap();
-        }
-        assert_eq!(key(&db, "oldest").as_deref(), Some("H"));
-        assert_eq!(key(&db, "extra-6").as_deref(), Some("Y"));
-        assert_eq!(key(&db, "extra-7"), None);
-        assert_eq!(key(&db, "extra-8"), None);
-        assert_eq!(key(&db, "extra-9"), None);
-        let assigned: i64 = db
-            .connection
-            .query_row(
-                "SELECT count(*) FROM clipboard_records WHERE pin_paste_key IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(assigned, 10);
-
-        // Deleting a pinned record immediately frees its letter for an overflow pinned record.
-        db.clipboard_update("oldest", "delete").unwrap();
-        assert_eq!(key(&db, "extra-7").as_deref(), Some("H"));
-        assert_eq!(key(&db, "extra-8"), None);
-        assert_eq!(key(&db, "extra-9"), None);
-
-        // Cleaning pinned records reconciles remaining pin_paste_keys as well.
-        let token = db.records_cleanup_preview(None).unwrap().token;
-        let (removed, _) = db.clipboard_cleanup(None, 4, Some(&token)).unwrap();
-        assert!(removed > 0);
-        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
-
-        // Inserting a record that is already pinned immediately assigns a pin_paste_key.
-        let mut pre_pinned = record("pre-pinned", "pre-pinned");
-        pre_pinned.is_pinned = true;
-        db.clipboard_insert(&pre_pinned).unwrap();
-        assert_eq!(key(&db, "pre-pinned").as_deref(), Some("E"));
     }
 
     #[test]
@@ -10437,7 +10141,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &broad_budget, None, None)
+            db.clipboard_page_for_mode("text", options, scope, &broad_budget, None)
                 .unwrap_err(),
             "clipboard_search_too_broad"
         );
@@ -10451,7 +10155,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &timeout_budget, None, None)
+            db.clipboard_page_for_mode("text", options, scope, &timeout_budget, None)
                 .unwrap_err(),
             "clipboard_search_timeout"
         );
@@ -10462,7 +10166,7 @@ mod tests {
             .unwrap();
         let fresh_budget = OnceCell::new();
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &fresh_budget, None, None)
+            db.clipboard_page_for_mode("text", options, scope, &fresh_budget, None)
                 .unwrap_err(),
             "storage_unavailable"
         );
@@ -10706,8 +10410,6 @@ mod tests {
         for item in [&img1, &txt2, &img3, &fav1, &fav2, &fav3] {
             db.clipboard_insert(item).unwrap();
         }
-        db.reconcile_pin_paste_keys().unwrap();
-        let keys_before = db.clipboard_pin_paste_keys().unwrap();
 
         // Validation rejections
         assert_eq!(
@@ -10748,8 +10450,6 @@ mod tests {
             .map(|r| r.id)
             .collect();
         assert_eq!(all_pinned, vec!["p2", "p3", "p1"]);
-        // Pin paste keys stay bound to original records after reorder.
-        assert_eq!(db.clipboard_pin_paste_keys().unwrap(), keys_before);
 
         // Move p1 to very top of pinned.
         db.clipboard_reorder(ClipboardReorderScope::Pinned, "p1", None, Some("p2"))
@@ -10926,7 +10626,6 @@ mod tests {
         for r in [&r1, &r2, &r3] {
             db.clipboard_insert(r).unwrap();
         }
-        db.reconcile_pin_paste_keys().unwrap();
 
         db.clipboard_set_bookmark("r1", Some(&g1.id)).unwrap();
         db.clipboard_set_bookmark("r2", Some(&g1.id)).unwrap();
@@ -10963,12 +10662,11 @@ mod tests {
         assert!(!r2_detail.is_favorite);
         assert_eq!(db.clipboard_total_records, 3);
 
-        // Delete g2 with delete_records=true -> removes r1 and pinned r3, updating total_records & pin keys.
+        // Delete g2 with delete_records=true -> removes r1 and pinned r3, updating total_records.
         let (_removed, _had_files, detail_deleted, _links) =
             db.bookmark_group_delete(&g2.id, true, Some("r1")).unwrap();
         assert!(detail_deleted);
         assert_eq!(db.clipboard_total_records, 1);
-        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
         assert_eq!(
             db.clipboard_page("", false, None, 10)
                 .unwrap()
@@ -11490,9 +11188,6 @@ mod tests {
         db.clipboard_update("big-del", "delete").unwrap();
         let unref = db.filter_unreferenced_blobs(candidate_blobs).unwrap();
         assert_eq!(unref, vec![del_blob_rel]);
-        let pin_keys = db.clipboard_pin_paste_keys().unwrap();
-        assert_eq!(pin_keys.len(), 1);
-        assert_eq!(pin_keys[0].id, "big-1");
 
         // Verify rollback cleanup removes freshly created blobs while preserving pre-existing deduped blobs.
         let large_b = "b".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 4096);
@@ -11607,18 +11302,13 @@ mod tests {
     }
 
     #[test]
-    fn mixed_search_includes_pinned_rows_even_when_all_pin_paste_keys_are_null() {
+    fn mixed_search_includes_pinned_rows() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let mut pinned = record("pin-1", "alpha needle target");
         pinned.is_pinned = true;
         db.clipboard_insert(&pinned).unwrap();
         db.clipboard_insert(&record("ord-1", "beta needle target"))
             .unwrap();
-        // Simulate all 12 pin paste shortcut letters being occupied so pin_paste_keys is empty.
-        db.connection
-            .execute("UPDATE clipboard_records SET pin_paste_key = NULL", [])
-            .unwrap();
-        assert!(db.clipboard_pin_paste_keys().unwrap().is_empty());
 
         let page = db
             .clipboard_page_with_search(

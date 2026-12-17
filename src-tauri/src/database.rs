@@ -443,7 +443,6 @@ impl HistoryDatabase {
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
-        clipboard::sync_pin_paste_keys(&connection)?;
         clipboard::migrate_legacy_bookmark_colors(&connection)?;
         clipboard::sync_title_search_index(&mut connection)?;
         let clipboard_total_records = connection
