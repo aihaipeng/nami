@@ -24,6 +24,7 @@ export interface SettingsSearchEntry {
   subtitleKey?: MessageKey;
   extraKeys?: readonly MessageKey[];
   keywords?: readonly string[];
+  aliases?: readonly string[];
   parentKey?: string;
   secondary?: boolean;
 }
@@ -63,7 +64,7 @@ const SETTINGS_PAGE_ENTRIES: readonly SettingsPageSearchEntry[] = [
   { page: 'general', keywords: ['general', 'appearance', 'theme', 'permission', 'permissions', '通用', '外观', '主题', '权限'] },
   { page: 'clipboard', keywords: ['clipboard', 'paste', 'preview', 'search', '剪贴板', '粘贴板', '预览', '搜索'] },
   { page: 'smartViews', keywords: ['smart views', 'smart', 'preview', 'inspector', 'formatter', '智能视图', '智能', '预览', '解析'] },
-  { page: 'capture', keywords: ['capture', 'record', 'privacy', 'ignore', 'exclude', 'blocklist', 'filter', '采集', '记录', '隐私', '忽略', '排除', '过滤'] },
+  { page: 'capture', keywords: ['capture', 'record', 'privacy', 'ignore', 'exclude', 'blocklist', 'filter', '自动记录', '记录规则', '记录', '隐私', '忽略', '排除', '过滤'] },
   { page: 'storage', keywords: ['storage', 'history', 'retention', 'cleanup', 'backup', 'folder', 'data', '存储', '历史', '保留', '清理', '备份', '目录', '数据'] },
   { page: 'translation', keywords: ['translation', 'translate', '翻译'] },
   { page: 'shortcuts', keywords: ['shortcuts', 'hotkey', 'hotkeys', 'keybinding', 'keyboard', '快捷键', '热键', '键盘'] },
@@ -105,6 +106,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'general',
     sectionTitleKey: 'settingsAppHeading',
     titleKey: 'launchAtLogin',
+    aliases: ['开机自启', 'autostart'],
   },
   {
     key: 'general.showInMenuBar',
@@ -155,7 +157,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'clipboardWindowSearch',
     titleKey: 'clipboardKeepFilterOnHide',
-    keywords: ['bookmark', 'type', 'filter', '书签', '筛选', '当前筛选'],
+    keywords: ['tag', 'tags', 'type', 'filter', '标签', '筛选', '当前筛选'],
+    aliases: ['bookmark', '书签'],
   },
 
   // Clipboard — Paste & Actions
@@ -220,6 +223,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     page: 'clipboard',
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardAutoPreview',
+    keywords: ['hover', '悬停'],
   },
   {
     key: 'clipboard.previewDelay',
@@ -227,6 +231,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'clipboardDisplayPreview',
     titleKey: 'clipboardPreviewDelay',
     subtitleKey: 'clipboardPreviewDelayHelp',
+    keywords: ['hover', '悬停'],
   },
   {
     key: 'clipboard.showInvisibleCharacters',
@@ -246,6 +251,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       subtitleKey: item.subtitleKey,
       ...(item.infoTooltipKey ? { extraKeys: [item.infoTooltipKey] } : {}),
       keywords: item.keywords,
+      ...(item.aliases ? { aliases: item.aliases } : {}),
     })),
   ),
 
@@ -389,7 +395,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       'storageViewDetailed',
       'storageViewStatus',
     ],
-    keywords: ['storage', 'history', 'cleanup', 'clear', 'bookmark', 'pinned', '存储', '历史', '清理', '书签', '置顶'],
+    keywords: ['storage', 'history', 'cleanup', 'clear', 'tag', 'tags', 'pinned', '存储', '历史', '清理', '标签', '置顶'],
+    aliases: ['bookmark', '书签'],
   },
   {
     key: 'storage.cache',
@@ -429,7 +436,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'settingsServiceAndLanguages',
     titleKey: 'translationAutoFallback',
     subtitleKey: 'translationAutoFallbackSubtitle',
-    keywords: ['fallback', 'retry', 'auto fallback', '回退', '自动回退', '重试', '切换引擎'],
+    keywords: ['fallback', 'retry', 'auto fallback', '回退', '自动回退', '重试'],
+    aliases: ['切换引擎'],
   },
   {
     key: 'translation.sourceLanguage',
@@ -465,14 +473,16 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'quickTranslate',
     extraKeys: ['enableQuickTranslate'],
-    keywords: ['quick translate', 'selection', '快速翻译', '选字翻译', '划词翻译'],
+    keywords: ['quick translate', 'selection', '快速翻译'],
+    aliases: ['选字翻译', '划词翻译'],
   },
   {
     key: 'translation.autofillSelectedText',
     page: 'translation',
     sectionTitleKey: 'translationTriggersHeading',
     titleKey: 'autofillSelectedText',
-    keywords: ['autofill', 'selection', 'selected text', 'selection translate', '自动填充', '所选文本', '划词', '划词翻译', '选字'],
+    keywords: ['autofill', 'selection', 'selected text', '自动填充', '选中文本'],
+    aliases: ['selection translate', '所选文本', '划词', '划词翻译', '选字'],
   },
   {
     key: 'translation.accessibility',
@@ -702,6 +712,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     secondary: true,
   },
   {
+    key: 'shortcuts.switchDetailView',
+    page: 'shortcuts',
+    disclosureGroup: 'clipboard',
+    sectionTitleKey: 'clipboard',
+    titleKey: 'switchDetailView',
+    secondary: true,
+  },
+  {
     key: 'shortcuts.switchCategory',
     page: 'shortcuts',
     disclosureGroup: 'clipboard',
@@ -752,7 +770,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     sectionTitleKey: 'systemPermission',
     titleKey: 'accessibility',
     subtitleKey: 'accessibilityPermissionSubtitle',
-    keywords: ['accessibility', 'permission', 'auto paste', 'selection', 'cursor', '辅助功能', '权限', '自动粘贴', '划词', '光标'],
+    keywords: ['accessibility', 'permission', 'auto paste', 'selection', 'cursor', '辅助功能', '权限', '自动粘贴', '选中文本', '光标'],
+    aliases: ['划词'],
   },
   {
     key: 'system.screenRecording',
@@ -793,9 +812,10 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     key: 'system.proxyScopeLinkPreview',
     page: 'advanced',
     sectionTitleKey: 'networkProxyHeading',
-    titleKey: 'proxyScopeLinkPreview',
+    titleKey: 'clipboardLinkPreviews',
     extraKeys: ['proxyScope'],
-    keywords: ['network', 'proxy', 'link', 'preview', 'web', '网络', '代理', '网页', '网址', '链接', '预览'],
+    keywords: ['network', 'proxy', 'link', 'preview', 'link preview', 'web', '网络', '代理', '网页', '网址', '链接', '预览', '链接预览'],
+    aliases: ['网页信息'],
   },
   {
     key: 'system.logDir',
@@ -910,7 +930,8 @@ export function searchSettingsIndex(query: string, t: Translate): SettingsSearch
     const pageTitle = t(settingsPageTitleKey(entry.page));
     const extraValues = (entry.extraKeys ?? []).map((key) => t(key));
     const keywords = entry.keywords ?? [];
-    const extraText = [...extraValues, ...keywords].filter(Boolean).join('\n');
+    const aliases = entry.aliases ?? [];
+    const extraText = [...extraValues, ...keywords, ...aliases].filter(Boolean).join('\n');
 
     const rawScore = scoreMatch(tokens, title, subtitle ?? '', extraText, sectionTitle, pageTitle);
     if (rawScore === null) continue;

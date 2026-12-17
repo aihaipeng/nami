@@ -62,7 +62,7 @@ describe('clipboard clear history shortcut and copy', () => {
     expect(clearHistoryDescription(en, { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) }))
       .toBe('No clipboard history to clear');
     expect(clearHistoryDescription(zh, { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) }))
-      .toBe('当前没有可清理的历史记录');
+      .toBe('当前没有可清除的历史记录');
 
     for (const preview of [
       { total: 1, ordinary: 1, protectedCount: 0, token: 'a'.repeat(64) },
@@ -71,9 +71,9 @@ describe('clipboard clear history shortcut and copy', () => {
       { total: 515, ordinary: 460, protectedCount: 55, token: 'a'.repeat(64) },
     ]) {
       expect(clearHistoryDescription(en, preview))
-        .toBe('This cannot be undone. Keep bookmarked and pinned items, or clear all.');
+        .toBe('This cannot be undone. Clear ordinary records (keeping tagged and pinned ones), or clear all.');
       expect(clearHistoryDescription(zh, preview))
-        .toBe('清除后无法恢复。可选择保留收藏和置顶记录，或清除全部。');
+        .toBe('清除后无法恢复。可选择清除普通记录（保留标签与置顶），或清除全部。');
     }
   });
 });

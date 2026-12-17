@@ -234,7 +234,7 @@ describe('clipboard details', () => {
     fireEvent.click(translate);
     expect(translate).toHaveProperty('disabled',true);
     expect(within(pane()).getByRole('button',{name:'Delete'})).toHaveProperty('disabled',true);
-    const favorite = within(pane()).getByRole('button',{name:'Bookmark'});
+    const favorite = within(pane()).getByRole('button',{name:'Tag'});
     expect(favorite).toHaveProperty('disabled',false);
     expect(within(pane()).getByRole('button',{name:'Note'})).toHaveProperty('disabled',false);
     await act(async()=>fireEvent.click(favorite));
@@ -326,7 +326,7 @@ describe('clipboard details', () => {
     fetchDetail = (id) => id === 'second' ? new Promise((done) => { resolve = done; }) : Promise.resolve(structuredClone(records.find((record) => record.id === id)!));
     await open();
     const translateBeforeSwitch = await within(pane()).findByRole('button', { name: 'Translate' });
-    const stable = ['Note', 'Bookmark', 'Pin', 'Delete'].map((name) => within(pane()).getByRole('button', { name }));
+    const stable = ['Note', 'Tag', 'Pin', 'Delete'].map((name) => within(pane()).getByRole('button', { name }));
     const viewport = pane().querySelector('.history-viewport');
     fireEvent.mouseMove(row('second'));
     await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')).toBeNull());
@@ -340,7 +340,7 @@ describe('clipboard details', () => {
     await waitFor(() => expect(beam.getAttribute('data-visible')).toBe('true'));
     expect(pane().querySelector('.history-viewport')).toBe(viewport);
     expect(stable.map((button) => button.isConnected)).toEqual([true, true, true, true]);
-    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Bookmark', 'Pin', 'Delete'][index] })).toBe(button));
+    stable.forEach((button, index) => expect(within(pane()).getByRole('button', { name: ['Note', 'Tag', 'Pin', 'Delete'][index] })).toBe(button));
     expect([...pane().querySelectorAll('[data-action]')].slice(-4).map((el) => (el as HTMLElement).dataset.action)).toEqual(['note', 'favorite', 'pin', 'delete']);
     fireEvent.click(stable[0]);
     expect(calls('clipboard_note_open')).toHaveLength(0);
@@ -368,8 +368,8 @@ describe('clipboard details', () => {
   it('refreshes favorite and pin state from events and opens Note inside the detail pane', async () => {
     await open();
     const remove = within(pane()).getByRole('button', { name: 'Delete' });
-    fireEvent.click(within(pane()).getByRole('button', { name: 'Bookmark' }));
-    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Bookmark', pressed: true })).toBeTruthy());
+    fireEvent.click(within(pane()).getByRole('button', { name: 'Tag' }));
+    await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Tag', pressed: true })).toBeTruthy());
     expect(within(pane()).getByRole('button', { name: 'Delete' })).toBe(remove);
     expect(remove).toHaveProperty('disabled', false);
     fireEvent.mouseMove(row('pinned'));
@@ -442,7 +442,7 @@ describe('clipboard details', () => {
         expect(within(pane()).queryByRole('button', { name: 'Copy' })).toBeNull();
         expect(within(pane()).queryByRole('button', { name: 'Paste' })).toBeNull();
         expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
-        expect(within(pane()).getByRole('button', { name: 'Bookmark' })).toBeTruthy();
+        expect(within(pane()).getByRole('button', { name: 'Tag' })).toBeTruthy();
         expect(within(pane()).getByRole('button', { name: 'Pin' })).toBeTruthy();
       }
     }
@@ -537,7 +537,7 @@ describe('clipboard details', () => {
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-    expect(dialog.textContent).toContain('This record is bookmarked and cannot be recovered once deleted.');
+    expect(dialog.textContent).toContain('This record is tagged and cannot be recovered once deleted.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
     expect(document.activeElement).toBe(deleteBtn);
@@ -1811,7 +1811,7 @@ it('plays transparent green completion animation on translate, favorite, open li
   expect(openTargetBtn.querySelector('.copy-success')).toBeTruthy();
 
   // Favorite shows green checkmark completion state when marking favorite.
-  const favBtn = within(pane()).getByRole('button', { name: 'Bookmark' });
+  const favBtn = within(pane()).getByRole('button', { name: 'Tag' });
   fireEvent.click(favBtn);
   await waitFor(() => expect(favBtn.classList.contains('record-copied')).toBe(true));
   expect(favBtn.querySelector('.copy-success')).toBeTruthy();
@@ -2140,7 +2140,7 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   const detail = pane();
   const text = detail.querySelector<HTMLElement>('.clipboard-detail-text')!;
   // Clicking a detail toolbar button must not trap DOM focus on the button.
-  const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark' });
+  const favoriteBtn = within(detail).getByRole('button', { name: 'Tag' });
   expect(fireEvent.mouseDown(favoriteBtn)).toBe(false);
 
   // Clicking empty detail area moves focus into the detail pane.
@@ -3900,7 +3900,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard preview'));
 
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
-    const favoriteBtn = within(detail).getByRole('button', { name: 'Bookmark', pressed: true });
+    const favoriteBtn = within(detail).getByRole('button', { name: 'Tag', pressed: true });
     fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
     const layer = dialog.parentElement as HTMLElement;
@@ -4712,29 +4712,29 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   expect([...pane().querySelectorAll('.clipboard-detail-toolbar [data-action]')].map((el) => (el as HTMLElement).dataset.action)).toEqual(['translate', 'paste', 'copy', 'note', 'favorite', 'pin', 'delete']);
 
   // 0 groups: clicking detail Bookmark button OR pressing ⌘D in the detail pane opens scoped Add bookmark dialog and creating auto-assigns the record.
-  const zeroBtn = within(pane()).getByRole('button', { name: 'Bookmark' });
+  const zeroBtn = within(pane()).getByRole('button', { name: 'Tag' });
   expect(zeroBtn.getAttribute('aria-haspopup')).toBe('dialog');
   expect(zeroBtn.getAttribute('aria-pressed')).toBeNull();
   pane().focus();
   fireEvent.keyDown(pane(), { key: 'd', code: 'KeyD', metaKey: true });
-  const shortcutCreateDialog = await screen.findByRole('dialog', { name: 'Add Bookmark' });
+  const shortcutCreateDialog = await screen.findByRole('dialog', { name: 'New Tag' });
   expect(shortcutCreateDialog.closest('.clipboard-detail-slot')).toBeTruthy();
   fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Bookmark' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Tag' })).toBeNull());
 
   fireEvent.click(zeroBtn);
-  const createDialog = await screen.findByRole('dialog', { name: 'Add Bookmark' });
+  const createDialog = await screen.findByRole('dialog', { name: 'New Tag' });
   expect(createDialog.closest('.clipboard-detail-slot')).toBeTruthy();
-  expect((within(createDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Bookmark 1');
+  expect((within(createDialog).getByRole('textbox', { name: 'Name' }) as HTMLInputElement).value).toBe('Tag 1');
   fireEvent.click(within(createDialog).getAllByRole('radio')[0]); // crimson
   await act(async () => {
     fireEvent.click(within(createDialog).getByRole('button', { name: /Create/i }));
   });
   await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Bookmark' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Tag' })).toBeNull());
   await waitFor(() => {
-    const activeAfterCreate = within(pane()).getByRole('button', { name: 'Bookmark', pressed: true });
+    const activeAfterCreate = within(pane()).getByRole('button', { name: 'Tag', pressed: true });
     expect(activeAfterCreate.classList.contains('record-favorite')).toBe(true);
     expect(activeAfterCreate.style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-crimson)');
   });
@@ -4744,12 +4744,12 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
     { id: 'bm-1', name: 'Work', color: 'crimson', position: 0, createdAt: 1 },
     { id: 'bm-2', name: 'Read', color: 'azure', position: 1, createdAt: 2 },
   ]);
-  const bookmarkBtn = await within(pane()).findByRole('button', { name: 'Bookmark' });
+  const bookmarkBtn = await within(pane()).findByRole('button', { name: 'Tag' });
   expect(bookmarkBtn.getAttribute('aria-haspopup')).toBe('dialog');
   expect(bookmarkBtn.getAttribute('aria-pressed')).toBeNull();
   expect(bookmarkBtn.classList.contains('record-favorite')).toBe(true);
   fireEvent.click(bookmarkBtn);
-  const picker = await screen.findByRole('dialog', { name: 'Manage Bookmark' });
+  const picker = await screen.findByRole('dialog', { name: 'Manage Tags' });
   expect(picker.closest('.clipboard-detail-slot')).toBeTruthy();
   expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
   const initialActive = picker.querySelectorAll('.bookmark-picker-option[data-active="true"]');
@@ -4760,9 +4760,9 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   fireEvent.keyDown(picker, { key: 'ArrowDown', code: 'ArrowDown' });
   fireEvent.keyDown(picker, { key: 'Enter', code: 'Enter' });
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-2' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Manage Bookmark' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Manage Tags' })).toBeNull());
   await waitFor(() => {
-    const activeBtn = within(pane()).getByRole('button', { name: 'Bookmark' });
+    const activeBtn = within(pane()).getByRole('button', { name: 'Tag' });
     expect(activeBtn.getAttribute('aria-haspopup')).toBe('dialog');
     expect(activeBtn.classList.contains('record-favorite')).toBe(true);
     expect(activeBtn.style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-azure)');
@@ -6401,7 +6401,7 @@ it('formats zh-CN smart copy aria-labels cleanly without extra spaces and uses c
   await waitFor(() => expect(within(zhPane()).getByRole('tab', { name: '参数' })).toBeTruthy());
   fireEvent.click(within(zhPane()).getByRole('tab', { name: '参数' }));
   expect(await within(zhPane()).findByRole('button', { name: '复制全部参数' })).toBeTruthy();
-  expect(within(zhPane()).getByRole('button', { name: '复制foo' })).toBeTruthy();
+  expect(within(zhPane()).getByRole('button', { name: '复制 foo' })).toBeTruthy();
 });
 
 it('falls back single image files to plain file card without image preview or palette when imageFilePreview is disabled while keeping raw images intact', async () => {

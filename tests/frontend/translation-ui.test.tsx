@@ -1593,9 +1593,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     // Simplified Chinese locale renders per-item labels for Primary, Secondary, and Original.
     await emit('locale_changed', 'zh-CN');
     for (const [item, expectedLabels] of [
-      ['primary', ['粘贴首选译文', '复制首选译文', '切换翻译服务', '切换首选译文语言']],
-      ['secondary', ['粘贴次选译文', '复制次选译文', '切换翻译服务', '切换次选译文语言']],
-      ['source', ['粘贴原文', '复制原文', '切换翻译服务', '切换原文语言']],
+      ['primary', ['粘贴首选译文', '复制首选译文', '切换翻译服务', '切换首选语言']],
+      ['secondary', ['粘贴次选译文', '复制次选译文', '切换翻译服务', '切换次选语言']],
+      ['source', ['粘贴原文', '复制原文', '切换翻译服务', '切换源语言']],
     ] as const) {
       fireEvent.contextMenu(resultRow(item), { clientX: 80, clientY: 100 });
       menu = screen.getByRole('menu', { name: '操作' });
@@ -1914,9 +1914,9 @@ describe('language dropdown keyboard behavior and target swap', () => {
     // Fresh screenshot stays on primary translation (does not jump to Image), renders '-' in rows and full centered sentence in detail pane.
     expect(resultRow('primary').dataset.selected).toBe('true');
     expect(calls('translation_run')).toHaveLength(0);
-    expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('-');
-    expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('-');
-    expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('-');
+    expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('—');
+    expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('—');
+    expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('—');
     expect(resultRow('primary').dataset.muted).toBe('true');
     const centeredStatus = document.querySelector('.translation-detail .translation-status');
     expect(centeredStatus).toBeTruthy();

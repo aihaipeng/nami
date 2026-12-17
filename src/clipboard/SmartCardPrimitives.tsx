@@ -21,7 +21,8 @@ export function useCopiedKey(t: Translate, resetKey?: string) {
 }
 
 export function formatCopyLabel(t: Translate, label: string) {
-  return t('copyNamedAria').replace('{label}', label);
+  const separator = t.locale === 'zh-CN' && /^[A-Za-z0-9#]/.test(label) ? ' ' : '';
+  return t('copyNamedAria').replace('{label}', `${separator}${label}`);
 }
 
 export function SmartCopyButton({ active, disabled, label, onClick }: {

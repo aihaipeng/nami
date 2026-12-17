@@ -316,7 +316,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const filterAnnounce = useRef(false);
   const outsideSwallower = useRef<ReturnType<typeof createOutsideInteractionSwallower> | null>(null);
   if (!outsideSwallower.current) outsideSwallower.current = createOutsideInteractionSwallower();
-  const recordCountText = total === 1 ? t('recordCountOne') : t('recordCountMany').replace('{count}', String(total));
+  const recordCountText = total === 1 ? t('recordCountOne') : t('recordCountMany').replace('{count}', total.toLocaleString('en'));
   function clearOutsideSwallow() {
     outsideSwallower.current?.clear();
   }

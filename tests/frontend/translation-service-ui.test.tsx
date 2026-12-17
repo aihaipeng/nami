@@ -389,7 +389,7 @@ describe('translation engine settings', () => {
     const portInput = within(proxyRegion).getByRole<HTMLInputElement>('textbox', { name: 'Proxy Port' });
     const microsoftScope = within(proxyRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
     const googleScope = within(proxyRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' });
-    const linkPreviewScope = within(proxyRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Web Page Info' });
+    const linkPreviewScope = within(proxyRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' });
     expect(hostInput.closest('.settings-subrow')).toBeNull();
     expect(hostInput.disabled).toBe(false);
     expect(portInput.disabled).toBe(false);
@@ -1025,7 +1025,7 @@ describe('translation engine settings', () => {
     expect(screen.getByRole('button', { name: '用 Microsoft 重试' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '用 Google 重试' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
-    expect(document.querySelector('.translation-retry-hint')?.textContent).toBe('点击重试或按Space重试');
+    expect(document.querySelector('.translation-retry-hint')?.textContent).toBe('点击重试或按Space');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('翻译失败');
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('首选译文');
     expect(resultRow('secondary').querySelector('.translation-result-lang')?.textContent).toBe('次选译文');

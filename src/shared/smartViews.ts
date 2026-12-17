@@ -55,6 +55,7 @@ export interface SmartViewItemDescriptor {
   subtitleKey: MessageKey;
   infoTooltipKey?: MessageKey;
   keywords: readonly string[];
+  aliases?: readonly string[];
 }
 
 export interface SmartViewGroupDescriptor {
@@ -115,7 +116,8 @@ export const SMART_VIEW_GROUP_ITEMS: readonly SmartViewGroupDescriptor[] = [
         labelKey: 'clipboardLinkPreviews',
         subtitleKey: 'clipboardLinkPreviewsSubtitle',
         infoTooltipKey: 'smartViewsLinkPreviewInfo',
-        keywords: ['link', 'preview', 'favicon', 'title', 'cover', 'network', 'request', 'web page info', '网页', '链接', '预览', '联网', '网络请求', '网页信息'],
+        keywords: ['link', 'preview', 'favicon', 'title', 'cover', 'network', 'request', '链接', '预览', '网页', '联网', '网络请求'],
+        aliases: ['web page info', '网页信息', '网页链接预览'],
       },
       {
         id: 'urlParams',

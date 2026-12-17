@@ -1114,7 +1114,7 @@ export function HistoryStorageSettings({
               <div className="storage-usage-meta">
                 <span className="storage-usage-size">{cacheBytes !== null ? storageSize(cacheBytes, locale) : '—'}</span>
                 {renderCleanupTrigger(
-                  t('storageRowCleanupAction').replace('{label}', t('storageCache')),
+                  t('storageClearCacheConfirm'),
                   !available || !storage || (cacheBytes ?? 0) <= 0 || heavyBusy || busy,
                   openCacheCleanup,
                 )}

@@ -3595,7 +3595,7 @@ if(!handled)throw Error('list must handle the built-in record copy shortcut');
 return {copyShortcutHandled:true};
 "#)?);
     verify_record_beam_motion(app, samples)?;
-    for (label, active) in [("Bookmark", true), ("Remove bookmark", false)] {
+    for (label, active) in [("Tag", true), ("Remove tag", false)] {
         evaluate_view_dom(
             app,
             "clipboard",
@@ -3610,7 +3610,7 @@ return {copyShortcutHandled:true};
         let favorite = wait_records(
             app,
             &format!(
-                r#"const row=document.querySelector('[data-record-id=action-feedback]'),select=row?.querySelector('.history-row-select'),desc=select?.getAttribute('aria-description')??'',hasFav=desc.includes('Bookmarked');return {{ready:!document.querySelector('[role=menu]')&&hasFav==={active},favorite:hasFav,beams:document.querySelectorAll('[role=progressbar]').length}};"#
+                r#"const row=document.querySelector('[data-record-id=action-feedback]'),select=row?.querySelector('.history-row-select'),desc=select?.getAttribute('aria-description')??'',hasFav=desc.includes('Tagged');return {{ready:!document.querySelector('[role=menu]')&&hasFav==={active},favorite:hasFav,beams:document.querySelectorAll('[role=progressbar]').length}};"#
             ),
         )?;
         if favorite["beams"] != 0 {
@@ -3688,7 +3688,7 @@ return true;
             &format!(
                 r#"
 const select=document.querySelector('[data-record-id=action-feedback] .history-row-select');
-const hasFav=(select?.getAttribute('aria-description')??'').includes('Bookmarked');
+const hasFav=(select?.getAttribute('aria-description')??'').includes('Tagged');
 return {{ready:hasFav==={active},keyboardFavorite:{active}}};
 "#
             ),
@@ -4766,7 +4766,7 @@ return {{ready:chords.length>=3&&rights.every(Number.isFinite),chords,rights}};
             r#"const menu=document.querySelector('.record-context-menu');if(!menu)return {ready:false};
 const style=getComputedStyle(menu),label=b=>b.querySelector('.record-menu-label').textContent;
 const nodes=[...menu.querySelectorAll('[role=menuitem],[role=separator]')],separator=menu.querySelector('[role=separator]');
-return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hidden]) .history-row.context-target'),labels:nodes.map(b=>b.getAttribute('role')==='separator'?'/':label(b)),keys:nodes.filter(b=>b.getAttribute('role')==='menuitem').map(b=>b.querySelector('kbd')?.textContent),width:menu.getBoundingClientRect().width,divider:separator&&[getComputedStyle(separator).height,getComputedStyle(separator).backgroundImage],background:style.backgroundColor,blur:style.webkitBackdropFilter,radius:style.borderRadius,shadow:style.boxShadow,items:[...menu.querySelectorAll('button')].filter(b=>['Bookmark','Pin','Delete'].includes(label(b))).map(b=>{const s=getComputedStyle(b),i=b.querySelector('.history-symbol');return {label:label(b),color:s.color,height:s.height,opacity:s.opacity,symbol:i.dataset.symbol,mask:getComputedStyle(i).webkitMaskImage,width:getComputedStyle(i).width};})};"#,
+return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hidden]) .history-row.context-target'),labels:nodes.map(b=>b.getAttribute('role')==='separator'?'/':label(b)),keys:nodes.filter(b=>b.getAttribute('role')==='menuitem').map(b=>b.querySelector('kbd')?.textContent),width:menu.getBoundingClientRect().width,divider:separator&&[getComputedStyle(separator).height,getComputedStyle(separator).backgroundImage],background:style.backgroundColor,blur:style.webkitBackdropFilter,radius:style.borderRadius,shadow:style.boxShadow,items:[...menu.querySelectorAll('button')].filter(b=>['Tag','Pin','Delete'].includes(label(b))).map(b=>{const s=getComputedStyle(b),i=b.querySelector('.history-symbol');return {label:label(b),color:s.color,height:s.height,opacity:s.opacity,symbol:i.dataset.symbol,mask:getComputedStyle(i).webkitMaskImage,width:getComputedStyle(i).width};})};"#,
         )?;
         if menu["contextTarget"] != true {
             return Err(format!(
@@ -4780,7 +4780,7 @@ return {ready:true,contextTarget:!!document.querySelector('.record-view:not([hid
                 "/",
                 "Translate",
                 "/",
-                "Bookmark",
+                "Tag",
                 "Pin",
                 "Note",
                 "/",
@@ -6022,7 +6022,7 @@ fn run_clipboard_shortcuts_smoke(app: &AppHandle) -> DomCase {
                 &format!(
                     r#"
 const panel=document.querySelector('.clipboard-panel'),search=panel?.querySelector('input[type=search]'),row=panel?.querySelector('[data-keyboard-current]'),
-    marked=(name)=>name==='pin'?!!row?.classList.contains('pinned'):(row?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked'),
+    marked=(name)=>name==='pin'?!!row?.classList.contains('pinned'):(row?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Tagged'),
     focused=document.activeElement===search,keys=window.__smokeKeys,count=panel?.querySelector('.history-record-count')?.textContent;
 return {{ready:({predicate}),action:{action:?},record:row?.dataset.recordId,focused,activeTag:document.activeElement?.tagName,activeRow:document.activeElement?.closest('[data-record-id]')?.dataset.recordId,editor:!!document.querySelector('.clipboard-editor'),keys:keys?.slice(-2),count}};
 "#
@@ -6732,7 +6732,7 @@ const row=document.querySelector('[data-record-id='+{id:?}+']');row.dispatchEven
                     r#"
 const menu=document.querySelector('.clipboard-context-menu');if(!menu)return {ready:false};
 const items=[...menu.querySelectorAll('[role=menuitem],[role=separator]')].map(el=>el.getAttribute('role')==='separator'?'/':el.querySelector('.record-menu-label').textContent);
-const expected=['Paste','Paste as Path','Copy','/','Open','/','Bookmark','Pin','Note','/','Delete'];
+const expected=['Paste','Paste as Path','Copy','/','Open','/','Tag','Pin','Note','/','Delete'];
 if(JSON.stringify(items)!==JSON.stringify(expected))throw Error('file menu order: '+items);
 return {ready:true,fileMenu:items,pathPaste:true,ordinaryFilePaste:true};
 "#,
@@ -9572,7 +9572,7 @@ const row=document.querySelector('[data-record-id='+{record_id:?}+']');row.dispa
                         expected.push("Translate");
                     }
                 }
-                expected.extend(["/", "Bookmark", "Pin", "Note", "/", "Delete"]);
+                expected.extend(["/", "Tag", "Pin", "Note", "/", "Delete"]);
                 samples.push(wait_records(
                     app,
                     &format!(
@@ -10130,7 +10130,7 @@ return {ready:true,labels,emailFilterIcon,width:rect.width,side:popover.dataset.
         if menu_check["labels"]
             != serde_json::json!([
                 "All Types",
-                "Bookmarks",
+                "Tags",
                 "Text",
                 "Images",
                 "Files",
@@ -10385,8 +10385,8 @@ const p=document.querySelector('.clipboard-panel');
 const row=id=>p.querySelector(`[data-record-id="${id}"]`);
 const ids=['kind-text-favorite','kind-text-ordinary','kind-image-text'];
 const headerless=ids.every(id=>row(id)&&!row(id).querySelector('.history-row-heading')&&!row(id).querySelector('.history-row-actions'));
-const textFav=(row('kind-text-favorite')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked');
-const imageFav=(row('kind-image-text')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Bookmarked');
+const textFav=(row('kind-text-favorite')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Tagged');
+const imageFav=(row('kind-image-text')?.querySelector('.history-row-select')?.getAttribute('aria-description')??'').includes('Tagged');
 return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
 "#)?);
         on_main(app, |app| {
@@ -10400,7 +10400,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
         wait_motion(app)?;
         samples.push(wait_records(
             app,
-            r#"const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){const ok=items.includes('Paste as Text')&&!items.includes('Translate');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return {ready:ok,imageMenuItems:items};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row};"#,
+            r#"const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){const ok=items.includes('Paste as Image Text')&&!items.includes('Translate');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return {ready:ok,imageMenuItems:items};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row};"#,
         )?);
         evaluate_view_dom(
             app,
@@ -10481,7 +10481,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
             samples.push(wait_records_attempts(
                 app,
                 &format!(
-                    r#"const row=document.querySelector('.clipboard-panel [data-record-id="{id}"]');if(!row)return {{ready:false}};if(row.querySelector('.history-row-actions'))throw Error('file row must omit inline actions');const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){{const ok=items.includes('Note')&&items.includes('Bookmark')&&!items.includes('Copy')&&!items.includes('Translate')&&!items.includes('Extract Text');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:'Escape',code:'Escape',bubbles:true,cancelable:true}}));return {{ready:ok,id:'{id}',items}};}}row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:120,clientY:120}}));return {{ready:false}};"#
+                    r#"const row=document.querySelector('.clipboard-panel [data-record-id="{id}"]');if(!row)return {{ready:false}};if(row.querySelector('.history-row-actions'))throw Error('file row must omit inline actions');const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){{const ok=items.includes('Note')&&items.includes('Tag')&&!items.includes('Copy')&&!items.includes('Translate')&&!items.includes('Extract Text');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{{key:'Escape',code:'Escape',bubbles:true,cancelable:true}}));return {{ready:ok,id:'{id}',items}};}}row.dispatchEvent(new MouseEvent('contextmenu',{{bubbles:true,cancelable:true,clientX:120,clientY:120}}));return {{ready:false}};"#
                 ),
                 1500,
             )?);
@@ -10605,7 +10605,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Text ⌘↵','/','Bookmark ⌘D','Pin ⌘I','Note ⌘N','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Paste as Image Text ⌘↵','/','Tag ⌘D','Pin ⌘I','Note ⌘N','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
@@ -11717,7 +11717,7 @@ return true;
                 save_shot("08_missing_file_silent.png", &png);
             }
         }
-        // 6) Verify image & file context menus show ⌘↵ on Paste as Text / Paste as Path.
+        // 6) Verify image & file context menus show ⌘↵ on Paste as Image Text / Paste as Path.
         evaluate_view_dom(
             app,
             "clipboard",
@@ -11728,7 +11728,7 @@ return true;
             r#"
 const menu=document.querySelector('.clipboard-context-menu');
 if(!menu)return {ready:false};
-const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Paste as Text');
+const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Paste as Image Text');
 const iconRect=item?.querySelector('svg, .history-symbol')?.getBoundingClientRect();
 const labelRect=item?.querySelector('.record-menu-label')?.getBoundingClientRect();
 const iconGap=iconRect&&labelRect?(labelRect.left-iconRect.right):-999;
@@ -11896,7 +11896,7 @@ return {ready:!!textColor&&textColor!=='rgb(0, 0, 0)',textColor};
             r#"
 const heading=document.querySelector('#settings-page-title')?.textContent;
 const noImagesInfo=!document.querySelector('button[aria-label="Images info"]');
-const noPaused=!document.body.textContent.includes('Recording paused. Resume from the menu bar.');
+const noPaused=!document.body.textContent.includes('Clipboard recording is paused. Resume from the menu bar or Settings');
 return {ready:heading==='Clipboard'&&noImagesInfo&&noPaused,heading,noImagesInfo,noPaused};
 "#,
         )?;

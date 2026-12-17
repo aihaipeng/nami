@@ -36,7 +36,7 @@ const SCOPE_ROWS: readonly {
   key: ProxyScopeKey;
   settingKey: string;
   inputId: string;
-  labelKey: 'proxyScopeMicrosoft' | 'proxyScopeGoogle' | 'proxyScopeLinkPreview';
+  labelKey: 'proxyScopeMicrosoft' | 'proxyScopeGoogle' | 'clipboardLinkPreviews';
 }[] = [
   {
     key: 'microsoft',
@@ -54,7 +54,7 @@ const SCOPE_ROWS: readonly {
     key: 'linkPreview',
     settingKey: 'system.proxyScopeLinkPreview',
     inputId: 'network-proxy-scope-link-preview',
-    labelKey: 'proxyScopeLinkPreview',
+    labelKey: 'clipboardLinkPreviews',
   },
 ];
 
