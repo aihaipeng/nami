@@ -29,6 +29,7 @@ import { ClipboardTextPreview, resolveListTextDisplay } from './ClipboardTextPre
 import { isTranslatableTextKind } from './contentRecognition';
 import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, clearDetailLinkPreviewCache, resetFaviconSessionCache } from './linkPreview';
+import { clearDetailPaletteCache } from './useDetailRecordCaches';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { ClipboardClearDialog, type ClipboardClearPreview, type ClipboardClearScope } from './ClipboardClearDialog';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
@@ -301,6 +302,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (prevImageFilePreviewEnabled.current !== imageFilePreviewEnabled) {
       prevImageFilePreviewEnabled.current = imageFilePreviewEnabled;
       invalidateAllFilesPreviews();
+      if (!imageFilePreviewEnabled) clearDetailPaletteCache();
     }
   }, [imageFilePreviewEnabled]);
   useEffect(() => {
@@ -320,6 +322,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (disposed) return;
       resetFaviconSessionCache(true);
       clearDetailLinkPreviewCache();
+      clearDetailPaletteCache();
       clearMediaSessionCache();
     }).then((unlisten) => {
       if (disposed) unlisten();

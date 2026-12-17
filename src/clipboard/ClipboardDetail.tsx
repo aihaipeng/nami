@@ -155,7 +155,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const operation = useRef(0);
   const processing = useRef(false);
   const enlargingRef = useRef(false);
-  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const previewImgRef = useRef<{ key: string | null; img: HTMLImageElement } | null>(null);
   const smartImagePreviewImgRef = useRef<HTMLImageElement | null>(null);
   const panel = useRef<HTMLElement>(null);
   const returnFocusAction = useRef<'note' | 'delete' | 'favorite' | null>(null);
@@ -185,6 +185,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     deleteDetailCache,
     cachePut,
     invalidateRecordCaches,
+    clearTransientDetailCaches,
     clearAllDetailCaches,
   } = useDetailRecordCaches((recordId) => {
     setFileTextPreviewError((prev) => (prev?.recordId === recordId ? null : prev));
@@ -242,13 +243,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     setEditing(null);
     if (!active) returnFocusAction.current = null;
     if (!active || sessionChanged) {
-      clearAllDetailCaches();
+      clearTransientDetailCaches();
       resetDetailPreviewState();
       setFileTextPreviewError(null);
     }
   }, [active, snapshot.window.recordsSession]);
   useEffect(() => {
-    if (cacheClearEpoch === undefined || lastExternalCacheClearEpoch === cacheClearEpoch) return;
+    if (cacheClearEpoch === undefined) return;
+    if (cacheClearEpoch === 0) {
+      lastExternalCacheClearEpoch = 0;
+      return;
+    }
+    if (lastExternalCacheClearEpoch === cacheClearEpoch) return;
     lastExternalCacheClearEpoch = cacheClearEpoch;
     clearAllDetailCaches();
     imageOcrRequestRef.current += 1;
@@ -370,19 +376,39 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     };
   }, [active, native]);
   useEffect(() => {
-    ++operation.current; processing.current = false; enlargingRef.current = false; paletteRecord.current = null; previewImgRef.current = null;
+    ++operation.current; processing.current = false; enlargingRef.current = false;
     fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
     filesPageRequestRef.current += 1; loadingMoreFilesRef.current = false;
     imageOcrRequestRef.current += 1;
-    if (paletteTimerRef.current !== null) { window.clearTimeout(paletteTimerRef.current); paletteTimerRef.current = null; }
     setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewError(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
-    if (!active || !native || !id) { loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return; }
+    const clearPaletteTimer = () => {
+      if (paletteTimerRef.current !== null) {
+        window.clearTimeout(paletteTimerRef.current);
+        paletteTimerRef.current = null;
+      }
+    };
+    if (!active || !native || !id) {
+      paletteRecord.current = null;
+      previewImgRef.current = null;
+      clearPaletteTimer();
+      loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return;
+    }
     const cached = attempt === 0 && !subFailed.current ? detailCacheGet(id) : undefined;
     const initialPaletteKey = resolvePaletteCacheKey(id, resolveLocalImageVersion(cached));
+    if (previewImgRef.current && previewImgRef.current.key !== initialPaletteKey) {
+      previewImgRef.current = null;
+    }
     const cachedPalette = imagePaletteEnabled ? getPaletteCache(initialPaletteKey) : undefined;
-    setImagePalette(cachedPalette ?? []);
-    if (cachedPalette) paletteRecord.current = initialPaletteKey;
+    if (cachedPalette) {
+      clearPaletteTimer();
+      paletteRecord.current = initialPaletteKey;
+      setImagePalette(cachedPalette);
+    } else if (paletteRecord.current !== initialPaletteKey) {
+      clearPaletteTimer();
+      paletteRecord.current = null;
+      setImagePalette([]);
+    }
     let disposed = false;
     let request = 0;
     let revalidateTimer: number | null = null;
@@ -464,7 +490,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   paletteCacheKeyRef.current = paletteCacheKey;
   useEffect(() => {
     setLocalImageFailed(false);
-    previewImgRef.current = null;
+    if (previewImgRef.current && previewImgRef.current.key !== paletteCacheKeyRef.current) {
+      previewImgRef.current = null;
+    }
   }, [localImageVersion]);
   useEffect(() => {
     if (!imagePaletteEnabled || !paletteCacheKey) {
@@ -476,7 +504,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (cachedPalette) {
       paletteRecord.current = paletteCacheKey;
       setImagePalette(cachedPalette);
-    } else {
+    } else if (paletteRecord.current !== paletteCacheKey) {
       paletteRecord.current = null;
       setImagePalette([]);
     }
@@ -1606,20 +1634,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const triggerImagePaletteExtractRef = useRef(triggerImagePaletteExtract);
   triggerImagePaletteExtractRef.current = triggerImagePaletteExtract;
   const handlePreviewImageLoad = useCallback((img: HTMLImageElement) => {
-    previewImgRef.current = img;
     const cacheKey = paletteCacheKeyRef.current;
+    previewImgRef.current = { key: cacheKey, img };
     if (cacheKey) triggerImagePaletteExtractRef.current(cacheKey, img);
   }, []);
   useEffect(() => {
     if (!active || !singleImage || !imagePaletteEnabled || !current || !paletteCacheKey) return;
-    const img = previewImgRef.current;
+    const loaded = previewImgRef.current;
+    const img = loaded && loaded.key === paletteCacheKey ? loaded.img : null;
     if (img && img.complete && img.naturalWidth > 0) {
       triggerImagePaletteExtract(paletteCacheKey, img);
     }
   }, [active, singleImage, imagePaletteEnabled, current?.id, paletteCacheKey]);
   const triggerCurrentImageEnlarge = (): Promise<boolean> => {
     if (!current) return Promise.resolve(false);
-    if (isCurrentLocalSvg) return enlargeLocalSvgImage(previewImgRef.current, current.width, current.height);
+    if (isCurrentLocalSvg) return enlargeLocalSvgImage(previewImgRef.current?.img ?? null, current.width, current.height);
     return enlargeRecordImage(current.id);
   };
   const triggerCurrentImageEnlargeRef = useRef(triggerCurrentImageEnlarge);

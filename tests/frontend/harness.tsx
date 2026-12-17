@@ -7,6 +7,7 @@ import { clipboardOnlyActions, customizableClipboardRecordActions, defaultClipbo
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
+import { clearDetailPaletteCache } from '../../src/clipboard/useDetailRecordCaches';
 import { resetRuntimeProviderLanguages } from '../../src/shared/languages';
 
 const bridge = vi.hoisted(() => ({
@@ -578,7 +579,7 @@ beforeEach(() => {
   scrollTo.mockClear(); scrollIntoView.mockClear(); setPointerCapture.mockClear(); releasePointerCapture.mockClear();
 });
 
-afterEach(() => { cleanup(); resetWindowMoveGuard(); resetFaviconSessionCache(false); clearDetailLinkPreviewCache(); frames.clear(); });
+afterEach(() => { cleanup(); resetWindowMoveGuard(); resetFaviconSessionCache(false); clearDetailLinkPreviewCache(); clearDetailPaletteCache(); frames.clear(); });
 
 function deliver(name: string, payload: unknown) {
   bridge.listeners.get(name)?.forEach((callback) => callback({ payload }));

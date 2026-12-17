@@ -7272,6 +7272,114 @@ it('uses localImageVersion in palette cache key so same-size mtimeMs changes re-
   }
 });
 
+it('retains image file palette across detail collapse/re-expand and recovers on synchronous warm image complete after cache invalidation', async () => {
+  let fillRgb: [number, number, number] = [255, 0, 0];
+  let getContextCalls = 0;
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+    getContextCalls += 1;
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = fillRgb[0];
+      data[i + 1] = fillRgb[1];
+      data[i + 2] = fillRgb[2];
+      data[i + 3] = 255;
+    }
+    return {
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data })),
+    } as unknown as CanvasRenderingContext2D;
+  });
+
+  const completeDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'complete');
+  const naturalWidthDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'naturalWidth');
+  const naturalHeightDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'naturalHeight');
+  let forceWarmComplete = false;
+
+  Object.defineProperty(HTMLImageElement.prototype, 'complete', {
+    configurable: true,
+    get() {
+      if (forceWarmComplete && this.getAttribute('src')) return true;
+      return completeDesc?.get ? completeDesc.get.call(this) : false;
+    },
+  });
+  Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', {
+    configurable: true,
+    get() {
+      if (forceWarmComplete && this.getAttribute('src')) return 48;
+      return naturalWidthDesc?.get ? naturalWidthDesc.get.call(this) : 0;
+    },
+  });
+  Object.defineProperty(HTMLImageElement.prototype, 'naturalHeight', {
+    configurable: true,
+    get() {
+      if (forceWarmComplete && this.getAttribute('src')) return 48;
+      return naturalHeightDesc?.get ? naturalHeightDesc.get.call(this) : 0;
+    },
+  });
+
+  try {
+    records = [
+      {
+        ...first(),
+        id: 'first',
+        kind: 'files',
+        text: JSON.stringify(['/tmp/cached-photo.png']),
+        width: 48,
+        height: 48,
+        size: 128_000,
+        characterCount: null,
+        files: [{
+          path: '/tmp/cached-photo.png',
+          name: 'cached-photo.png',
+          exists: true,
+          isDir: false,
+          isImage: true,
+          previewable: true,
+          mtimeMs: 5001,
+          iconDataUrl: null,
+        }],
+      },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    await mount('clipboard');
+    const firstImg = await waitFor(() => {
+      const node = pane().querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(firstImg, { naturalWidth: { value: 48, configurable: true }, naturalHeight: { value: 48, configurable: true } });
+    fireEvent.load(firstImg);
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#FF0000'));
+    expect(getContextCalls).toBe(1);
+
+    // 1. Collapse and re-expand detail panel: palette stays cached without re-extracting.
+    forceWarmComplete = true;
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailVisible: false, rightExtent: 0 });
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailVisible: true, rightExtent: bridge.snapshot.window.clipboardDetailWidth });
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#FF0000'));
+    expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeNull();
+    expect(getContextCalls).toBe(1);
+
+    // 2. Even after explicit cache clear while warmImageUrls + WebKit memory cache report img.complete synchronously
+    //    in ImagePreview's useLayoutEffect, re-expanding must re-extract and never stick on placeholder skeletons.
+    fillRgb = [0, 255, 0];
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailVisible: false, rightExtent: 0 });
+    await emit('clipboard_cache_cleared', null);
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailVisible: true, rightExtent: bridge.snapshot.window.clipboardDetailWidth });
+    await waitFor(() => expect(pane().querySelector('.clipboard-palette-hex')?.textContent).toBe('#00FF00'));
+    expect(pane().querySelector('.clipboard-smart-palette[data-placeholder="true"]')).toBeNull();
+  } finally {
+    getContext.mockRestore();
+    if (completeDesc) Object.defineProperty(HTMLImageElement.prototype, 'complete', completeDesc);
+    if (naturalWidthDesc) Object.defineProperty(HTMLImageElement.prototype, 'naturalWidth', naturalWidthDesc);
+    if (naturalHeightDesc) Object.defineProperty(HTMLImageElement.prototype, 'naturalHeight', naturalHeightDesc);
+  }
+});
+
 it('applies loadDelayMs during rapid switching across stored kind=image records and suppresses stale error toasts after switching', async () => {
   const nowSpy = vi.spyOn(performance, 'now');
   let nowMs = 1000;

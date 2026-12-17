@@ -3,13 +3,20 @@ import type { ClipboardDetailData } from './detailViewDescriptors';
 import { releaseImagePaletteCanvas } from './imagePalette';
 import { evictDetailLinkPreviewCacheByRecordId } from './linkPreview';
 
-const MAX_PALETTE_CACHE_ENTRIES = 12;
+export const MAX_PALETTE_CACHE_ENTRIES = 256;
 const MAX_DETAIL_CACHE_ENTRIES = 6;
 const MAX_DETAIL_CACHE_BYTES = 512 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 4;
 const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 256 * 1024;
 const MAX_SMART_TAB_CACHE_ENTRIES = 8;
 const MAX_SMART_TAB_CACHE_BYTES = 512 * 1024;
+
+// Color palettes are tiny string arrays (<=5 hex codes) and outlive detail collapse/hibernation.
+const detailPaletteCache = new Map<string, string[]>();
+
+export function clearDetailPaletteCache() {
+  detailPaletteCache.clear();
+}
 
 interface FileTextPreviewCacheEntry {
   text: string;
@@ -62,7 +69,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
   const detailCacheBytesRef = useRef(0);
   const fileTextPreviewCacheRef = useRef(new Map<string, FileTextPreviewCacheEntry>());
   const fileTextPreviewCacheBytesRef = useRef(0);
-  const paletteCacheRef = useRef(new Map<string, string[]>());
+  const paletteCacheRef = useRef(detailPaletteCache);
   const smartTabCacheRef = useRef(new Map<string, SmartTabCacheEntry>());
   const smartTabCacheBytesRef = useRef(0);
 
@@ -244,13 +251,17 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     onInvalidateRecordRef.current?.(recordId);
   };
 
-  const clearAllDetailCaches = () => {
+  const clearTransientDetailCaches = () => {
     clearDetailCache();
     clearFileTextPreviewCache();
     clearSmartTabCache();
-    paletteCacheRef.current.clear();
     paletteRecord.current = null;
     releaseImagePaletteCanvas();
+  };
+
+  const clearAllDetailCaches = () => {
+    clearTransientDetailCaches();
+    clearDetailPaletteCache();
   };
 
   return {
@@ -270,6 +281,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     deleteDetailCache,
     cachePut,
     invalidateRecordCaches,
+    clearTransientDetailCaches,
     clearAllDetailCaches,
   };
 }
