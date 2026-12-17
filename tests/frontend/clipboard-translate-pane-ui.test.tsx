@@ -975,7 +975,7 @@ describe('clipboard detail translate view', () => {
     expect(calls('clipboard_record_use')).toHaveLength(usesBefore);
 
     const pinsBefore = calls('window_pin').length;
-    expect(fireEvent.keyDown(pane, { key: 'p', code: 'KeyP', metaKey: true })).toBe(false);
+    expect(fireEvent.keyDown(pane, { key: 'p', code: 'KeyP', metaKey: true, altKey: true })).toBe(false);
     await waitFor(() => expect(calls('window_pin').length).toBe(pinsBefore + 1));
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
 

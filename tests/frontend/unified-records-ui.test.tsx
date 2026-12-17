@@ -87,12 +87,12 @@ describe('unified records workspace', () => {
     await mount('clipboard');
     const toolbar = within(panel().querySelector<HTMLElement>('.history-toolbar')!);
     const help = () => within(panel()).queryByRole('dialog', { name: 'Shortcuts' });
-    const key = (code: string, key: string, shiftKey = false, repeat = false) => fireEvent.keyDown(document.activeElement!, { code, key, metaKey: true, shiftKey, repeat });
+    const key = (code: string, key: string, shiftKey = false, repeat = false, altKey = false) => fireEvent.keyDown(document.activeElement!, { code, key, metaKey: true, altKey, shiftKey, repeat });
     toolbar.getByRole('button', { name: 'Pin window' }).focus();
-    key('KeyP', 'P');
+    key('KeyP', 'P', false, false, true);
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
     await windowState({ clipboardPinned: true });
-    key('KeyP', 'P');
+    key('KeyP', 'P', false, false, true);
     expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: false });
     await windowState({ clipboardPinned: false });
     key('KeyK', 'k');

@@ -2147,9 +2147,9 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   act(() => detail.focus());
   expect(document.activeElement).toBe(detail);
 
-  // ⌘P pins the clipboard window from inside the detail pane without moving focus away.
+  // ⌥⌘P pins the clipboard window from inside the detail pane without moving focus away.
   const pinsBefore = calls('window_pin').length;
-  expect(fireEvent.keyDown(detail, { key: 'p', code: 'KeyP', metaKey: true })).toBe(false);
+  expect(fireEvent.keyDown(detail, { key: 'p', code: 'KeyP', metaKey: true, altKey: true })).toBe(false);
   await waitFor(() => expect(calls('window_pin').length).toBe(pinsBefore + 1));
   expect(calls('window_pin').at(-1)?.[1]).toEqual({ region: 'clipboard', pinned: true });
 
@@ -2165,14 +2165,17 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 1));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'activate' });
 
-  // ⌘1 quick-pastes the first ordinary record from inside the detail pane.
+  // ⌘1 quick-pastes slot 1 (pinned) and ⌘2 quick-pastes slot 2 (first) from inside the detail pane.
   expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 2));
+  expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'paste' });
+  expect(fireEvent.keyDown(detail, { key: '2', code: 'Digit2', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 3));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'paste' });
 
   // ⌘↵ forwards polymorphic plain-text paste from the detail pane for text, file, and image records.
   expect(fireEvent.keyDown(detail, { key: 'Enter', code: 'Enter', metaKey: true })).toBe(false);
-  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 3));
+  await waitFor(() => expect(calls('clipboard_record_use').length).toBe(usesBefore + 4));
   expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'pastePlain' });
 
   // Native ⌘C on selected detail text is never intercepted.
@@ -4907,9 +4910,9 @@ it('applies deleteConfirmPolicy marked, always, and never consistently in Clipbo
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned-bm', action: 'delete' }));
 });
 
-it('forwards quick-paste digits 1..9 and 0 (first 10 items) and respects shortcut precedence from ClipboardDetail', async () => {
+it('forwards quick-paste digits 1..9 (top 9 pinned-first items) and respects shortcut precedence from ClipboardDetail', async () => {
   records = [
-    { id: 'pinned-item', kind: 'text', title: '', text: 'Pinned item', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, pinPasteKey: 'B', width: null, height: null, size: null, characterCount: 11, files: [] },
+    { id: 'pinned-item', kind: 'text', title: '', text: 'Pinned item', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true, width: null, height: null, size: null, characterCount: 11, files: [] },
     ...Array.from({ length: 10 }, (_, i) => ({
       id: i === 0 ? 'first' : `ord-${i + 1}`,
       kind: 'text' as const,
@@ -4927,30 +4930,19 @@ it('forwards quick-paste digits 1..9 and 0 (first 10 items) and respects shortcu
     })),
   ];
   bridge.snapshot.clipboardControls.promoteOnPaste = false;
-  const baseInvoke = bridge.invoke.getMockImplementation()!;
-  bridge.invoke.mockImplementation(async (name, args) => {
-    const res = await baseInvoke(name, args);
-    if (name === 'clipboard_query' && res && typeof res === 'object' && 'page' in res) {
-      const data = res as { page: Record<string, unknown>; alternate: Record<string, unknown> };
-      const pinPasteKeys = [{ id: 'pinned-item', key: 'B' }];
-      return {
-        page: { ...data.page, pinPasteKeys },
-        alternate: { ...data.alternate, pinPasteKeys },
-      };
-    }
-    return res;
-  });
   await open();
   await waitFor(() => expect(row('ord-10')).toBeTruthy());
   const detail = pane();
   act(() => detail.focus());
 
-  // Cmd+9 forwards and pastes ord-9; Cmd+0 forwards and pastes the 10th ordinary item (ord-10).
+  // Cmd+1 forwards and pastes slot 1 (pinned-item); Cmd+9 forwards and pastes slot 9 (ord-8); Cmd+0 is ignored.
+  expect(fireEvent.keyDown(detail, { key: '1', code: 'Digit1', metaKey: true })).toBe(false);
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned-item', action: 'paste' }));
   expect(fireEvent.keyDown(detail, { key: '9', code: 'Digit9', metaKey: true })).toBe(false);
-  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-9', action: 'paste' }));
-  expect(fireEvent.keyDown(detail, { key: '0', code: 'Digit0', metaKey: true })).toBe(false);
-  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-10', action: 'paste' }));
-  const usesAfter10 = calls('clipboard_record_use').length;
+  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'ord-8', action: 'paste' }));
+  const usesAfter9 = calls('clipboard_record_use').length;
+  expect(fireEvent.keyDown(detail, { key: '0', code: 'Digit0', metaKey: true })).toBe(true);
+  expect(calls('clipboard_record_use')).toHaveLength(usesAfter9);
 
   // User-bound Cmd+2 for favorite takes precedence over slot 2 in detail pane.
   await emit('clipboard_controls_changed', {
@@ -4963,11 +4955,11 @@ it('forwards quick-paste digits 1..9 and 0 (first 10 items) and respects shortcu
   const updatesBefore2 = calls('clipboard_record_update').length;
   expect(fireEvent.keyDown(detail, { key: '2', code: 'Digit2', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_update')).toHaveLength(updatesBefore2 + 1));
-  expect(calls('clipboard_record_use')).toHaveLength(usesAfter10);
+  expect(calls('clipboard_record_use')).toHaveLength(usesAfter9);
 
-  // Pinned Cmd+B continues to forward and paste.
-  expect(fireEvent.keyDown(detail, { key: 'b', code: 'KeyB', metaKey: true })).toBe(false);
-  await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'pinned-item', action: 'paste' }));
+  // Retired pinned Cmd+B no longer triggers quick paste.
+  expect(fireEvent.keyDown(detail, { key: 'b', code: 'KeyB', metaKey: true })).toBe(true);
+  expect(calls('clipboard_record_use')).toHaveLength(usesAfter9);
 });
 
 it('renders invisible whitespace markers only in detail plain-text view without altering textContent or selection copy', async () => {

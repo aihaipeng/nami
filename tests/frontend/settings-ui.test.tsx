@@ -1213,7 +1213,7 @@ describe('Settings', () => {
     await user.click(screen.getByRole('button', { name: 'Shortcuts' }));
     expect(screen.queryByRole('group', { name: 'Clipboard' })).toBeNull();
 
-    const clipboardToggle = screen.getByRole('button', { name: 'Clipboard16' });
+    const clipboardToggle = screen.getByRole('button', { name: 'Clipboard15' });
     expect(clipboardToggle.getAttribute('aria-expanded')).toBe('false');
     await user.click(clipboardToggle);
     expect(clipboardToggle.getAttribute('aria-expanded')).toBe('true');

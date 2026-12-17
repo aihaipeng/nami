@@ -72,7 +72,7 @@ export function shouldConfirmRecordDelete(
   return isPinned || isBookmarked;
 }
 
-export const QUICK_PASTE_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0] as const;
+export const QUICK_PASTE_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 export type ClipboardControls = {
   search?: ClipboardSearchOptions;
@@ -102,7 +102,7 @@ export function defaultClipboardShortcuts(primary: 'meta' | 'control') {
     pastePlain: shortcut('Enter', [primary]),
     preview: shortcut('Space', []),
     note: shortcut('KeyN'), translate: shortcut('KeyT'),
-    favorite: shortcut('KeyD'), pin: shortcut('KeyI'), delete: shortcut('Backspace', [primary]),
+    favorite: shortcut('KeyD'), pin: shortcut('KeyP'), delete: shortcut('Backspace', [primary]),
   };
 }
 
@@ -246,11 +246,11 @@ export function quickPasteDigitSlot(
   shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
   snapshot: AppSnapshot,
 ): number | null {
-  const match = /^Digit([0-9])$/.exec(code);
+  const match = /^Digit([1-9])$/.exec(code);
   if (!match) return null;
   const digit = Number(match[1]);
   if (isQuickPasteDigitTaken(digit, shortcuts, snapshot)) return null;
-  return digit === 0 ? 10 : digit;
+  return digit;
 }
 
 export function eventTargetElement(target: EventTarget | null): Element | null {

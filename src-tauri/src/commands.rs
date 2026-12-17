@@ -1971,7 +1971,7 @@ pub async fn translation_shortcut_set(
     )?;
     if !shortcut_action.is_global() || !platform::capabilities().selection {
         commit_preferences(&app, preferences, false, false).await?;
-        return crate::clipboard_runtime::sync_pin_paste_keys(&app).await;
+        return Ok(());
     }
     let next = preferences
         .global_binding(shortcut_action)
@@ -1998,7 +1998,7 @@ pub async fn translation_shortcut_set(
         Ok::<(), String>(())
     })
     .await??;
-    crate::clipboard_runtime::sync_pin_paste_keys(&app).await
+    Ok(())
 }
 
 #[tauri::command]
@@ -2153,7 +2153,6 @@ pub async fn translation_shortcuts_restore(
         Ok(())
     })
     .await??;
-    crate::clipboard_runtime::sync_pin_paste_keys(&app).await?;
     if published_clipboard.is_some() || sync_globals {
         emit_clipboard_binding_changed(&app);
     }
@@ -4682,8 +4681,6 @@ pub fn clipboard_translation_take(
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardRecordUpdateResult {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_pinned: Option<bool>,
 }
 
@@ -4693,7 +4690,6 @@ struct ClipboardRecordUpdateOutcome {
     deleted_had_files: bool,
     removed_link_text: Option<String>,
     unreferenced_blobs: Vec<String>,
-    pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
     is_pinned: Option<bool>,
     feedback: Option<&'static str>,
 }
@@ -4788,15 +4784,11 @@ async fn clipboard_record_update_inner(
         } else {
             database.filter_unreferenced_blobs(candidate_blobs)?
         };
-        let pin_paste_keys = matches!(action.as_str(), "pin" | "delete")
-            .then(|| database.clipboard_pin_paste_keys())
-            .transpose()?;
         Ok(ClipboardRecordUpdateOutcome {
             invalidated_id: (action == "delete").then_some(record_id),
             deleted_had_files,
             removed_link_text,
             unreferenced_blobs,
-            pin_paste_keys,
             is_pinned,
             feedback,
         })
@@ -4843,7 +4835,6 @@ async fn clipboard_record_update_inner(
     }
     Ok((
         ClipboardRecordUpdateResult {
-            pin_paste_keys: outcome.pin_paste_keys,
             is_pinned: outcome.is_pinned,
         },
         outcome.feedback,
@@ -4908,8 +4899,6 @@ pub async fn clipboard_record_reorder(
 #[serde(rename_all = "camelCase")]
 pub struct BookmarkGroupDeleteResult {
     pub removed: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pin_paste_keys: Option<Vec<nami::clipboard::PinPasteKey>>,
 }
 
 #[tauri::command]
@@ -4980,42 +4969,31 @@ pub async fn bookmark_group_delete(
     let active_detail_id = nami::lock_or_recover(&state.windows)
         .clipboard_detail_id
         .clone();
-    let (
-        removed,
-        had_files,
-        active_detail_deleted,
-        removed_link_texts,
-        unreferenced_blobs,
-        groups,
-        pin_paste_keys,
-    ) = crate::clipboard_runtime::database(&app, move |database| {
-        let candidate_blobs = if delete_records {
-            database.bookmark_group_blobs(&id)?
-        } else {
-            Vec::new()
-        };
-        let (removed, had_files, active_detail_deleted, removed_link_texts) =
-            database.bookmark_group_delete(&id, delete_records, active_detail_id.as_deref())?;
-        let unreferenced_blobs = if candidate_blobs.is_empty() {
-            Vec::new()
-        } else {
-            database.filter_unreferenced_blobs(candidate_blobs)?
-        };
-        let groups = database.bookmark_groups()?;
-        let keys = (delete_records && removed > 0)
-            .then(|| database.clipboard_pin_paste_keys())
-            .transpose()?;
-        Ok((
-            removed,
-            had_files,
-            active_detail_deleted,
-            removed_link_texts,
-            unreferenced_blobs,
-            groups,
-            keys,
-        ))
-    })
-    .await?;
+    let (removed, had_files, active_detail_deleted, removed_link_texts, unreferenced_blobs, groups) =
+        crate::clipboard_runtime::database(&app, move |database| {
+            let candidate_blobs = if delete_records {
+                database.bookmark_group_blobs(&id)?
+            } else {
+                Vec::new()
+            };
+            let (removed, had_files, active_detail_deleted, removed_link_texts) =
+                database.bookmark_group_delete(&id, delete_records, active_detail_id.as_deref())?;
+            let unreferenced_blobs = if candidate_blobs.is_empty() {
+                Vec::new()
+            } else {
+                database.filter_unreferenced_blobs(candidate_blobs)?
+            };
+            let groups = database.bookmark_groups()?;
+            Ok((
+                removed,
+                had_files,
+                active_detail_deleted,
+                removed_link_texts,
+                unreferenced_blobs,
+                groups,
+            ))
+        })
+        .await?;
     if !removed_link_texts.is_empty() {
         crate::link_preview::purge_deleted_link_caches(&app, removed_link_texts, false).await;
     }
@@ -5061,10 +5039,7 @@ pub async fn bookmark_group_delete(
             return Err("clipboard_cleanup_failed".into());
         }
     }
-    Ok(BookmarkGroupDeleteResult {
-        removed,
-        pin_paste_keys,
-    })
+    Ok(BookmarkGroupDeleteResult { removed })
 }
 
 #[tauri::command]
@@ -5259,7 +5234,6 @@ pub async fn clipboard_shortcut_set(
         Ok(())
     })
     .await??;
-    crate::clipboard_runtime::sync_pin_paste_keys(&app).await?;
     emit_clipboard_binding_changed(&app);
     Ok(())
 }

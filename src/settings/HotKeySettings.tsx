@@ -228,7 +228,7 @@ export function HotKeySettings({
           {readOnlyRow('shortcuts.openSettings', t(shortcutTitles.openSettings), [keyLabels(fixedWindowDefaults.openSettings!)])}
         </>)}
 
-        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 16 : 14, <>
+        {renderReferenceGroup('clipboard', t('clipboard'), macos ? 15 : 14, <>
           {readOnlyRow('shortcuts.pastePlain', t(clipboardShortcutLabels.pastePlain), [keyLabels(fixedClipboardDefaults.pastePlain.binding)],
             recordUnavailable('pastePlain'))}
           {readOnlyRow('shortcuts.translate', t(clipboardShortcutLabels.translate), [keyLabels(fixedClipboardDefaults.translate.binding)],
@@ -245,9 +245,7 @@ export function HotKeySettings({
             platformUnavailable(snapshot.capabilities.autoPaste))}
           {readOnlyRow('shortcuts.clipboardCopy', t('copy'), [copyKeys],
             platformUnavailable(snapshot.capabilities.clipboardWrite))}
-          {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '10'), [[primaryModSymbol, '1-0']],
-            platformUnavailable(snapshot.capabilities.autoPaste))}
-          {macos && readOnlyRow('shortcuts.quickPastePinned', t('clipboardQuickPastePinned'), [[primaryModSymbol, t('shortcutPinnedLetters')]],
+          {macos && readOnlyRow('shortcuts.quickPaste', t('clipboardQuickPaste').replace('{count}', '9'), [[primaryModSymbol, '1-9']],
             platformUnavailable(snapshot.capabilities.autoPaste))}
           {readOnlyRow('shortcuts.preview', t(clipboardShortcutLabels.preview), [keyLabels(fixedClipboardDefaults.preview.binding)])}
           {readOnlyRow('shortcuts.openTarget', t(clipboardShortcutLabels.openTarget), [keyLabels(fixedClipboardDefaults.openTarget.binding)],
