@@ -954,6 +954,32 @@ describe('smartDetail', () => {
       expect(describeCron(quartzCron, 'en')).toBe('At 09:30, Mon–Fri');
     }
 
+    const weekendCron = analyzeSmartDetail('0 9 * * 0,6');
+    expect(weekendCron?.kind).toBe('cron');
+    if (weekendCron?.kind === 'cron') {
+      expect(describeCron(weekendCron, 'en')).toBe('At 09:00, weekends');
+    }
+
+    const singularStepCron = analyzeSmartDetail('*/1 9-17 */1 */1 *');
+    expect(singularStepCron?.kind).toBe('cron');
+    if (singularStepCron?.kind === 'cron') {
+      expect(describeCron(singularStepCron, 'en')).toBe('Every minute, 09:00–17:59, every day, every month');
+    }
+
+    const hourlyStepZeroCron = analyzeSmartDetail('0 */1 * * *');
+    expect(hourlyStepZeroCron?.kind).toBe('cron');
+    if (hourlyStepZeroCron?.kind === 'cron') {
+      expect(describeCron(hourlyStepZeroCron, 'en')).toBe('Every hour');
+      expect(describeCron(hourlyStepZeroCron, 'zh-CN')).toBe('每小时');
+    }
+
+    const hourlyStepOffsetCron = analyzeSmartDetail('30 */1 * * *');
+    expect(hourlyStepOffsetCron?.kind).toBe('cron');
+    if (hourlyStepOffsetCron?.kind === 'cron') {
+      expect(describeCron(hourlyStepOffsetCron, 'en')).toBe('At minute 30 of every hour');
+      expect(describeCron(hourlyStepOffsetCron, 'zh-CN')).toBe('每小时第 30 分');
+    }
+
     for (const nonCron of [
       '1 2 3 4 5',
       '1 2 3 4 5 6',

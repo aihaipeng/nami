@@ -119,6 +119,11 @@ const conciseTranslationErrors: Readonly<Record<string, readonly [zh: string, en
   'Apple Translate returned an unreadable response.': ['翻译失败', 'Translation failed'],
   'Apple Translate failed. Try again.': ['翻译失败', 'Translation failed'],
   'Invalid Apple Translate request payload.': ['翻译请求参数无效', 'Invalid translation request'],
+  'Unable to initialize the translation service.': ['无法初始化翻译服务', 'Unable to initialize the translation service'],
+  'Unable to encode Apple Translate input.': ['无法处理待翻译文本', 'Unable to process translation input'],
+  'Invalid source language for Apple Translate.': ['Apple Translate 不支持所选源语言', 'Source language not supported by Apple Translate'],
+  'Invalid target language for Apple Translate.': ['Apple Translate 不支持所选目标语言', 'Target language not supported by Apple Translate'],
+  'Invalid Apple Translate strategy.': ['翻译请求参数无效', 'Invalid translation request'],
 };
 
 const HTTP_STATUS_ERROR = /^The translation service request failed \(HTTP (\d+)\)\. Try again\.$/;
