@@ -386,6 +386,12 @@ fn translation_copy_part<'a>(
 }
 
 #[tauri::command]
+pub fn window_start_drag(window: Webview) -> Result<(), String> {
+    authorize(&window, crate::ALL_WEBVIEWS)?;
+    windows::start_window_drag(&window.window())
+}
+
+#[tauri::command]
 pub fn window_pin(
     window: Webview,
     app: AppHandle,

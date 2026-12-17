@@ -260,6 +260,7 @@ beforeEach(() => {
     if (name === 'clipboard_file_text_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_data_image_copy') return { status: 'dispatched', copyStatus: 'current', code: null };
     if (name === 'clipboard_data_image_paste') return { status: 'dispatched', copyStatus: 'current', code: null };
+    if (name === 'window_start_drag') return undefined;
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;

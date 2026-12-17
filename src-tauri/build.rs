@@ -34,6 +34,7 @@ fn main() {
             "settings_ready",
             "settings_close_complete",
             "window_pin",
+            "window_start_drag",
             "records_details_toggle",
             "clipboard_details_select",
             "clipboard_key_forward",

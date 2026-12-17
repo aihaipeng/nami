@@ -1,7 +1,7 @@
 [[permission]]
 identifier = "allow-p0-common"
 description = "P0 snapshots and window navigation; no files, network or shell."
-commands.allow = ["app_snapshot", "window_show", "window_hide"]
+commands.allow = ["app_snapshot", "window_show", "window_hide", "window_start_drag"]
 
 [[permission]]
 identifier = "allow-p0-translation"

@@ -4938,6 +4938,66 @@ fn activate_application() {
     }
 }
 
+fn screen_point_to_window_local(screen: NSPoint, window_frame: NSRect) -> NSPoint {
+    NSPoint::new(
+        screen.x - window_frame.origin.x,
+        screen.y - window_frame.origin.y,
+    )
+}
+
+fn start_window_drag_on_main(window: &Window) -> Result<(), String> {
+    if !window.is_visible().unwrap_or(false) {
+        return Ok(());
+    }
+    if (objc2_app_kit::NSEvent::pressedMouseButtons() & 1) == 0 {
+        return Ok(());
+    }
+    let native = window
+        .ns_window()
+        .map_err(|_| "window_geometry")?
+        .cast::<AnyObject>();
+    unsafe {
+        let frame: NSRect = objc2::msg_send![native, frame];
+        let window_number: isize = objc2::msg_send![native, windowNumber];
+        let screen_pt = objc2_app_kit::NSEvent::mouseLocation();
+        let local_pt = screen_point_to_window_local(screen_pt, frame);
+        let modifiers = objc2_app_kit::NSEvent::modifierFlags_class();
+        let process_info: *mut AnyObject =
+            objc2::msg_send![objc2::class!(NSProcessInfo), processInfo];
+        let timestamp: f64 = objc2::msg_send![process_info, systemUptime];
+        if let Some(event) = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            objc2_app_kit::NSEventType::LeftMouseDown,
+            local_pt,
+            modifiers,
+            timestamp,
+            window_number,
+            None,
+            0,
+            1,
+            1.0_f32,
+        ) {
+            let _: () = objc2::msg_send![native, performWindowDragWithEvent: &*event];
+        }
+    }
+    Ok(())
+}
+
+/// Starts a native window drag using the live cursor position converted into
+/// window-local coordinates, avoiding `tao::Window::drag_window`'s stale
+/// `currentEvent` / `0x15` screen-coordinate mismatch on inactive windows.
+pub fn start_window_drag(window: &Window) -> Result<(), String> {
+    if objc2::MainThreadMarker::new().is_some() {
+        return start_window_drag_on_main(window);
+    }
+    let owned_window = window.clone();
+    window
+        .app_handle()
+        .run_on_main_thread(move || {
+            let _ = start_window_drag_on_main(&owned_window);
+        })
+        .map_err(|_| "window_geometry".to_owned())
+}
+
 pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
     let native = window.ns_window().map_err(|_| "window_show")?;
     unsafe {
@@ -5663,5 +5723,33 @@ mod stage_layout_tests {
     #[test]
     fn disabled_webkit_features_do_not_starve_layer_tree_commits() {
         assert!(!DISABLED_WEBKIT_FEATURES.contains(&"AllowMultipleCommitLayerTreePending"));
+    }
+
+    #[test]
+    fn screen_point_to_window_local_preserves_cursor_offset_across_origins() {
+        let cases = [
+            (
+                NSPoint::new(540.0, 720.0),
+                NSRect::new(NSPoint::new(300.0, 200.0), NSSize::new(360.0, 560.0)),
+                NSPoint::new(240.0, 520.0),
+            ),
+            (
+                NSPoint::new(-820.0, 140.0),
+                NSRect::new(NSPoint::new(-1200.0, -100.0), NSSize::new(420.0, 480.0)),
+                NSPoint::new(380.0, 240.0),
+            ),
+            (
+                NSPoint::new(100.5, 250.25),
+                NSRect::new(NSPoint::new(100.5, 250.25), NSSize::new(360.0, 560.0)),
+                NSPoint::new(0.0, 0.0),
+            ),
+        ];
+        for (screen, frame, expected) in cases {
+            let local = screen_point_to_window_local(screen, frame);
+            assert!((local.x - expected.x).abs() < 1e-9);
+            assert!((local.y - expected.y).abs() < 1e-9);
+            assert!((frame.origin.x + local.x - screen.x).abs() < 1e-9);
+            assert!((frame.origin.y + local.y - screen.y).abs() < 1e-9);
+        }
     }
 }
