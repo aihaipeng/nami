@@ -278,7 +278,7 @@ describe('clipboard recording settings', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('toggles 3-in-1 Record Types checkboxes and dims dependent Text Limit / Image Limit & Auto-Extract Image Text', async () => {
+  it('toggles 3-in-1 Record Types checkboxes and dims dependent Text Limit / Image Limit & Auto-Record Text in Images', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
@@ -306,11 +306,11 @@ describe('clipboard recording settings', () => {
     expect(imageBox.checked).toBe(true);
     expect(filesBox.checked).toBe(true);
 
-    // Unchecking Images disables Auto-Extract Image Text and Image Limit while leaving Text Limit enabled.
+    // Unchecking Images disables Image Limit while keeping Auto-Record Text in Images enabled for Files.
     await user.click(imageBox);
     await waitFor(() => expect(imageBox.checked).toBe(false));
     expect(calls('clipboard_recording_type_set')[0][1]).toEqual({ kind: 'image', enabled: false });
-    expect(within(captureRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-Extract Image Text' }).disabled).toBe(true);
+    expect(within(captureRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-Record Text in Images' }).disabled).toBe(false);
     expect((await within(captureRegion).findByRole<HTMLButtonElement>('button', { name: /^Image Limit:/ })).disabled).toBe(true);
     expect(within(captureRegion).getByRole<HTMLButtonElement>('button', { name: /^Text Limit:/ }).disabled).toBe(false);
 
@@ -322,9 +322,10 @@ describe('clipboard recording settings', () => {
     await waitFor(() => expect(textBox.checked).toBe(false));
     expect(within(captureRegion).getByRole<HTMLButtonElement>('button', { name: /^Text Limit:/ }).disabled).toBe(true);
 
-    // Re-checking restores editing and Space keyboard toggle works.
+    // Unchecking Files as well disables Auto-Record Text in Images; re-checking Images restores both.
     await user.click(filesBox);
     await waitFor(() => expect(filesBox.checked).toBe(false));
+    expect(within(captureRegion).getByRole<HTMLInputElement>('checkbox', { name: 'Auto-Record Text in Images' }).disabled).toBe(true);
     imageBox.focus();
     await user.keyboard(' ');
     await waitFor(() => expect(imageBox.checked).toBe(true));
@@ -2339,7 +2340,8 @@ describe('clipboard privacy, retention and behavior', () => {
   });
 
   it('toggles Auto-extract image text under Clipboard Capture Rules', async () => {
-    let autoImageOcr = true;
+    let autoImageOcr = false;
+    bridge.snapshot.clipboardControls.autoImageOcr = autoImageOcr;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
@@ -2361,17 +2363,26 @@ describe('clipboard privacy, retention and behavior', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-Extract Image Text' });
-    expect(toggle.checked).toBe(true);
+    const toggle = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Auto-Record Text in Images' });
+    const row = toggle.closest<HTMLElement>('[data-setting-key="clipboard.autoImageOcr"]')!;
+    expect(within(row).getByRole('button', { name: 'Automatically extracts text from images in the background for search. When off, text is recorded only after manual extraction in details.' })).toBeTruthy();
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(false);
     fireEvent.click(toggle);
     await waitFor(() => expect(calls('clipboard_auto_image_ocr_set')).toHaveLength(1));
-    expect(calls('clipboard_auto_image_ocr_set')[0]?.[1]).toEqual({ enabled: false });
-    expect(toggle.checked).toBe(false);
+    expect(calls('clipboard_auto_image_ocr_set')[0]?.[1]).toEqual({ enabled: true });
+    expect(toggle.checked).toBe(true);
 
     fireEvent.click(toggle);
     await waitFor(() => expect(calls('clipboard_auto_image_ocr_set')).toHaveLength(2));
-    expect(calls('clipboard_auto_image_ocr_set')[1]?.[1]).toEqual({ enabled: true });
-    expect(toggle.checked).toBe(true);
+    expect(calls('clipboard_auto_image_ocr_set')[1]?.[1]).toEqual({ enabled: false });
+    expect(toggle.checked).toBe(false);
+
+    // Enabled when only Files recording is active; disabled only when both Images and Files are off.
+    await emit('clipboard_recording_types_changed', { text: true, image: false, files: true });
+    expect(toggle.disabled).toBe(false);
+    await emit('clipboard_recording_types_changed', { text: true, image: false, files: false });
+    expect(toggle.disabled).toBe(true);
   });
 
   it('renders localized 3-in-1 Record Types checkboxes under Clipboard Capture Rules', async () => {

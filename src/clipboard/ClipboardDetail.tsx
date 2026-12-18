@@ -69,7 +69,7 @@ import { countUnicodeScalars, splitLargeDetailChunks, truncatePreviewByParagraph
 import { extractImagePalette, releaseImagePaletteCanvas } from './imagePalette';
 import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './imageDataExport';
 import { analyzeDetailText, buildSmartImageDataSrc, formatSmartJson, formatSmartXml, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, type SmartImageData } from './smartDetail';
-import { resolveLanguage } from '../shared/i18n';
+import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
 import { isEffectiveLinkPreviewEnabled, isResolvedSmartViewEnabled, resolveSmartViews } from '../shared/smartViews';
 import type { ClipboardResult } from '../shared/contracts';
@@ -77,6 +77,30 @@ import { classifyRecordTextSubtype, type ClipboardTextSubtype } from './useClipb
 import './clipboard.css';
 
 export type { ClipboardDetailData };
+
+type ImageOcrErrorKind = 'failed' | 'limit' | 'missing' | 'denied';
+
+const IMAGE_OCR_ERROR_KEYS: Record<ImageOcrErrorKind, MessageKey> = {
+  failed: 'clipboardImageOcrFailed',
+  limit: 'clipboardImageOcrLimit',
+  missing: 'clipboardFeedbackCopyFileMissing',
+  denied: 'clipboardFeedbackCopyFileDenied',
+};
+
+function classifyImageOcrError(error: unknown): ImageOcrErrorKind {
+  const code = typeof error === 'string' ? error : (error instanceof Error ? error.message : '');
+  switch (code) {
+    case 'ocr_image_limit':
+      return 'limit';
+    case 'clipboard_file_missing':
+    case 'clipboard_image_missing':
+      return 'missing';
+    case 'clipboard_file_denied':
+      return 'denied';
+    default:
+      return 'failed';
+  }
+}
 
 const DETAIL_FILES_PAGE_SIZE = 80;
 const MAX_DETAIL_DISPLAYED_FILES = 800;
@@ -104,7 +128,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
-  const [imageOcr, setImageOcr] = useState<{ recordId: string; status: 'loading' | 'ready' | 'empty' | 'error'; text?: string } | null>(null);
+  const [imageOcr, setImageOcr] = useState<{ recordId: string; status: 'loading' | 'ready' | 'empty' | 'error'; text?: string; errorKind?: ImageOcrErrorKind } | null>(null);
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
   const [imageDataPreviewState, setImageDataPreviewState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [jsonViewMode, setJsonViewMode] = useState<'raw' | 'pretty' | 'minified'>('raw');
@@ -1179,16 +1203,29 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       && (translationSession.entry?.slots.some((slot) => slot.pending)
         || translationSession.entry?.retryingSlots.some(Boolean)),
   );
+  const isSingleRasterImageFile = Boolean(
+    current?.kind === 'files'
+    && current.files.length === 1
+    && (current.filesTotalCount ?? current.files.length) === 1
+    && !current.files[0].isDir
+    && current.files[0].isImage
+    && !isSvgFilePath(current.files[0].path),
+  );
+  const canOcrCurrent = Boolean(
+    snapshot.capabilities.imageOcr
+    && (current?.kind === 'image'
+      || (isSingleRasterImageFile && (current?.files[0]?.exists || Boolean(current?.ocrText?.trim())))),
+  );
   const activeImageOcr = current && imageOcr?.recordId === current.id ? imageOcr : null;
-  const ocrText = current?.kind === 'image'
-    ? (current.ocrText?.trim()
+  const ocrText = canOcrCurrent
+    ? (current?.ocrText?.trim()
       ? current.ocrText
       : activeImageOcr?.status === 'ready'
         ? (activeImageOcr.text ?? '')
         : '')
     : '';
   const hasOcrText = Boolean(ocrText.trim());
-  const showImageModeSwitch = Boolean(current?.kind === 'image' && snapshot.capabilities.imageOcr);
+  const showImageModeSwitch = canOcrCurrent;
   const inImageTextMode = Boolean(showImageModeSwitch && imageViewMode === 'text');
   const showingImageText = Boolean(inImageTextMode && hasOcrText);
   const imageOcrLoading = Boolean(inImageTextMode && !hasOcrText && activeImageOcr?.status === 'loading');
@@ -1200,7 +1237,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     && !imageOcrError
     && (current?.imageIndexStatus === 'empty' || activeImageOcr?.status === 'empty' || !native),
   );
-  const requestImageOcr = (recordId: string) => {
+  const imageOcrErrorKind = activeImageOcr?.errorKind ?? 'failed';
+  const imageOcrErrorKey = IMAGE_OCR_ERROR_KEYS[imageOcrErrorKind];
+  const requestImageOcr = (recordId: string, recordKind?: string) => {
     if (!native || !snapshot.capabilities.imageOcr) return;
     const req = ++imageOcrRequestRef.current;
     const op = operation.current;
@@ -1215,17 +1254,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           setImageOcr({ recordId, status: 'empty' });
         }
       })
-      .catch(() => {
+      .catch((error) => {
         if (req !== imageOcrRequestRef.current || op !== operation.current) return;
-        setImageOcr({ recordId, status: 'error' });
+        const errorKind = classifyImageOcrError(error);
+        if ((errorKind === 'missing' || errorKind === 'denied') && recordKind === 'files') {
+          handleFileMissing(recordId);
+        }
+        setImageOcr({ recordId, status: 'error', errorKind });
       });
   };
   const selectImageViewMode = (nextMode: 'image' | 'text') => {
     setImageViewMode(nextMode);
-    if (nextMode !== 'text' || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) return;
+    if (nextMode !== 'text' || !current || !canOcrCurrent) return;
     if (current.ocrText?.trim() || current.imageIndexStatus === 'empty') return;
     if (activeImageOcr && (activeImageOcr.status === 'loading' || activeImageOcr.status === 'ready' || activeImageOcr.status === 'empty')) return;
-    if (native) requestImageOcr(current.id);
+    if (native) requestImageOcr(current.id, current.kind);
   };
   const canTranslate = current?.kind === 'text'
     ? Boolean(current.text.trim())
@@ -1539,7 +1582,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       t('clipboardImageViewMode'),
       IMAGE_VIEW_TABS,
       inImageTextMode ? 'text' : 'image',
-      { image: t('clipboardImage'), text: t('text') },
+      { image: singleImage ? t('clipboardImage') : t('clipboardFile'), text: t('text') },
       selectImageViewMode,
     );
   } else if (canPreviewImageData) {
@@ -1871,7 +1914,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           imageOcrLoading
             ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrLoading')}</div>
             : imageOcrError
-              ? <div className="history-empty clipboard-ocr-status" role="alert"><span>{t('clipboardImageOcrFailed')}</span><button type="button" onClick={() => { requestImageOcr(current.id); }}>{t('retry')}</button></div>
+              ? <div className="history-empty clipboard-ocr-status" role="alert"><span>{t(imageOcrErrorKey)}</span>{imageOcrErrorKind === 'failed' && <button type="button" onClick={() => { requestImageOcr(current.id, current.kind); }}>{t('retry')}</button>}</div>
               : imageOcrEmpty
                 ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrEmpty')}</div>
                 : null
@@ -1915,10 +1958,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       {current ? <footer className="clipboard-detail-metadata">
         <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} decorativeIcon /></div>
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
-        {isMultiFile || (current.kind === 'files' && detailSizeLabel === null)
-          ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{totalFilesCount.toLocaleString('en')}</span></div>
-          : current.kind === 'text' || showingImageText
-            ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (derivedTextCharacterCount ?? current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
+        {current.kind === 'text' || showingImageText
+          ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (derivedTextCharacterCount ?? current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
+          : isMultiFile || (current.kind === 'files' && detailSizeLabel === null)
+            ? <div data-meta="count"><span>{t('clipboardDetailCount')}</span><span>{totalFilesCount.toLocaleString('en')}</span></div>
             : <div data-meta="size"><span>{t('clipboardDetailSize')}</span><span>{detailSizeLabel ?? '—'}</span></div>}
         {copiedTimeLabel !== null && <div data-meta="copied"><span>{t('clipboardDetailCopied')}</span><time dateTime={current.date}>{copiedTimeLabel}</time></div>}
       </footer> : loading && shown ? <footer className="clipboard-detail-metadata" aria-hidden="true" style={{ visibility: 'hidden' }}><div /><div /><div /><div /></footer> : null}

@@ -1204,6 +1204,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                     db,
                                     &persisted.id,
                                     &persisted.kind,
+                                    &record.text,
+                                    directory_paths.unwrap_or(&[]),
                                     auto_index,
                                 );
                                 Ok(())
@@ -1259,9 +1261,17 @@ fn pending_image_index_meta(
     db: &HistoryDatabase,
     id: &str,
     kind: &str,
+    text: &str,
+    directory_paths: &[String],
     auto_index: bool,
 ) -> Result<Option<String>, String> {
-    if !auto_index || kind != "image" {
+    if !auto_index {
+        return Ok(None);
+    }
+    let eligible = kind == "image"
+        || (kind == "files"
+            && clipboard::single_raster_image_file_path_with_dirs(text, directory_paths).is_some());
+    if !eligible {
         return Ok(None);
     }
     Ok(db.clipboard_ocr_text(id)?.is_none().then(|| id.to_owned()))
@@ -1271,9 +1281,17 @@ fn pending_image_index_meta(
 fn pending_image_index(
     db: &HistoryDatabase,
     saved: ClipboardRecord,
+    directory_paths: &[String],
     auto_index: bool,
 ) -> Result<Option<String>, String> {
-    pending_image_index_meta(db, &saved.id, &saved.kind, auto_index)
+    pending_image_index_meta(
+        db,
+        &saved.id,
+        &saved.kind,
+        &saved.text,
+        directory_paths,
+        auto_index,
+    )
 }
 
 fn payload_ignored_by_text_rules(
@@ -1425,14 +1443,8 @@ pub(crate) async fn persist_screenshot_image_copy(
                     formatting,
                     directory_paths,
                 )?;
-                let allow_ocr_index =
-                    nami::lock_or_recover(&state.clipboard_options).auto_image_ocr;
-                if allow_ocr_index {
-                    if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty())
-                    {
-                        let _ =
-                            db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
-                    }
+                if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty()) {
+                    let _ = db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
                 }
                 Ok(())
             },
@@ -1629,11 +1641,14 @@ mod tests {
                 fingerprint: "fixture".into(),
             };
             let original = db.clipboard_insert_capture(&image, None, None).unwrap();
-            assert_eq!(pending_image_index(&db, original, false).unwrap(), None);
+            assert_eq!(
+                pending_image_index(&db, original, &[], false).unwrap(),
+                None
+            );
             image.id = "recopy".into();
             let recopy = db.clipboard_insert_capture(&image, None, None).unwrap();
             assert_eq!(
-                pending_image_index(&db, recopy.clone(), true).unwrap(),
+                pending_image_index(&db, recopy.clone(), &[], true).unwrap(),
                 Some("original".into())
             );
             assert_eq!(
@@ -1644,12 +1659,77 @@ mod tests {
             );
             db.clipboard_index_image("original", "fixture", text)
                 .unwrap();
-            assert_eq!(pending_image_index(&db, recopy, true).unwrap(), None);
+            assert_eq!(pending_image_index(&db, recopy, &[], true).unwrap(), None);
             assert_eq!(
                 db.clipboard_ocr_text("original").unwrap().as_deref(),
                 Some(text)
             );
         }
+
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let base = std::env::temp_dir().join("nami-pending-image-files");
+        let make_files_record = |id: &str, names: &[&str]| -> ClipboardRecord {
+            let paths: Vec<String> = names
+                .iter()
+                .map(|name| base.join(name).to_string_lossy().into_owned())
+                .collect();
+            let text = serde_json::to_string(&paths).unwrap();
+            ClipboardRecord {
+                id: id.into(),
+                kind: "files".into(),
+                fingerprint: clipboard::fingerprint("files", text.as_bytes()),
+                text,
+                date: "2026-12-18T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+            }
+        };
+
+        let png = db
+            .clipboard_insert_capture(&make_files_record("file-png", &["shot.png"]), None, None)
+            .unwrap();
+        assert_eq!(
+            pending_image_index(&db, png.clone(), &[], false).unwrap(),
+            None
+        );
+        assert_eq!(
+            pending_image_index(&db, png.clone(), &[], true).unwrap(),
+            Some("file-png".into())
+        );
+
+        let dir_png_path = base.join("folder.png").to_string_lossy().into_owned();
+        let dir_png = db
+            .clipboard_insert_capture_with_dirs(
+                &make_files_record("dir-png", &["folder.png"]),
+                None,
+                None,
+                Some(std::slice::from_ref(&dir_png_path)),
+            )
+            .unwrap();
+        assert_eq!(
+            pending_image_index(&db, dir_png, &[dir_png_path], true).unwrap(),
+            None
+        );
+
+        let svg = db
+            .clipboard_insert_capture(&make_files_record("file-svg", &["icon.svg"]), None, None)
+            .unwrap();
+        assert_eq!(pending_image_index(&db, svg, &[], true).unwrap(), None);
+
+        let multi = db
+            .clipboard_insert_capture(
+                &make_files_record("file-multi", &["a.png", "b.png"]),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(pending_image_index(&db, multi, &[], true).unwrap(), None);
+
+        db.clipboard_index_image(&png.id, &png.fingerprint, "indexed")
+            .unwrap();
+        assert_eq!(pending_image_index(&db, png, &[], true).unwrap(), None);
     }
 
     #[test]
@@ -1822,7 +1902,7 @@ mod tests {
                     .clipboard_page_filtered("", false, Some("image"), None, 100)
                     .unwrap()
                     .total_records,
-                0
+                1
             );
             let id = &page.records[0].id;
             let record = database.clipboard_record(id).unwrap();
@@ -2488,7 +2568,7 @@ mod tests {
                 .clipboard_page_filtered("", false, Some("image"), None, 100)
                 .unwrap()
                 .total_records,
-            0
+            1
         );
         std::fs::remove_dir_all(root).unwrap();
     }

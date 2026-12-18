@@ -8481,6 +8481,13 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
     let mut samples = Vec::new();
     let mut media = Vec::new();
     let directory = std::env::temp_dir().join(format!("nami-index-{}", uuid::Uuid::new_v4()));
+    let prev_auto_image_ocr = {
+        let state = app.state::<AppState>();
+        let mut options = state.clipboard_options.lock().unwrap();
+        let prev = options.auto_image_ocr;
+        options.auto_image_ocr = true;
+        prev
+    };
     let result = (|| {
         let state = app.state::<AppState>();
         std::fs::create_dir(&directory).map_err(|error| error.to_string())?;
@@ -8629,15 +8636,16 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
             {
                 let lock = state.database.lock().unwrap();
                 let db = lock.as_ref().ok_or("test database")?;
-                if let (Some(text), Some(blank_text)) = (
+                if let (Some(text), Some(blank_text), Some(file_text)) = (
                     db.clipboard_ocr_text(&indexed_id)?,
                     db.clipboard_ocr_text(&blank.id)?,
+                    db.clipboard_ocr_text(&file.id)?,
                 ) {
-                    if !blank_text.is_empty() || !text.contains("E247") {
+                    if !blank_text.is_empty()
+                        || !text.contains("E247")
+                        || !file_text.contains("E247")
+                    {
                         return Err("unexpected OCR result".into());
-                    }
-                    if db.clipboard_ocr_text(&file.id)?.is_some() {
-                        return Err("path-only file capture must not run automatic OCR".into());
                     }
                     break text;
                 }
@@ -8717,9 +8725,9 @@ fn run_clipboard_image_index(app: &AppHandle) -> DomCase {
             *state.vision_work.lock().await = Default::default();
         });
         let calls = VISION_CALLS.load(Ordering::SeqCst);
-        if calls != 9 {
+        if calls != 10 {
             return Err(format!(
-                "expected one Vision call per raw image (8 text + 1 blank, 0 for path-only file), got {calls}"
+                "expected one Vision call per raw image and raster image file (8 text + 1 raster file + 1 blank), got {calls}"
             ));
         }
         let started = Instant::now();
@@ -8973,6 +8981,7 @@ window.__indexProbe=null;
         Ok(())
     })();
     let state = app.state::<AppState>();
+    state.clipboard_options.lock().unwrap().auto_image_ocr = prev_auto_image_ocr;
     state.clipboard_enabled.store(false, Ordering::SeqCst);
     drop(state.database.lock().unwrap().take());
     if let Ok(root) = crate::clipboard_runtime::image_root(app) {

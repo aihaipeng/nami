@@ -7831,3 +7831,248 @@ it('renders access-denied files without missing strikethrough, styles the right-
     styleTag.remove();
   }
 });
+
+it('supports manual OCR for single raster image files while excluding SVG, multi-file, and missing unindexed image files', async () => {
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name, args) => {
+    if (name === 'clipboard_image_text_extract') {
+      return Promise.resolve('File OCR Hello');
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.capabilities.imageOcr = true;
+  const template = first();
+  records = [
+    template,
+    {
+      ...template,
+      id: 'raster-file',
+      kind: 'files',
+      text: JSON.stringify(['/tmp/shot.png']),
+      isImageFile: true,
+      width: 120,
+      height: 80,
+      size: 2048,
+      filesTotalCount: 1,
+      hasExistingFile: true,
+      imageIndexStatus: 'unindexed',
+      files: [
+        {
+          path: '/tmp/shot.png',
+          name: 'shot.png',
+          exists: true,
+          isDir: false,
+          isImage: true,
+          previewable: true,
+          textPreviewable: false,
+          accessDenied: false,
+          iconDataUrl: null,
+        },
+      ],
+    },
+    {
+      ...first(),
+      id: 'svg-file',
+      kind: 'files',
+      text: JSON.stringify(['/tmp/icon.svg']),
+      isImageFile: true,
+      width: 64,
+      height: 64,
+      size: 512,
+      filesTotalCount: 1,
+      hasExistingFile: true,
+      files: [
+        {
+          path: '/tmp/icon.svg',
+          name: 'icon.svg',
+          exists: true,
+          isDir: false,
+          isImage: true,
+          previewable: true,
+          textPreviewable: true,
+          accessDenied: false,
+          iconDataUrl: null,
+        },
+      ],
+    },
+    {
+      ...first(),
+      id: 'multi-files',
+      kind: 'files',
+      text: JSON.stringify(['/tmp/a.png', '/tmp/b.png']),
+      isImageFile: false,
+      filesTotalCount: 2,
+      hasExistingFile: true,
+      files: [
+        { path: '/tmp/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, previewable: true, textPreviewable: false, accessDenied: false, iconDataUrl: null },
+        { path: '/tmp/b.png', name: 'b.png', exists: true, isDir: false, isImage: true, previewable: true, textPreviewable: false, accessDenied: false, iconDataUrl: null },
+      ],
+    },
+    {
+      ...first(),
+      id: 'missing-unindexed',
+      kind: 'files',
+      text: JSON.stringify(['/tmp/missing-unindexed.png']),
+      isImageFile: true,
+      filesTotalCount: 1,
+      hasExistingFile: false,
+      imageIndexStatus: 'unindexed',
+      files: [
+        {
+          path: '/tmp/missing-unindexed.png',
+          name: 'missing-unindexed.png',
+          exists: false,
+          isDir: false,
+          isImage: true,
+          previewable: false,
+          textPreviewable: false,
+          accessDenied: false,
+          iconDataUrl: null,
+        },
+      ],
+    },
+    {
+      ...first(),
+      id: 'missing-indexed',
+      kind: 'files',
+      text: JSON.stringify(['/tmp/missing-indexed.png']),
+      isImageFile: true,
+      filesTotalCount: 1,
+      hasExistingFile: false,
+      imageIndexStatus: 'indexed',
+      ocrText: 'Persisted Missing OCR',
+      files: [
+        {
+          path: '/tmp/missing-indexed.png',
+          name: 'missing-indexed.png',
+          exists: false,
+          isDir: false,
+          isImage: true,
+          previewable: false,
+          textPreviewable: false,
+          accessDenied: false,
+          iconDataUrl: null,
+        },
+      ],
+    },
+  ];
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'raster-file' });
+
+  const imageTab = await within(detail).findByRole('tab', { name: 'Image' });
+  const textTab = within(detail).getByRole('tab', { name: 'Text' });
+  expect(imageTab.getAttribute('aria-selected')).toBe('true');
+
+  fireEvent.click(textTab);
+  await waitFor(() => expect(calls('clipboard_image_text_extract')).toEqual([['clipboard_image_text_extract', { recordId: 'raster-file' }]]));
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('File OCR Hello'));
+  expect(detail.querySelector('[data-meta="characters"]')?.textContent).toContain('14');
+  expect(detail.querySelector('[data-meta="count"]')).toBeNull();
+  expect(detail.querySelector('[data-action="copy"] button:not(:disabled)')).toBeTruthy();
+  expect(detail.querySelector('[data-action="paste"] button:not(:disabled)')).toBeTruthy();
+  expect(detail.querySelector('[data-action="translate"] button:not(:disabled)')).toBeTruthy();
+
+  // Single SVG renders image preview without Vision OCR Text tab.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'svg-file' });
+  await waitFor(() => expect(detail.querySelector('[data-meta="size"]')?.textContent).toContain('64 × 64'));
+  expect(detail.querySelector('.clipboard-image-preview')).toBeTruthy();
+  expect(within(detail).queryByRole('tab', { name: 'Text' })).toBeNull();
+
+  // Multi-file PNG records do not show Vision OCR tab.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'multi-files' });
+  await waitFor(() => expect(detail.querySelector('[data-meta="count"]')?.textContent).toContain('2'));
+  expect(within(detail).queryByRole('tab', { name: 'Text' })).toBeNull();
+
+  // Missing unindexed single image file hides OCR tab.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'missing-unindexed' });
+  await waitFor(() => expect(detail.querySelector('[data-meta="count"]')?.textContent).toContain('1'));
+  expect(within(detail).queryByRole('tab', { name: 'Text' })).toBeNull();
+
+  // Missing single image file with persisted OCR text still allows viewing OCR text.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'missing-indexed' });
+  const missingTextTab = await within(detail).findByRole('tab', { name: 'Text' });
+  fireEvent.click(missingTextTab);
+  await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('Persisted Missing OCR'));
+});
+
+it('shows specific OCR error messages without Retry for permanent limit, missing, and denied failures', async () => {
+  let errorCode = 'ocr_image_limit';
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name, args) => {
+    if (name === 'clipboard_image_text_extract') {
+      return Promise.reject(errorCode);
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.capabilities.imageOcr = true;
+  const template = first();
+  const makeRasterFile = (id: string, filename: string) => ({
+    ...template,
+    id,
+    kind: 'files' as const,
+    text: JSON.stringify([`/tmp/${filename}`]),
+    isImageFile: true,
+    width: 7680,
+    height: 4320,
+    size: 10_000_000,
+    filesTotalCount: 1,
+    hasExistingFile: true,
+    imageIndexStatus: 'unindexed' as const,
+    files: [
+      {
+        path: `/tmp/${filename}`,
+        name: filename,
+        exists: true,
+        isDir: false,
+        isImage: true,
+        previewable: true,
+        textPreviewable: false,
+        accessDenied: false,
+        iconDataUrl: null,
+      },
+    ],
+  });
+  records = [
+    template,
+    makeRasterFile('limit-file', 'huge-8k.jpg'),
+    makeRasterFile('missing-file', 'deleted.jpg'),
+    makeRasterFile('denied-file', 'locked.jpg'),
+    makeRasterFile('transient-file', 'timeout.jpg'),
+  ];
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+  for (const [id, code, message, expectRetry] of [
+    ['limit-file', 'ocr_image_limit', 'Image exceeds text recognition size limit', false],
+    ['missing-file', 'clipboard_file_missing', 'File not found', false],
+    ['denied-file', 'clipboard_file_denied', 'File access denied', false],
+    ['transient-file', 'ocr_timeout', 'Could not recognize image text', true],
+  ] as const) {
+    errorCode = code;
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: id });
+    const textTab = await within(detail).findByRole('tab', { name: 'Text' });
+    fireEvent.click(textTab);
+    const alert = await within(detail).findByRole('alert');
+    expect(alert.textContent).toContain(message);
+    if (expectRetry) {
+      expect(within(alert).getByRole('button', { name: 'Retry' })).toBeTruthy();
+    } else {
+      expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull();
+    }
+  }
+});
