@@ -28,7 +28,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 25;
+const VERSION: i64 = 26;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
@@ -40,6 +40,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_ocr_original: bool,
     pub(crate) has_directory_paths: bool,
     pub(crate) has_text_subtype: bool,
+    pub(crate) has_is_image_file: bool,
     pub(crate) has_favorite_order: bool,
     pub(crate) has_bookmark_groups: bool,
     pub(crate) has_external_blobs: bool,
@@ -269,6 +270,55 @@ fn migrate_v24(connection: &mut Connection) -> Result<(), String> {
     reclassify_text_subtype_records_and_bump_version(connection, &["link", "email", "color"], 24)
 }
 
+fn backfill_is_image_files(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    let dir_col = if clipboard::has_column(tx, "clipboard_contents", "directory_paths")? {
+        "c.directory_paths"
+    } else {
+        "NULL"
+    };
+    let select_sql = format!(
+        "SELECT r.sequence, c.text, {dir_col}, r.is_image_file FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.kind='files'"
+    );
+    let mut select = tx.prepare(&select_sql).map_err(storage_error)?;
+    let mut update = tx
+        .prepare("UPDATE clipboard_records SET is_image_file=?1 WHERE sequence=?2")
+        .map_err(storage_error)?;
+    let mut rows = select.query([]).map_err(storage_error)?;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let sequence: i64 = row.get(0).map_err(storage_error)?;
+        let text: String = row.get(1).map_err(storage_error)?;
+        let dir_paths: Option<String> = row.get(2).map_err(storage_error)?;
+        let existing: i64 = row.get(3).map_err(storage_error)?;
+        let computed = i64::from(crate::clipboard::is_single_image_file_record(
+            &text,
+            dir_paths.as_deref(),
+        ));
+        if existing != computed {
+            update
+                .execute(rusqlite::params![computed, sequence])
+                .map_err(storage_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_v26(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    if !clipboard::has_column(&tx, "clipboard_records", "is_image_file")? {
+        tx.execute(
+            "ALTER TABLE clipboard_records ADD COLUMN is_image_file INTEGER NOT NULL DEFAULT 0 CHECK(is_image_file IN (0,1))",
+            [],
+        )
+        .map_err(storage_error)?;
+    }
+    backfill_is_image_files(&tx)?;
+    tx.pragma_update(None, "user_version", 26)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SqliteCompactPolicy {
     pub min_reclaimable_bytes: u64,
@@ -439,6 +489,9 @@ impl HistoryDatabase {
             tx.pragma_update(None, "user_version", 25)
                 .map_err(storage_error)?;
             tx.commit().map_err(storage_error)?;
+        }
+        if version < 26 {
+            migrate_v26(&mut connection)?;
         }
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
@@ -676,6 +729,11 @@ impl HistoryDatabase {
                 &self.connection,
                 "clipboard_records",
                 "text_subtype",
+            )?,
+            has_is_image_file: clipboard::has_column(
+                &self.connection,
+                "clipboard_records",
+                "is_image_file",
             )?,
             has_favorite_order: clipboard::has_column(
                 &self.connection,
@@ -1075,15 +1133,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["legacy-color"]
         );
-        let mut text_ids: Vec<_> = db
+        let text_records = db
             .clipboard_page_filtered("", false, Some("text"), None, 20)
             .unwrap()
-            .records
-            .into_iter()
-            .map(|r| r.id)
+            .records;
+        let mut all_text_ids: Vec<_> = text_records.iter().map(|r| r.id.as_str()).collect();
+        all_text_ids.sort();
+        assert_eq!(
+            all_text_ids,
+            vec![
+                "legacy-color",
+                "legacy-email",
+                "legacy-link",
+                "legacy-num",
+                "legacy-plain"
+            ]
+        );
+        let mut plain_ids: Vec<_> = text_records
+            .iter()
+            .filter(|r| r.text_subtype.is_none())
+            .map(|r| r.id.as_str())
             .collect();
-        text_ids.sort();
-        assert_eq!(text_ids, vec!["legacy-num", "legacy-plain"]);
+        plain_ids.sort();
+        assert_eq!(plain_ids, vec!["legacy-num", "legacy-plain"]);
     }
 
     #[test]
@@ -1150,16 +1222,18 @@ mod tests {
             .collect();
         assert_eq!(email_ids, vec!["mailto-email"]);
 
-        let mut text_ids: Vec<_> = db
+        let text_records = db
             .clipboard_page_filtered("", false, Some("text"), None, 20)
             .unwrap()
-            .records
-            .into_iter()
-            .map(|r| r.id)
+            .records;
+        let mut plain_ids: Vec<_> = text_records
+            .iter()
+            .filter(|r| r.text_subtype.is_none())
+            .map(|r| r.id.clone())
             .collect();
-        text_ids.sort();
+        plain_ids.sort();
         assert_eq!(
-            text_ids,
+            plain_ids,
             vec![
                 "bare-domain",
                 "false-email",
@@ -1169,6 +1243,7 @@ mod tests {
                 "ftp-link"
             ]
         );
+        assert_eq!(text_records.len(), 8);
     }
 
     #[test]
@@ -1271,8 +1346,19 @@ mod tests {
         assert_eq!(ids_for("link"), vec!["https-link", "www-link"]);
         assert_eq!(ids_for("email"), vec!["email-addr", "mailto-email"]);
         assert_eq!(ids_for("color"), vec!["hex-color"]);
+        let all_text = ids_for("text");
+        assert_eq!(all_text.len(), 13);
+        let mut plain_ids: Vec<_> = db
+            .clipboard_page_filtered("", false, Some("text"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.text_subtype.is_none())
+            .map(|r| r.id)
+            .collect();
+        plain_ids.sort();
         assert_eq!(
-            ids_for("text"),
+            plain_ids,
             vec![
                 "bare-domain",
                 "false-email",
@@ -1659,7 +1745,10 @@ mod tests {
             ids
         };
         assert_eq!(ids_for("link"), vec!["https-link"]);
-        assert_eq!(ids_for("text"), vec!["ftp-link", "ftps-link", "plain-note"]);
+        assert_eq!(
+            ids_for("text"),
+            vec!["ftp-link", "ftps-link", "https-link", "plain-note"]
+        );
     }
 
     #[test]
@@ -1723,9 +1812,11 @@ mod tests {
             vec![
                 "bare-domain",
                 "cn-numbered",
+                "https-link",
                 "plain-note",
                 "product-name",
                 "www-cn",
+                "www-link",
             ]
         );
     }
@@ -1795,8 +1886,17 @@ mod tests {
         );
         assert_eq!(ids_for("link"), vec!["valid-link"]);
         assert_eq!(ids_for("color"), vec!["valid-color"]);
+        let mut plain_ids: Vec<_> = db
+            .clipboard_page_filtered("", false, Some("text"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.text_subtype.is_none())
+            .map(|r| r.id)
+            .collect();
+        plain_ids.sort();
         assert_eq!(
-            ids_for("text"),
+            plain_ids,
             vec![
                 "local-host",
                 "path-retina",
@@ -1806,6 +1906,7 @@ mod tests {
                 "versioned-md",
             ]
         );
+        assert_eq!(ids_for("text").len(), 11);
     }
 
     #[test]
@@ -1876,8 +1977,17 @@ mod tests {
         assert_eq!(ids_for("link"), vec!["valid-template-url"]);
         assert_eq!(ids_for("email"), vec!["valid-email"]);
         assert_eq!(ids_for("color"), vec!["valid-gray", "valid-hex8"]);
+        let mut plain_ids: Vec<_> = db
+            .clipboard_page_filtered("", false, Some("text"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.text_subtype.is_none())
+            .map(|r| r.id)
+            .collect();
+        plain_ids.sort();
         assert_eq!(
-            ids_for("text"),
+            plain_ids,
             vec![
                 "date-tag",
                 "emoji-tld",
@@ -1889,6 +1999,110 @@ mod tests {
                 "zw-email",
                 "zw-link",
             ]
+        );
+        assert_eq!(ids_for("text").len(), 13);
+    }
+
+    #[test]
+    fn migration_v25_to_v26_backfills_is_image_file_and_coexists_in_image_and_files_filters() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.parent().unwrap();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            let single_img = serde_json::to_string(&[dir.join("photo.png")]).unwrap();
+            let single_txt = serde_json::to_string(&[dir.join("notes.txt")]).unwrap();
+            let multi_img = serde_json::to_string(&[dir.join("a.png"), dir.join("b.jpg")]).unwrap();
+            let dir_img_name = dir.join("folder.png").to_string_lossy().into_owned();
+            let dir_img = serde_json::to_string(&[&dir_img_name]).unwrap();
+
+            for (id, kind, text, dirs, image_path) in [
+                (
+                    "pixel-img",
+                    "image",
+                    String::new(),
+                    None,
+                    Some("origin/00/pixel.png".into()),
+                ),
+                ("single-img-file", "files", single_img, None, None),
+                ("single-txt-file", "files", single_txt, None, None),
+                ("multi-img-files", "files", multi_img, None, None),
+                ("dir-png", "files", dir_img, Some(vec![dir_img_name]), None),
+            ] {
+                let rec = crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: kind.into(),
+                    fingerprint: crate::clipboard::fingerprint(kind, text.as_bytes()),
+                    text,
+                    date: "2026-12-18T00:00:00Z".into(),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path,
+                };
+                db.clipboard_insert_capture_with_dirs(&rec, None, None, dirs.as_deref())
+                    .unwrap();
+            }
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_image_filter_order;
+                     DROP INDEX IF EXISTS clipboard_image_filter_favorites;
+                     DROP INDEX IF EXISTS clipboard_image_filter_favorites_order;
+                     ALTER TABLE clipboard_records DROP COLUMN is_image_file;
+                     PRAGMA user_version = 25;",
+                )
+                .unwrap();
+        }
+        let db = HistoryDatabase::open(&fixture.0).unwrap();
+        let version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, VERSION);
+
+        let ids_for = |kind: &str| {
+            let mut ids: Vec<_> = db
+                .clipboard_page_filtered("", false, Some(kind), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids_for("image"), vec!["pixel-img", "single-img-file"]);
+        assert_eq!(
+            ids_for("files"),
+            vec![
+                "dir-png",
+                "multi-img-files",
+                "single-img-file",
+                "single-txt-file"
+            ]
+        );
+        let single_summary = db
+            .clipboard_page_filtered("", false, Some("image"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .find(|r| r.id == "single-img-file")
+            .unwrap();
+        assert!(single_summary.is_image_file);
+        assert!(
+            db.clipboard_detail("single-img-file")
+                .unwrap()
+                .is_image_file
+        );
+        assert!(!db.clipboard_detail("dir-png").unwrap().is_image_file);
+        assert!(
+            !db.clipboard_detail("multi-img-files")
+                .unwrap()
+                .is_image_file
+        );
+        assert!(
+            !db.clipboard_detail("single-txt-file")
+                .unwrap()
+                .is_image_file
         );
     }
 }

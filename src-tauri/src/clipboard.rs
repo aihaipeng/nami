@@ -487,6 +487,9 @@ pub struct ClipboardSummary {
     /// Image OCR finished and stored an empty original. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_text_empty: bool,
+    /// Single non-directory image file record (`kind = "files"`). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image_file: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -550,6 +553,8 @@ pub struct ClipboardDetail {
     pub files_total_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_existing_file: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image_file: bool,
     #[serde(skip)]
     pub image_path: Option<String>,
 }
@@ -932,6 +937,34 @@ pub fn is_image_file_path(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(is_image_file_extension)
+}
+
+/// Returns true when a `kind = "files"` record represents a single non-directory image file.
+pub fn is_single_image_file_paths(paths: &[String], directory_paths: &[String]) -> bool {
+    let [single] = paths else {
+        return false;
+    };
+    let file = Path::new(single);
+    file.is_absolute()
+        && !single.contains('\0')
+        && !directory_paths.iter().any(|dir| dir == single)
+        && is_image_file_path(file)
+}
+
+/// Parses a `kind = "files"` record's stored JSON paths and optional directory paths to
+/// determine whether it represents a single non-directory image file.
+pub fn is_single_image_file_record(text: &str, directory_paths_json: Option<&str>) -> bool {
+    if text.len() > MAX_TEXT_BYTES || text.is_empty() {
+        return false;
+    }
+    let Ok(paths) = serde_json::from_str::<Vec<String>>(text) else {
+        return false;
+    };
+    let dirs = directory_paths_json
+        .filter(|raw| raw.len() <= MAX_TEXT_BYTES)
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .unwrap_or_default();
+    is_single_image_file_paths(&paths, &dirs)
 }
 
 pub fn file_mtime_ms(metadata: &std::fs::Metadata) -> Option<u64> {

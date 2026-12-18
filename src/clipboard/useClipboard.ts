@@ -17,6 +17,7 @@ export interface ClipboardRecord {
   imageTextEmpty?: boolean;
   hasFilePaths?: boolean;
   hasRichText?: boolean;
+  isImageFile?: boolean;
   id: string;
   kind: 'text' | 'image' | 'files';
   textSubtype?: ClipboardTextSubtype;
@@ -29,8 +30,15 @@ export interface ClipboardRecord {
   imagePath?: string | null;
 }
 export type ClipboardKind = ClipboardFilterKind;
-export function recordFilterKind(record: Pick<ClipboardRecord, 'kind' | 'textSubtype'>): ClipboardFilterKind {
-  return record.kind === 'text' && record.textSubtype ? record.textSubtype : record.kind;
+export function matchesKindFilter(
+  record: Pick<ClipboardRecord, 'kind' | 'textSubtype' | 'isImageFile'>,
+  kind: ClipboardFilterKind | null | undefined,
+): boolean {
+  if (!kind) return true;
+  if (kind === 'text') return record.kind === 'text';
+  if (kind === 'image') return record.kind === 'image' || (record.kind === 'files' && Boolean(record.isImageFile));
+  if (kind === 'files') return record.kind === 'files';
+  return record.kind === 'text' && record.textSubtype === kind;
 }
 export const classifyRecordTextSubtype = classifyClipboardTextSubtype;
 const MAX_CACHED_FILTER_BUCKETS = 4;
@@ -72,7 +80,7 @@ const matchesCache = (record: ClipboardRecord, key: string) => {
   const colon = key.indexOf(':');
   const kindPart = colon >= 0 ? key.slice(0, colon) : key;
   const bookmarkPart = colon >= 0 ? key.slice(colon + 1) : '';
-  const kindMatches = kindPart === 'all' || recordFilterKind(record) === kindPart;
+  const kindMatches = kindPart === 'all' || matchesKindFilter(record, kindPart as ClipboardFilterKind);
   const bookmarkMatches = !bookmarkPart || record.bookmarkId === bookmarkPart;
   return kindMatches && bookmarkMatches;
 };
@@ -552,7 +560,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       const sourcePage = !query && defaultPage.current?.revision === defaultRevision.current
         ? defaultPage.current.page
         : latest.current;
-      const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && (!kind || recordFilterKind(record) === kind));
+      const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && matchesKindFilter(record, kind));
       const preview = { ...emptyPage, records: filtered, totalRecords: filtered.length, cursor: null, hasMore: false };
       pruneInactiveFilterBuckets(pages.current, invalidPages.current, targetKey);
       latest.current = preview;

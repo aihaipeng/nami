@@ -15,6 +15,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   files: FileEntry[];
   filesTotalCount?: number;
   hasExistingFile?: boolean;
+  isImageFile?: boolean;
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: TextOpenTargetKind | null;
@@ -68,7 +69,14 @@ export function resolveDetailTypeLabel(
 ): string | null {
   if (!record) return null;
   if (record.kind === 'image') return t('clipboardImage');
-  if (record.kind === 'files') return t((record.filesTotalCount ?? record.files.length) > 1 ? 'clipboardFiles' : 'clipboardFile');
+  if (record.kind === 'files') {
+    const totalCount = record.filesTotalCount ?? record.files.length;
+    if (totalCount > 1) return t('clipboardFiles');
+    const isSingleImageFile = record.files.length === 1
+      ? record.files[0].isImage && !record.files[0].isDir
+      : Boolean(record.isImageFile);
+    return isSingleImageFile ? `${t('clipboardFile')} · ${t('clipboardImage')}` : t('clipboardFile');
+  }
   const base = t('text');
   const subtypeKey = subtype ? TEXT_SUBTYPE_LABEL_KEYS[subtype] : undefined;
   return subtypeKey ? `${base} · ${t(subtypeKey)}` : base;

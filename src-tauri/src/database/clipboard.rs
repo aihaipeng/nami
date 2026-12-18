@@ -1325,6 +1325,11 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
         connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_order ON clipboard_records(kind,text_subtype,is_pinned DESC,created_at DESC,sequence DESC);
             CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites ON clipboard_records(kind,text_subtype,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)?;
     }
+    let has_is_image_file = has_column(connection, "clipboard_records", "is_image_file")?;
+    if has_is_image_file {
+        connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_image_filter_order ON clipboard_records(is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));
+            CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites ON clipboard_records(is_favorite,is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));").map_err(storage_error)?;
+    }
     if has_column(connection, "clipboard_records", "favorite_order")? {
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS clipboard_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;
@@ -1334,6 +1339,12 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
         if has_column(connection, "clipboard_records", "text_subtype")? {
             connection.execute_batch(
                 "CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites_order ON clipboard_records(kind,text_subtype,favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;",
+            )
+            .map_err(storage_error)?;
+        }
+        if has_is_image_file {
+            connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0 AND (kind='image' OR (kind='files' AND is_image_file=1));",
             )
             .map_err(storage_error)?;
         }
@@ -2086,10 +2097,12 @@ impl HistoryDatabase {
         let schema = self.schema_flags()?;
         let effective_favorites = favorites_only || bookmark_id.is_some();
         let is_text_subtype_filter = matches!(kind, Some("link" | "email" | "color"));
-        let is_pure_text_filter = kind == Some("text") && schema.has_text_subtype;
+        let is_image_filter = kind == Some("image") && schema.has_is_image_file;
         let kind_filter = match kind {
             None => "",
-            Some("text") if schema.has_text_subtype => " AND kind='text' AND text_subtype=''",
+            Some("image") if schema.has_is_image_file => {
+                " AND (kind='image' OR (kind='files' AND is_image_file=1))"
+            }
             Some("link" | "email" | "color") if schema.has_text_subtype => {
                 " AND kind='text' AND text_subtype=:subtype"
             }
@@ -2174,8 +2187,14 @@ impl HistoryDatabase {
         } else {
             "0".into()
         };
-        let hint = if broad && bookmark_id.is_none() {
-            if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype) {
+        let hint = if is_image_filter && bookmark_id.is_none() && !(indexed && !broad) {
+            if favorites_only {
+                " INDEXED BY clipboard_image_filter_favorites"
+            } else {
+                " INDEXED BY clipboard_image_filter_order"
+            }
+        } else if broad && bookmark_id.is_none() {
+            if is_text_subtype_filter && schema.has_text_subtype {
                 if favorites_only {
                     " INDEXED BY clipboard_kind_subtype_favorites"
                 } else {
@@ -2213,6 +2232,11 @@ impl HistoryDatabase {
         } else {
             "NULL"
         };
+        let is_image_file_col = if schema.has_is_image_file {
+            "r.is_image_file"
+        } else {
+            "0"
+        };
         let mut base_filters: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(ref bid) = scope.bookmark_id {
             if schema.has_bookmark_groups {
@@ -2224,7 +2248,7 @@ impl HistoryDatabase {
                 if schema.has_text_subtype {
                     base_filters.push((":subtype", kind));
                 }
-            } else if !is_pure_text_filter {
+            } else if !is_image_filter {
                 base_filters.push((":kind", kind));
             }
         }
@@ -2337,7 +2361,7 @@ impl HistoryDatabase {
          -> Result<(), String> {
             let offset_clause = if offset > 0 { " OFFSET :offset" } else { "" };
             let sql = format!(
-                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},{text_subtype_col},{fav_order_col},{bookmark_id_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit{offset_clause}) ORDER BY {order_outer}"
+                "SELECT r.sequence,r.id,r.kind,r.summary,r.date,r.is_favorite,r.is_pinned,r.source_app_id,r.created_at,r.title,{image_text_match},{has_file_paths},{has_rich_text},{image_text_empty},{text_subtype_col},{fav_order_col},{bookmark_id_col},{is_image_file_col} FROM clipboard_records r WHERE r.sequence IN (SELECT sequence FROM clipboard_records{hint} WHERE {keyset_where}{favorite}{kind_filter}{extra_where}{filter} ORDER BY {order_inner} LIMIT :limit{offset_clause}) ORDER BY {order_outer}"
             );
             let mut statement = self
                 .connection
@@ -2375,6 +2399,8 @@ impl HistoryDatabase {
                 } else {
                     None
                 };
+                let is_image_file =
+                    kind == "files" && row.get::<_, i64>(17).map_err(storage_error)? != 0;
                 let record = crate::clipboard::ClipboardSummary {
                     title: row.get(9).map_err(storage_error)?,
                     id: row.get(1).map_err(storage_error)?,
@@ -2390,6 +2416,7 @@ impl HistoryDatabase {
                     has_file_paths: row.get(11).map_err(storage_error)?,
                     has_rich_text: row.get(12).map_err(storage_error)?,
                     image_text_empty: row.get(13).map_err(storage_error)?,
+                    is_image_file,
                 };
                 *out_cursor = Some(ClipboardCursor {
                     pinned: record.is_pinned,
@@ -2421,8 +2448,9 @@ impl HistoryDatabase {
             if effective_favorites && schema.has_favorite_order {
                 let fav_order_hint = if bookmark_id.is_some() || (indexed && !broad) {
                     ""
-                } else if is_pure_text_filter || (is_text_subtype_filter && schema.has_text_subtype)
-                {
+                } else if is_image_filter {
+                    " INDEXED BY clipboard_image_filter_favorites_order"
+                } else if is_text_subtype_filter && schema.has_text_subtype {
                     " INDEXED BY clipboard_kind_subtype_favorites_order"
                 } else if kind.is_some() {
                     " INDEXED BY clipboard_kind_favorites_order"
@@ -2820,10 +2848,12 @@ impl HistoryDatabase {
         id: &str,
         directory_paths: &[String],
     ) -> Result<(), String> {
-        if !self.schema_flags()?.has_directory_paths {
+        let schema = self.schema_flags()?;
+        if !schema.has_directory_paths {
             return Ok(());
         }
-        let has_blobs = self.schema_flags()?.has_external_blobs;
+        let has_blobs = schema.has_external_blobs;
+        let has_is_image_file = schema.has_is_image_file;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -2855,6 +2885,17 @@ impl HistoryDatabase {
             params![serialized, sequence],
         )
         .map_err(storage_error)?;
+        if has_is_image_file {
+            let is_image_file = i64::from(crate::clipboard::is_single_image_file_paths(
+                &paths,
+                directory_paths,
+            ));
+            tx.execute(
+                "UPDATE clipboard_records SET is_image_file=?1 WHERE sequence=?2 AND is_image_file<>?1",
+                params![is_image_file, sequence],
+            )
+            .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)
     }
 
@@ -3163,6 +3204,7 @@ impl HistoryDatabase {
         let rtf_blob_bytes = blobs.rtf_blob_bytes;
         let has_dir_paths = schema.has_directory_paths;
         let has_text_subtype = schema.has_text_subtype;
+        let has_is_image_file = schema.has_is_image_file;
         let text_subtype_opt = if record.kind == "text" {
             blobs
                 .captured_subtype
@@ -3171,6 +3213,9 @@ impl HistoryDatabase {
             None
         };
         let text_subtype = text_subtype_opt.unwrap_or("");
+        let is_image_file = i64::from(file_paths.as_deref().is_some_and(|paths| {
+            crate::clipboard::is_single_image_file_paths(paths, directory_paths.unwrap_or(&[]))
+        }));
 
         let tx_result = (|| -> Result<(ClipboardRecordMeta, bool), String> {
             let transaction = self
@@ -3263,12 +3308,22 @@ impl HistoryDatabase {
                             params![sequence, SearchProjection(&search_text)],
                         )
                         .map_err(storage_error)?;
-                } else if record.kind == "files" && has_dir_paths {
-                    if let Some(dirs_json) = &directory_paths_json {
+                } else if record.kind == "files" {
+                    if has_dir_paths {
+                        if let Some(dirs_json) = &directory_paths_json {
+                            transaction
+                                .execute(
+                                    "UPDATE clipboard_contents SET directory_paths=?2 WHERE sequence=?1 AND directory_paths IS NOT ?2",
+                                    params![sequence, dirs_json],
+                                )
+                                .map_err(storage_error)?;
+                        }
+                    }
+                    if has_is_image_file && directory_paths.is_some() {
                         transaction
                             .execute(
-                                "UPDATE clipboard_contents SET directory_paths=?2 WHERE sequence=?1 AND directory_paths IS NOT ?2",
-                                params![sequence, dirs_json],
+                                "UPDATE clipboard_records SET is_image_file=?2 WHERE sequence=?1 AND is_image_file<>?2",
+                                params![sequence, is_image_file],
                             )
                             .map_err(storage_error)?;
                     }
@@ -3283,17 +3338,47 @@ impl HistoryDatabase {
                     record.text.chars().take(TEXT_SUMMARY_MAX_CHARS).collect()
                 };
                 let fav_order = if record.is_favorite { created } else { 0 };
-                if schema.has_favorite_order {
-                    if has_text_subtype {
-                        transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![record.id,record.kind,text_subtype,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
-                    } else {
-                        transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,favorite_order,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,summary,record.date,created,fav_order,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
-                    }
-                } else if has_text_subtype {
-                    transaction.execute("INSERT INTO clipboard_records(id,kind,text_subtype,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",params![record.id,record.kind,text_subtype,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
-                } else {
-                    transaction.execute("INSERT INTO clipboard_records(id,kind,summary,date,created_at,is_favorite,is_pinned,source_app_id,image_path,fingerprint) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record.id,record.kind,summary,record.date,created,record.is_favorite,record.is_pinned,source_id,record.image_path,record.fingerprint]).map_err(storage_error)?;
+                let mut cols = vec!["id", "kind"];
+                let mut vals: Vec<&dyn rusqlite::ToSql> = vec![&record.id, &record.kind];
+                if has_text_subtype {
+                    cols.push("text_subtype");
+                    vals.push(&text_subtype);
                 }
+                if has_is_image_file {
+                    cols.push("is_image_file");
+                    vals.push(&is_image_file);
+                }
+                cols.extend_from_slice(&["summary", "date", "created_at"]);
+                vals.extend_from_slice(&[&summary, &record.date, &created]);
+                if schema.has_favorite_order {
+                    cols.push("favorite_order");
+                    vals.push(&fav_order);
+                }
+                cols.extend_from_slice(&[
+                    "is_favorite",
+                    "is_pinned",
+                    "source_app_id",
+                    "image_path",
+                    "fingerprint",
+                ]);
+                vals.extend_from_slice(&[
+                    &record.is_favorite,
+                    &record.is_pinned,
+                    &source_id,
+                    &record.image_path,
+                    &record.fingerprint,
+                ]);
+                let placeholders = (1..=cols.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let insert_sql = format!(
+                    "INSERT INTO clipboard_records({}) VALUES({placeholders})",
+                    cols.join(",")
+                );
+                transaction
+                    .execute(&insert_sql, vals.as_slice())
+                    .map_err(storage_error)?;
                 let sequence = transaction.last_insert_rowid();
                 let padded = text_blob_path
                     .filter(|_| schema.has_padded_folded && record.kind == "text")
@@ -3582,26 +3667,37 @@ impl HistoryDatabase {
 
     pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
         let record = self.clipboard_record(id)?;
-        let has_bookmarks = self.schema_flags()?.has_bookmark_groups;
-        let (title, bookmark_id): (String, Option<String>) = if has_bookmarks {
-            self.connection
-                .query_row(
-                    "SELECT title,bookmark_id FROM clipboard_records WHERE id=?1",
-                    [id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(storage_error)?
+        let schema = self.schema_flags()?;
+        let bookmark_col = if schema.has_bookmark_groups {
+            "bookmark_id"
         } else {
-            let title = self
-                .connection
-                .query_row(
-                    "SELECT title FROM clipboard_records WHERE id=?1",
-                    [id],
-                    |row| row.get(0),
-                )
-                .map_err(storage_error)?;
-            (title, None)
+            "NULL"
         };
+        let image_file_col = if schema.has_is_image_file {
+            "is_image_file"
+        } else {
+            "0"
+        };
+        let sql = format!(
+            "SELECT title,{bookmark_col},{image_file_col} FROM clipboard_records WHERE id=?1"
+        );
+        let (title, bookmark_id, is_image_file_flag): (String, Option<String>, i64) = self
+            .connection
+            .query_row(&sql, [id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(storage_error)?;
+        let is_image_file = record.kind == "files"
+            && if schema.has_is_image_file {
+                is_image_file_flag != 0
+            } else {
+                let dirs = self.clipboard_directory_paths(id)?;
+                let dirs_json = (!dirs.is_empty())
+                    .then(|| serde_json::to_string(&dirs))
+                    .transpose()
+                    .map_err(|_| "storage_corrupt")?;
+                crate::clipboard::is_single_image_file_record(&record.text, dirs_json.as_deref())
+            };
         let text_subtype = (record.kind == "text")
             .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
             .flatten()
@@ -3628,6 +3724,7 @@ impl HistoryDatabase {
             files: Vec::new(),
             files_total_count: None,
             has_existing_file: None,
+            is_image_file,
         })
     }
 
@@ -5756,19 +5853,29 @@ mod tests {
         use ClipboardPageDirection::{Newer, Older};
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         let group = db.bookmark_group_create("Work", "crimson").unwrap();
-        for (id, text, pinned, bookmarked, order) in [
-            ("pin", "a.b literal", true, true, 0),
-            ("miss-pin", "ax.yb pinned fuzzy", true, true, 1),
-            ("r1", "ax.yb one", false, true, 8),
-            ("r2", "ax.yb two", false, true, 9),
-            ("r3", "ax.yb three", false, true, 8),
-            ("r4", "ax.yb four", false, true, 6),
-            ("r5", "ax.yb five", false, true, 9),
-            ("miss-regex", "axb regex only", false, true, 7),
-            ("miss-bookmark", "a.b outside", false, false, 8),
-            ("miss-kind", "https://example.com/a.b", false, true, 9),
+        let miss_kind_text = serde_json::to_string(&[file_path("a.b")]).unwrap();
+        for (id, text, kind, pinned, bookmarked, order) in [
+            ("pin", "a.b literal", "text", true, true, 0),
+            ("miss-pin", "ax.yb pinned fuzzy", "text", true, true, 1),
+            ("r1", "ax.yb one", "text", false, true, 8),
+            ("r2", "ax.yb two", "text", false, true, 9),
+            ("r3", "ax.yb three", "text", false, true, 8),
+            ("r4", "ax.yb four", "text", false, true, 6),
+            ("r5", "ax.yb five", "text", false, true, 9),
+            ("miss-regex", "axb regex only", "text", false, true, 7),
+            ("miss-bookmark", "a.b outside", "text", false, false, 8),
+            (
+                "miss-kind",
+                miss_kind_text.as_str(),
+                "files",
+                false,
+                true,
+                9,
+            ),
         ] {
             let mut item = record(id, text);
+            item.kind = kind.into();
+            item.fingerprint = fingerprint(kind, text.as_bytes());
             item.is_pinned = pinned;
             db.clipboard_insert(&item).unwrap();
             if bookmarked {
@@ -10233,7 +10340,20 @@ mod tests {
             (page.total_records, list)
         };
         assert_eq!(ids(&db, None, false, "").0, 8);
-        assert_eq!(ids(&db, Some("text"), false, ""), (1, vec!["plain".into()]));
+        assert_eq!(
+            ids(&db, Some("text"), false, ""),
+            (
+                6,
+                vec![
+                    "color-hex".into(),
+                    "color-rgb".into(),
+                    "email-1".into(),
+                    "link-long".into(),
+                    "link-short".into(),
+                    "plain".into(),
+                ]
+            )
+        );
         assert_eq!(
             ids(&db, Some("link"), false, ""),
             (2, vec!["link-long".into(), "link-short".into()])
@@ -10283,10 +10403,10 @@ mod tests {
             Some("link")
         );
 
-        // Editing text dynamically updates text_subtype.
+        // Editing text dynamically updates text_subtype while keeping Text inclusive.
         db.clipboard_edit("plain", "", Some("https://edited.test"))
             .unwrap();
-        assert_eq!(ids(&db, Some("text"), false, "").0, 0);
+        assert_eq!(ids(&db, Some("text"), false, "").0, 6);
         assert_eq!(ids(&db, Some("link"), false, "").0, 3);
         db.clipboard_edit("plain", "", Some("edited@nami.test"))
             .unwrap();
@@ -10296,7 +10416,8 @@ mod tests {
         assert_eq!(ids(&db, Some("color"), false, "").0, 3);
         db.clipboard_edit("plain", "", Some("Back to plain"))
             .unwrap();
-        assert_eq!(ids(&db, Some("text"), false, ""), (1, vec!["plain".into()]));
+        assert_eq!(ids(&db, Some("text"), false, "").0, 6);
+        assert_eq!(ids(&db, Some("color"), false, "").0, 2);
     }
 
     #[test]
@@ -10304,15 +10425,21 @@ mod tests {
         let database = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         ensure_filter_indexes(&database.connection).unwrap();
         for (predicate, favorite, index) in [
+            ("kind='text'", "", "clipboard_kind_order"),
             (
-                "kind='text' AND text_subtype=''",
-                "",
-                "clipboard_kind_subtype_order",
+                "kind='text'",
+                " AND is_favorite=1",
+                "clipboard_kind_favorites",
             ),
             (
-                "kind='text' AND text_subtype=''",
+                "(kind='image' OR (kind='files' AND is_image_file=1))",
+                "",
+                "clipboard_image_filter_order",
+            ),
+            (
+                "(kind='image' OR (kind='files' AND is_image_file=1))",
                 " AND is_favorite=1",
-                "clipboard_kind_subtype_favorites",
+                "clipboard_image_filter_favorites",
             ),
             (
                 "kind='text' AND text_subtype='link'",
@@ -10325,7 +10452,12 @@ mod tests {
                 "clipboard_kind_subtype_favorites",
             ),
         ] {
-            let sql = format!("EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE {predicate}{favorite} AND (is_pinned,created_at,sequence)<(2,9223372036854775807,9223372036854775807) ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT 101");
+            let indexed_by = if predicate.starts_with("(kind='image'") && favorite.is_empty() {
+                " INDEXED BY clipboard_image_filter_order"
+            } else {
+                ""
+            };
+            let sql = format!("EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records{indexed_by} WHERE {predicate}{favorite} AND (is_pinned,created_at,sequence)<(2,9223372036854775807,9223372036854775807) ORDER BY is_pinned DESC,created_at DESC,sequence DESC LIMIT 101");
             let mut statement = database.connection.prepare(&sql).unwrap();
             let plan = statement
                 .query_map([], |row| row.get::<_, String>(3))
@@ -10339,6 +10471,105 @@ mod tests {
                 "{predicate}{favorite}: {plan}"
             );
         }
+    }
+
+    #[test]
+    fn single_image_files_coexist_in_image_and_files_filters_while_storage_stays_files() {
+        let root = std::env::temp_dir().join(format!("nami-img-file-{}", uuid::Uuid::new_v4()));
+        let images = root.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let mut db = HistoryDatabase::open(&root.join("history.sqlite3")).unwrap();
+
+        let mut pixel = image_record("pixel");
+        pixel.is_favorite = true;
+        pixel.date = "2026-12-18T00:00:04Z".into();
+        db.clipboard_insert(&pixel).unwrap();
+
+        let single_img_text = serde_json::to_string(&[file_path("shot.png")]).unwrap();
+        let mut single_img = record("single-img-file", &single_img_text);
+        single_img.kind = "files".into();
+        single_img.fingerprint = fingerprint("files", single_img.text.as_bytes());
+        single_img.is_favorite = true;
+        single_img.date = "2026-12-18T00:00:03Z".into();
+        db.clipboard_insert(&single_img).unwrap();
+
+        let multi_img_text =
+            serde_json::to_string(&[file_path("a.png"), file_path("b.jpg")]).unwrap();
+        let mut multi_img = record("multi-img-file", &multi_img_text);
+        multi_img.kind = "files".into();
+        multi_img.fingerprint = fingerprint("files", multi_img.text.as_bytes());
+        multi_img.date = "2026-12-18T00:00:02Z".into();
+        db.clipboard_insert(&multi_img).unwrap();
+
+        let doc_text = serde_json::to_string(&[file_path("notes.txt")]).unwrap();
+        let mut doc = record("doc-file", &doc_text);
+        doc.kind = "files".into();
+        doc.fingerprint = fingerprint("files", doc.text.as_bytes());
+        doc.date = "2026-12-18T00:00:01Z".into();
+        db.clipboard_insert(&doc).unwrap();
+
+        let ids_for = |db: &HistoryDatabase, kind: Option<&str>, fav: bool| -> Vec<String> {
+            db.clipboard_page_filtered("", fav, kind, None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(
+            ids_for(&db, Some("image"), false),
+            vec!["pixel", "single-img-file"]
+        );
+        assert_eq!(
+            ids_for(&db, Some("image"), true),
+            vec!["pixel", "single-img-file"]
+        );
+        assert_eq!(
+            ids_for(&db, Some("files"), false),
+            vec!["single-img-file", "multi-img-file", "doc-file"]
+        );
+
+        let breakdown = db.clipboard_storage_breakdown().unwrap();
+        assert_eq!(breakdown.image.count, 1);
+        assert_eq!(breakdown.files.count, 3);
+
+        // Cleaning Images must not remove single-img-file (storage essence is still Files).
+        let img_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Image, Some(&images))
+            .unwrap();
+        db.storage_cleanup_apply(
+            StorageCleanupTarget::Image,
+            false,
+            true,
+            None,
+            &img_preview.token,
+            Some(&images),
+        )
+        .unwrap();
+        assert_eq!(ids_for(&db, Some("image"), false), vec!["single-img-file"]);
+        assert_eq!(
+            ids_for(&db, Some("files"), false),
+            vec!["single-img-file", "multi-img-file", "doc-file"]
+        );
+
+        // Cleaning Files removes single-img-file as well.
+        let files_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Files, Some(&images))
+            .unwrap();
+        db.storage_cleanup_apply(
+            StorageCleanupTarget::Files,
+            false,
+            true,
+            None,
+            &files_preview.token,
+            Some(&images),
+        )
+        .unwrap();
+        assert!(ids_for(&db, Some("image"), false).is_empty());
+        assert!(ids_for(&db, Some("files"), false).is_empty());
+
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -10688,6 +10919,14 @@ mod tests {
                 "clipboard_kind_subtype_favorites_order",
                 "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records INDEXED BY clipboard_kind_subtype_favorites_order WHERE (favorite_order,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND kind='text' AND text_subtype='link' AND is_pinned=0 ORDER BY favorite_order DESC,sequence DESC LIMIT 101",
             ),
+            (
+                "clipboard_image_filter_favorites",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records WHERE (created_at,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND (kind='image' OR (kind='files' AND is_image_file=1)) AND is_pinned=1 ORDER BY created_at DESC,sequence DESC LIMIT 101",
+            ),
+            (
+                "clipboard_image_filter_favorites_order",
+                "EXPLAIN QUERY PLAN SELECT sequence FROM clipboard_records INDEXED BY clipboard_image_filter_favorites_order WHERE (favorite_order,sequence)<(9223372036854775807,9223372036854775807) AND is_favorite=1 AND (kind='image' OR (kind='files' AND is_image_file=1)) AND is_pinned=0 ORDER BY favorite_order DESC,sequence DESC LIMIT 101",
+            ),
         ];
         for (expected_index, sql) in queries {
             let mut statement = database.connection.prepare(sql).unwrap();
@@ -10727,6 +10966,7 @@ mod tests {
                     "DROP INDEX IF EXISTS clipboard_favorites_order;
                      DROP INDEX IF EXISTS clipboard_kind_favorites_order;
                      DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                     DROP INDEX IF EXISTS clipboard_image_filter_favorites_order;
                      DROP INDEX IF EXISTS clipboard_bookmark_order;
                      ALTER TABLE clipboard_records DROP COLUMN favorite_order;
                      PRAGMA user_version=16;",

@@ -1426,6 +1426,13 @@ impl HistoryDatabase {
                     .then(|| crate::clipboard::classify::classify_text_subtype(&text))
                     .flatten()
                     .unwrap_or("");
+                let is_image_file = i64::from(
+                    kind == "files"
+                        && clipboard::is_single_image_file_record(
+                            &text,
+                            directory_paths.as_deref(),
+                        ),
+                );
                 let (effective_bookmark_id, effective_is_favorite): (Option<String>, i64) =
                     if let Some(ref bid) = raw_bookmark_id {
                         if let Some(mapped) = bookmark_id_map.get(bid) {
@@ -1442,12 +1449,13 @@ impl HistoryDatabase {
                     0
                 });
                 tx.execute(
-                    "INSERT INTO clipboard_records(id, kind, text_subtype, summary, title, date, created_at, favorite_order, is_favorite, bookmark_id, is_pinned, source_app_id, image_path, fingerprint)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    "INSERT INTO clipboard_records(id, kind, text_subtype, is_image_file, summary, title, date, created_at, favorite_order, is_favorite, bookmark_id, is_pinned, source_app_id, image_path, fingerprint)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         id,
                         kind,
                         text_subtype,
+                        is_image_file,
                         summary,
                         title,
                         date,
@@ -2207,6 +2215,21 @@ mod tests {
             Some(std::slice::from_ref(&deleted_folder)),
         )
         .unwrap();
+        let single_img_file = root.join("photo.png").to_string_lossy().into_owned();
+        let single_img_text = serde_json::to_string(&vec![&single_img_file]).unwrap();
+        let single_img_record = clipboard::ClipboardRecord {
+            id: "single-img-backup".into(),
+            kind: "files".into(),
+            fingerprint: clipboard::fingerprint("files", single_img_text.as_bytes()),
+            text: single_img_text,
+            date: "2026-11-27T00:00:01Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+        };
+        src.clipboard_insert_capture(&single_img_record, None, None)
+            .unwrap();
         let dir_backup_path = root.join("dir.namibak");
         src.export_backup(&src_images, &dir_backup_path).unwrap();
         let mut dir_dst = HistoryDatabase::open(&root.join("dir-dst.sqlite3")).unwrap();
@@ -2223,6 +2246,27 @@ mod tests {
             clipboard::read_image(&dir_dst_images, &rel_jpg).unwrap(),
             jpeg
         );
+        assert!(
+            dir_dst
+                .clipboard_detail("single-img-backup")
+                .unwrap()
+                .is_image_file
+        );
+        let restored_image_ids: Vec<_> = dir_dst
+            .clipboard_page_filtered("", false, Some("image"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(restored_image_ids.contains(&"single-img-backup".to_owned()));
+        assert!(restored_image_ids.contains(&"jpg-backup".to_owned()));
+        assert!(dir_dst
+            .clipboard_page_filtered("", false, Some("files"), None, 20)
+            .unwrap()
+            .records
+            .iter()
+            .any(|r| r.id == "single-img-backup"));
 
         drop(dir_dst);
         drop(src);
@@ -2637,6 +2681,7 @@ mod tests {
                 "DROP INDEX IF EXISTS clipboard_favorites_order;
                  DROP INDEX IF EXISTS clipboard_kind_favorites_order;
                  DROP INDEX IF EXISTS clipboard_kind_subtype_favorites_order;
+                 DROP INDEX IF EXISTS clipboard_image_filter_favorites_order;
                  DROP INDEX IF EXISTS clipboard_bookmark_order;
                  ALTER TABLE clipboard_records DROP COLUMN favorite_order;",
             )
