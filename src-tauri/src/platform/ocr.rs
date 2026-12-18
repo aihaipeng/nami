@@ -5,9 +5,13 @@ use objc2_vision as _;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 const MAX_ENCODED_BYTES: usize = 64 * 1024 * 1024;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-const MAX_PIXELS: u64 = 20_000_000;
+const MAX_AUTO_PIXELS: u64 = 20_000_000;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-const MAX_DECODED_BYTES: u64 = 80 * 1024 * 1024;
+const MAX_AUTO_DECODED_BYTES: u64 = 80 * 1024 * 1024;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+const MAX_MANUAL_PIXELS: u64 = nami::clipboard::MAX_LOCAL_IMAGE_PIXELS;
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+const MAX_MANUAL_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 const MAX_OCR_INPUT_PIXELS: u64 = 2_073_600;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
@@ -275,7 +279,8 @@ fn validate_worker_image_path(path: &std::path::Path) -> Result<u64, String> {
         return Err("ocr_invalid_image".into());
     }
     let meta = std::fs::symlink_metadata(path).map_err(|_| "ocr_invalid_image")?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if meta.file_type().is_symlink() || !meta.is_file() || nami::clipboard::is_dataless_file(&meta)
+    {
         return Err("ocr_invalid_image".into());
     }
     let len = meta.len();
@@ -291,6 +296,8 @@ fn validate_worker_image_path(path: &std::path::Path) -> Result<u64, String> {
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn with_vision_handler<T>(
     input: ImageInput<'_>,
+    max_pixels: u64,
+    max_decoded_bytes: u64,
     run: impl FnOnce(&objc2_vision::VNImageRequestHandler) -> Result<T, String>,
 ) -> Result<T, String> {
     use objc2::{
@@ -379,7 +386,7 @@ fn with_vision_handler<T>(
         let width = number(unsafe { kCGImagePropertyPixelWidth }).ok_or("ocr_invalid_image")?;
         let height = number(unsafe { kCGImagePropertyPixelHeight }).ok_or("ocr_invalid_image")?;
         let depth = number(unsafe { kCGImagePropertyDepth }).unwrap_or(8);
-        validate_dimensions(width, height, depth)?;
+        validate_dimensions_with_limits(width, height, depth, max_pixels, max_decoded_bytes)?;
         let orientation = number(unsafe { kCGImagePropertyOrientation }).unwrap_or(1);
         let orientation = match orientation {
             1 => CGImagePropertyOrientation::Up,
@@ -446,11 +453,19 @@ fn with_vision_handler<T>(
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 // Vision performs synchronously; callers must use their bounded background worker.
-fn recognize_image_text_in_process_input(input: ImageInput<'_>) -> Result<String, String> {
+fn recognize_image_text_in_process_input(
+    input: ImageInput<'_>,
+    manual: bool,
+) -> Result<String, String> {
     use objc2_foundation::{NSArray, NSString};
     use objc2_vision::{VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel};
 
-    let recognized = with_vision_handler(input, |handler| {
+    let (max_pixels, max_decoded_bytes) = if manual {
+        (MAX_MANUAL_PIXELS, MAX_MANUAL_DECODED_BYTES)
+    } else {
+        (MAX_AUTO_PIXELS, MAX_AUTO_DECODED_BYTES)
+    };
+    let recognized = with_vision_handler(input, max_pixels, max_decoded_bytes, |handler| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
         request.setUsesLanguageCorrection(false);
@@ -482,7 +497,7 @@ fn recognize_image_text_in_process_input(input: ImageInput<'_>) -> Result<String
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn recognize_image_text_in_process(bytes: &[u8]) -> Result<String, String> {
-    recognize_image_text_in_process_input(ImageInput::Bytes(bytes))
+    recognize_image_text_in_process_input(ImageInput::Bytes(bytes), true)
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
@@ -696,6 +711,7 @@ mod worker {
     pub(super) const OP_QR: u8 = 2;
     pub(super) const OP_OCR_PATH: u8 = 3;
     pub(super) const OP_QR_PATH: u8 = 4;
+    pub(super) const OP_OCR_PATH_AUTO: u8 = 5;
     const STATUS_OK: u8 = 0;
     const STATUS_ERR: u8 = 1;
     const STATUS_OK_WILL_EXIT: u8 = 2;
@@ -1221,10 +1237,13 @@ mod worker {
                 OP_QR => detect_image_qr_codes_in_process(&bytes).and_then(|codes| {
                     serde_json::to_vec(&codes).map_err(|_| "ocr_recognition_failed".into())
                 }),
-                OP_OCR_PATH => std::str::from_utf8(&bytes)
+                OP_OCR_PATH | OP_OCR_PATH_AUTO => std::str::from_utf8(&bytes)
                     .map_err(|_| "ocr_invalid_image".to_owned())
                     .and_then(|path| {
-                        recognize_image_text_in_process_input(ImageInput::Path(Path::new(path)))
+                        recognize_image_text_in_process_input(
+                            ImageInput::Path(Path::new(path)),
+                            op == OP_OCR_PATH,
+                        )
                     })
                     .and_then(|text| {
                         serde_json::to_vec(&text).map_err(|_| "ocr_recognition_failed".into())
@@ -1278,6 +1297,58 @@ mod worker {
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn is_local_volume_path(path: &std::path::Path) -> bool {
+    use objc2::{
+        class, msg_send,
+        rc::{autoreleasepool, Retained},
+        runtime::AnyObject,
+    };
+    use objc2_foundation::{NSString, NSURL};
+
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    if raw.is_empty() || raw.contains('\0') || !path.is_absolute() {
+        return false;
+    }
+
+    unsafe extern "C" {
+        static NSURLVolumeIsLocalKey: &'static NSString;
+    }
+
+    autoreleasepool(|_| {
+        let ns_url = NSURL::fileURLWithPath(&NSString::from_str(raw));
+        let mut value: *mut AnyObject = std::ptr::null_mut();
+        let mut error: *mut AnyObject = std::ptr::null_mut();
+        let ok: bool = unsafe {
+            msg_send![
+                &*ns_url,
+                getResourceValue: &mut value,
+                forKey: NSURLVolumeIsLocalKey,
+                error: &mut error
+            ]
+        };
+        if !ok || value.is_null() {
+            return false;
+        }
+        let retained: Option<Retained<AnyObject>> = unsafe { Retained::retain(value) };
+        let Some(obj) = retained else {
+            return false;
+        };
+        let is_number: bool = unsafe { msg_send![&*obj, isKindOfClass: class!(NSNumber)] };
+        if !is_number {
+            return false;
+        }
+        unsafe { msg_send![&*obj, boolValue] }
+    })
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn is_local_volume_path(_path: &std::path::Path) -> bool {
+    true
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub fn maybe_run_vision_worker() -> Option<i32> {
     if std::env::args_os()
         .nth(1)
@@ -1321,11 +1392,24 @@ pub fn detect_image_qr_codes(bytes: &[u8]) -> Result<Vec<String>, String> {
 pub fn recognize_image_text_from_path(path: &std::path::Path) -> Result<String, String> {
     #[cfg(test)]
     {
-        recognize_image_text_in_process_input(ImageInput::Path(path))
+        recognize_image_text_in_process_input(ImageInput::Path(path), true)
     }
     #[cfg(not(test))]
     {
         let body = worker::call_worker_path(worker::OP_OCR_PATH, path)?;
+        serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn recognize_image_text_from_path_auto(path: &std::path::Path) -> Result<String, String> {
+    #[cfg(test)]
+    {
+        recognize_image_text_in_process_input(ImageInput::Path(path), false)
+    }
+    #[cfg(not(test))]
+    {
+        let body = worker::call_worker_path(worker::OP_OCR_PATH_AUTO, path)?;
         serde_json::from_slice(&body).map_err(|_| "ocr_recognition_failed".into())
     }
 }
@@ -1367,23 +1451,45 @@ pub fn recognize_image_text_from_path(_path: &std::path::Path) -> Result<String,
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn recognize_image_text_from_path_auto(_path: &std::path::Path) -> Result<String, String> {
+    Err("platform_unavailable".into())
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 pub fn detect_image_qr_codes_from_path(_path: &std::path::Path) -> Result<Vec<String>, String> {
     Err("platform_unavailable".into())
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn validate_dimensions(width: i64, height: i64, depth: i64) -> Result<(), String> {
+fn validate_dimensions_with_limits(
+    width: i64,
+    height: i64,
+    depth: i64,
+    max_pixels: u64,
+    max_decoded_bytes: u64,
+) -> Result<(), String> {
     if width <= 0 || height <= 0 || depth <= 0 {
         return Err("ocr_invalid_image".into());
     }
     let pixels = (width as u64).checked_mul(height as u64);
     let bytes = pixels.and_then(|pixels| pixels.checked_mul((depth as u64).div_ceil(8) * 4));
-    if pixels.is_none_or(|pixels| pixels > MAX_PIXELS)
-        || bytes.is_none_or(|bytes| bytes > MAX_DECODED_BYTES)
+    if pixels.is_none_or(|pixels| pixels > max_pixels)
+        || bytes.is_none_or(|bytes| bytes > max_decoded_bytes)
     {
         return Err("ocr_image_limit".into());
     }
     Ok(())
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn validate_dimensions(width: i64, height: i64, depth: i64) -> Result<(), String> {
+    validate_dimensions_with_limits(
+        width,
+        height,
+        depth,
+        MAX_AUTO_PIXELS,
+        MAX_AUTO_DECODED_BYTES,
+    )
 }
 
 #[cfg(all(
@@ -1462,25 +1568,74 @@ mod tests {
 
     #[test]
     fn limits_reject_invalid_dimensions_overflow_and_large_high_depth_images() {
-        assert_eq!(
-            validate_dimensions(0, 12, 8),
-            Err("ocr_invalid_image".into())
-        );
-        assert_eq!(
-            validate_dimensions(12, -1, 8),
-            Err("ocr_invalid_image".into())
-        );
-        assert_eq!(
-            validate_dimensions(12, 12, 0),
-            Err("ocr_invalid_image".into())
-        );
-        for size in [(5000, 5000, 8), (4000, 4000, 16), (i64::MAX, i64::MAX, 8)] {
+        for (max_px, max_bytes) in [
+            (MAX_AUTO_PIXELS, MAX_AUTO_DECODED_BYTES),
+            (MAX_MANUAL_PIXELS, MAX_MANUAL_DECODED_BYTES),
+        ] {
+            assert_eq!(
+                validate_dimensions_with_limits(0, 12, 8, max_px, max_bytes),
+                Err("ocr_invalid_image".into())
+            );
+            assert_eq!(
+                validate_dimensions_with_limits(12, -1, 8, max_px, max_bytes),
+                Err("ocr_invalid_image".into())
+            );
+            assert_eq!(
+                validate_dimensions_with_limits(12, 12, 0, max_px, max_bytes),
+                Err("ocr_invalid_image".into())
+            );
+            assert_eq!(
+                validate_dimensions_with_limits(i64::MAX, i64::MAX, 8, max_px, max_bytes),
+                Err("ocr_image_limit".into())
+            );
+        }
+
+        // Auto limits reject >20 MP / >80 MiB decoded (including 8K 7680x4320), allow <=20 MP.
+        for size in [(7680, 4320, 8), (5000, 5000, 8), (4000, 4000, 16)] {
             assert_eq!(
                 validate_dimensions(size.0, size.1, size.2),
                 Err("ocr_image_limit".into())
             );
         }
         assert!(validate_dimensions(4000, 4000, 8).is_ok());
+
+        // Manual limits accept 8K (33.18 MP) and 48 MP photos, while capping at 64 MP / 256 MiB decoded.
+        assert!(validate_dimensions_with_limits(
+            7680,
+            4320,
+            8,
+            MAX_MANUAL_PIXELS,
+            MAX_MANUAL_DECODED_BYTES
+        )
+        .is_ok());
+        assert!(validate_dimensions_with_limits(
+            8064,
+            6048,
+            8,
+            MAX_MANUAL_PIXELS,
+            MAX_MANUAL_DECODED_BYTES
+        )
+        .is_ok());
+        assert_eq!(
+            validate_dimensions_with_limits(
+                9000,
+                8000,
+                8,
+                MAX_MANUAL_PIXELS,
+                MAX_MANUAL_DECODED_BYTES
+            ),
+            Err("ocr_image_limit".into())
+        );
+        assert_eq!(
+            validate_dimensions_with_limits(
+                6000,
+                6000,
+                16,
+                MAX_MANUAL_PIXELS,
+                MAX_MANUAL_DECODED_BYTES
+            ),
+            Err("ocr_image_limit".into())
+        );
     }
 
     #[test]
@@ -1619,11 +1774,19 @@ mod tests {
             recognize_image_text(&vec![0; MAX_ENCODED_BYTES + 1]),
             Err("ocr_image_limit".into())
         );
-        let mut oversized = blank;
-        oversized[18..22].copy_from_slice(&5000i32.to_le_bytes());
-        oversized[22..26].copy_from_slice(&5000i32.to_le_bytes());
+        let mut mid_oversized = blank.clone();
+        mid_oversized[18..22].copy_from_slice(&5000i32.to_le_bytes());
+        mid_oversized[22..26].copy_from_slice(&5000i32.to_le_bytes());
         assert_eq!(
-            recognize_image_text(&oversized),
+            recognize_image_text_in_process_input(ImageInput::Bytes(&mid_oversized), false),
+            Err("ocr_image_limit".into())
+        );
+
+        let mut manual_oversized = blank;
+        manual_oversized[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        manual_oversized[22..26].copy_from_slice(&8000i32.to_le_bytes());
+        assert_eq!(
+            recognize_image_text(&manual_oversized),
             Err("ocr_image_limit".into())
         );
     }
@@ -1856,6 +2019,10 @@ mod tests {
         );
         let qr_codes = detect_image_qr_codes_from_path(&qr_path).unwrap();
         assert_eq!(qr_codes, vec!["https://nami.example/qr-path".to_string()]);
+
+        assert!(is_local_volume_path(&std::env::temp_dir()));
+        assert!(!is_local_volume_path(std::path::Path::new("")));
+        assert!(!is_local_volume_path(std::path::Path::new("relative.png")));
 
         let _ = std::fs::remove_dir_all(&root);
     }

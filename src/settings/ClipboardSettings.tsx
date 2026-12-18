@@ -31,7 +31,8 @@ export function ClipboardTabSettings({
   const canCapture = canManage && snapshot.capabilities.clipboardWrite;
   const canImageOcr = canManage && snapshot.capabilities.imageOcr;
   const types = snapshot.clipboardRecordingTypes;
-  const autoImageOcr = options.options?.autoImageOcr ?? snapshot.clipboardControls.autoImageOcr ?? true;
+  const ocrTypeEnabled = types.image || types.files;
+  const autoImageOcr = options.options?.autoImageOcr ?? snapshot.clipboardControls.autoImageOcr ?? false;
   const storageUnavailable = Boolean(snapshot.storageError);
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const needsAccessibilityPermission = snapshot.capabilities.accessibilityPermission && !snapshot.accessibility;
@@ -143,7 +144,8 @@ export function ClipboardTabSettings({
           <SettingsField
             htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}
             label={t('clipboardAutoImageOcr')}
-            dimmed={!canImageOcr || !types.image}
+            help={t('clipboardAutoImageOcrHelp')}
+            dimmed={!canImageOcr || !ocrTypeEnabled}
           >
             {canImageOcr ? (
               <input
@@ -151,7 +153,7 @@ export function ClipboardTabSettings({
                 id="clipboard-auto-image-ocr"
                 type="checkbox"
                 checked={autoImageOcr}
-                disabled={!types.image}
+                disabled={!ocrTypeEnabled}
                 aria-disabled={savingKey === 'autoImageOcr' || undefined}
                 onChange={(event) => { if (!pendingCapture.current) void saveAutoImageOcr(event.target.checked); }}
               />

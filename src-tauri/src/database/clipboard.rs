@@ -984,19 +984,29 @@ fn save_ocr(
     id: &str,
     fingerprint: Option<&str>,
     text: &str,
+    has_is_image_file: bool,
 ) -> Result<bool, String> {
     if text.contains('\0') || text.len() > MAX_TEXT_BYTES {
         return Err("invalid_argument".into());
     }
-    let updated = connection.execute(
+    let sql = if has_is_image_file {
+        "INSERT INTO clipboard_ocr(sequence,search_folded,original_text)
+         SELECT r.sequence,?3,CASE WHEN r.kind='image' OR (r.kind='files' AND r.is_image_file=1) THEN ?4 END
+         FROM clipboard_records r JOIN clipboard_contents c USING(sequence)
+         WHERE r.id=?1 AND (r.kind='image' OR (r.kind='files' AND r.is_image_file=1) OR (?2 IS NULL AND r.kind='files' AND json_array_length(c.text)=1))
+         AND (?2 IS NULL OR (r.fingerprint=?2 AND NOT EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL)))
+         ON CONFLICT(sequence) DO UPDATE SET search_folded=excluded.search_folded,original_text=excluded.original_text"
+    } else {
         "INSERT INTO clipboard_ocr(sequence,search_folded,original_text)
          SELECT r.sequence,?3,CASE WHEN r.kind='image' THEN ?4 END
          FROM clipboard_records r JOIN clipboard_contents c USING(sequence)
          WHERE r.id=?1 AND (r.kind='image' OR (?2 IS NULL AND r.kind='files' AND json_array_length(c.text)=1))
          AND (?2 IS NULL OR (r.fingerprint=?2 AND NOT EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL)))
-         ON CONFLICT(sequence) DO UPDATE SET search_folded=excluded.search_folded,original_text=excluded.original_text",
-        params![id, fingerprint, SearchProjection(text), text],
-    ).map_err(storage_error)?;
+         ON CONFLICT(sequence) DO UPDATE SET search_folded=excluded.search_folded,original_text=excluded.original_text"
+    };
+    let updated = connection
+        .execute(sql, params![id, fingerprint, SearchProjection(text), text])
+        .map_err(storage_error)?;
     Ok(updated != 0)
 }
 
@@ -2222,7 +2232,9 @@ impl HistoryDatabase {
         } else {
             "0"
         };
-        let image_text_empty = if schema.has_ocr_original {
+        let image_text_empty = if schema.has_ocr_original && schema.has_is_image_file {
+            "(r.kind='image' OR (r.kind='files' AND r.is_image_file=1)) AND EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL AND trim(o.original_text)='')"
+        } else if schema.has_ocr_original {
             "r.kind='image' AND EXISTS (SELECT 1 FROM clipboard_ocr o WHERE o.sequence=r.sequence AND o.original_text IS NOT NULL AND trim(o.original_text)='')"
         } else {
             "0"
@@ -2943,7 +2955,15 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_ocr_text(&self, id: &str) -> Result<Option<String>, String> {
-        self.connection.query_row("SELECT o.original_text FROM clipboard_ocr o JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='image' AND o.original_text IS NOT NULL", [id], |row| row.get(0)).optional().map_err(storage_error)
+        let sql = if self.schema_flags()?.has_is_image_file {
+            "SELECT o.original_text FROM clipboard_ocr o JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND (r.kind='image' OR (r.kind='files' AND r.is_image_file=1)) AND o.original_text IS NOT NULL"
+        } else {
+            "SELECT o.original_text FROM clipboard_ocr o JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='image' AND o.original_text IS NOT NULL"
+        };
+        self.connection
+            .query_row(sql, [id], |row| row.get(0))
+            .optional()
+            .map_err(storage_error)
     }
 
     pub fn clipboard_index_image(
@@ -2952,7 +2972,14 @@ impl HistoryDatabase {
         fingerprint: &str,
         text: &str,
     ) -> Result<bool, String> {
-        save_ocr(&self.connection, id, Some(fingerprint), text)
+        let has_is_image_file = self.schema_flags()?.has_is_image_file;
+        save_ocr(
+            &self.connection,
+            id,
+            Some(fingerprint),
+            text,
+            has_is_image_file,
+        )
     }
 
     /// Saves the existing extracted text record and indexes its source as one change.
@@ -3223,7 +3250,13 @@ impl HistoryDatabase {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
             if let Some(ocr_source_id) = ocr_source_id {
-                if !save_ocr(&transaction, ocr_source_id, None, &record.text)? {
+                if !save_ocr(
+                    &transaction,
+                    ocr_source_id,
+                    None,
+                    &record.text,
+                    has_is_image_file,
+                )? {
                     return Err("invalid_argument".into());
                 }
             }
@@ -7657,7 +7690,7 @@ mod tests {
             db.clipboard_insert_ocr_result(&image.id, &derived).unwrap();
             db.clipboard_edit(&image.id, "Keep note", None).unwrap();
             // Seed a legacy correction without retaining the removed mutation API.
-            assert!(save_ocr(&db.connection, &image.id, None, corrected).unwrap());
+            assert!(save_ocr(&db.connection, &image.id, None, corrected, true).unwrap());
             assert!(!db
                 .clipboard_index_image(&image.id, &image.fingerprint, &derived.text)
                 .unwrap());
@@ -10570,6 +10603,96 @@ mod tests {
 
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn single_image_files_support_ocr_indexing_search_and_empty_status() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+
+        let single_img_text = serde_json::to_string(&[file_path("invoice-scan.png")]).unwrap();
+        let mut single_img = record("single-img-ocr", &single_img_text);
+        single_img.kind = "files".into();
+        single_img.fingerprint = fingerprint("files", single_img.text.as_bytes());
+        single_img.date = "2026-12-18T00:00:04Z".into();
+        db.clipboard_insert(&single_img).unwrap();
+
+        let blank_img_text = serde_json::to_string(&[file_path("wallpaper.png")]).unwrap();
+        let mut blank_img = record("single-img-blank", &blank_img_text);
+        blank_img.kind = "files".into();
+        blank_img.fingerprint = fingerprint("files", blank_img.text.as_bytes());
+        blank_img.date = "2026-12-18T00:00:03Z".into();
+        db.clipboard_insert(&blank_img).unwrap();
+
+        let multi_img_text =
+            serde_json::to_string(&[file_path("a.png"), file_path("b.png")]).unwrap();
+        let mut multi_img = record("multi-img-ocr", &multi_img_text);
+        multi_img.kind = "files".into();
+        multi_img.fingerprint = fingerprint("files", multi_img.text.as_bytes());
+        multi_img.date = "2026-12-18T00:00:02Z".into();
+        db.clipboard_insert(&multi_img).unwrap();
+
+        let doc_text = serde_json::to_string(&[file_path("notes.txt")]).unwrap();
+        let mut doc = record("doc-no-ocr", &doc_text);
+        doc.kind = "files".into();
+        doc.fingerprint = fingerprint("files", doc.text.as_bytes());
+        doc.date = "2026-12-18T00:00:01Z".into();
+        db.clipboard_insert(&doc).unwrap();
+
+        assert!(db
+            .clipboard_index_image(
+                &single_img.id,
+                &single_img.fingerprint,
+                "Invoice #9042\n海浪图片文字"
+            )
+            .unwrap());
+        assert_eq!(
+            db.clipboard_ocr_text(&single_img.id).unwrap().as_deref(),
+            Some("Invoice #9042\n海浪图片文字")
+        );
+
+        assert!(db
+            .clipboard_index_image(&blank_img.id, &blank_img.fingerprint, "")
+            .unwrap());
+        assert_eq!(
+            db.clipboard_ocr_text(&blank_img.id).unwrap().as_deref(),
+            Some("")
+        );
+
+        // Multi-file and non-image records remain ineligible (is_image_file = 0).
+        assert!(!db
+            .clipboard_index_image(&multi_img.id, &multi_img.fingerprint, "Should not index")
+            .unwrap());
+        assert!(!db
+            .clipboard_index_image(&doc.id, &doc.fingerprint, "Should not index")
+            .unwrap());
+        assert_eq!(db.clipboard_ocr_text(&multi_img.id).unwrap(), None);
+        assert_eq!(db.clipboard_ocr_text(&doc.id).unwrap(), None);
+
+        // FTS OCR search matches single image file in both image and files filters.
+        let image_hits = db
+            .clipboard_page_filtered("海浪", false, Some("image"), None, 10)
+            .unwrap();
+        assert_eq!(image_hits.records.len(), 1);
+        assert_eq!(image_hits.records[0].id, single_img.id);
+        assert!(image_hits.records[0].image_text_match);
+
+        let files_hits = db
+            .clipboard_page_filtered("9042", false, Some("files"), None, 10)
+            .unwrap();
+        assert_eq!(files_hits.records.len(), 1);
+        assert_eq!(files_hits.records[0].id, single_img.id);
+        assert!(files_hits.records[0].image_text_match);
+
+        // Unfiltered listing exposes image_text_empty for blank OCR single image files.
+        let all = db.clipboard_page("", false, None, 10).unwrap();
+        assert!(all
+            .records
+            .iter()
+            .any(|item| item.id == blank_img.id && item.image_text_empty));
+        assert!(all
+            .records
+            .iter()
+            .any(|item| item.id == single_img.id && !item.image_text_empty));
     }
 
     #[test]

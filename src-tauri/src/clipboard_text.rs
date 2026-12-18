@@ -127,36 +127,42 @@ fn image_qr_enabled(state: &AppState) -> bool {
     nami::lock_or_recover(&state.clipboard_options).effective_image_qr_enabled()
 }
 
-fn auto_image_ocr_enabled(app: &AppHandle) -> bool {
-    nami::lock_or_recover(&app.state::<AppState>().clipboard_options).auto_image_ocr
+fn should_persist_image_index(is_ocr_target: bool, action: &str, needs_index: bool) -> bool {
+    is_ocr_target && needs_index && action == "translate"
 }
 
-#[cfg(all(
-    feature = "ui-tests",
-    target_os = "macos",
-    not(feature = "portable-ui")
-))]
-pub(crate) static VISION_CALLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+pub(crate) const MAX_AUTO_FILE_OCR_BYTES: u64 = 16 * 1024 * 1024;
+const AUTO_OCR_SKIPPED: &str = "ocr_auto_skipped";
 
-fn should_persist_image_index(kind: &str, action: &str, needs_index: bool) -> bool {
-    kind == "image" && needs_index && action == "translate"
+fn is_ocr_image_record(record: &ClipboardRecord, directory_paths: &[String]) -> bool {
+    record.kind == "image"
+        || (record.kind == "files"
+            && nami::clipboard::single_raster_image_file_path_with_dirs(
+                &record.text,
+                directory_paths,
+            )
+            .is_some())
 }
 
-fn eligible(record: &ClipboardRecord) -> Result<(), String> {
-    if !["text", "image"].contains(&record.kind.as_str()) {
-        return Err("invalid_argument".into());
+fn eligible(record: &ClipboardRecord, directory_paths: &[String]) -> Result<(), String> {
+    if is_ocr_image_record(record, directory_paths) {
+        return Ok(());
     }
     if record.kind == "text"
-        && nami::clipboard::classify::classify_text_subtype(&record.text).is_some()
+        && nami::clipboard::classify::classify_text_subtype(&record.text).is_none()
     {
-        return Err("invalid_argument".into());
+        return Ok(());
     }
-    Ok(())
+    Err("invalid_argument".into())
 }
 
-fn revalidate(record: &ClipboardRecord, kind: &str, fingerprint: &str) -> Result<(), String> {
-    eligible(record)?;
+fn revalidate(
+    record: &ClipboardRecord,
+    directory_paths: &[String],
+    kind: &str,
+    fingerprint: &str,
+) -> Result<(), String> {
+    eligible(record, directory_paths)?;
     if record.kind != kind || record.fingerprint != fingerprint {
         return Err("cancelled".into());
     }
@@ -188,6 +194,80 @@ fn verified_image_path_and_fingerprint(
     let filename = relative.rsplit('/').next().ok_or("storage_path")?;
     let fingerprint = filename.split('.').next().ok_or("storage_path")?.to_owned();
     Ok((path, fingerprint))
+}
+
+#[cfg(all(
+    feature = "ui-tests",
+    target_os = "macos",
+    not(feature = "portable-ui")
+))]
+pub(crate) static VISION_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn resolve_local_image_file_source(
+    path: &std::path::Path,
+    background: bool,
+) -> Result<(std::path::PathBuf, String), String> {
+    let skip_or = |manual_err: &str| {
+        Err(if background {
+            AUTO_OCR_SKIPPED.to_owned()
+        } else {
+            manual_err.to_owned()
+        })
+    };
+    let Some(raw) = path.to_str() else {
+        return skip_or("ocr_invalid_image");
+    };
+    if raw.is_empty() || raw.contains('\0') || !path.is_absolute() {
+        return skip_or("ocr_invalid_image");
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return skip_or("clipboard_file_missing");
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return skip_or("clipboard_file_denied");
+        }
+        Err(_) => return skip_or("ocr_invalid_image"),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || nami::clipboard::is_dataless_file(&meta)
+    {
+        return skip_or("ocr_invalid_image");
+    }
+    let len = meta.len();
+    if background {
+        if len == 0 || len > MAX_AUTO_FILE_OCR_BYTES || !platform::is_local_volume_path(path) {
+            return Err(AUTO_OCR_SKIPPED.into());
+        }
+    } else if len == 0 {
+        return Err("ocr_invalid_image".into());
+    } else if len > nami::clipboard::MAX_IMAGE_BYTES as u64 {
+        return Err("ocr_image_limit".into());
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    Ok((path.to_path_buf(), format!("file:{raw}:{len}:{mtime_ns}")))
+}
+
+async fn load_ocr_source(
+    app: &AppHandle,
+    record: ClipboardRecord,
+    directory_paths: Vec<String>,
+    background: bool,
+) -> Result<(std::path::PathBuf, String), String> {
+    if record.kind == "image" {
+        return load_image_path_with_fingerprint(app, record).await;
+    }
+    let path =
+        nami::clipboard::single_raster_image_file_path_with_dirs(&record.text, &directory_paths)
+            .ok_or_else(|| "invalid_argument".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || resolve_local_image_file_source(&path, background))
+        .await
+        .map_err(|_| "storage_worker")?
 }
 
 async fn load_image_path_with_fingerprint(
@@ -398,10 +478,9 @@ impl IndexJobs {
         }
         self.pending_order.retain(|pending| pending != &id);
         self.failed.retain(|failed| failed != &id);
-        if result
-            .as_ref()
-            .is_err_and(|error| error != "cancelled" && error != "not_found")
-        {
+        if result.as_ref().is_err_and(|error| {
+            error != "cancelled" && error != "not_found" && error != AUTO_OCR_SKIPPED
+        }) {
             if self.failed.len() >= 128 {
                 self.failed.pop_front();
             }
@@ -460,18 +539,24 @@ async fn text(
     if !background_epoch_active(app, expected_epoch) {
         return Err("cancelled".into());
     }
-    let (record, persisted) = clipboard_runtime::database(app, move |db| {
+    let (record, directory_paths, persisted) = clipboard_runtime::database(app, move |db| {
         let record = db.clipboard_record(&id)?;
-        let persisted = if record.kind == "image" {
+        let directory_paths = if record.kind == "files" {
+            db.clipboard_directory_paths(&id)?
+        } else {
+            Vec::new()
+        };
+        let persisted = if is_ocr_image_record(&record, &directory_paths) {
             db.clipboard_ocr_text(&id)?
         } else {
             None
         };
-        Ok((record, persisted))
+        Ok((record, directory_paths, persisted))
     })
     .await?;
-    eligible(&record)?;
-    if index && record.kind != "image" {
+    eligible(&record, &directory_paths)?;
+    let is_ocr_image = is_ocr_image_record(&record, &directory_paths);
+    if index && !is_ocr_image {
         return Err("invalid_argument".into());
     }
     if record.kind == "text" {
@@ -493,7 +578,7 @@ async fn text(
             if !background_epoch_active(app, expected_epoch) {
                 return Err("cancelled".into());
             }
-            if record_for_ocr.kind == "image" {
+            if is_ocr_image {
                 let id = record_for_ocr.id.clone();
                 if let Some(text) =
                     clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&id)).await?
@@ -501,7 +586,10 @@ async fn text(
                     return Ok(text);
                 }
             }
-            let (path, fingerprint) = load_image_path_with_fingerprint(app, record_for_ocr).await?;
+            let is_auto = expected_epoch.is_some();
+            let is_file_bg = index && record_for_ocr.kind == "files";
+            let (path, fingerprint) =
+                load_ocr_source(app, record_for_ocr, directory_paths, is_file_bg).await?;
             if !background_epoch_active(app, expected_epoch) {
                 return Err("cancelled".into());
             }
@@ -515,10 +603,21 @@ async fn text(
                     not(feature = "portable-ui")
                 ))]
                 VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                platform::recognize_image_text_from_path(&path)
+                if is_auto {
+                    platform::recognize_image_text_from_path_auto(&path)
+                } else {
+                    platform::recognize_image_text_from_path(&path)
+                }
             })
             .await
-            .map_err(|_| "storage_worker")??;
+            .map_err(|_| "storage_worker")?
+            .map_err(|err| {
+                if is_auto && err == "ocr_image_limit" {
+                    AUTO_OCR_SKIPPED.to_owned()
+                } else {
+                    err
+                }
+            })?;
             cache_insert_ocr(fingerprint, result.clone());
             Ok(result)
         },
@@ -542,13 +641,18 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     if !platform::capabilities().image_ocr {
         return Err("platform_unavailable".into());
     }
-    let (record, persisted) = clipboard_runtime::database(app, move |db| {
+    let (record, directory_paths, persisted) = clipboard_runtime::database(app, move |db| {
         let record = db.clipboard_record(&id)?;
-        if record.kind != "image" {
+        let directory_paths = if record.kind == "files" {
+            db.clipboard_directory_paths(&id)?
+        } else {
+            Vec::new()
+        };
+        if !is_ocr_image_record(&record, &directory_paths) {
             return Err("invalid_argument".into());
         }
         let persisted = db.clipboard_ocr_text(&id)?;
-        Ok((record, persisted))
+        Ok((record, directory_paths, persisted))
     })
     .await?;
     if let Some(text) = persisted {
@@ -562,7 +666,7 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     {
         return Ok(text);
     }
-    let (path, fingerprint) = load_image_path_with_fingerprint(app, record.clone()).await?;
+    let (path, fingerprint) = load_ocr_source(app, record.clone(), directory_paths, false).await?;
     let ocr_text = if let Some(cached) = cache_get_ocr(&fingerprint) {
         cached
     } else {
@@ -582,15 +686,13 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     };
     drop(vision_turn);
     drop(explicit_guard);
-    if auto_image_ocr_enabled(app) {
-        persist_ocr_index(
-            app,
-            record.id.clone(),
-            record.fingerprint.clone(),
-            ocr_text.clone(),
-        )
-        .await?;
-    }
+    persist_ocr_index(
+        app,
+        record.id.clone(),
+        record.fingerprint.clone(),
+        ocr_text.clone(),
+    )
+    .await?;
     Ok(ocr_text)
 }
 
@@ -647,9 +749,14 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     let kind = record.kind.clone();
     let (text, needs_index) = clipboard_runtime::database(app, move |database| {
         let current = database.clipboard_record(&record_id)?;
-        revalidate(&current, &kind, &fingerprint)?;
+        let directory_paths = if current.kind == "files" {
+            database.clipboard_directory_paths(&record_id)?
+        } else {
+            Vec::new()
+        };
+        revalidate(&current, &directory_paths, &kind, &fingerprint)?;
         // Corrections can commit while this operation is waiting on Vision or the write lock.
-        if kind == "image" {
+        if is_ocr_image_record(&current, &directory_paths) {
             let existing = database.clipboard_ocr_text(&record_id)?;
             let needs_index = existing.is_none();
             Ok((existing.unwrap_or(text), needs_index))
@@ -658,11 +765,10 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
         }
     })
     .await?;
-    let allow_persist = auto_image_ocr_enabled(app);
+    let is_ocr_target = record.kind != "text";
     if text.trim().is_empty() {
-        // An empty Vision result is a finished image, same as Maccy leaving the title blank.
-        // Persist it only when automatic image OCR indexing is enabled.
-        if allow_persist && should_persist_image_index(&record.kind, &action, needs_index) {
+        // An empty Vision result is a finished image, so subsequent opens skip re-running Vision.
+        if should_persist_image_index(is_ocr_target, &action, needs_index) {
             let id = record.id.clone();
             let fingerprint = record.fingerprint.clone();
             let wrote = clipboard_runtime::database(app, move |database| {
@@ -679,7 +785,7 @@ pub(crate) async fn process(app: &AppHandle, id: String, action: String) -> Resu
     // Oversized text is intentionally allowed into the clipboard translate pane so the UI
     // displays the same `inputLimit` notice and keeps `Source` readable as standalone translation;
     // `translation_run` still enforces `validate_text` before any backend request.
-    if allow_persist && should_persist_image_index(&record.kind, &action, needs_index) {
+    if should_persist_image_index(is_ocr_target, &action, needs_index) {
         let id = record.id.clone();
         let fingerprint = record.fingerprint.clone();
         let indexed_text = text.clone();
@@ -908,40 +1014,52 @@ mod tests {
             image_path: None,
             fingerprint: "synthetic".into(),
         };
-        assert!(eligible(&record).is_ok());
+        assert!(eligible(&record, &[]).is_ok());
         record.is_favorite = true;
-        assert!(eligible(&record).is_ok());
+        assert!(eligible(&record, &[]).is_ok());
         for excluded in ["https://example.test/docs", "team@example.test", "#ff6b00"] {
             record.text = excluded.into();
-            assert_eq!(eligible(&record), Err("invalid_argument".into()));
+            assert_eq!(eligible(&record, &[]), Err("invalid_argument".into()));
         }
         record.text = "Synthetic text".into();
-        assert!(revalidate(&record, "text", "synthetic").is_ok());
+        assert!(revalidate(&record, &[], "text", "synthetic").is_ok());
         record.fingerprint = "edited-text".into();
         assert_eq!(
-            revalidate(&record, "text", "synthetic"),
+            revalidate(&record, &[], "text", "synthetic"),
             Err("cancelled".into())
         );
         record.kind = "image".into();
         record.is_favorite = false;
-        assert!(eligible(&record).is_ok());
+        assert!(eligible(&record, &[]).is_ok());
         assert_eq!(
-            revalidate(&record, "text", "edited-text"),
+            revalidate(&record, &[], "text", "edited-text"),
             Err("cancelled".into())
         );
         record.kind = "files".into();
-        assert_eq!(eligible(&record), Err("invalid_argument".into()));
+        assert_eq!(eligible(&record, &[]), Err("invalid_argument".into()));
+        let base = std::env::temp_dir().join("nami-eligible-test");
+        let png_raw = base.join("shot.png").to_string_lossy().into_owned();
+        record.text = serde_json::to_string(std::slice::from_ref(&png_raw)).unwrap();
+        assert!(eligible(&record, &[]).is_ok());
+        assert_eq!(
+            eligible(&record, &[png_raw]),
+            Err("invalid_argument".into())
+        );
+        record.text =
+            serde_json::to_string(&[base.join("vector.svg").to_string_lossy().into_owned()])
+                .unwrap();
+        assert_eq!(eligible(&record, &[]), Err("invalid_argument".into()));
         assert_eq!(
             image_bytes(&record, std::path::Path::new("/tmp")),
             Err("invalid_argument".into())
         );
         record.kind = "unknown".into();
-        assert_eq!(eligible(&record), Err("invalid_argument".into()));
-        assert!(!should_persist_image_index("image", "ocr", true));
-        assert!(should_persist_image_index("image", "translate", true));
-        assert!(!should_persist_image_index("image", "translate", false));
-        assert!(!should_persist_image_index("text", "translate", true));
-        assert!(!should_persist_image_index("image", "index", true));
+        assert_eq!(eligible(&record, &[]), Err("invalid_argument".into()));
+        assert!(!should_persist_image_index(true, "ocr", true));
+        assert!(should_persist_image_index(true, "translate", true));
+        assert!(!should_persist_image_index(true, "translate", false));
+        assert!(!should_persist_image_index(false, "translate", true));
+        assert!(!should_persist_image_index(true, "index", true));
     }
 
     #[tokio::test]
@@ -1137,5 +1255,90 @@ mod tests {
         assert_eq!(cache_get_qr("fp-drop-qr"), None);
 
         clear_image_text_cache();
+    }
+
+    #[test]
+    fn auto_ocr_skip_does_not_mark_job_failed_and_file_source_enforces_bounds() {
+        let mut jobs = IndexJobs::default();
+        assert!(jobs.start("img-file"));
+        assert_eq!(jobs.status("img-file"), "pending");
+        jobs.finish("img-file".into(), &Err(AUTO_OCR_SKIPPED.into()));
+        assert_eq!(jobs.status("img-file"), "unindexed");
+
+        let root =
+            std::env::temp_dir().join(format!("nami_ocr_file_gate_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let small = root.join("small.png");
+        {
+            let f = std::fs::File::create(&small).unwrap();
+            f.set_len(MAX_AUTO_FILE_OCR_BYTES).unwrap();
+        }
+        let (bg_path, key_small) = resolve_local_image_file_source(&small, true).unwrap();
+        assert_eq!(bg_path, small);
+        assert!(key_small.starts_with(&format!(
+            "file:{}:{MAX_AUTO_FILE_OCR_BYTES}:",
+            small.display()
+        )));
+
+        // Over 16 MiB skips background auto OCR, while allowing manual OCR up to 64 MiB.
+        let medium = root.join("medium.png");
+        {
+            let f = std::fs::File::create(&medium).unwrap();
+            f.set_len(MAX_AUTO_FILE_OCR_BYTES + 1).unwrap();
+        }
+        assert_eq!(
+            resolve_local_image_file_source(&medium, true).unwrap_err(),
+            AUTO_OCR_SKIPPED
+        );
+        let (_, key_before) = resolve_local_image_file_source(&medium, false).unwrap();
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&medium)
+                .unwrap();
+            f.set_len(MAX_AUTO_FILE_OCR_BYTES + 1024).unwrap();
+        }
+        let (_, key_after) = resolve_local_image_file_source(&medium, false).unwrap();
+        assert_ne!(key_before, key_after);
+
+        // Over 64 MiB fails manual OCR with ocr_image_limit.
+        let huge = root.join("huge.png");
+        {
+            let f = std::fs::File::create(&huge).unwrap();
+            f.set_len(nami::clipboard::MAX_IMAGE_BYTES as u64 + 1)
+                .unwrap();
+        }
+        assert_eq!(
+            resolve_local_image_file_source(&huge, true).unwrap_err(),
+            AUTO_OCR_SKIPPED
+        );
+        assert_eq!(
+            resolve_local_image_file_source(&huge, false).unwrap_err(),
+            "ocr_image_limit"
+        );
+
+        // Symlink and missing paths are rejected.
+        let link = root.join("link.png");
+        std::os::unix::fs::symlink(&small, &link).unwrap();
+        assert_eq!(
+            resolve_local_image_file_source(&link, true).unwrap_err(),
+            AUTO_OCR_SKIPPED
+        );
+        assert_eq!(
+            resolve_local_image_file_source(&link, false).unwrap_err(),
+            "ocr_invalid_image"
+        );
+        let missing = root.join("missing.png");
+        assert_eq!(
+            resolve_local_image_file_source(&missing, true).unwrap_err(),
+            AUTO_OCR_SKIPPED
+        );
+        assert_eq!(
+            resolve_local_image_file_source(&missing, false).unwrap_err(),
+            "clipboard_file_missing"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

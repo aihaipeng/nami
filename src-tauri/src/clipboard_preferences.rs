@@ -396,7 +396,7 @@ impl Default for ClipboardOptions {
             show_invisible_characters: false,
             max_text_size_mb: nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB,
             max_image_size_mb: nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB,
-            auto_image_ocr: true,
+            auto_image_ocr: false,
             search: ClipboardSearchOptions::default(),
             records_open_focus: RecordsOpenFocus::default(),
             preview_lines: Default::default(),
@@ -503,7 +503,7 @@ impl ClipboardOptions {
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
         options.auto_image_ocr =
-            db.preference("clipboard_auto_image_ocr")?.as_deref() != Some("false");
+            db.preference("clipboard_auto_image_ocr")?.as_deref() == Some("true");
         options.search = ClipboardSearchOptions::default();
         options.records_open_focus = db
             .preference("records_open_focus")?
@@ -2805,6 +2805,23 @@ mod tests {
                 .unwrap();
             let loaded = ClipboardOptions::load(&db).unwrap();
             assert_eq!(loaded.max_image_size_mb, expected, "image stored {stored}");
+        }
+
+        assert!(!ClipboardOptions::default().auto_image_ocr);
+        assert!(!fresh.auto_image_ocr);
+        for (stored, expected) in [
+            ("true", true),
+            ("false", false),
+            ("1", false),
+            ("invalid", false),
+        ] {
+            db.preference_set("clipboard_auto_image_ocr", stored)
+                .unwrap();
+            assert_eq!(
+                ClipboardOptions::load(&db).unwrap().auto_image_ocr,
+                expected,
+                "auto_image_ocr stored {stored}"
+            );
         }
     }
 

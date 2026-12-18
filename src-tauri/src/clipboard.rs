@@ -3,7 +3,12 @@ pub mod open_target;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs::File, io::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fs::File,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 pub const MAX_FILE_COUNT: usize = 4096;
 pub const DETAIL_FILES_PAGE_SIZE: usize = 80;
@@ -939,16 +944,43 @@ pub fn is_image_file_path(path: &Path) -> bool {
         .is_some_and(is_image_file_extension)
 }
 
-/// Returns true when a `kind = "files"` record represents a single non-directory image file.
-pub fn is_single_image_file_paths(paths: &[String], directory_paths: &[String]) -> bool {
+fn single_image_file_path_matching<'a>(
+    paths: &'a [String],
+    directory_paths: &[String],
+    matches_ext: impl FnOnce(&Path) -> bool,
+) -> Option<&'a Path> {
     let [single] = paths else {
-        return false;
+        return None;
     };
     let file = Path::new(single);
-    file.is_absolute()
+    (file.is_absolute()
         && !single.contains('\0')
         && !directory_paths.iter().any(|dir| dir == single)
-        && is_image_file_path(file)
+        && matches_ext(file))
+    .then_some(file)
+}
+
+/// Returns true when a `kind = "files"` record represents a single non-directory image file.
+pub fn is_single_image_file_paths(paths: &[String], directory_paths: &[String]) -> bool {
+    single_image_file_path_matching(paths, directory_paths, is_image_file_path).is_some()
+}
+
+/// Returns true when a `kind = "files"` record represents a single non-directory raster image file (excluding `.svg`).
+pub fn is_single_raster_image_file_paths(paths: &[String], directory_paths: &[String]) -> bool {
+    single_image_file_path_matching(paths, directory_paths, is_raster_image_path).is_some()
+}
+
+/// Parses a `kind = "files"` record's stored JSON paths and returns the single raster image file path when eligible.
+pub fn single_raster_image_file_path_with_dirs(
+    text: &str,
+    directory_paths: &[String],
+) -> Option<PathBuf> {
+    if text.len() > MAX_TEXT_BYTES || text.is_empty() {
+        return None;
+    }
+    let paths = serde_json::from_str::<Vec<String>>(text).ok()?;
+    single_image_file_path_matching(&paths, directory_paths, is_raster_image_path)
+        .map(Path::to_path_buf)
 }
 
 /// Parses a `kind = "files"` record's stored JSON paths and optional directory paths to
@@ -3291,5 +3323,68 @@ mod file_display_tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_raster_image_file_helpers_accept_raster_and_reject_svg_dirs_and_multi() {
+        let base = std::env::temp_dir().join("nami-raster-helper-test");
+        for ext in ["png", "JPG", "heic", "tiff", "webp"] {
+            let path = base.join(format!("sample.{ext}"));
+            let raw = path.to_string_lossy().into_owned();
+            let json = serde_json::to_string(std::slice::from_ref(&raw)).unwrap();
+            assert!(is_single_raster_image_file_paths(&[raw], &[]), "ext {ext}");
+            assert_eq!(
+                single_raster_image_file_path_with_dirs(&json, &[]),
+                Some(path)
+            );
+        }
+
+        let svg = base.join("vector.svg");
+        let svg_raw = svg.to_string_lossy().into_owned();
+        let svg_json = serde_json::to_string(std::slice::from_ref(&svg_raw)).unwrap();
+        assert!(is_single_image_file_paths(
+            std::slice::from_ref(&svg_raw),
+            &[]
+        ));
+        assert!(!is_single_raster_image_file_paths(&[svg_raw], &[]));
+        assert_eq!(
+            single_raster_image_file_path_with_dirs(&svg_json, &[]),
+            None
+        );
+
+        let dir_png = base.join("folder.png");
+        let dir_raw = dir_png.to_string_lossy().into_owned();
+        let dir_json = serde_json::to_string(std::slice::from_ref(&dir_raw)).unwrap();
+        assert!(!is_single_raster_image_file_paths(
+            std::slice::from_ref(&dir_raw),
+            std::slice::from_ref(&dir_raw)
+        ));
+        assert_eq!(
+            single_raster_image_file_path_with_dirs(
+                &dir_json,
+                &[dir_png.to_string_lossy().into_owned()]
+            ),
+            None
+        );
+
+        let multi = vec![
+            base.join("a.png").to_string_lossy().into_owned(),
+            base.join("b.png").to_string_lossy().into_owned(),
+        ];
+        assert!(!is_single_raster_image_file_paths(&multi, &[]));
+        assert_eq!(
+            single_raster_image_file_path_with_dirs(&serde_json::to_string(&multi).unwrap(), &[]),
+            None
+        );
+
+        let txt = base.join("notes.txt").to_string_lossy().into_owned();
+        assert!(!is_single_raster_image_file_paths(
+            std::slice::from_ref(&txt),
+            &[]
+        ));
+        assert_eq!(
+            single_raster_image_file_path_with_dirs(&serde_json::to_string(&[txt]).unwrap(), &[]),
+            None
+        );
     }
 }

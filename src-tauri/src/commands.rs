@@ -3157,8 +3157,21 @@ pub async fn clipboard_record_detail(
     let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
         crate::clipboard_runtime::database_read(&app, move |database| {
             let mut detail = database.clipboard_detail(&record_id_for_db)?;
+            let directory_paths = if detail.kind == "files" {
+                database.clipboard_directory_paths(&record_id_for_db)?
+            } else {
+                Vec::new()
+            };
+            let is_ocr_target = detail.kind == "image"
+                || (detail.kind == "files"
+                    && detail.is_image_file
+                    && nami::clipboard::single_raster_image_file_path_with_dirs(
+                        &detail.text,
+                        &directory_paths,
+                    )
+                    .is_some());
             let mut needs_image_index_status = false;
-            if detail.kind == "image" && platform::capabilities().image_ocr {
+            if is_ocr_target && platform::capabilities().image_ocr {
                 match database.clipboard_ocr_text(&record_id_for_db)? {
                     Some(text) if text.trim().is_empty() => {
                         detail.image_index_status = Some("empty");
@@ -3181,11 +3194,6 @@ pub async fn clipboard_record_detail(
             let image_file_paths = (detail.kind == "image")
                 .then(|| representation.map(|value| value.paths))
                 .flatten();
-            let directory_paths = if detail.kind == "files" {
-                database.clipboard_directory_paths(&record_id_for_db)?
-            } else {
-                Vec::new()
-            };
             Ok((
                 detail,
                 needs_image_index_status,
