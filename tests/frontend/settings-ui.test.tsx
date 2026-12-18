@@ -738,7 +738,7 @@ describe('Settings', () => {
   it('simplifies Storage Retention Rules to Count & Period presets without Clear on Quit, removes Updates, and renders About without button tooltips', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_storage_info') return { bytes: 0, limit: 500 };
+      if (name === 'records_storage_info') return { bytes: 0, limit: 0 };
       if (name === 'records_cleanup_preview') return { count: 0, token: 't'.repeat(64) };
       if (name === 'storage_location_info') {
         return {
@@ -783,13 +783,13 @@ describe('Settings', () => {
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
     expect(within(retention).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
     expect(within(retention).queryByRole('textbox')).toBeNull();
-    expect(await within(retention).findByRole('button', { name: /^Count: 500 items$/ })).toBeTruthy();
+    expect(await within(retention).findByRole('button', { name: /^Count: Unlimited$/ })).toBeTruthy();
     expect(within(retention).getByRole('button', { name: /^Period: Unlimited$/ })).toBeTruthy();
     expect(within(retention).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     await emit('locale_changed', 'zh-CN');
     const zhRetention = screen.getByRole('region', { name: '保留规则' });
-    expect(within(zhRetention).getByRole('button', { name: /^数量: 500 条$/ })).toBeTruthy();
+    expect(within(zhRetention).getByRole('button', { name: /^数量: 不限$/ })).toBeTruthy();
     expect(within(zhRetention).getByRole('button', { name: /^周期: 不限$/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '关于' }));
     const zhAbout = screen.getByRole('region', { name: '关于 Nami' });

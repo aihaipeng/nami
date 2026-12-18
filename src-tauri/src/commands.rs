@@ -1012,20 +1012,20 @@ async fn reset_clipboard_window_search(app: &AppHandle, state: &AppState) -> Res
     Ok(())
 }
 
-fn reset_storage_retention_without_token_db(
+fn reset_storage_retention_to_policy_without_token_db(
     database: &mut nami::database::HistoryDatabase,
     options: &mut crate::clipboard_preferences::ClipboardOptions,
+    target_policy: nami::clipboard::HistoryPolicy,
     image_root: Option<&std::path::Path>,
 ) -> Result<(), String> {
-    let default_policy = nami::clipboard::HistoryPolicy::default();
-    if options.history_policy != default_policy {
+    if options.history_policy != target_policy {
         let preview =
-            database.records_cleanup_preview_with_media(Some(default_policy), image_root)?;
+            database.records_cleanup_preview_with_media(Some(target_policy), image_root)?;
         if preview.count > 0 {
             return Err("clipboard_cleanup_changed".into());
         }
         database.clipboard_cleanup_with_media_info(
-            Some(default_policy),
+            Some(target_policy),
             0,
             Some(&preview.token),
             image_root,
@@ -1034,6 +1034,19 @@ fn reset_storage_retention_without_token_db(
     database.preference_set("clipboard_clear_on_quit", "false")?;
     options.apply_storage_retention_reset();
     Ok(())
+}
+
+fn reset_storage_retention_without_token_db(
+    database: &mut nami::database::HistoryDatabase,
+    options: &mut crate::clipboard_preferences::ClipboardOptions,
+    image_root: Option<&std::path::Path>,
+) -> Result<(), String> {
+    reset_storage_retention_to_policy_without_token_db(
+        database,
+        options,
+        nami::clipboard::HistoryPolicy::default(),
+        image_root,
+    )
 }
 
 async fn reset_storage_retention(
@@ -6402,7 +6415,7 @@ mod tests {
         db.preferences_set_batch(&[("clipboard_clear_on_quit", "true".into())])
             .unwrap();
 
-        // Insert 501 unprotected records so resetting back to default limit (500) requires eviction.
+        // Insert 501 unprotected records so resetting to a tighter limit (500) requires eviction.
         for idx in 0..501 {
             let text = format!("record-{idx}");
             db.clipboard_insert(&nami::clipboard::ClipboardRecord {
@@ -6423,8 +6436,18 @@ mod tests {
         assert_eq!(options.history_policy, custom_policy);
         assert!(!options.clear_on_quit);
 
-        let err = super::reset_storage_retention_without_token_db(&mut db, &mut options, None)
-            .unwrap_err();
+        let tighter_policy = nami::clipboard::HistoryPolicy {
+            limit: 500,
+            max_age_days: None,
+            max_storage_mb: None,
+        };
+        let err = super::reset_storage_retention_to_policy_without_token_db(
+            &mut db,
+            &mut options,
+            tighter_policy,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err, "clipboard_cleanup_changed");
 
         // history_policy remains untouched in memory and DB while clear_on_quit stays disabled.
@@ -6434,6 +6457,23 @@ mod tests {
         assert_eq!(
             db.preference("clipboard_clear_on_quit").unwrap().as_deref(),
             Some("true")
+        );
+        assert_eq!(db.clipboard_unprotected_count().unwrap(), 501);
+
+        // Resetting to the default unlimited policy (limit: 0) succeeds without evicting records.
+        super::reset_storage_retention_without_token_db(&mut db, &mut options, None).unwrap();
+        assert_eq!(
+            options.history_policy,
+            nami::clipboard::HistoryPolicy::default()
+        );
+        assert_eq!(options.history_policy.limit, 0);
+        assert_eq!(
+            db.clipboard_history_policy().unwrap(),
+            nami::clipboard::HistoryPolicy::default()
+        );
+        assert_eq!(
+            db.preference("clipboard_clear_on_quit").unwrap().as_deref(),
+            Some("false")
         );
         assert_eq!(db.clipboard_unprotected_count().unwrap(), 501);
     }

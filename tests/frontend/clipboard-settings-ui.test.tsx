@@ -485,7 +485,7 @@ describe('clipboard privacy, retention and behavior', () => {
       };
       if (name === 'clipboard_excluded_app_pick') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }, { bundleId: 'com.example.synthetic', name: 'Synthetic App' }];
       if (name === 'clipboard_excluded_app_remove') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }];
-      if (name === 'records_storage_info') return { bytes: 4000, limit: 500, breakdown: defaultBreakdown };
+      if (name === 'records_storage_info') return { bytes: 4000, limit: 0, breakdown: defaultBreakdown };
       if (name === 'storage_location_info') {
         return {
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
@@ -667,10 +667,10 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('com.apple.keychainaccess')).toBeNull();
   });
 
-  it('defaults to 500 items and Unlimited period via PopUp menus and confirms a lower preset count', async () => {
+  it('defaults to Unlimited count and Unlimited period via PopUp menus and confirms a lower preset count', async () => {
     await openStorageSettings();
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
-    const countBtn = within(retention).getByRole('button', { name: /^Count: 500 items$/ });
+    const countBtn = within(retention).getByRole('button', { name: /^Count: Unlimited$/ });
     const periodBtn = within(retention).getByRole('button', { name: /^Period: Unlimited$/ });
     expect(countBtn).toBeTruthy();
     expect(periodBtn).toBeTruthy();
@@ -680,9 +680,9 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(countBtn);
     const countMenu = screen.getByRole('listbox');
     expect(within(countMenu).getAllByRole('option').map((el) => el.textContent)).toEqual([
-      'Unlimited',
+      'UnlimitedDefault',
       '100 items',
-      '500 itemsDefault',
+      '500 items',
       '1,000 items',
       '5,000 items',
       '10,000 items',
@@ -699,16 +699,19 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(applyBtn.textContent).toBe('Apply & Remove');
     expect(applyBtn.getAttribute('aria-keyshortcuts')).toBeNull();
     fireEvent.keyDown(cancel, { key: 'Escape' });
-    expect(within(retention).getByRole('button', { name: /^Count: 500 items$/ })).toBeTruthy();
+    expect(within(retention).getByRole('button', { name: /^Count: Unlimited$/ })).toBeTruthy();
     expect(calls('records_cleanup_apply')).toHaveLength(0);
   });
 
   it('immediately applies Unlimited count (0) without confirmation dialog when preview affects no items', async () => {
-    await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     let limit = 500;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       const request = args as { policy?: { limit: number } };
+      if (name === 'clipboard_options_get') return { excludedApps, pasteAsPlainText: false };
+      if (name === 'storage_location_info') {
+        return { dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami' };
+      }
       if (name === 'records_storage_info') return { bytes: 1900, limit, breakdown: defaultBreakdown };
       if (name === 'records_cleanup_preview') return { count: 0, token: 'empty-preview' };
       if (name === 'records_cleanup_apply') {
@@ -717,9 +720,11 @@ describe('clipboard privacy, retention and behavior', () => {
       }
       return invoke(name, args);
     });
-    const retention = screen.getByRole('region', { name: 'Retention Rules' });
-    fireEvent.click(within(retention).getByRole('button', { name: /^Count: 500 items$/ }));
-    fireEvent.click(screen.getByRole('option', { name: 'Unlimited' }));
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const retention = await screen.findByRole('region', { name: 'Retention Rules' });
+    fireEvent.click(await within(retention).findByRole('button', { name: /^Count: 500 items$/ }));
+    fireEvent.click(screen.getByRole('option', { name: /^Unlimited/ }));
     await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
     expect(calls('records_cleanup_apply')[0][1]).toEqual({
       policy: { limit: 0 },
@@ -748,7 +753,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('records_cleanup_apply')).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply & Remove' }));
     await waitFor(() => expect(calls('records_cleanup_apply').at(-1)?.[1]).toEqual({
-      policy: { limit: 500, maxAgeDays: 7 },
+      policy: { limit: 0, maxAgeDays: 7 },
       token: 'preview-token',
     }));
   });
@@ -1321,7 +1326,7 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.snapshot.initialSettingsPage = 'storage';
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'records_storage_info') return { bytes: 4000, limit: 500, breakdown: defaultBreakdown };
+      if (name === 'records_storage_info') return { bytes: 4000, limit: 0, breakdown: defaultBreakdown };
       return invoke(name, args);
     });
     await mount('settings');
@@ -1366,7 +1371,7 @@ describe('clipboard privacy, retention and behavior', () => {
   it('prevents Enter on Cancel from deleting in policy cleanup dialog, preserves sibling retention preset, and saves Preview Delay PopUp directly', async () => {
     await openStorageSettings();
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
-    fireEvent.click(within(retention).getByRole('button', { name: /^Count: 500 items$/ }));
+    fireEvent.click(within(retention).getByRole('button', { name: /^Count: Unlimited$/ }));
     fireEvent.click(screen.getByRole('option', { name: '100 items' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
@@ -1397,7 +1402,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('option', { name: '30 days' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({
-      policy: { limit: 500, maxAgeDays: 30 },
+      policy: { limit: 0, maxAgeDays: 30 },
     });
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
@@ -1727,11 +1732,11 @@ describe('clipboard privacy, retention and behavior', () => {
   it('supports PopUp keyboard Arrow navigation on Storage Retention and Clipboard Preview Delay menus (S12)', async () => {
     await openStorageSettings();
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
-    const countBtn = within(retention).getByRole('button', { name: /^Count: 500 items$/ });
+    const countBtn = within(retention).getByRole('button', { name: /^Count: Unlimited$/ });
     countBtn.focus();
     fireEvent.click(countBtn);
     const countMenu = screen.getByRole('listbox');
-    fireEvent.keyDown(countMenu, { key: 'ArrowUp' });
+    fireEvent.keyDown(countMenu, { key: 'ArrowDown' });
     fireEvent.keyDown(countMenu, { key: 'Enter' });
     const dialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(calls('records_cleanup_preview').at(-1)?.[1]).toEqual({ policy: { limit: 100 } });
