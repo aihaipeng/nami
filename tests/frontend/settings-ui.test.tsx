@@ -59,19 +59,18 @@ describe('Settings', () => {
       expect(region.querySelector('.settings-group')).not.toBeNull();
     }
 
-    // Storage tab groups Disk Usage (first), Retention Rules, Backup & Migration, and Logs.
+    // Storage tab groups Disk Usage (first), Retention Rules, and Backup & Migration.
     fireEvent.click(within(nav).getByRole('button', { name: 'Storage' }));
     const storageHeadings = Array.from(document.querySelectorAll<HTMLElement>('.settings-content section[aria-labelledby]')).map((sec) => sec.getAttribute('aria-labelledby'));
     expect(storageHeadings).toEqual([
       'clipboard-storage-usage-heading',
       'clipboard-storage-heading',
       'settings-backup',
-      'settings-logs',
     ]);
     expect(screen.getByRole('region', { name: 'Disk Usage' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Retention Rules' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Backup & Migration' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Logs' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
 
     // About tab renders clean hero mark + Nami (no version badge/tagline) and 3-row info card.
     fireEvent.click(within(nav).getByRole('button', { name: 'About' }));
@@ -448,7 +447,6 @@ describe('Settings', () => {
     fireEvent.change(passwordField, { target: { value: 'secret-123' } });
     const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
     fireEvent.keyDown(passwordField, { key: 'Enter', code: 'Enter' });
-    expect(document.activeElement).toBe(confirmInput);
     expect(calls('backup_export')).toHaveLength(0);
     fireEvent.change(confirmInput, { target: { value: 'mismatch' } });
     fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
@@ -600,7 +598,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
-  it('supports end-to-end keyboard flows across backup, cleanup, and alert SettingsDialogs under Data', async () => {
+  it('renders backup, cleanup, and alert SettingsDialogs without keycaps, disables Enter submit, and keeps Escape dismiss under Data', async () => {
     const user = userEvent.setup();
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -657,33 +655,41 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
-    // 1) Ordinary Item Row Cleanup (focus + Enter safety)
+    // 1) Cleanup alertdialog renders zero keycaps, ignores Enter, closes on Escape, and submits only on click.
     fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
     const textDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+    expect(textDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     const cancelBtn = within(textDialog).getByRole('button', { name: 'Cancel' });
+    const cleanupSubmit = within(textDialog).getByRole('button', { name: 'Clean Up' });
+    expect(cancelBtn.getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(cleanupSubmit.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(document.activeElement).toBe(cancelBtn);
     await user.keyboard('{Enter}');
     expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
-    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBe(textDialog);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
     const confirmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
-    const cleanupSubmit = within(confirmDialog).getByRole('button', { name: 'Clean Up' });
-    cleanupSubmit.focus();
-    await user.keyboard('{Enter}');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Clean Up' }));
     await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
-    // 2) Export Backup
+    // 2) Export Backup dialog renders zero keycaps, ignores Enter, closes on Escape, and submits on click.
     const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
+    expect(exportDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     const passwordInput = within(exportDialog).getByLabelText('Backup Password');
     expect(document.activeElement).toBe(passwordInput);
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    expect(calls('backup_export')).toHaveLength(0);
     fireEvent.change(passwordInput, { target: { value: 'abc' } });
     const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
     fireEvent.change(confirmInput, { target: { value: 'xyz' } });
-    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
     expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(within(exportDialog).queryByRole('alert')).toBeNull();
@@ -692,38 +698,41 @@ describe('Settings', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-    await screen.findByRole('dialog', { name: 'Export Backup' });
-    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    const exportDialog2 = await screen.findByRole('dialog', { name: 'Export Backup' });
+    fireEvent.click(within(exportDialog2).getByRole('button', { name: 'Export' }));
     await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
     expect(screen.queryByRole('dialog')).toBeNull();
 
-    // 3) Import Backup
+    // 3) Import Backup dialogs render zero keycaps, support Tab + Escape, and refresh disk usage after import.
+    const storageInfoBeforeImport = calls('records_storage_info').length;
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
     const importDialog1 = await screen.findByRole('dialog', { name: 'Import Backup' });
+    expect(importDialog1.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Merge/ }));
+    await user.keyboard('{Enter}');
+    expect(calls('backup_import_apply')).toHaveLength(0);
     await user.tab();
     expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Cancel/ }));
-    await user.keyboard('{Enter}');
+    await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(calls('backup_import_apply')).toHaveLength(0);
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
     const importDialog2 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    await user.tab({ shift: true });
-    expect(document.activeElement).toBe(within(importDialog2).getByRole('button', { name: 'Replace' }));
-    await user.keyboard('{Enter}');
+    fireEvent.click(within(importDialog2).getByRole('button', { name: 'Replace' }));
     const replaceConfirm = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
+    expect(replaceConfirm.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     expect(document.activeElement).toBe(within(replaceConfirm).getByRole('button', { name: /Cancel/ }));
-    await user.tab();
-    expect(document.activeElement).toBe(within(replaceConfirm).getByRole('button', { name: /Replace Data/ }));
-    await user.keyboard('{Enter}');
+    fireEvent.click(within(replaceConfirm).getByRole('button', { name: /Replace Data/ }));
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'replace' }));
+    await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(storageInfoBeforeImport));
 
+    const storageInfoBeforeMerge = calls('records_storage_info').length;
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
     const importDialog3 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(document.activeElement).toBe(within(importDialog3).getByRole('button', { name: /Merge/ }));
-    await user.keyboard('{Enter}');
+    fireEvent.click(within(importDialog3).getByRole('button', { name: /Merge/ }));
     await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
+    await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(storageInfoBeforeMerge));
   });
 
   it('simplifies Storage Retention Rules to Count & Period presets without Clear on Quit, removes Updates, and renders About without button tooltips', async () => {
@@ -734,7 +743,6 @@ describe('Settings', () => {
       if (name === 'storage_location_info') {
         return {
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
         };
       }
       return baseInvoke(name, args);
@@ -754,6 +762,7 @@ describe('Settings', () => {
     expect(within(aboutSection).queryByRole('checkbox', { name: 'Automatic Updates' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
     expect(within(aboutSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
+    expect(within(aboutSection).getByText('Support')).toBeTruthy();
     expect(within(aboutSection).getByText('aihaipeng2023@gmail.com')).toBeTruthy();
 
     const openGithubButton = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
@@ -769,12 +778,7 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('settings_open_support_email')).toHaveLength(1));
 
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const logsSection = await screen.findByRole('region', { name: 'Logs' });
-    expect(within(logsSection).getByText('~/Library/Logs/dev.local.nami')).toBeTruthy();
-    const openLogBtn = within(logsSection).getByRole('button', { name: 'Open' });
-    expect(openLogBtn.getAttribute('title')).toBeNull();
-    fireEvent.click(openLogBtn);
-    await waitFor(() => expect(calls('storage_open_log_dir')).toHaveLength(1));
+    expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
 
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
     expect(within(retention).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
@@ -789,7 +793,7 @@ describe('Settings', () => {
     expect(within(zhRetention).getByRole('button', { name: /^周期: 不限$/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '关于' }));
     const zhAbout = screen.getByRole('region', { name: '关于 Nami' });
-    expect(within(zhAbout).getByText('支持&合作')).toBeTruthy();
+    expect(within(zhAbout).getByText('支持')).toBeTruthy();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '发邮件' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
@@ -1086,6 +1090,8 @@ describe('Settings', () => {
       expect(rootStyle.getPropertyValue('--s-page-bg').trim()).toBe('#161617');
       expect(rootStyle.getPropertyValue('--s-titlebar-bg').trim()).toBe('#161617');
       expect(rootStyle.getPropertyValue('--s-card-bg').trim()).toBe('#212123');
+      expect(rootStyle.getPropertyValue('--s-dialog-bg').trim()).toBe('#1c1c1e');
+      expect(rootStyle.getPropertyValue('--s-popover-bg').trim()).toBe('#1e1e21');
 
       const titlebar = document.querySelector<HTMLElement>('.settings-titlebar')!;
       expect(getComputedStyle(titlebar).height).toBe('38px');
@@ -1141,6 +1147,28 @@ describe('Settings', () => {
 
       // Smart Views sub-checkbox sizing and non-stretched group/subrow hitboxes under Appearance.
       fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      const appearanceRow = document.querySelector<HTMLElement>('.settings-appearance-inline-row')!;
+      const appearanceRowStyle = getComputedStyle(appearanceRow);
+      expect(appearanceRowStyle.display).toBe('grid');
+      expect(appearanceRowStyle.gridTemplateColumns).toBe('minmax(max-content, 1fr) auto minmax(max-content, 1fr)');
+      expect(appearanceRow.querySelector('.appearance-theme-lead')).toBeNull();
+      expect(appearanceRow.querySelector('.appearance-inline-controls')).toBeNull();
+      expect(appearanceRow.querySelector('.appearance-inline-sep')).toBeNull();
+      const appearanceDots = appearanceRow.querySelector<HTMLElement>('.appearance-theme-dots')!;
+      expect(appearanceDots.parentElement).toBe(appearanceRow);
+      expect(getComputedStyle(appearanceDots).columnGap || getComputedStyle(appearanceDots).gap).toBe('16px');
+      expect(getComputedStyle(appearanceDots).justifySelf).toBe('center');
+      const appearanceDropdown = document.getElementById('interface-appearance') as HTMLButtonElement;
+      expect(appearanceDropdown.parentElement).toBe(appearanceRow);
+      expect(getComputedStyle(appearanceDropdown).justifySelf).toBe('end');
+      expect(getComputedStyle(appearanceDropdown).marginInlineEnd).toBe('-8px');
+      const unselectedDot = appearanceRow.querySelector<HTMLButtonElement>('.appearance-theme-dot[aria-checked="false"]')!;
+      expect(getComputedStyle(unselectedDot).boxShadow).not.toContain('3px');
+      expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(255 255 255 / 18%)');
+      document.documentElement.dataset.appearance = 'light';
+      expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(0 0 0 / 12%)');
+      document.documentElement.dataset.appearance = 'dark';
+
       const firstSvToggle = document.querySelector<HTMLButtonElement>('.settings-sv-group-toggle')!;
       expect(getComputedStyle(firstSvToggle).flexGrow).toBe('0');
       fireEvent.click(firstSvToggle);
@@ -1153,6 +1181,7 @@ describe('Settings', () => {
       const svSubrowText = document.querySelector<HTMLElement>('.settings-sv-subrow-text')!;
       expect(getComputedStyle(svSubrowText).alignItems).toBe('flex-start');
       const svCheck = document.querySelector<HTMLInputElement>('.settings-sv-check')!;
+      expect(getComputedStyle(svCheck).display).toBe('block');
       expect(getComputedStyle(svCheck).width).toBe('16px');
       expect(getComputedStyle(svCheck).height).toBe('16px');
 
@@ -1209,10 +1238,51 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Export' }));
       const dialog = await screen.findByRole('dialog', { name: 'Export Backup' });
       expect(getComputedStyle(dialog).padding).toBe('14px 16px');
+      expect(getComputedStyle(dialog).borderTopWidth).toBe('0px');
       const heading = dialog.querySelector('h3')!;
       expect(getComputedStyle(heading).display).toBe('flex');
       expect(getComputedStyle(heading).alignItems).toBe('center');
       expect(getComputedStyle(heading).gap).toBe('7px');
+      expect(dialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      // Cleanup option checkbox layout under real CSS when protected items exist.
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+        if (name === 'records_storage_info') {
+          return Promise.resolve({
+            bytes: 1300,
+            limit: 500,
+            breakdown: {
+              text: { bytes: 1300, count: 3 },
+              image: { bytes: 0, count: 0 },
+              files: { bytes: 0, count: 0 },
+              status: { ordinary: { bytes: 500, count: 1 }, bookmarked: { bytes: 800, count: 2 }, pinned: { bytes: 0, count: 0 } },
+            },
+          });
+        }
+        if (name === 'records_storage_cleanup_preview') {
+          return Promise.resolve({ token: 'c'.repeat(64), count: 1, bytes: 500, protectedCount: 2, protectedBytes: 800 });
+        }
+        return baseInvoke(name, args);
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'General' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      const cleanTextBtn = await within(screen.getByRole('region', { name: 'Disk Usage' })).findByRole<HTMLButtonElement>('button', { name: 'Clean Up Text' });
+      await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
+      fireEvent.click(cleanTextBtn);
+      const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+      const optionRow = cleanupDialog.querySelector<HTMLElement>('.settings-cleanup-option')!;
+      const optionCheck = cleanupDialog.querySelector<HTMLInputElement>('.settings-cleanup-option input')!;
+      expect(optionRow).not.toBeNull();
+      expect(getComputedStyle(optionRow).display).toBe('flex');
+      expect(getComputedStyle(optionRow).width).toBe('fit-content');
+      expect(getComputedStyle(optionRow).alignItems).toBe('center');
+      expect(getComputedStyle(optionRow).columnGap || getComputedStyle(optionRow).gap).toBe('8px');
+      expect(getComputedStyle(optionRow).fontSize).toBe('12px');
+      expect(getComputedStyle(optionCheck).display).toBe('block');
+      expect(getComputedStyle(optionCheck).width).toBe('16px');
+      expect(getComputedStyle(optionCheck).height).toBe('16px');
 
       view.unmount();
     } finally {

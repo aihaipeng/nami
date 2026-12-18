@@ -182,6 +182,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const [savingMenuBar, setSavingMenuBar] = useState(false);
   const [openingGithub, setOpeningGithub] = useState(false);
   const [openingEmail, setOpeningEmail] = useState(false);
+  const [storageRefreshSignal, setStorageRefreshSignal] = useState(0);
 
   const switchingPage = useRef(false);
   const permissionRefreshInFlight = useRef(false);
@@ -381,6 +382,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       if (disposed) return;
       const target = resolveSettingsTarget(payload);
       if (target.ignoreSubTab) setIgnoreSubTab(target.ignoreSubTab);
+      if (target.page === 'data') setStorageRefreshSignal((count) => count + 1);
       switchPageRef.current(target.page, false, target.revealKey ?? null);
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     void listen('settings_before_close', () => {
@@ -579,6 +581,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             storageUnavailable={Boolean(snapshot.storageError)}
             locale={resolveLanguage(snapshot.locale)}
             activity={activity}
+            refreshSignal={storageRefreshSignal}
           />
 
           <BackupSettings
@@ -588,6 +591,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             storageUnavailable={Boolean(snapshot.storageError)}
             locationsAvailable={native && snapshot.capabilities.storageLocations}
             activity={activity}
+            onImported={() => setStorageRefreshSignal((count) => count + 1)}
           />
         </div>}
 

@@ -444,9 +444,6 @@ fn spawn_deferred_image_cleanup(app: AppHandle, deferred: DeferredImageCleanup) 
                     eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed")
                 }
                 Err(error) => eprintln!("Nami clipboard maintenance: {error}"),
-                Ok(outcome) if !outcome.deferred && outcome.unlinked > 0 => {
-                    crate::tray_menu::refresh_disk_usage(&app, 0);
-                }
                 Ok(_) => (),
             }
         }
@@ -972,7 +969,6 @@ pub async fn backup_import_apply(
     } else {
         migration_guard.release();
     }
-    crate::tray_menu::refresh_disk_usage(&app, 0);
 
     Ok(report)
 }

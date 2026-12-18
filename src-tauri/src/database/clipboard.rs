@@ -1699,10 +1699,14 @@ impl StorageCleanupTarget {
                     "0"
                 }
             }
-            Self::Ordinary => "r.is_pinned = 0 AND r.is_favorite = 0",
+            Self::Ordinary => "1=1",
             Self::Pinned => "r.is_pinned = 1",
             Self::Bookmarks => "r.is_favorite = 1",
         }
+    }
+
+    fn supports_protected_split(self) -> bool {
+        self.is_content_type() || self == Self::Ordinary
     }
 }
 
@@ -4800,6 +4804,7 @@ impl HistoryDatabase {
         &mut self,
         target: StorageCleanupTarget,
         delete_groups: bool,
+        include_protected: bool,
         bookmark_ids: Option<&[Option<String>]>,
         expected_token: &str,
         image_root: Option<&std::path::Path>,
@@ -4825,6 +4830,9 @@ impl HistoryDatabase {
         {
             return Err("invalid_argument".into());
         }
+        if include_protected && !target.supports_protected_split() {
+            return Err("invalid_argument".into());
+        }
         let schema = self.schema_flags()?;
         let transaction = self
             .connection
@@ -4845,9 +4853,7 @@ impl HistoryDatabase {
         let sequences: Vec<i64> = candidates
             .into_iter()
             .filter(|row| match target {
-                StorageCleanupTarget::All
-                | StorageCleanupTarget::Ordinary
-                | StorageCleanupTarget::Pinned => true,
+                StorageCleanupTarget::All | StorageCleanupTarget::Pinned => true,
                 StorageCleanupTarget::Bookmarks => {
                     let normalized_id = row
                         .bookmark_id
@@ -4857,7 +4863,7 @@ impl HistoryDatabase {
                         .as_ref()
                         .is_some_and(|set| set.contains(&normalized_id))
                 }
-                _ => !row.is_pinned && !row.is_favorite,
+                _ => include_protected || (!row.is_pinned && !row.is_favorite),
             })
             .map(|row| row.sequence)
             .collect();
@@ -5523,26 +5529,33 @@ fn query_storage_cleanup_candidates(
             }
             bookmarks = Some(groups);
         }
+        let splits_protected = target.supports_protected_split();
         let mut seen_primary_images = std::collections::HashSet::new();
         let mut seen_protected_images = std::collections::HashSet::new();
         for row in &candidates {
-            let is_protected_split = target.is_content_type() && (row.is_pinned || row.is_favorite);
-            if is_protected_split {
-                protected_count += 1;
-                protected_bytes = protected_bytes.saturating_add(row.db_bytes);
-                for img in &row.images {
-                    if seen_protected_images.insert(img.clone()) {
-                        let len = disk_image_bytes(image_root, &mut image_size_cache, img);
-                        protected_bytes = protected_bytes.saturating_add(len);
-                    }
-                }
-            } else {
+            if !(splits_protected && (row.is_pinned || row.is_favorite)) {
                 count += 1;
                 bytes = bytes.saturating_add(row.db_bytes);
                 for img in &row.images {
                     if seen_primary_images.insert(img.clone()) {
                         let len = disk_image_bytes(image_root, &mut image_size_cache, img);
                         bytes = bytes.saturating_add(len);
+                    }
+                }
+            }
+        }
+        if splits_protected {
+            for row in &candidates {
+                if row.is_pinned || row.is_favorite {
+                    protected_count += 1;
+                    protected_bytes = protected_bytes.saturating_add(row.db_bytes);
+                    for img in &row.images {
+                        if !seen_primary_images.contains(img)
+                            && seen_protected_images.insert(img.clone())
+                        {
+                            let len = disk_image_bytes(image_root, &mut image_size_cache, img);
+                            protected_bytes = protected_bytes.saturating_add(len);
+                        }
                     }
                 }
             }
@@ -11271,10 +11284,11 @@ mod tests {
         assert_eq!(link_preview.count, 1);
         assert_eq!(link_preview.protected_count, 2);
 
-        // Content-type cleanup always protects pinned & bookmarked items (deletes only ordinary link).
+        // Content-type cleanup always protects pinned & bookmarked items when include_protected=false.
         let link_out = db
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
+                false,
                 false,
                 None,
                 &link_preview.token,
@@ -11290,6 +11304,7 @@ mod tests {
         assert_eq!(
             db.storage_cleanup_apply(
                 StorageCleanupTarget::Link,
+                false,
                 false,
                 None,
                 &link_preview.token,
@@ -11317,6 +11332,7 @@ mod tests {
             .storage_cleanup_apply(
                 StorageCleanupTarget::Bookmarks,
                 false,
+                false,
                 Some(&[Some(g_work.id)]),
                 &bm_preview.token,
                 None,
@@ -11335,6 +11351,7 @@ mod tests {
             .storage_cleanup_apply(
                 StorageCleanupTarget::Bookmarks,
                 true,
+                false,
                 Some(&[Some(g_empty.id)]),
                 &bm_preview_empty.token,
                 None,
@@ -11353,6 +11370,7 @@ mod tests {
             .storage_cleanup_apply(
                 StorageCleanupTarget::All,
                 true,
+                false,
                 None,
                 &all_preview.token,
                 None,
@@ -11362,6 +11380,115 @@ mod tests {
         assert!(db.clipboard_record("t-pin").is_err());
         assert!(db.clipboard_record("t-ord").is_err());
         assert!(db.bookmark_groups().unwrap().is_empty());
+    }
+
+    #[test]
+    fn storage_cleanup_ordinary_and_content_targets_support_include_protected_while_preserving_groups(
+    ) {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group = db.bookmark_group_create("Work", "azure").unwrap();
+
+        let file_payload = |name: &str| {
+            serde_json::to_string(&vec![std::env::temp_dir()
+                .join(name)
+                .to_string_lossy()
+                .into_owned()])
+            .unwrap()
+        };
+        let mut text_ord = record("text-ord", "ordinary text");
+        text_ord.kind = "text".into();
+        let mut text_pin = record("text-pin", "pinned text");
+        text_pin.kind = "text".into();
+        let mut file_ord = record("file-ord", &file_payload("ord.txt"));
+        file_ord.kind = "files".into();
+        let mut file_bm = record("file-bm", &file_payload("bm.txt"));
+        file_bm.kind = "files".into();
+        let mut file_pin = record("file-pin", &file_payload("pin.txt"));
+        file_pin.kind = "files".into();
+
+        db.clipboard_insert(&text_ord).unwrap();
+        db.clipboard_insert(&text_pin).unwrap();
+        db.clipboard_insert(&file_ord).unwrap();
+        db.clipboard_insert(&file_bm).unwrap();
+        db.clipboard_insert(&file_pin).unwrap();
+
+        db.clipboard_update("text-pin", "pin").unwrap();
+        db.clipboard_set_bookmark("file-bm", Some(&group.id))
+            .unwrap();
+        db.clipboard_update("file-pin", "pin").unwrap();
+
+        // Ordinary preview splits ordinary (2) vs protected (3).
+        let ord_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Ordinary, None)
+            .unwrap();
+        assert_eq!(ord_preview.count, 2);
+        assert_eq!(ord_preview.protected_count, 3);
+        assert!(ord_preview.bytes > 0);
+        assert!(ord_preview.protected_bytes > 0);
+
+        // Include-protected cleanup on Files deletes ordinary + pinned + bookmarked files only, keeping text and bookmark_groups.
+        let files_preview = db
+            .storage_cleanup_preview(StorageCleanupTarget::Files, None)
+            .unwrap();
+        assert_eq!(files_preview.count, 1);
+        assert_eq!(files_preview.protected_count, 2);
+        let files_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Files,
+                false,
+                true,
+                None,
+                &files_preview.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((files_out.removed, files_out.deleted_groups), (3, 0));
+        assert!(db.clipboard_record("file-ord").is_err());
+        assert!(db.clipboard_record("file-bm").is_err());
+        assert!(db.clipboard_record("file-pin").is_err());
+        assert!(db.clipboard_record("text-ord").is_ok());
+        assert!(db.clipboard_record("text-pin").is_ok());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+
+        // Ordinary apply with include_protected=false only deletes text-ord and keeps text-pin.
+        let ord_preview_2 = db
+            .storage_cleanup_preview(StorageCleanupTarget::Ordinary, None)
+            .unwrap();
+        assert_eq!((ord_preview_2.count, ord_preview_2.protected_count), (1, 1));
+        let ord_keep_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Ordinary,
+                false,
+                false,
+                None,
+                &ord_preview_2.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((ord_keep_out.removed, ord_keep_out.deleted_groups), (1, 0));
+        assert!(db.clipboard_record("text-ord").is_err());
+        assert!(db.clipboard_record("text-pin").is_ok());
+
+        // Ordinary apply when only protected records remain (count=0, protected_count=1) deletes text-pin when include_protected=true while keeping bookmark_groups.
+        let ord_preview_3 = db
+            .storage_cleanup_preview(StorageCleanupTarget::Ordinary, None)
+            .unwrap();
+        assert_eq!((ord_preview_3.count, ord_preview_3.protected_count), (0, 1));
+        assert_eq!(ord_preview_3.bytes, 0);
+        assert!(ord_preview_3.protected_bytes > 0);
+        let ord_all_out = db
+            .storage_cleanup_apply(
+                StorageCleanupTarget::Ordinary,
+                false,
+                true,
+                None,
+                &ord_preview_3.token,
+                None,
+            )
+            .unwrap();
+        assert_eq!((ord_all_out.removed, ord_all_out.deleted_groups), (1, 0));
+        assert!(db.clipboard_record("text-pin").is_err());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
     }
 
     #[test]
@@ -11704,6 +11831,7 @@ mod tests {
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
                 false,
+                false,
                 None,
                 &preview.token,
                 None,
@@ -11726,6 +11854,7 @@ mod tests {
         let overflow_out = db
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
+                false,
                 false,
                 None,
                 &overflow_preview.token,
@@ -11752,6 +11881,7 @@ mod tests {
         let out = db
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
+                false,
                 false,
                 None,
                 &preview.token,
@@ -11788,6 +11918,7 @@ mod tests {
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
                 false,
+                false,
                 None,
                 &preview.token,
                 None,
@@ -11812,6 +11943,7 @@ mod tests {
         let out = db
             .storage_cleanup_apply(
                 StorageCleanupTarget::Link,
+                false,
                 false,
                 None,
                 &preview.token,

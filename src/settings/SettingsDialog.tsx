@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ActivityBeam, type ActivityTracker } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import { suppressHover } from '../shared/windowMoveGuard';
 
 const settingsDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -13,7 +13,6 @@ export function SettingsDialog({
   icon,
   description,
   onClose,
-  onConfirm,
   onKeyDown,
   children,
   className,
@@ -29,7 +28,6 @@ export function SettingsDialog({
   icon?: ReactNode;
   description?: string;
   onClose: () => void;
-  onConfirm?: () => void;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
   loading?: boolean;
@@ -39,13 +37,9 @@ export function SettingsDialog({
   const id = useId();
   const suppressBeam = useContext(SettingsModalBeamContext);
   const closeRef = useRef(onClose);
-  const confirmRef = useRef(onConfirm);
   const loadingRef = useRef(loading);
-  const destructiveRef = useRef(destructive);
   closeRef.current = onClose;
-  confirmRef.current = onConfirm;
   loadingRef.current = loading;
-  destructiveRef.current = destructive;
   useEffect(() => {
     if (!loading || !suppressBeam) return;
     suppressBeam(1);
@@ -62,62 +56,16 @@ export function SettingsDialog({
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!loadingRef.current) closeRef.current(); })) return;
-      if (handleDialogActionArrows(event, element, '.settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])')) return;
-    };
-    const onWindowBubble = (event: KeyboardEvent) => {
-      if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      if (!isPlainDialogKey(event, 'Enter')) return;
-      const activeEl = document.activeElement;
-      if (activeEl instanceof HTMLButtonElement) {
-        if (activeEl.disabled || activeEl.getAttribute('aria-disabled') === 'true') {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-        if (activeEl.dataset.dialogAction === 'cancel') {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat && !loadingRef.current) closeRef.current();
-          return;
-        }
-        if (activeEl.dataset.dialogAction === 'custom') {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat && !loadingRef.current) activeEl.click();
-          return;
-        }
-        if (activeEl.type === 'submit' || activeEl.dataset.dialogAction === 'confirm') {
-          if (confirmRef.current) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat && !loadingRef.current) confirmRef.current();
-          }
-          return;
-        }
-      }
-      if (destructiveRef.current) {
+      if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
         return;
-      }
-      const submitButton = element.querySelector<HTMLButtonElement>('button[type="submit"]');
-      if (submitButton && (submitButton.disabled || submitButton.getAttribute('aria-disabled') === 'true')) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (confirmRef.current) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat && !loadingRef.current) confirmRef.current();
       }
     };
     window.addEventListener('keydown', onWindowCapture, true);
-    window.addEventListener('keydown', onWindowBubble, false);
     return () => {
       suppressHover();
       window.removeEventListener('keydown', onWindowCapture, true);
-      window.removeEventListener('keydown', onWindowBubble, false);
       element.close();
       restoreDialogFocus(trigger);
     };

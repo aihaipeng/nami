@@ -76,7 +76,7 @@ export function BackupSettings({
     locationError,
     reloadLocation,
     locationBusy,
-    openDirectory,
+    openDataDirectory,
     storageTasks,
   } = useStorageLocationInfo(locationsAvailable, t);
   const taskState = useStorageTaskSnapshot(storageTasks);
@@ -286,7 +286,7 @@ export function BackupSettings({
       ].filter(Boolean).join(' · ')
     : undefined;
 
-  return <>
+  return (
     <section aria-labelledby="settings-backup">
       <div className="settings-section-heading">
         <h2 id="settings-backup">{t('backupAndFoldersHeading')}</h2>
@@ -322,7 +322,7 @@ export function BackupSettings({
               type="button"
               className="settings-action storage-location-open"
               disabled={!locationsAvailable || locationBusy !== null}
-              onClick={() => void openDirectory('openData', 'storage_open_data_dir')}
+              onClick={() => void openDataDirectory()}
             >
               {t('settingsOpenAction')}
             </button>
@@ -339,12 +339,11 @@ export function BackupSettings({
         title={t('backupExportHeading')}
         icon={<Download />}
         onClose={closeExportDialog}
-        onConfirm={() => void handleExportSubmit()}
         className="settings-backup-dialog"
         loading={busy === 'export'}
         loadingLabel={t('working')}
       >
-        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); void handleExportSubmit(); }}>
+        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); }}>
           <label className="settings-backup-field" htmlFor={`${id}-export-password`}>
             <span>{t('backupPasswordLabel')}</span>
             <input
@@ -361,13 +360,6 @@ export function BackupSettings({
                 setExportPassword(next);
                 if (!next) setExportConfirm('');
                 setExportInvalid(false);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && exportPassword.length > 0 && exportConfirm.length === 0) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  exportConfirmRef.current?.focus({ preventScroll: true });
-                }
               }}
             />
           </label>
@@ -387,11 +379,11 @@ export function BackupSettings({
             />
           </label>}
           <div className="settings-dialog-actions">
-            <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy === 'export' || undefined} onClick={closeExportDialog}>
-              {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+            <button type="button" data-dialog-action="cancel" className="settings-action" aria-disabled={busy === 'export' || undefined} onClick={closeExportDialog}>
+              {t('clipboardCancel')}
             </button>
-            <button type="submit" className="settings-action" aria-keyshortcuts="Enter" aria-disabled={busy === 'export' || undefined}>
-              {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+            <button type="button" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'export' || undefined} onClick={() => void handleExportSubmit()}>
+              {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}
             </button>
           </div>
         </form>
@@ -402,12 +394,11 @@ export function BackupSettings({
         icon={<Lock />}
         description={preview.fileName}
         onClose={closeImportDialog}
-        onConfirm={() => void handleImportUnlock()}
         className="settings-backup-dialog"
         loading={busy === 'unlock'}
         loadingLabel={t('working')}
       >
-        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); void handleImportUnlock(); }}>
+        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); }}>
           <label className="settings-backup-field" htmlFor={`${id}-unlock-password`}>
             <span>{t('backupPasswordLabel')}</span>
             <input
@@ -425,11 +416,11 @@ export function BackupSettings({
             />
           </label>
           <div className="settings-dialog-actions">
-            <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy === 'unlock' || undefined} onClick={closeImportDialog}>
-              {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+            <button type="button" data-dialog-action="cancel" className="settings-action" aria-disabled={busy === 'unlock' || undefined} onClick={closeImportDialog}>
+              {t('clipboardCancel')}
             </button>
-            <button type="submit" className="settings-action" aria-keyshortcuts="Enter" aria-disabled={busy === 'unlock' || undefined}>
-              {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+            <button type="button" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'unlock' || undefined} onClick={() => void handleImportUnlock()}>
+              {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}
             </button>
           </div>
         </form>
@@ -440,7 +431,6 @@ export function BackupSettings({
         icon={<Upload />}
         description={previewDescription}
         onClose={closeImportDialog}
-        onConfirm={() => void handleImportApply('merge')}
         className="settings-backup-dialog"
         loading={importing}
         loadingLabel={t('working')}
@@ -450,14 +440,14 @@ export function BackupSettings({
         </p>
         <p className="settings-field-note">{t('backupImportMethodHint')}</p>
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" className="settings-action" aria-keyshortcuts="Escape" aria-disabled={importing || undefined} onClick={closeImportDialog}>
-            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          <button type="button" data-dialog-action="cancel" className="settings-action" aria-disabled={importing || undefined} onClick={closeImportDialog}>
+            {t('clipboardCancel')}
           </button>
           <button type="button" data-dialog-action="custom" className="settings-action clipboard-confirm-action" aria-disabled={importing || undefined} onClick={() => { if (!importing) setReplaceConfirming(true); }}>
             {t('backupImportReplace')}
           </button>
-          <button type="button" data-dialog-action="confirm" className="settings-action" data-initial-focus aria-keyshortcuts="Enter" aria-disabled={importing || undefined} onClick={() => void handleImportApply('merge')}>
-            {busy === 'import-merge' ? t('backupImporting') : t('backupImportMerge')}<span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
+          <button type="button" data-dialog-action="confirm" className="settings-action" data-initial-focus aria-disabled={importing || undefined} onClick={() => void handleImportApply('merge')}>
+            {busy === 'import-merge' ? t('backupImporting') : t('backupImportMerge')}
           </button>
         </div>
       </SettingsDialog>}
@@ -469,7 +459,6 @@ export function BackupSettings({
         icon={<AlertTriangle />}
         description={t('backupImportReplaceHint')}
         onClose={() => { if (!importing) setReplaceConfirming(false); }}
-        onConfirm={() => void handleImportApply('replace')}
         className="settings-backup-dialog"
         loading={importing}
         loadingLabel={t('working')}
@@ -478,8 +467,8 @@ export function BackupSettings({
           {formatCounts(preview.summary.clipboardCount, preview.summary.imageCount)}
         </p>
         <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={importing || undefined} onClick={() => { if (!importing) setReplaceConfirming(false); }}>
-            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-disabled={importing || undefined} onClick={() => { if (!importing) setReplaceConfirming(false); }}>
+            {t('clipboardCancel')}
           </button>
           <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" aria-disabled={importing || undefined} onClick={() => void handleImportApply('replace')}>
             {busy === 'import-replace' ? t('backupImporting') : t('backupImportReplaceConfirmAction')}
@@ -487,33 +476,5 @@ export function BackupSettings({
         </div>
       </SettingsDialog>}
     </section>
-
-    <section aria-labelledby="settings-logs">
-      <div className="settings-section-heading">
-        <h2 id="settings-logs">{t('settingsLogsHeading')}</h2>
-      </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="system.logDir">
-          <div className="settings-field storage-location-row" data-dimmed={!locationsAvailable || undefined}>
-            <span className="settings-field-content">{t('storageLogDir')}</span>
-            <span className="storage-location-path" title={location?.logDir ?? undefined}>
-              {location?.logDir ? shortenHomePath(location.logDir) : '—'}
-            </span>
-            <button
-              type="button"
-              className="settings-action storage-location-open"
-              disabled={!locationsAvailable || locationBusy !== null}
-              onClick={() => void openDirectory('openLog', 'storage_open_log_dir')}
-            >
-              {t('settingsOpenAction')}
-            </button>
-          </div>
-        </div>
-        {locationError && <div className="settings-field" role="alert">
-          <span className="settings-field-content settings-error">{t('nativeError')}</span>
-          <button type="button" className="settings-action" onClick={reloadLocation}>{t('retry')}</button>
-        </div>}
-      </div>
-    </section>
-  </>;
+  );
 }
