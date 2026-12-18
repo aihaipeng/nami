@@ -10397,7 +10397,7 @@ return {ready:headerless&&textFav&&imageFav,headerless,textFav,imageFav};
         wait_motion(app)?;
         samples.push(wait_records(
             app,
-            r#"const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){const ok=items.includes('Paste as Image Text')&&!items.includes('Translate');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return {ready:ok,imageMenuItems:items};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row};"#,
+            r#"const items=[...document.querySelectorAll('.record-context-menu [role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());if(items.length>0){const ok=!items.includes('Paste as Image Text')&&!items.includes('Translate');document.activeElement?.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true,cancelable:true}));return {ready:ok,imageMenuItems:items};}const row=document.querySelector('.clipboard-panel [data-record-id="kind-image-text"]');row?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:120,clientY:120}));return {ready:false,hasRow:!!row};"#,
         )?);
         evaluate_view_dom(
             app,
@@ -10602,7 +10602,7 @@ const panel=document.querySelector('.record-context-menu');if(!panel)return {rea
 const nodes=[...panel.querySelectorAll('[role=menuitem],[role=separator]')];
 const width=panel.getBoundingClientRect().width;
 const menu=nodes.map(el=>el.getAttribute('role')==='separator'?'/':`${el.querySelector('.record-menu-label')?.textContent.trim()} ${el.querySelector('kbd')?.textContent}`);
-const expected=['Paste ↵','Paste as Image Text ⌘↵','/','Tag ⌘D','Pin ⌘I','Note ⌘N','/','Delete ⌘⌫'];
+const expected=['Paste ↵','Copy ⌘C','/','Tag ⌘D','Pin ⌘I','Note ⌘N','/','Delete ⌘⌫'];
 const pinned=document.querySelector('.clipboard-panel .history-pinned');
 if(!pinned)return {ready:false};
 const empty=pinned.classList.contains('empty');pinned.classList.remove('empty');
@@ -11539,75 +11539,35 @@ return true;
             )?;
             Ok(())
         };
-        // 1) Unindexed OCR image -> ⌘↵ runs Vision OCR, persists index, stays silent without target.
+        // 1) Pure OCR image -> ⌘↵ is a no-op (no Vision calls, no pasteboard change) and retired pasteOcr rejects cleanly.
         let vision_before_cmd = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
-        dispatch_cmd_return_no_target("kind-cmd-ocr-image")?;
-        let vision_after_first = crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst);
-        if vision_after_first != vision_before_cmd + 1 {
-            return Err(format!(
-                "expected 1 Vision call for unindexed OCR paste, got {}",
-                vision_after_first - vision_before_cmd
-            ));
+        let ver_before_ocr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
+        dispatch_cmd_return("kind-cmd-ocr-image")?;
+        std::thread::sleep(Duration::from_millis(80));
+        if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_before_cmd
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_ocr
+        {
+            return Err(
+                "⌘↵ on pure OCR image unexpectedly invoked Vision or modified pasteboard".into(),
+            );
         }
-        let ocr_pasted = app
-            .state::<AppState>()
-            .database
-            .lock()
-            .unwrap()
-            .as_ref()
-            .ok_or("test database")?
-            .clipboard_ocr_text("kind-cmd-ocr-image")?
-            .ok_or("missing persisted OCR text after ⌘↵")?;
-        if !ocr_pasted.contains("CMD RETURN OCR 42") {
-            return Err(format!(
-                "unexpected OCR text {ocr_pasted:?}, expected substring \"CMD RETURN OCR 42\""
-            ));
+        if paste_record("kind-cmd-ocr-image", "pasteOcr")?["error"] != "invalid_argument"
+            || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_ocr
+        {
+            return Err(
+                "retired pasteOcr on OCR image must be rejected without modifying pasteboard"
+                    .into(),
+            );
         }
-        // Second ⌘↵ hits DB cache with 0 additional Vision calls.
-        dispatch_cmd_return_no_target("kind-cmd-ocr-image")?;
-        if crate::clipboard_text::VISION_CALLS.load(Ordering::SeqCst) != vision_after_first {
-            return Err("second ⌘↵ on indexed OCR image unexpectedly reran Vision".into());
-        }
-        // 2) QR-only image (no OCR text) -> ⌘↵ must not fall back to QR payload; returns ocr_no_text without modifying clipboard, while detail QR detection still works.
+        // 2) QR-only image -> retired pasteOcr rejects cleanly while detail QR detection still works.
         let ver_before_qr = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        evaluate_view_dom(
-            app,
-            "clipboard",
-            r#"
-window.__cmdQr=null;
-window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-cmd-qr-image',action:'pasteOcr'})
-  .then(r=>window.__cmdQr=r,e=>window.__cmdQr={error:String(e)});
-return true;
-"#,
-        )?;
-        let qr_res = wait_records(app, "return {ready:!!window.__cmdQr,...window.__cmdQr};")?;
-        if qr_res["code"] != "ocr_no_text"
-            || qr_res["copyStatus"] != "not_written"
+        if paste_record("kind-cmd-qr-image", "pasteOcr")?["error"] != "invalid_argument"
             || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_qr
         {
-            return Err(format!(
-                "QR-only image pasteOcr unexpectedly pasted or modified pasteboard: {qr_res}"
-            ));
-        }
-        let qr_extracted = {
-            let (operation, session, started_visible) = {
-                let state = app.state::<AppState>();
-                let op = state.operation.load(Ordering::SeqCst);
-                let regions = state.windows.lock().unwrap();
-                (op, regions.records_session, regions.clipboard_visible)
-            };
-            tauri::async_runtime::block_on(crate::clipboard_text::extract_for_paste(
-                app,
-                "kind-cmd-qr-image".into(),
-                operation,
-                session,
-                started_visible,
-            ))?
-        };
-        if qr_extracted.is_some() {
-            return Err(format!(
-                "QR-only image extract_for_paste should return None, got {qr_extracted:?}"
-            ));
+            return Err(
+                "retired pasteOcr on QR-only image must be rejected without modifying pasteboard"
+                    .into(),
+            );
         }
         let qr_detail_codes = tauri::async_runtime::block_on(
             crate::clipboard_text::detail_qr_codes(app, "kind-cmd-qr-image".into()),
@@ -11646,29 +11606,15 @@ return true;
                 "single image file ⌘↵ resolved {file_pasted:?}, expected exact path {expected_file_path:?}"
             ));
         }
-        // 4) Blank image (no OCR, no QR) -> ⌘↵ leaves pasteboard unchanged and shows no feedback.
+        // 4) Blank image (no OCR, no QR) -> retired pasteOcr rejects cleanly and leaves pasteboard unchanged.
         let ver_before_blank = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
-        evaluate_view_dom(
-            app,
-            "clipboard",
-            r#"
-window.__cmdBlank=null;
-window.__TAURI_INTERNALS__.invoke('clipboard_record_use',{recordId:'kind-image-blank',action:'pasteOcr'})
-  .then(r=>window.__cmdBlank=r,e=>window.__cmdBlank={error:String(e)});
-return true;
-"#,
-        )?;
-        let blank_res = wait_records(
-            app,
-            "return {ready:!!window.__cmdBlank,...window.__cmdBlank};",
-        )?;
-        if blank_res["code"] != "ocr_no_text"
-            || blank_res["copyStatus"] != "not_written"
+        if paste_record("kind-image-blank", "pasteOcr")?["error"] != "invalid_argument"
             || on_main(app, |_| Ok(crate::platform::clipboard_version()))? != ver_before_blank
         {
-            return Err(format!(
-                "blank image pasteOcr did not stay silent: {blank_res}"
-            ));
+            return Err(
+                "retired pasteOcr on blank image must be rejected without modifying pasteboard"
+                    .into(),
+            );
         }
         // 5) Missing file -> Enter (paste) fails without modifying pasteboard; ⌘↵ (pastePaths) still pastes path text.
         let ver_before_missing = on_main(app, |_| Ok(crate::platform::clipboard_version()))?;
@@ -11714,7 +11660,7 @@ return true;
                 save_shot("08_missing_file_silent.png", &png);
             }
         }
-        // 6) Verify image & file context menus show ⌘↵ on Paste as Image Text / Paste as Path.
+        // 6) Verify image menu omits Paste as Image Text & file menu shows ⌘↵ on Paste as Path.
         evaluate_view_dom(
             app,
             "clipboard",
@@ -11725,11 +11671,8 @@ return true;
             r#"
 const menu=document.querySelector('.clipboard-context-menu');
 if(!menu)return {ready:false};
-const item=[...menu.querySelectorAll('[role=menuitem]')].find(el=>el.querySelector('.record-menu-label')?.textContent==='Paste as Image Text');
-const iconRect=item?.querySelector('svg, .history-symbol')?.getBoundingClientRect();
-const labelRect=item?.querySelector('.record-menu-label')?.getBoundingClientRect();
-const iconGap=iconRect&&labelRect?(labelRect.left-iconRect.right):-999;
-return {ready:!!item&&item.querySelector('kbd')?.textContent==='⌘↵'&&iconGap>=3.5,shortcut:item?.querySelector('kbd')?.textContent??null,iconGap};
+const items=[...menu.querySelectorAll('[role=menuitem]')].map(el=>el.querySelector('.record-menu-label')?.textContent?.trim());
+return {ready:!items.includes('Paste as Image Text')&&items.includes('Paste')&&items.includes('Copy'),items};
 "#,
         )?;
         if let Some(win) = app.get_window("translation") {
@@ -12061,13 +12004,12 @@ return {ready:title==='Privacy & data'&&ver==='0.1.0',ver};
         )?;
         let _ = on_main(app, |app| hide(app, "settings"));
         samples.push(serde_json::json!({
-            "cmdReturnOcrPasted": ocr_pasted,
             "cmdReturnQrNoText": true,
             "cmdReturnFilePathPasted": file_pasted,
             "cmdReturnBlankSilent": true,
             "cmdReturnMissingFileSilent": true,
             "noFloatingFeedbackCaptions": no_captions,
-            "imgMenuPasteAsText": img_menu,
+            "imgMenuNoPasteAsText": img_menu,
             "fileMenuPasteAsPath": file_menu,
             "richDark": rich_dark,
             "clipSettings": clip_settings,

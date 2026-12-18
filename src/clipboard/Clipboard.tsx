@@ -220,7 +220,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [commandHeld, setCommandHeld] = useState(false);
   const [kindFilter, setKindFilter] = useState<ClipboardKind | null>(null);
   const [processing, setProcessing] = useState<string | null>(null);
-  const [pastingOcr, setPastingOcr] = useState(false);
   const [noteReveal, setNoteReveal] = useState<NoteRevealState>(null);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
   const [resumingCapture, setResumingCapture] = useState(false);
@@ -737,7 +736,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     clearNoteReveal();
     clearTranslateHoverLock(false);
     setProcessing(null);
-    setPastingOcr(false);
     setFeedback(null);
     setSession((value) => value + 1);
   }, [clearTranslateHoverLock, closeMenu, clearNoteReveal]);
@@ -879,12 +877,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     dispatchLocalClipboardFileStatus(recordId, 'list');
   }
 
-  async function useRecord(recordId: string, action: 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'activate') {
+  async function useRecord(recordId: string, action: 'paste' | 'pastePlain' | 'pastePaths' | 'activate') {
     if (!native || !snapshot.capabilities.autoPaste) return;
-    const current = ++operation.current;
+    ++operation.current;
     const epoch = feedbackEpoch.current;
     setSelected(recordId);
-    setPastingOcr(action === 'pasteOcr');
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_use', { recordId, action });
       if (!mounted.current) return;
@@ -897,8 +894,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (feedbackKind) showFeedback(feedbackKind, epoch);
     } catch {
       showFeedback('pasteFailed', epoch);
-    } finally {
-      if (mounted.current && operation.current === current) setPastingOcr(false);
     }
   }
 
@@ -921,7 +916,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ++operation.current;
     const epoch = feedbackEpoch.current;
     setSelected(recordId);
-    setPastingOcr(false);
     try {
       const result = await invoke<ClipboardResult>('clipboard_record_copy', { recordId });
       const kind = resolveCopyFeedbackKind(result);
@@ -936,7 +930,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (!native || !snapshot.capabilities.clipboardDrag) return;
     ++operation.current;
     const epoch = feedbackEpoch.current;
-    setPastingOcr(false);
     try {
       nativeDrag.current = true;
       await invoke('clipboard_record_drag', { recordId });
@@ -959,7 +952,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         && snapshot.window.clipboardDetailTranslate
         && snapshot.window.clipboardDetailId === recordId,
     );
-    setPastingOcr(false);
     cancelHoverPreview();
     cancelHoverSelect();
     setSelected(recordId);
@@ -997,7 +989,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       closeMenu();
       clearTranslateHoverLock(false);
       setProcessing(null);
-      setPastingOcr(false);
     },
   });
   function focusRow(id: string, preview = true, revealOnFocus = false) {
@@ -1627,8 +1618,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (action === 'openTarget') { if (record.kind !== 'image' || record.hasFilePaths) void openRecordTarget(record.id); }
       else if (action === 'pastePlain') {
         if (record.kind === 'text') { previewRecord(record.id, true); void useRecord(record.id, 'pastePlain'); }
-        else if (record.kind === 'files') { previewRecord(record.id, true); void useRecord(record.id, 'pastePaths'); }
-        else if (record.kind === 'image' && snapshot.capabilities.imageOcr) { previewRecord(record.id, true); void useRecord(record.id, 'pasteOcr'); }
+        else if (record.kind === 'files' || (record.kind === 'image' && record.hasFilePaths)) { previewRecord(record.id, true); void useRecord(record.id, 'pastePaths'); }
       }
       else if (action === 'note') setEditing({ id: record.id });
       else if (action === 'translate') {
@@ -2076,7 +2066,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   return <div className="clipboard-panel-host">
     <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
     <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
-    <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || pastingOcr || processing !== null)} />
+    <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />
     <RecordToolbar
       t={t}
@@ -2141,7 +2131,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canCopy={native && !snapshot.storageError && snapshot.capabilities.clipboardWrite} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={() => closeMenu()} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action, pointer) => {
       closeMenu(pointer);
-      if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths' || action === 'pasteOcr') void useRecord(menuRecord.id, action);
+      if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths') void useRecord(menuRecord.id, action);
       else if (action === 'copy') void copyRecord(menuRecord.id);
       else if (action === 'translate') void processRecord(menuRecord.id, 'translate');
       else if (action === 'openTarget') void openRecordTarget(menuRecord.id);

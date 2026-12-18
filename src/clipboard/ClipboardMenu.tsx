@@ -11,7 +11,7 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 import type { TextOpenTargetKind } from './openTarget';
 import type { ClipboardRecord } from './useClipboard';
 
-type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'pasteOcr' | 'copy' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
+type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'copy' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
 export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canCopy = snapshot.capabilities.clipboardWrite && !snapshot.storageError, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, bookmarkGroups = snapshot.bookmarkGroups, onClose, onReturnFocus, onAction }: {
@@ -58,7 +58,6 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
   const groups: Item[][] = record.kind === 'image' ? [
     [
       paste,
-      ...(snapshot.capabilities.imageOcr ? [{ action: 'pasteOcr' as const, label: t('clipboardPasteOcr'), icon: pasteIcon, disabled: !canPaste }] : []),
       ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }] : []),
       copy,
     ],
@@ -81,8 +80,7 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
   const copyBinding = clipboardCopyBinding(snapshot.capabilities.primaryModifier);
   const copyBindingTaken = isClipboardCopyBindingTaken(configured, snapshot);
   const shortcutActionFor = (itemAction: string) =>
-    (itemAction === 'pastePaths' && record.kind === 'files')
-    || (itemAction === 'pasteOcr' && record.kind === 'image')
+    itemAction === 'pastePaths' && (record.kind === 'files' || (record.kind === 'image' && record.hasFilePaths))
       ? 'pastePlain'
       : itemAction;
   const items = recordMenuItems(groups, mac, t, (itemAction) => {
