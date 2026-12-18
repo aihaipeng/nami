@@ -236,7 +236,7 @@ impl RecordingTypes {
 pub const MAX_HISTORY_AGE_DAYS: u32 = 3650;
 pub const MAX_HISTORY_STORAGE_MB: u32 = 100_000;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct HistoryPolicy {
     pub limit: u32,
@@ -244,16 +244,6 @@ pub struct HistoryPolicy {
     pub max_age_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_storage_mb: Option<u32>,
-}
-
-impl Default for HistoryPolicy {
-    fn default() -> Self {
-        Self {
-            limit: 500,
-            max_age_days: None,
-            max_storage_mb: None,
-        }
-    }
 }
 
 #[derive(Serialize)]

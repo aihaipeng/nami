@@ -238,7 +238,7 @@ export function HistoryStorageSettings({
   activityRef.current = activity;
   const inFlightPolicy = useRef<Promise<'ok' | 'blocked'> | null>(null);
 
-  const currentLimit = storage?.limit ?? 500;
+  const currentLimit = storage?.limit ?? 0;
   const currentAge = storage?.maxAgeDays ?? 0;
 
   const number = useMemo(() => new Intl.NumberFormat(locale), [locale]);
@@ -258,7 +258,7 @@ export function HistoryStorageSettings({
     return RETENTION_LIMIT_PRESETS.map((value) => ({
       code: String(value),
       name: value === 0 ? t('retentionUnlimited') : t('storageItemCount').replace('{count}', number.format(value)),
-      ...(value === 500 ? { hint: defaultTag } : {}),
+      ...(value === 0 ? { hint: defaultTag } : {}),
     }));
   }, [number, t]);
 
