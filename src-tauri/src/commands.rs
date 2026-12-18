@@ -1202,51 +1202,37 @@ pub async fn clipboard_record_use(
 ) -> Result<OperationResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     use crate::clipboard_runtime::PayloadMode;
-    let is_paste_ocr = action == "pasteOcr";
-    let mode = if is_paste_ocr {
-        None
-    } else {
-        Some(match action.as_str() {
-            "paste" | "activate" => PayloadMode::Restore {
-                plain_text: nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
-                    .paste_as_plain_text,
-            },
-            "pastePlain" => PayloadMode::PlainText,
-            "pastePaths" => PayloadMode::FilePaths,
-            _ => return Err("invalid_argument".into()),
-        })
+    let mode = match action.as_str() {
+        "paste" | "activate" => PayloadMode::Restore {
+            plain_text: nami::lock_or_recover(&app.state::<AppState>().clipboard_options)
+                .paste_as_plain_text,
+        },
+        "pastePlain" => PayloadMode::PlainText,
+        "pastePaths" => PayloadMode::FilePaths,
+        _ => return Err("invalid_argument".into()),
     };
-    let (operation, session, started_visible) = on_main(&app, |app| {
+    let operation = on_main(&app, |app| {
         let state = app.state::<AppState>();
         let operation = state.operation.fetch_add(1, Ordering::SeqCst) + 1;
         state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-        let regions = nami::lock_or_recover(&state.windows);
-        (
-            operation,
-            regions.records_session,
-            regions.clipboard_visible,
-        )
+        operation
     })
     .await?;
     let state = app.state::<AppState>();
     let used_id = record_id.clone();
-    let (write, payload) = if is_paste_ocr {
-        let extracted = match crate::clipboard_text::extract_for_paste(
-            &app,
-            record_id,
-            operation,
-            session,
-            started_visible,
-        )
-        .await
-        {
-            Ok(Some(text)) => text,
-            Ok(None) => {
-                emit_clipboard_feedback(&app, &window, "pasteNoText");
-                return Ok(OperationResult::failed("ocr_no_text", None, 0));
+    let write = state.clipboard_writes.lock().await;
+    let (payload, skipped_missing) =
+        match crate::clipboard_runtime::payload_for_delivery(&app, record_id, mode).await {
+            Ok(resolved) => resolved,
+            Err(code) if code == "clipboard_file_missing" => {
+                emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
+                emit_clipboard_feedback(&app, &window, "copyFileMissing");
+                return Ok(OperationResult::failed("clipboard_file_missing", None, 0));
             }
-            Err(code) if code == "cancelled" => {
-                return Ok(OperationResult::failed("cancelled", None, 0))
+            Err(code) if code == "clipboard_file_denied" => {
+                emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
+                emit_clipboard_feedback(&app, &window, "copyFileDenied");
+                return Ok(OperationResult::failed("clipboard_file_denied", None, 0));
             }
             Err(code) if code == "clipboard_image_missing" => {
                 emit_clipboard_feedback(&app, &window, "copyImageMissing");
@@ -1257,39 +1243,9 @@ pub async fn clipboard_record_use(
                 return Err(error);
             }
         };
-        let write = state.clipboard_writes.lock().await;
-        (write, platform::ClipboardPayload::Text(extracted))
-    } else {
-        let write = state.clipboard_writes.lock().await;
-        let (payload, skipped_missing) =
-            match crate::clipboard_runtime::payload_for_delivery(&app, record_id, mode.unwrap())
-                .await
-            {
-                Ok(resolved) => resolved,
-                Err(code) if code == "clipboard_file_missing" => {
-                    emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
-                    emit_clipboard_feedback(&app, &window, "copyFileMissing");
-                    return Ok(OperationResult::failed("clipboard_file_missing", None, 0));
-                }
-                Err(code) if code == "clipboard_file_denied" => {
-                    emit_clipboard_file_status_changed(&app, Some(&window), &used_id);
-                    emit_clipboard_feedback(&app, &window, "copyFileDenied");
-                    return Ok(OperationResult::failed("clipboard_file_denied", None, 0));
-                }
-                Err(code) if code == "clipboard_image_missing" => {
-                    emit_clipboard_feedback(&app, &window, "copyImageMissing");
-                    return Ok(OperationResult::failed("clipboard_image_missing", None, 0));
-                }
-                Err(error) => {
-                    emit_clipboard_feedback(&app, &window, "pasteFailed");
-                    return Err(error);
-                }
-            };
-        if skipped_missing {
-            emit_clipboard_file_status_changed(&app, None, &used_id);
-        }
-        (write, payload)
-    };
+    if skipped_missing {
+        emit_clipboard_file_status_changed(&app, None, &used_id);
+    }
     // Transcode TIFF before taking the main thread. PNG bytes are left unchanged.
     let payload =
         tauri::async_runtime::spawn_blocking(move || platform::prepare_image_paste(payload))
@@ -1299,12 +1255,7 @@ pub async fn clipboard_record_use(
     let feedback_window = window.clone();
     let initial = on_main(&app, move |app| {
         let state = app.state::<AppState>();
-        let cancelled = state.operation.load(Ordering::SeqCst) != operation
-            || (is_paste_ocr && {
-                let regions = nami::lock_or_recover(&state.windows);
-                regions.records_session != session
-                    || (started_visible && !regions.clipboard_visible)
-            });
+        let cancelled = state.operation.load(Ordering::SeqCst) != operation;
         if cancelled {
             return Err((
                 OperationResult::failed("cancelled", None, platform::clipboard_version()),

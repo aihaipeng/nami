@@ -594,33 +594,6 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     Ok(ocr_text)
 }
 
-fn is_paste_current(app: &AppHandle, operation: u64, session: u64, started_visible: bool) -> bool {
-    let state = app.state::<AppState>();
-    if state.operation.load(Ordering::SeqCst) != operation {
-        return false;
-    }
-    let regions = nami::lock_or_recover(&state.windows);
-    regions.records_session == session && (!started_visible || regions.clipboard_visible)
-}
-
-fn valid_existing_paths(paths: &[String]) -> Option<String> {
-    if paths.is_empty()
-        || paths.len() > nami::clipboard::MAX_FILE_COUNT
-        || paths
-            .iter()
-            .any(|path| !std::path::Path::new(path).is_absolute() || path.contains('\0'))
-    {
-        return None;
-    }
-    paths
-        .iter()
-        .all(|path| {
-            nami::clipboard::probe_local_path_availability(std::path::Path::new(path))
-                .is_accessible()
-        })
-        .then(|| paths.join("\n"))
-}
-
 async fn persist_ocr_index(
     app: &AppHandle,
     id: String,
@@ -638,115 +611,6 @@ async fn persist_ocr_index(
         let _ = clipboard_runtime::changed(app);
     }
     Ok(())
-}
-
-pub(crate) async fn extract_for_paste(
-    app: &AppHandle,
-    id: String,
-    operation: u64,
-    session: u64,
-    started_visible: bool,
-) -> Result<Option<String>, String> {
-    let (record, persisted, representation) = clipboard_runtime::database(app, move |db| {
-        let record = db.clipboard_record(&id)?;
-        if record.kind != "image" {
-            return Err("invalid_argument".into());
-        }
-        let persisted = db.clipboard_ocr_text(&id)?;
-        let representation = db.clipboard_file_representation(&id)?;
-        Ok((record, persisted, representation))
-    })
-    .await?;
-    if !platform::capabilities().image_ocr {
-        return Err("platform_unavailable".into());
-    }
-    if !is_paste_current(app, operation, session, started_visible) {
-        return Err("cancelled".into());
-    }
-    if let Some(text) = persisted.filter(|text| !text.trim().is_empty()) {
-        return Ok(Some(text));
-    }
-    let state = app.state::<AppState>();
-    let (explicit_guard, vision_turn) = acquire_vision_work(&state, false).await;
-    if !is_paste_current(app, operation, session, started_visible) {
-        return Err("cancelled".into());
-    }
-    let record_id = record.id.clone();
-    let persisted_now =
-        clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&record_id)).await?;
-    if let Some(text) = persisted_now
-        .as_ref()
-        .filter(|text| !text.trim().is_empty())
-    {
-        return Ok(Some(text.clone()));
-    }
-    let already_indexed_empty = persisted_now.is_some();
-    let (path, fingerprint) = load_image_path_with_fingerprint(app, record.clone()).await?;
-    if !already_indexed_empty {
-        let ocr_text = if let Some(text) = cache_get_ocr(&fingerprint) {
-            text
-        } else {
-            let recognized = tauri::async_runtime::spawn_blocking(move || {
-                #[cfg(all(
-                    feature = "ui-tests",
-                    target_os = "macos",
-                    not(feature = "portable-ui")
-                ))]
-                VISION_CALLS.fetch_add(1, Ordering::SeqCst);
-                platform::recognize_image_text_from_path(&path)
-            })
-            .await
-            .map_err(|_| "storage_worker")??;
-            cache_insert_ocr(fingerprint.clone(), recognized.clone());
-            recognized
-        };
-        drop(vision_turn);
-        drop(explicit_guard);
-        if !ocr_text.trim().is_empty() {
-            if auto_image_ocr_enabled(app) {
-                persist_ocr_index(
-                    app,
-                    record.id.clone(),
-                    record.fingerprint.clone(),
-                    ocr_text.clone(),
-                )
-                .await?;
-            }
-            if !is_paste_current(app, operation, session, started_visible) {
-                return Err("cancelled".into());
-            }
-            return Ok(Some(ocr_text));
-        }
-        if auto_image_ocr_enabled(app) {
-            persist_ocr_index(
-                app,
-                record.id.clone(),
-                record.fingerprint.clone(),
-                String::new(),
-            )
-            .await?;
-        }
-    } else {
-        drop(vision_turn);
-        drop(explicit_guard);
-    }
-    if !is_paste_current(app, operation, session, started_visible) {
-        return Err("cancelled".into());
-    }
-    if let Some(representation) = representation {
-        let fallback = tauri::async_runtime::spawn_blocking(move || {
-            valid_existing_paths(&representation.paths)
-        })
-        .await
-        .map_err(|_| "storage_worker")?;
-        if !is_paste_current(app, operation, session, started_visible) {
-            return Err("cancelled".into());
-        }
-        if let Some(paths_text) = fallback {
-            return Ok(Some(paths_text));
-        }
-    }
-    Ok(None)
 }
 
 pub(crate) async fn has_text(app: &AppHandle, id: String) -> Result<bool, String> {
@@ -1023,26 +887,12 @@ mod tests {
     }
 
     #[test]
-    fn qr_cache_and_paste_helpers_deduplicate_and_validate_paths() {
+    fn qr_cache_deduplicates_empty_and_nonempty_payloads() {
         let mut cache = ImageTextCache::default();
         cache.insert_qr("empty".into(), Vec::new());
         assert_eq!(cache.get_qr("empty"), Some(Vec::new()));
         cache.insert_qr("qr".into(), vec!["https://example.com".into()]);
         assert_eq!(cache.get_qr("qr"), Some(vec!["https://example.com".into()]));
-
-        let root = std::env::temp_dir().join(format!("nami-qr-paths-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let file = root.join("exists.png");
-        std::fs::write(&file, b"png").unwrap();
-        let missing = root.join("missing.png");
-        let existing_path = file.to_string_lossy().into_owned();
-        let missing_path = missing.to_string_lossy().into_owned();
-        assert_eq!(
-            valid_existing_paths(std::slice::from_ref(&existing_path)),
-            Some(existing_path.clone())
-        );
-        assert_eq!(valid_existing_paths(&[existing_path, missing_path]), None);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

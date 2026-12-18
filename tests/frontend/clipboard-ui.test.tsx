@@ -230,7 +230,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Items': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path / Image Text': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Item': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Detail View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Items': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -243,7 +243,7 @@ describe('clipboard type filters', () => {
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
         'Paste', 'Copy', 'Quick Paste Top 9 Items', 'Preview', 'Open Filter Menu', 'Switch Detail View', 'Switch Type or Tag',
-        'Paste as Plain Text / Path / Image Text', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Add / Remove Tag', 'Add / Edit Note', 'Delete', 'Clear History',
+        'Paste as Plain Text / Path', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Add / Remove Tag', 'Add / Edit Note', 'Delete', 'Clear History',
       ],
       ['Delete Tag in Menu', 'Edit Tag in Menu'],
       ['Open Clipboard History', 'Hide Window', 'Focus Search', 'Switch Item', 'Pin / Unpin Window', 'Open Settings'],
@@ -1350,7 +1350,7 @@ describe('database clipboard history', () => {
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
-      ['Paste', '↵'], ['Paste as Image Text', '⌘↵'], ['Copy', '⌘C'], '/',
+      ['Paste', '↵'], ['Copy', '⌘C'], '/',
       ['Tag', '⌘D'], ['Pin', '⌘P'], ['Note', '⌘N'], '/',
       ['Delete', '⌘⌫'],
     ]);
@@ -1365,7 +1365,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp', code: 'ArrowUp' });
     expect(document.activeElement).toBe(within(menu).getByRole('menuitem', { name: 'Delete' }));
     const user = userEvent.setup();
-    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}');
+    await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}');
     const favorite = within(menu).getByRole('menuitem', { name: 'Tag' });
     expect(document.activeElement).toBe(favorite);
     expect(fireEvent.keyDown(favorite, { key: 'ArrowDown', altKey: true })).toBe(true);
@@ -1427,21 +1427,14 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'pastePlain' }));
   });
 
-  it('routes Command-Return to pastePlain on text, pastePaths on files, and pasteOcr on images with ActivityBeam and capability guard', async () => {
+  it('routes Command-Return to pastePlain on text, pastePaths on files and local image files, and keeps pure screenshots as a no-op', async () => {
     records = [
       { id: 'text-row', kind: 'text', text: 'Formatted body', date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
       { id: 'file-row', kind: 'files', text: JSON.stringify(['/tmp/sample.txt']), date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
-      { id: 'img-row', kind: 'image', text: 'Screenshot', date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'local-img-row', kind: 'image', text: 'Local screenshot.png', hasFilePaths: true, date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'img-row', kind: 'image', text: 'Screenshot', hasFilePaths: false, date: '2026-11-24T00:00:00Z', isFavorite: false, isPinned: false },
     ];
-    let resolveOcrPaste!: (value: { status: string; copyStatus: string; code: string | null }) => void;
-    const original = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'clipboard_record_use' && (args as { action?: string })?.action === 'pasteOcr') {
-        return new Promise((resolve) => { resolveOcrPaste = resolve; });
-      }
-      return original(name, args);
-    });
-    const rendered = await mount('clipboard');
+    await mount('clipboard');
     await waitFor(() => expect(row('text-row')).toBeTruthy());
 
     const textSelect = row('text-row').querySelector<HTMLButtonElement>('.history-row-select')!;
@@ -1454,36 +1447,30 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(fileSelect, { key: 'Enter', code: 'Enter', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'file-row', action: 'pastePaths' }));
 
-    const imgSelect = row('img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
-    imgSelect.focus();
-    fireEvent.keyDown(imgSelect, { key: 'Enter', code: 'Enter', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'img-row', action: 'pasteOcr' }));
-    await act(async () => { resolveOcrPaste({ status: 'failed', copyStatus: 'not_written', code: 'ocr_no_text' }); });
-    expect(document.querySelector('.record-feedback')).toBeNull();
+    const localImgSelect = row('local-img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    localImgSelect.focus();
+    fireEvent.keyDown(localImgSelect, { key: 'Enter', code: 'Enter', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'local-img-row', action: 'pastePaths' }));
 
-    // Image menu Cmd+Return triggers pasteOcr as well.
-    fireEvent.contextMenu(row('img-row'));
-    const imgMenu = screen.getByRole('menu');
-    expect(within(imgMenu).getByRole('menuitem', { name: 'Paste as Image Text' }).querySelector('kbd')?.textContent).toBe('⌘↵');
+    // Local image context menu shows Paste as Path with ⌘↵ and omits Paste as Image Text; pressing ⌘↵ triggers pastePaths.
+    fireEvent.contextMenu(row('local-img-row'));
+    const localImgMenu = screen.getByRole('menu');
+    expect(within(localImgMenu).queryByRole('menuitem', { name: 'Paste as Image Text' })).toBeNull();
+    expect(within(localImgMenu).getByRole('menuitem', { name: 'Paste as Path' }).querySelector('kbd')?.textContent).toBe('⌘↵');
     fireEvent.keyDown(document.activeElement!, { key: 'Enter', code: 'Enter', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(4));
-    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'img-row', action: 'pasteOcr' });
-    // Escape cancels and clears pending OCR paste state.
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await act(async () => { resolveOcrPaste({ status: 'failed', copyStatus: 'not_written', code: 'cancelled' }); });
+    expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'local-img-row', action: 'pastePaths' });
 
-    // Without imageOcr capability, Cmd+Return on an image row is a no-op and Paste as Image Text is omitted.
-    rendered.unmount();
-    bridge.snapshot.capabilities.imageOcr = false;
-    await mount('clipboard');
-    await waitFor(() => expect(row('img-row')).toBeTruthy());
-    const countBefore = calls('clipboard_record_use').length;
-    const imgNoOcr = row('img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
-    imgNoOcr.focus();
-    fireEvent.keyDown(imgNoOcr, { key: 'Enter', code: 'Enter', metaKey: true });
-    expect(calls('clipboard_record_use')).toHaveLength(countBefore);
+    // Pure screenshot image (no file paths): Cmd+Return is a no-op and context menu omits both Paste as Image Text and Paste as Path.
+    const countBeforeRaw = calls('clipboard_record_use').length;
+    const rawImgSelect = row('img-row').querySelector<HTMLButtonElement>('.history-row-select')!;
+    rawImgSelect.focus();
+    fireEvent.keyDown(rawImgSelect, { key: 'Enter', code: 'Enter', metaKey: true });
+    expect(calls('clipboard_record_use')).toHaveLength(countBeforeRaw);
     fireEvent.contextMenu(row('img-row'));
-    expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: 'Paste as Image Text' })).toBeNull();
+    const rawMenu = screen.getByRole('menu');
+    expect(within(rawMenu).queryByRole('menuitem', { name: 'Paste as Image Text' })).toBeNull();
+    expect(within(rawMenu).queryByRole('menuitem', { name: 'Paste as Path' })).toBeNull();
   });
 
   it('allows resuming paused clipboard recording directly from the empty state', async () => {
@@ -4903,17 +4890,21 @@ describe('clipboard open target', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('local-img')).toBeTruthy());
 
-    // Local image context menu includes Paste as Path and Open.
+    // Local image context menu includes Paste as Path (with ⌘↵) and Open, and omits Paste as Image Text.
     fireEvent.contextMenu(row('local-img'));
     const localMenu = screen.getByRole('menu');
-    expect(within(localMenu).getByRole('menuitem', { name: 'Paste as Path' })).toBeTruthy();
+    expect(within(localMenu).queryByRole('menuitem', { name: 'Paste as Image Text' })).toBeNull();
+    const pastePathItem = within(localMenu).getByRole('menuitem', { name: 'Paste as Path' });
+    expect(pastePathItem.querySelector('kbd')?.textContent).toBe('⌘↵');
     expect(within(localMenu).getByRole('menuitem', { name: 'Open' })).toBeTruthy();
-    fireEvent.click(within(localMenu).getByRole('menuitem', { name: 'Paste as Path' }));
+    fireEvent.click(pastePathItem);
     await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'local-img', action: 'pastePaths' }));
 
-    // Cmd+O on local image dispatches clipboard_open_target.
+    // Cmd+Enter and Cmd+O on local image dispatch pastePaths and clipboard_open_target.
     const localButton = row('local-img').querySelector<HTMLButtonElement>('.history-row-select')!;
     localButton.focus();
+    fireEvent.keyDown(localButton, { key: 'Enter', code: 'Enter', metaKey: true });
+    await waitFor(() => expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({ recordId: 'local-img', action: 'pastePaths' }));
     fireEvent.keyDown(localButton, { key: 'o', code: 'KeyO', metaKey: true });
     await waitFor(() => expect(calls('clipboard_open_target').at(-1)?.[1]).toMatchObject({ recordId: 'local-img', execute: true }));
 
@@ -5535,17 +5526,7 @@ describe('clipboard open target', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
   });
 
-  it('restores row focus after closing ⌘K HotKey popover, clears ⌘ badges when recordsEditorOpen turns true, and clears pasteOcr ActivityBeam when translate starts', async () => {
-    let resolvePasteOcr!: () => void;
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'clipboard_record_use' && (args as { action?: string })?.action === 'pasteOcr') {
-        return new Promise((resolve) => {
-          resolvePasteOcr = () => resolve({ status: 'failed', copyStatus: 'not_written', code: 'cancelled' });
-        });
-      }
-      return baseInvoke(name, args);
-    });
+  it('restores row focus after closing ⌘K HotKey popover and clears ⌘ badges when recordsEditorOpen turns true', async () => {
     records = [
       { id: 'img-1', date: '2026-11-29T00:00:00Z', kind: 'image', text: '', title: '', hasFilePaths: false, isFavorite: false, isPinned: false },
       { id: 'txt-1', date: '2026-11-29T00:00:01Z', kind: 'text', text: 'Second row', title: '', isFavorite: false, isPinned: false },
@@ -5578,13 +5559,6 @@ describe('clipboard open target', () => {
     expect(row('img-1').querySelector('.clipboard-quick-paste-hint')).toBeNull();
     await emit('window_state', { ...bridge.snapshot.window, recordsEditorOpen: false });
     expect(row('img-1').querySelector('.clipboard-quick-paste-hint')).toBeNull();
-
-    // 3) Starting Translate while pasteOcr is running cancels pastingOcr cleanly so ActivityBeam does not stick.
-    fireEvent.keyDown(rowButton, { key: 'Enter', code: 'Enter', metaKey: true });
-    await waitFor(() => expect(document.querySelector('.clipboard-panel > .activity-beam')?.getAttribute('data-visible')).toBe('true'));
-    clickRowMenu('txt-1', 'Translate');
-    await waitFor(() => expect(document.querySelector('.clipboard-panel > .activity-beam')?.getAttribute('data-visible')).not.toBe('true'));
-    resolvePasteOcr();
   });
 
   it('clears pendingDelete on session reopen, blocks Escape during cross-webview recordsEditorOpen, highlights active detail row, and restores focus after cancel', async () => {
