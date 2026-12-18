@@ -264,20 +264,6 @@ beforeEach(() => {
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;
-    if (name === 'proxy_probe') {
-      const { proxyUrl } = (args ?? {}) as { scope?: string; proxyUrl?: string };
-      try {
-        const parsed = new URL(proxyUrl ?? '');
-        const schemeOk = parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'socks5:' || parsed.protocol === 'socks5h:';
-        const pathOk = parsed.pathname === '' || parsed.pathname === '/';
-        if (schemeOk && Boolean(parsed.hostname) && pathOk && !parsed.search && !parsed.hash && !parsed.username && !parsed.password) {
-          return { ok: true, latencyMs: 28 };
-        }
-      } catch {
-        // invalid URL fails probe cleanly
-      }
-      return { ok: false };
-    }
     if (name === 'proxy_detect_system') return null;
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;
@@ -289,12 +275,6 @@ beforeEach(() => {
         swapped.primaryLanguage = current.secondaryLanguage;
       }
       const next = { ...current, ...patch, ...swapped };
-      if (patch.proxyUrl !== undefined && patch.proxyUrl !== current.proxyUrl && patch.proxyScopes === undefined) {
-        next.proxyScopes = { microsoft: false, google: false, linkPreview: false };
-      }
-      if (patch.proxyUrl === '') {
-        next.proxyScopes = { microsoft: false, google: false, linkPreview: false };
-      }
       const effectiveScopes = next.proxyScopes ?? { microsoft: false, google: false, linkPreview: false };
       next.proxyEnabled = Boolean(next.proxyUrl) && (effectiveScopes.microsoft || effectiveScopes.google || effectiveScopes.linkPreview);
       bridge.snapshot.translationPreferences = next;
@@ -393,33 +373,24 @@ beforeEach(() => {
       deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       return;
     }
-    if (name === 'clipboard_search_set') {
-      bridge.snapshot.clipboardControls.search = (args as { search: NonNullable<AppSnapshot['clipboardControls']['search']> }).search;
-      deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
-      return;
-    }
     if (name === 'clipboard_behavior_set') {
       const {
         hoverPreviewEnabled,
         hoverPreviewDelayMs,
         leftClickAction,
         middleClickAction,
-        promoteOnPaste,
         deleteConfirmPolicy,
         keepSearchOnHide,
         keepFilterOnHide,
-        clearOnQuit,
         showInvisibleCharacters,
       } = args as {
         hoverPreviewEnabled?: boolean;
         hoverPreviewDelayMs?: number;
         leftClickAction?: ClipboardLeftClickAction;
         middleClickAction?: ClipboardMiddleClickAction;
-        promoteOnPaste?: boolean;
         deleteConfirmPolicy?: DeleteConfirmPolicy;
         keepSearchOnHide?: boolean;
         keepFilterOnHide?: boolean;
-        clearOnQuit?: boolean;
         showInvisibleCharacters?: boolean;
       };
       let changed = false;
@@ -439,10 +410,6 @@ beforeEach(() => {
         bridge.snapshot.clipboardControls.middleClickAction = normalizeClipboardMiddleClickAction(middleClickAction);
         changed = true;
       }
-      if (promoteOnPaste !== undefined) {
-        bridge.snapshot.clipboardControls.promoteOnPaste = promoteOnPaste;
-        changed = true;
-      }
       if (deleteConfirmPolicy !== undefined) {
         bridge.snapshot.clipboardControls.deleteConfirmPolicy = normalizeDeleteConfirmPolicy(deleteConfirmPolicy);
         changed = true;
@@ -453,10 +420,6 @@ beforeEach(() => {
       }
       if (keepFilterOnHide !== undefined) {
         bridge.snapshot.clipboardControls.keepFilterOnHide = keepFilterOnHide;
-        changed = true;
-      }
-      if (clearOnQuit !== undefined) {
-        bridge.snapshot.clipboardControls.clearOnQuit = clearOnQuit;
         changed = true;
       }
       if (showInvisibleCharacters !== undefined) {
@@ -560,7 +523,7 @@ beforeEach(() => {
       }
       throw new Error('invalid_argument');
     }
-    if (name === 'settings_open_github') {
+    if (name === 'settings_open_github' || name === 'settings_open_support_email') {
       if (!bridge.snapshot.capabilities.clipboardOpenTarget) {
         throw new Error('platform_unavailable');
       }

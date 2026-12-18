@@ -290,7 +290,7 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     }
   });
 
-  it('keeps focus locked to the first visible item even when Auto-Detect matches primary language, and respects custom resultOrder', async () => {
+  it('keeps focus locked to the first visible item even when Auto-Detect matches primary language, and keeps fixed result tab order', async () => {
     const original = bridge.invoke.getMockImplementation()!;
     let nextSelection: { text: string; error: string | null; presentationId: number; screenshot: { id: string; width: number; height: number; capturedAtMs: number; ocrStatus: 'pending' } | null } | null = null;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -316,21 +316,21 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
       vi.useRealTimers();
     }
 
-    // Custom order with Image first: text mode skips Image and focuses the second item (Source).
+    // Legacy custom resultOrder broadcasts are ignored; order stays fixed [primary, secondary, source].
     await act(async () => {
       emit('translation_preferences_changed', {
         ...bridge.snapshot.translationPreferences,
         resultOrder: ['image', 'source', 'secondary', 'primary'],
       });
     });
-    nextSelection = { text: 'Hello custom order', error: null, presentationId: 901, screenshot: null };
+    nextSelection = { text: 'Hello fixed order', error: null, presentationId: 901, screenshot: null };
     await act(async () => { emit('selection_ready', undefined); });
-    await waitFor(() => expect(resultRow('source').dataset.selected).toBe('true'));
+    await waitFor(() => expect(resultRow('primary').dataset.selected).toBe('true'));
     expect(Array.from(document.querySelectorAll<HTMLElement>('.translation-result-row'), (el) => el.dataset.item)).toEqual([
-      'source', 'secondary', 'primary',
+      'primary', 'secondary', 'source',
     ]);
 
-    // Screenshot mode with Image first focuses Image directly and renders all 4 rows in custom order.
+    // Screenshot mode keeps fixed order [primary, secondary, source, image] and focuses Primary.
     nextSelection = {
       text: '',
       error: null,
@@ -339,9 +339,9 @@ describe('standalone translation master-detail layout and keyboard workflow', ()
     };
     await act(async () => { emit('selection_ready', undefined); });
     await act(async () => { emit('translation_screenshot_ocr_ready', { id: 'shot-first', status: 'ready', text: 'Screenshot text' }); });
-    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!.dataset.selected).toBe('true'));
+    await waitFor(() => expect(resultRow('primary').dataset.selected).toBe('true'));
     expect(Array.from(document.querySelectorAll<HTMLElement>('.translation-result-row'), (el) => el.dataset.item)).toEqual([
-      'image', 'source', 'secondary', 'primary',
+      'primary', 'secondary', 'source', 'image',
     ]);
   });
 
@@ -1738,8 +1738,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
     const stylesCss = readFileSync('src/styles.css', 'utf8');
     const settingsReduced = settingsCss.split('@media (prefers-reduced-motion: reduce)').slice(1).join('\n');
-    expect(settingsReduced).toContain('.settings-theme-swatch-dot');
-    expect(settingsReduced).toContain('.settings-theme-swatch:active .settings-theme-swatch-dot');
+    expect(settingsReduced).toContain('.appearance-theme-dot');
     expect(settingsReduced).toContain('transform: none;');
     const stylesReduced = stylesCss.split('@media (prefers-reduced-motion: reduce)')[1];
     expect(stylesReduced).toContain('.settings-theme-swatch-dot');

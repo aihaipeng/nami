@@ -7509,7 +7509,7 @@ it('unifies detail monospace code styling, preview radii/tables, translate metad
   expect(stylesCss).toMatch(/\.translation-detail-toolbar\s*\{[^}]*padding:\s*10px 10px 0 10px;/);
   expect(stylesCss).toMatch(/\.history-row\s*\{\s*position:\s*relative;/);
   expect(stylesCss).not.toContain("'Segoe UI'");
-  expect(settingsCss).toMatch(/\.storage-usage-bar\s*\{[^}]*border-radius:\s*6px;/);
+  expect(settingsCss).toMatch(/\.storage-usage-bar\s*\{[^}]*height:\s*12px;[^}]*border-radius:\s*6px;/);
 
   expect(clipboardCss).toContain('.clipboard-dialog-title-danger');
   expect(clipboardCss).toMatch(/\.clipboard-delete-confirm\s*\{[^}]*width:\s*min\(312px,/);
