@@ -117,14 +117,14 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 .flatten()
                 .map(|m| m.work_area().size.to_logical::<f64>(m.scale_factor()));
             let width = match visible.map(|s| s.width) {
-                Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(720.0, 880.0).floor(),
-                _ => 880.0,
+                Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
+                _ => 580.0,
             };
             let height = match visible.map(|s| s.height) {
-                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).clamp(440.0, 941.0).floor(),
-                _ => 941.0,
+                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).clamp(520.0, 830.0).floor(),
+                _ => 830.0,
             };
-            (width, height, 720.0, 440.0)
+            (width, height, 540.0, 520.0)
         }
         _ => return Err("invalid_argument".into()),
     };

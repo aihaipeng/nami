@@ -148,11 +148,44 @@ impl RecordPreviewLines {
     }
 }
 
+pub(crate) const MIN_HOVER_PREVIEW_DELAY_MS: u32 = 200;
 pub(crate) const DEFAULT_HOVER_PREVIEW_DELAY_MS: u32 = 1000;
-pub(crate) const MAX_HOVER_PREVIEW_DELAY_MS: u32 = 5000;
+pub(crate) const MAX_HOVER_PREVIEW_DELAY_MS: u32 = 3000;
+pub(crate) const HOVER_PREVIEW_DELAY_STEP_MS: u32 = 100;
 pub(crate) const MIN_IMAGE_HEIGHT: u16 = 32;
 pub(crate) const DEFAULT_IMAGE_HEIGHT: u16 = 50;
 pub(crate) const MAX_IMAGE_HEIGHT: u16 = 200;
+pub(crate) const ALLOWED_RETENTION_LIMITS: [u32; 6] = [0, 100, 500, 1000, 5000, 10000];
+pub(crate) const ALLOWED_RETENTION_DAYS: [Option<u32>; 6] =
+    [None, Some(1), Some(7), Some(30), Some(90), Some(365)];
+
+fn is_valid_hover_preview_delay_ms(delay_ms: u32) -> bool {
+    (MIN_HOVER_PREVIEW_DELAY_MS..=MAX_HOVER_PREVIEW_DELAY_MS).contains(&delay_ms)
+        && delay_ms.is_multiple_of(HOVER_PREVIEW_DELAY_STEP_MS)
+}
+
+pub(crate) fn is_allowed_active_history_policy(policy: HistoryPolicy) -> bool {
+    ALLOWED_RETENTION_LIMITS.contains(&policy.limit)
+        && ALLOWED_RETENTION_DAYS.contains(&policy.max_age_days)
+        && policy.max_storage_mb.is_none()
+}
+
+pub(crate) fn normalize_active_history_policy(policy: HistoryPolicy) -> HistoryPolicy {
+    let defaults = HistoryPolicy::default();
+    HistoryPolicy {
+        limit: if ALLOWED_RETENTION_LIMITS.contains(&policy.limit) {
+            policy.limit
+        } else {
+            defaults.limit
+        },
+        max_age_days: if ALLOWED_RETENTION_DAYS.contains(&policy.max_age_days) {
+            policy.max_age_days
+        } else {
+            defaults.max_age_days
+        },
+        max_storage_mb: None,
+    }
+}
 
 fn default_true() -> bool {
     true
@@ -411,10 +444,8 @@ impl ClipboardOptions {
             options.ignored_regexps = valid;
             options.compiled_regexps = compiled;
         }
-        options.ignore_secrets = db
-            .preference("clipboard_ignore_secrets")?
-            .is_some_and(|value| value == "true");
-        options.history_policy = db.clipboard_history_policy()?;
+        options.ignore_secrets = false;
+        options.history_policy = normalize_active_history_policy(db.clipboard_history_policy()?);
         options.paste_as_plain_text = db
             .preference("clipboard_paste_as_plain_text")?
             .is_some_and(|value| value == "true");
@@ -433,7 +464,7 @@ impl ClipboardOptions {
         options.hover_preview_delay_ms = db
             .preference("clipboard_hover_preview_delay_ms")?
             .and_then(|value| value.parse::<u32>().ok())
-            .filter(|delay| *delay <= MAX_HOVER_PREVIEW_DELAY_MS)
+            .filter(|delay| is_valid_hover_preview_delay_ms(*delay))
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
         options.link_preview_enabled =
             db.preference("clipboard_link_preview_enabled")?.as_deref() != Some("false");
@@ -441,8 +472,7 @@ impl ClipboardOptions {
             .preference("clipboard_smart_views")?
             .and_then(|value| serde_json::from_str::<SmartViewsOptions>(&value).ok())
             .unwrap_or_default();
-        options.promote_on_paste =
-            db.preference("clipboard_promote_on_paste")?.as_deref() != Some("false");
+        options.promote_on_paste = true;
         options.delete_confirm_policy = db
             .preference("clipboard_delete_confirm_policy")?
             .as_deref()
@@ -452,47 +482,29 @@ impl ClipboardOptions {
             db.preference("clipboard_keep_search_on_hide")?.as_deref() != Some("false");
         options.keep_filter_on_hide =
             db.preference("clipboard_keep_filter_on_hide")?.as_deref() != Some("false");
-        options.clear_on_quit = db
-            .preference("clipboard_clear_on_quit")?
-            .is_some_and(|value| value == "true");
+        options.clear_on_quit = false;
         options.show_invisible_characters = db
             .preference("clipboard_show_invisible_characters")?
             .is_some_and(|value| value == "true");
         options.max_text_size_mb = db
             .preference("clipboard_max_text_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
-            .and_then(|mb| match mb {
-                0 => Some(nami::clipboard::MAX_TEXT_CAPTURE_MB),
-                mb if (nami::clipboard::MIN_TEXT_CAPTURE_MB
-                    ..=nami::clipboard::MAX_TEXT_CAPTURE_MB)
-                    .contains(&mb) =>
-                {
-                    Some(mb)
-                }
-                _ => None,
+            .filter(|mb| {
+                (nami::clipboard::MIN_TEXT_CAPTURE_MB..=nami::clipboard::MAX_TEXT_CAPTURE_MB)
+                    .contains(mb)
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB);
         options.max_image_size_mb = db
             .preference("clipboard_max_image_size_mb")?
             .and_then(|value| value.parse::<u32>().ok())
-            .and_then(|mb| match mb {
-                0 => Some(nami::clipboard::MAX_IMAGE_CAPTURE_MB),
-                mb if (nami::clipboard::MIN_IMAGE_CAPTURE_MB
-                    ..=nami::clipboard::MAX_IMAGE_CAPTURE_MB)
-                    .contains(&mb) =>
-                {
-                    Some(mb)
-                }
-                _ => None,
+            .filter(|mb| {
+                (nami::clipboard::MIN_IMAGE_CAPTURE_MB..=nami::clipboard::MAX_IMAGE_CAPTURE_MB)
+                    .contains(mb)
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
         options.auto_image_ocr =
             db.preference("clipboard_auto_image_ocr")?.as_deref() != Some("false");
-        options.search = db
-            .preference("clipboard_search_options")?
-            .and_then(|value| serde_json::from_str::<ClipboardSearchOptions>(&value).ok())
-            .filter(|search| search.has_scope())
-            .unwrap_or_default();
+        options.search = ClipboardSearchOptions::default();
         options.records_open_focus = db
             .preference("records_open_focus")?
             .and_then(|value| serde_json::from_str(&value).ok())
@@ -1011,27 +1023,6 @@ pub async fn clipboard_ignored_types_reset(
 }
 
 #[tauri::command]
-pub async fn clipboard_ignore_secrets_set(
-    window: Webview,
-    app: AppHandle,
-    enabled: bool,
-) -> Result<bool, String> {
-    authorize(&window, &["settings"])?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
-    let state = app.state::<AppState>();
-    let _write = state.clipboard_writes.lock().await;
-    let value = enabled.to_string();
-    database(&app, move |db| {
-        db.preference_set("clipboard_ignore_secrets", &value)
-    })
-    .await?;
-    nami::lock_or_recover(&state.clipboard_options).ignore_secrets = enabled;
-    Ok(enabled)
-}
-
-#[tauri::command]
 pub async fn clipboard_ignored_regex_add(
     window: Webview,
     app: AppHandle,
@@ -1235,11 +1226,9 @@ enum BehaviorUpdate {
     HoverPreviewDelayMs(u32),
     LeftClickAction(ClipboardLeftClickAction),
     MiddleClickAction(ClipboardMiddleClickAction),
-    PromoteOnPaste(bool),
     DeleteConfirmPolicy(DeleteConfirmPolicy),
     KeepSearchOnHide(bool),
     KeepFilterOnHide(bool),
-    ClearOnQuit(bool),
     ShowInvisibleCharacters(bool),
 }
 
@@ -1250,11 +1239,9 @@ fn resolve_behavior_update(
     hover_preview_delay_ms: Option<u32>,
     left_click_action: Option<ClipboardLeftClickAction>,
     middle_click_action: Option<ClipboardMiddleClickAction>,
-    promote_on_paste: Option<bool>,
     delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
-    clear_on_quit: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(&'static str, String, bool, BehaviorUpdate), String> {
     let mut selected: Option<(&'static str, String, bool, BehaviorUpdate)> = None;
@@ -1283,7 +1270,7 @@ fn resolve_behavior_update(
         ))?;
     }
     if let Some(delay_ms) = hover_preview_delay_ms {
-        if delay_ms > MAX_HOVER_PREVIEW_DELAY_MS {
+        if !is_valid_hover_preview_delay_ms(delay_ms) {
             return Err("invalid_argument".into());
         }
         push((
@@ -1307,14 +1294,6 @@ fn resolve_behavior_update(
             action.as_str().to_owned(),
             true,
             BehaviorUpdate::MiddleClickAction(action),
-        ))?;
-    }
-    if let Some(promote) = promote_on_paste {
-        push((
-            "clipboard_promote_on_paste",
-            promote.to_string(),
-            true,
-            BehaviorUpdate::PromoteOnPaste(promote),
         ))?;
     }
     if let Some(policy) = delete_confirm_policy {
@@ -1341,14 +1320,6 @@ fn resolve_behavior_update(
             BehaviorUpdate::KeepFilterOnHide(keep_filter),
         ))?;
     }
-    if let Some(clear_quit) = clear_on_quit {
-        push((
-            "clipboard_clear_on_quit",
-            clear_quit.to_string(),
-            true,
-            BehaviorUpdate::ClearOnQuit(clear_quit),
-        ))?;
-    }
     if let Some(show_invis) = show_invisible_characters {
         push((
             "clipboard_show_invisible_characters",
@@ -1371,11 +1342,9 @@ pub async fn clipboard_behavior_set(
     hover_preview_delay_ms: Option<u32>,
     left_click_action: Option<ClipboardLeftClickAction>,
     middle_click_action: Option<ClipboardMiddleClickAction>,
-    promote_on_paste: Option<bool>,
     delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
-    clear_on_quit: Option<bool>,
     show_invisible_characters: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
@@ -1389,11 +1358,9 @@ pub async fn clipboard_behavior_set(
         hover_preview_delay_ms,
         left_click_action,
         middle_click_action,
-        promote_on_paste,
         delete_confirm_policy,
         keep_search_on_hide,
         keep_filter_on_hide,
-        clear_on_quit,
         show_invisible_characters,
     )?;
     let state = app.state::<AppState>();
@@ -1409,7 +1376,6 @@ pub async fn clipboard_behavior_set(
             }
             BehaviorUpdate::LeftClickAction(action) => options.left_click_action = action,
             BehaviorUpdate::MiddleClickAction(action) => options.middle_click_action = action,
-            BehaviorUpdate::PromoteOnPaste(promote) => options.promote_on_paste = promote,
             BehaviorUpdate::DeleteConfirmPolicy(policy) => options.delete_confirm_policy = policy,
             BehaviorUpdate::KeepSearchOnHide(keep_search) => {
                 options.keep_search_on_hide = keep_search
@@ -1417,7 +1383,6 @@ pub async fn clipboard_behavior_set(
             BehaviorUpdate::KeepFilterOnHide(keep_filter) => {
                 options.keep_filter_on_hide = keep_filter
             }
-            BehaviorUpdate::ClearOnQuit(clear_quit) => options.clear_on_quit = clear_quit,
             BehaviorUpdate::ShowInvisibleCharacters(show_invis) => {
                 options.show_invisible_characters = show_invis
             }
@@ -1524,28 +1489,6 @@ pub async fn clipboard_smart_views_set(
     }
     publish_controls(&app, &state);
     Ok(next)
-}
-
-#[tauri::command]
-pub async fn clipboard_search_set(
-    window: Webview,
-    app: AppHandle,
-    search: ClipboardSearchOptions,
-) -> Result<(), String> {
-    authorize(&window, &["settings"])?;
-    if !search.has_scope() {
-        return Err("invalid_argument".into());
-    }
-    let state = app.state::<AppState>();
-    let _write = state.shortcut_writes.lock().await;
-    let value = serde_json::to_string(&search).map_err(|_| "storage_record")?;
-    database(&app, move |db| {
-        db.preference_set("clipboard_search_options", &value)
-    })
-    .await?;
-    nami::lock_or_recover(&state.clipboard_options).search = search;
-    publish_controls(&app, &state);
-    Ok(())
 }
 
 #[tauri::command]
@@ -1697,6 +1640,7 @@ fn split_image_bytes(
 
 impl StorageInfo {
     fn from_parts(usage: StorageUsageSnapshot, policy: HistoryPolicy) -> Self {
+        let policy = normalize_active_history_policy(policy);
         Self {
             bytes: usage.bytes,
             breakdown: usage.breakdown,
@@ -1728,11 +1672,9 @@ fn sum_cache_bytes_blocking(app: &AppHandle, refs: &StorageRefs, orphan_images: 
     let orphan_blobs = refs.blob_root.as_deref().map_or(0, |dir| {
         nami::database::orphan_clipboard_blob_bytes(dir, &refs.referenced_blobs)
     });
-    let migrated_trash = crate::storage_location::migrated_trash_bytes(app);
     crate::media::app_cache_bytes(app)
         .saturating_add(orphan_images)
         .saturating_add(orphan_blobs)
-        .saturating_add(migrated_trash)
         .saturating_add(refs.sqlite_freelist_bytes)
 }
 
@@ -1918,6 +1860,9 @@ pub async fn records_cleanup_preview(
     policy: Option<HistoryPolicy>,
 ) -> Result<CleanupPreview, String> {
     authorize(&window, &["settings"])?;
+    if policy.is_some_and(|candidate| !is_allowed_active_history_policy(candidate)) {
+        return Err("invalid_argument".into());
+    }
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let root = image_root(&app).ok();
     let (mut preview, refs) = database(&app, move |db| {
@@ -1947,6 +1892,9 @@ pub async fn records_cleanup_apply(
     token: String,
 ) -> Result<CleanupResult, String> {
     authorize(&window, &["settings"])?;
+    if policy.is_some_and(|candidate| !is_allowed_active_history_policy(candidate)) {
+        return Err("invalid_argument".into());
+    }
     let categories = categories.unwrap_or(0);
     let clear_cache = clear_cache.unwrap_or(false);
     if (policy.is_some() && (categories != 0 || clear_cache))
@@ -2200,7 +2148,6 @@ pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
         })
         .await
         {
-            let app_for_trash = app.clone();
             let (orphan_bytes, orphan_paths) = tauri::async_runtime::spawn_blocking(move || {
                 let (_img_files, img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
                     &root,
@@ -2215,14 +2162,7 @@ pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
                     )
                     .1
                 });
-                let (_trash_files, trash_bytes) =
-                    crate::storage_location::cleanup_all_migrated_trash(&app_for_trash);
-                (
-                    img_bytes
-                        .saturating_add(blob_bytes)
-                        .saturating_add(trash_bytes),
-                    paths,
-                )
+                (img_bytes.saturating_add(blob_bytes), paths)
             })
             .await
             .unwrap_or((0, Vec::new()));
@@ -2666,9 +2606,10 @@ mod tests {
         assert!(options.ignores_pasteboard_type("org.example.SecretType"));
         assert!(options.ignores_pasteboard_type("com.apple.is-remote-clipboard"));
         assert!(!options.ignores_pasteboard_type("org.example.Other"));
-        assert!(options.ignore_secrets);
+        // Secret-pattern filtering was removed from settings so legacy true must not take effect.
+        assert!(!options.ignore_secrets);
         assert!(options.ignores_text("sk-abcdef12"));
-        assert!(options.ignores_text("-----BEGIN OPENSSH PRIVATE KEY-----\nabc"));
+        assert!(!options.ignores_text("-----BEGIN OPENSSH PRIVATE KEY-----\nabc"));
         assert!(!options.ignores_text("plain note"));
         assert_eq!(options.ignored_regexps, vec!["^sk-[A-Za-z0-9]{6,}$"]);
     }
@@ -2700,10 +2641,13 @@ mod tests {
         assert_eq!(controls.hover_preview_delay_ms, 1000);
 
         for (stored, expected) in [
-            ("0", 0),
+            ("0", DEFAULT_HOVER_PREVIEW_DELAY_MS),
+            ("100", DEFAULT_HOVER_PREVIEW_DELAY_MS),
+            ("200", 200),
+            ("250", DEFAULT_HOVER_PREVIEW_DELAY_MS),
             ("500", 500),
-            ("5000", 5000),
-            ("5001", DEFAULT_HOVER_PREVIEW_DELAY_MS),
+            ("3000", 3000),
+            ("3001", DEFAULT_HOVER_PREVIEW_DELAY_MS),
             ("-10", DEFAULT_HOVER_PREVIEW_DELAY_MS),
             ("invalid", DEFAULT_HOVER_PREVIEW_DELAY_MS),
         ] {
@@ -2875,7 +2819,7 @@ mod tests {
         );
 
         for (stored, expected) in [
-            ("0", nami::clipboard::MAX_TEXT_CAPTURE_MB),
+            ("0", nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB),
             ("1", 1),
             ("4", 4),
             ("16", 16),
@@ -2890,7 +2834,7 @@ mod tests {
         }
 
         for (stored, expected) in [
-            ("0", nami::clipboard::MAX_IMAGE_CAPTURE_MB),
+            ("0", nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB),
             ("1", 1),
             ("32", 32),
             ("64", 64),
@@ -3053,7 +2997,8 @@ mod tests {
         db.preference_set("clipboard_keep_filter_on_hide", "false")
             .unwrap();
         let configured = ClipboardOptions::load(&db).unwrap();
-        assert!(!configured.promote_on_paste);
+        // promote_on_paste is fixed true regardless of legacy DB overrides.
+        assert!(configured.promote_on_paste);
         assert_eq!(
             configured.delete_confirm_policy,
             DeleteConfirmPolicy::Always
@@ -3061,7 +3006,7 @@ mod tests {
         assert!(!configured.keep_search_on_hide);
         assert!(!configured.keep_filter_on_hide);
         let controls = serde_json::to_value(configured.controls()).unwrap();
-        assert_eq!(controls["promoteOnPaste"], false);
+        assert_eq!(controls["promoteOnPaste"], true);
         assert_eq!(controls["deleteConfirmPolicy"], "always");
         assert_eq!(controls["keepSearchOnHide"], false);
         assert_eq!(controls["keepFilterOnHide"], false);
@@ -3076,12 +3021,62 @@ mod tests {
     }
 
     #[test]
+    fn active_history_policy_enforces_preset_limits_periods_and_drops_storage_cap() {
+        let valid = HistoryPolicy {
+            limit: 1000,
+            max_age_days: Some(30),
+            max_storage_mb: None,
+        };
+        assert!(super::is_allowed_active_history_policy(valid));
+        assert_eq!(super::normalize_active_history_policy(valid), valid);
+
+        assert!(!super::is_allowed_active_history_policy(HistoryPolicy {
+            limit: 250,
+            max_age_days: Some(30),
+            max_storage_mb: None,
+        }));
+        assert!(!super::is_allowed_active_history_policy(HistoryPolicy {
+            limit: 1000,
+            max_age_days: Some(14),
+            max_storage_mb: None,
+        }));
+        assert!(!super::is_allowed_active_history_policy(HistoryPolicy {
+            limit: 1000,
+            max_age_days: Some(30),
+            max_storage_mb: Some(256),
+        }));
+
+        assert_eq!(
+            super::normalize_active_history_policy(HistoryPolicy {
+                limit: 250,
+                max_age_days: Some(30),
+                max_storage_mb: Some(256),
+            }),
+            HistoryPolicy {
+                limit: HistoryPolicy::default().limit,
+                max_age_days: Some(30),
+                max_storage_mb: None,
+            }
+        );
+        assert_eq!(
+            super::normalize_active_history_policy(HistoryPolicy {
+                limit: 5000,
+                max_age_days: Some(14),
+                max_storage_mb: Some(128),
+            }),
+            HistoryPolicy {
+                limit: 5000,
+                max_age_days: None,
+                max_storage_mb: None,
+            }
+        );
+    }
+
+    #[test]
     fn behavior_update_validates_single_field() {
         // 0 fields -> invalid_argument
         assert_eq!(
-            resolve_behavior_update(
-                None, None, None, None, None, None, None, None, None, None, None
-            ),
+            resolve_behavior_update(None, None, None, None, None, None, None, None, None),
             Err("invalid_argument".into())
         );
 
@@ -3089,56 +3084,34 @@ mod tests {
         assert_eq!(
             resolve_behavior_update(
                 None,
-                None,
-                None,
-                None,
-                None,
-                Some(false),
-                None,
                 Some(true),
                 None,
+                None,
+                None,
+                None,
+                Some(true),
                 None,
                 None
             ),
             Err("invalid_argument".into())
         );
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                Some(true)
-            ),
+            resolve_behavior_update(None, None, Some(250), None, None, None, None, None, None),
+            Err("invalid_argument".into())
+        );
+        assert_eq!(
+            resolve_behavior_update(None, None, Some(3100), None, None, None, None, None, None),
             Err("invalid_argument".into())
         );
 
-        // Valid Batch 1 updates resolve to exact DB keys, values, and broadcast=true
+        // Valid updates resolve to exact DB keys, values, and broadcast=true
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(false),
-                None,
-                None,
-                None,
-                None,
-                None
-            ),
+            resolve_behavior_update(None, None, Some(200), None, None, None, None, None, None),
             Ok((
-                "clipboard_promote_on_paste",
-                "false".into(),
+                "clipboard_hover_preview_delay_ms",
+                "200".into(),
                 true,
-                BehaviorUpdate::PromoteOnPaste(false)
+                BehaviorUpdate::HoverPreviewDelayMs(200)
             ))
         );
         assert_eq!(
@@ -3148,9 +3121,7 @@ mod tests {
                 None,
                 None,
                 None,
-                None,
                 Some(DeleteConfirmPolicy::Never),
-                None,
                 None,
                 None,
                 None
@@ -3163,19 +3134,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None,
-                None
-            ),
+            resolve_behavior_update(None, None, None, None, None, None, Some(true), None, None),
             Ok((
                 "clipboard_keep_search_on_hide",
                 "true".into(),
@@ -3184,19 +3143,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None
-            ),
+            resolve_behavior_update(None, None, None, None, None, None, None, Some(true), None),
             Ok((
                 "clipboard_keep_filter_on_hide",
                 "true".into(),
@@ -3204,43 +3151,8 @@ mod tests {
                 BehaviorUpdate::KeepFilterOnHide(true)
             ))
         );
-
-        // Valid Batch 2 updates resolve to exact DB keys, values, and broadcast=true
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None
-            ),
-            Ok((
-                "clipboard_clear_on_quit",
-                "true".into(),
-                true,
-                BehaviorUpdate::ClearOnQuit(true)
-            ))
-        );
-        assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(true)
-            ),
+            resolve_behavior_update(None, None, None, None, None, None, None, None, Some(true)),
             Ok((
                 "clipboard_show_invisible_characters",
                 "true".into(),
@@ -3280,10 +3192,11 @@ mod tests {
             db.preference_set(key, "true").unwrap();
         }
         let enabled = ClipboardOptions::load(&db).unwrap();
-        assert!(enabled.clear_on_quit);
+        // clear_on_quit is fixed false regardless of legacy DB values.
+        assert!(!enabled.clear_on_quit);
         assert!(enabled.show_invisible_characters);
         let controls = serde_json::to_value(enabled.controls()).unwrap();
-        assert_eq!(controls["clearOnQuit"], true);
+        assert_eq!(controls["clearOnQuit"], false);
         assert_eq!(controls["showInvisibleCharacters"], true);
     }
 
@@ -3475,11 +3388,11 @@ mod tests {
         )
         .unwrap();
         let restored = ClipboardOptions::load(&dst).unwrap();
-        assert!(!restored.promote_on_paste);
+        assert!(restored.promote_on_paste);
         assert_eq!(restored.delete_confirm_policy, DeleteConfirmPolicy::Never);
         assert!(restored.keep_search_on_hide);
         assert!(restored.keep_filter_on_hide);
-        assert!(restored.clear_on_quit);
+        assert!(!restored.clear_on_quit);
         assert!(restored.show_invisible_characters);
 
         // Legacy backup without Batch 1 / Batch 2 keys falls back to defaults cleanly.
@@ -3585,7 +3498,9 @@ mod tests {
         assert_eq!(options.max_text_size_mb, 12);
         assert_eq!(options.max_image_size_mb, 48);
         assert!(options.paste_as_plain_text);
-        assert!(options.clear_on_quit);
+        assert!(!options.clear_on_quit);
+        assert!(options.promote_on_paste);
+        assert_eq!(options.search, ClipboardSearchOptions::default());
 
         // 1. Paste & Actions reset leaves Display & Preview and Window & Search untouched.
         let paste_entries = paste_actions_reset_entries(true);
@@ -3619,7 +3534,7 @@ mod tests {
             reloaded.records_open_focus,
             RecordsOpenFocus::List
         ));
-        assert_ne!(reloaded.search, ClipboardSearchOptions::default());
+        assert_eq!(reloaded.search, ClipboardSearchOptions::default());
         assert!(!reloaded.keep_search_on_hide);
         assert!(!reloaded.keep_filter_on_hide);
 
@@ -3645,7 +3560,7 @@ mod tests {
             after_display.records_open_focus,
             RecordsOpenFocus::List
         ));
-        assert_ne!(after_display.search, ClipboardSearchOptions::default());
+        assert_eq!(after_display.search, ClipboardSearchOptions::default());
         assert!(!after_display.keep_search_on_hide);
         assert!(!after_display.keep_filter_on_hide);
 

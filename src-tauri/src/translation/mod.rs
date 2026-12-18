@@ -1,11 +1,10 @@
 use reqwest::{Client, Response};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 pub mod apple;
@@ -31,114 +30,6 @@ const TRANSLATION_TIMEOUT: &str = "The translation request timed out. Try again.
 pub const ALL_ENGINES_FAILED: &str = "All translation services failed.";
 pub const TRANSLATION_RETRY_LIMIT: usize = 3;
 const TRANSLATION_RETRY_DELAY: Duration = Duration::from_millis(300);
-const PROXY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CONCURRENT_PROXY_PROBES: usize = 6;
-const LINK_PREVIEW_PROBE_URL: &str = "https://www.google.com/generate_204";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProxyProbeScope {
-    Microsoft,
-    Google,
-    LinkPreview,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProxyProbeResult {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub latency_ms: Option<u64>,
-}
-
-impl ProxyProbeResult {
-    const FAILED: Self = Self {
-        ok: false,
-        latency_ms: None,
-    };
-}
-
-fn proxy_probe_semaphore() -> &'static Semaphore {
-    static SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
-    SEMAPHORE.get_or_init(|| Semaphore::new(MAX_CONCURRENT_PROXY_PROBES))
-}
-
-async fn run_probe_request(client: &Client, scope: ProxyProbeScope) -> bool {
-    match scope {
-        ProxyProbeScope::Microsoft => {
-            let Ok(response) = edge::request_multi(client, &["hi"], "en", &["zh-CN"])
-                .send()
-                .await
-            else {
-                return false;
-            };
-            let Ok(data) = response_bytes(response).await else {
-                return false;
-            };
-            edge::parse_multi(&data, 1, "en", &["zh-CN"]).is_ok_and(|parsed| {
-                parsed
-                    .columns
-                    .first()
-                    .and_then(|col| col.first())
-                    .is_some_and(|text| !text.trim().is_empty())
-            })
-        }
-        ProxyProbeScope::Google => {
-            let Ok(response) = google::request(client, &["hi"], "en", "zh-CN").send().await else {
-                return false;
-            };
-            let Ok(data) = response_bytes(response).await else {
-                return false;
-            };
-            google::parse(&data, 1, "en")
-                .is_ok_and(|rows| rows.first().is_some_and(|row| !row.text.trim().is_empty()))
-        }
-        ProxyProbeScope::LinkPreview => {
-            let Ok(response) = client.get(LINK_PREVIEW_PROBE_URL).send().await else {
-                return false;
-            };
-            response.status() == reqwest::StatusCode::NO_CONTENT
-        }
-    }
-}
-
-pub async fn probe_proxy(scope: ProxyProbeScope, proxy_url: &str) -> ProxyProbeResult {
-    let Ok(Some(proxy)) = configured_proxy(proxy_url, true) else {
-        return ProxyProbeResult::FAILED;
-    };
-    let Ok(client) = Client::builder()
-        .user_agent("Nami/0.1")
-        .connect_timeout(PROXY_PROBE_TIMEOUT)
-        .timeout(PROXY_PROBE_TIMEOUT)
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .proxy(proxy)
-        .build()
-    else {
-        return ProxyProbeResult::FAILED;
-    };
-    let Ok(Ok(_permit)) =
-        tokio::time::timeout(PROXY_PROBE_TIMEOUT, proxy_probe_semaphore().acquire()).await
-    else {
-        return ProxyProbeResult::FAILED;
-    };
-    let started = std::time::Instant::now();
-    let ok = tokio::time::timeout(PROXY_PROBE_TIMEOUT, run_probe_request(&client, scope))
-        .await
-        .unwrap_or(false);
-    if ok {
-        let latency_ms = u64::try_from(started.elapsed().as_millis())
-            .unwrap_or(u64::MAX)
-            .max(1);
-        ProxyProbeResult {
-            ok: true,
-            latency_ms: Some(latency_ms),
-        }
-    } else {
-        ProxyProbeResult::FAILED
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineId {
@@ -1749,31 +1640,6 @@ mod tests {
             .unwrap();
         assert_eq!(result.errors, vec![None]);
         assert_eq!(result.translations, vec![input]);
-    }
-
-    #[tokio::test]
-    async fn proxy_probe_rejects_malformed_and_credentialed_urls_immediately() {
-        for bad in [
-            "",
-            "http://not-valid:abc",
-            "ftp://127.0.0.1:21",
-            "http://user:pass@127.0.0.1:7890",
-        ] {
-            for scope in [
-                ProxyProbeScope::Microsoft,
-                ProxyProbeScope::Google,
-                ProxyProbeScope::LinkPreview,
-            ] {
-                let result = probe_proxy(scope, bad).await;
-                assert_eq!(
-                    result,
-                    ProxyProbeResult {
-                        ok: false,
-                        latency_ms: None,
-                    }
-                );
-            }
-        }
     }
 
     #[tokio::test]
