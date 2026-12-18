@@ -10274,9 +10274,9 @@ return {ready:rows.length===8&&headerless,rowCount:rows.length,headerless,icons}
         }
         samples.push(rows_check);
         for (id, expected_format) in [
-            ("kind-link", "Link"),
-            ("kind-email", "Email"),
-            ("kind-color", "Color"),
+            ("kind-link", "Text · Link"),
+            ("kind-email", "Text · Email"),
+            ("kind-color", "Text · Color"),
         ] {
             evaluate_view_dom(
                 app,
