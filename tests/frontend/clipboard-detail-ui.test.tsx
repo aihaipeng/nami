@@ -2932,19 +2932,19 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   const rendered = render(<ClipboardDetail snapshot={snapshot} native t={translator('en')} command={async () => {}} activity={vi.fn()} />);
   const typeValue = (root: HTMLElement) => root.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
 
-  await waitFor(() => expect(typeValue(pane())).toBe('Link'));
+  await waitFor(() => expect(typeValue(pane())).toBe('Text · Link'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('25');
   expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
   await emit('clipboard_changed', 2);
-  await waitFor(() => expect(typeValue(pane())).toBe('Email'));
+  await waitFor(() => expect(typeValue(pane())).toBe('Text · Email'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('17');
   expect(pane().querySelector('.clipboard-detail-text svg')).toBeNull();
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'color', text: '#ff6b00', characterCount: 7, date: sampleDate };
   await emit('clipboard_changed', 3);
-  await waitFor(() => expect(typeValue(pane())).toBe('Color'));
+  await waitFor(() => expect(typeValue(pane())).toBe('Text · Color'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('7');
 
   // Text records with stored rich formatting use unified Text type label and keep Characters.
@@ -2975,14 +2975,14 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   // Editing plain text from Link to ordinary text updates Type immediately to Text.
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test/edit', characterCount: 25, date: sampleDate };
   await emit('clipboard_changed', 8);
-  await waitFor(() => expect(typeValue(pane())).toBe('Link'));
+  await waitFor(() => expect(typeValue(pane())).toBe('Text · Link'));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Note' }));
   const contentBox = await screen.findByRole('textbox', { name: 'Content' });
   fireEvent.change(contentBox, { target: { value: 'Plain text note' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   await waitFor(() => expect(typeValue(pane())).toBe('Text'));
 
-  // Chinese locale renders 文本 / 图片 / 文件 / 网址 / 邮箱 / 色值.
+  // Chinese locale renders 文本 / 图片 / 文件 / 文本 · 网址 / 文本 · 邮箱 / 文本 · 色值.
   rendered.unmount();
   const zhSnapshot = {
     ...bridge.snapshot,
@@ -2992,15 +2992,15 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test', characterCount: 20, date: sampleDate };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
   const zhPane = screen.getByRole('region', { name: '剪贴板预览' });
-  await waitFor(() => expect(typeValue(zhPane)).toBe('网址'));
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文本 · 网址'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
   await emit('clipboard_changed', 9);
-  await waitFor(() => expect(typeValue(zhPane)).toBe('邮箱'));
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文本 · 邮箱'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'color', text: 'rgb(12 34 56)', characterCount: 13, date: sampleDate };
   await emit('clipboard_changed', 10);
-  await waitFor(() => expect(typeValue(zhPane)).toBe('色值'));
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文本 · 色值'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: undefined, text: '普通文本', hasRichText: true, characterCount: 4, date: sampleDate };
   await emit('clipboard_changed', 11);
@@ -3117,7 +3117,7 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
   expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://github.com/aihaipeng/opencode-skills-tui');
   expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe(previewResponse.title);
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Link');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text · Link');
 
   records[1] = {
     ...first(),
@@ -3133,7 +3133,7 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('team@example.com'));
   expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Email');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text · Email');
 
   records[1] = {
     ...first(),
@@ -3149,7 +3149,7 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-color')).toBeTruthy());
   expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Color');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text · Color');
 });
 
 it.each([
@@ -3220,7 +3220,7 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   };
   await emit('clipboard_changed', 2);
   await waitFor(() => expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('mailto:team@example.com'));
-  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Email');
+  expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text · Email');
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="characters"] > span:last-child')?.textContent).toBe('23');
   expect(within(detail).queryByRole('button', { name: 'Translate' })).toBeNull();
   await new Promise((resolve) => window.setTimeout(resolve, 260));
@@ -3457,7 +3457,7 @@ it('displays unified Email type metadata regardless of email domain', async () =
   ];
   const rendered = direct();
   const typeMeta = () => rendered.container.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent;
-  await waitFor(() => expect(typeMeta()).toBe('Email'));
+  await waitFor(() => expect(typeMeta()).toBe('Text · Email'));
 
   const rerenderDetail = (clipboardDetailId: string, locale: 'en' | 'zh-CN') => rendered.rerender(
     <ClipboardDetail
@@ -3470,19 +3470,19 @@ it('displays unified Email type metadata regardless of email domain', async () =
   );
 
   rerenderDetail('second', 'en');
-  await waitFor(() => expect(typeMeta()).toBe('Email'));
+  await waitFor(() => expect(typeMeta()).toBe('Text · Email'));
 
   rerenderDetail('third', 'en');
-  await waitFor(() => expect(typeMeta()).toBe('Email'));
+  await waitFor(() => expect(typeMeta()).toBe('Text · Email'));
 
   rerenderDetail('first', 'zh-CN');
-  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
+  await waitFor(() => expect(typeMeta()).toBe('文本 · 邮箱'));
 
   rerenderDetail('second', 'zh-CN');
-  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
+  await waitFor(() => expect(typeMeta()).toBe('文本 · 邮箱'));
 
   rerenderDetail('third', 'zh-CN');
-  await waitFor(() => expect(typeMeta()).toBe('邮箱'));
+  await waitFor(() => expect(typeMeta()).toBe('文本 · 邮箱'));
 });
 
 it('refetches active link preview on clipboard_cache_cleared', async () => {

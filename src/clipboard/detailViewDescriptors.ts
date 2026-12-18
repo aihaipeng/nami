@@ -55,6 +55,12 @@ export function formatSize(bytes: number) {
     : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
 }
 
+const TEXT_SUBTYPE_LABEL_KEYS: Record<ClipboardTextSubtype, MessageKey> = {
+  link: 'clipboardFormatLink',
+  email: 'clipboardFormatEmail',
+  color: 'clipboardFormatColor',
+};
+
 export function resolveDetailTypeLabel(
   record: ClipboardDetailData | null,
   subtype: ClipboardTextSubtype | null,
@@ -63,10 +69,9 @@ export function resolveDetailTypeLabel(
   if (!record) return null;
   if (record.kind === 'image') return t('clipboardImage');
   if (record.kind === 'files') return t((record.filesTotalCount ?? record.files.length) > 1 ? 'clipboardFiles' : 'clipboardFile');
-  if (subtype === 'link') return t('clipboardFormatLink');
-  if (subtype === 'email') return t('clipboardFormatEmail');
-  if (subtype === 'color') return t('clipboardFormatColor');
-  return t('text');
+  const base = t('text');
+  const subtypeKey = subtype ? TEXT_SUBTYPE_LABEL_KEYS[subtype] : undefined;
+  return subtypeKey ? `${base} · ${t(subtypeKey)}` : base;
 }
 
 export function resolveDetailSizeLabel(
