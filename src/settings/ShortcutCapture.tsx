@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Trash2 } from 'lucide-react';
+import { X } from 'lucide-react';
 import type { AppSnapshot } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
 import { bindingFromEvent, keycapLabels, modifierKey, shortcutActions, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
+import { SettingsHelpTip } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
 export type TranslationGlobalAction = 'openTranslation' | 'screenshotTranslation';
@@ -119,24 +120,8 @@ export function useGlobalShortcutRecorder({
   };
 }
 
-export function ReadOnlyShortcutRow({ title, unavailable, dimmed, chords }: {
-  title: string; unavailable?: string; dimmed?: boolean; chords: readonly (readonly string[])[];
-}) {
-  return <div className="settings-field settings-shortcut-row" data-readonly="true" data-dimmed={dimmed || undefined}>
-    <div className="settings-field-main">
-      <span className="settings-field-content">{title}</span>
-    </div>
-    {unavailable ? <span className="settings-badge">{unavailable}</span> : <span className="keycaps">
-      {chords.map((keys, groupIndex) => <Fragment key={`${groupIndex}-${keys.join('+')}`}>
-        {groupIndex > 0 && <span className="settings-shortcut-sep" aria-hidden="true">/</span>}
-        {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
-      </Fragment>)}
-    </span>}
-  </div>;
-}
-
-export function ShortcutRow({ title, subtitle, unavailable, label, binding, macos, recording, dimmed, saving, onToggle, onClear, t }: {
-  title: string; subtitle?: string; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
+export function ShortcutRow({ title, help, subtitle, unavailable, label, binding, macos, recording, dimmed, saving, onToggle, onClear, t }: {
+  title: string; help?: string; subtitle?: string; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
   recording: boolean; dimmed?: boolean; saving?: boolean;
   onToggle: () => void; onClear: () => void; t: Translate;
 }) {
@@ -154,41 +139,36 @@ export function ShortcutRow({ title, subtitle, unavailable, label, binding, maco
       return <span className="settings-badge">{unavailable}</span>;
     }
     const isBound = Boolean(binding && !recording);
-    return <>
-      <div
-        className="settings-recorder-wrap"
-        data-recording={recording ? 'true' : undefined}
+    return <div
+      className="settings-recorder-wrap"
+      data-recording={recording ? 'true' : undefined}
+      data-bound={isBound ? 'true' : undefined}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        className={isBound ? 'settings-recorder settings-shortcut-bound' : 'settings-recorder'}
+        aria-label={isBound ? `${label}: ${keys.join(' ')}` : label}
+        aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
+        aria-pressed={recording}
+        aria-disabled={saving || undefined}
+        onClick={() => { if (!saving) onToggle(); }}
       >
-        <button
-          ref={trigger}
-          type="button"
-          className={isBound ? 'settings-recorder settings-shortcut-bound' : 'settings-recorder'}
-          aria-label={isBound ? `${label}: ${keys.join(' ')}` : label}
-          aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
-          aria-pressed={recording}
-          aria-disabled={saving || undefined}
-          onClick={() => { if (!saving) onToggle(); }}
-        >
-          {isBound ? (
-            <span className="keycaps">
-              {keys.map((key, keyIndex) => <kbd key={`${keyIndex}-${key}`} data-single={[...key].length === 1 ? 'true' : undefined}>{key}</kbd>)}
-            </span>
-          ) : (
-            <span className={recording ? 'settings-recorder-prompt' : 'settings-recorder-empty'}>
-              {recording ? t('pressShortcut') : t('addShortcut')}
-            </span>
-          )}
-        </button>
-        <span className="sr-only" aria-live="polite" aria-atomic="true">
-          {recording ? t('shortcutRecordingInstructions') : ''}
-        </span>
-      </div>
+        {isBound ? (
+          <span className="settings-shortcut-keys">
+            {keys.join(' ')}
+          </span>
+        ) : (
+          <span className={recording ? 'settings-recorder-prompt' : 'settings-recorder-empty'}>
+            {recording ? t('pressShortcut') : t('addShortcut')}
+          </span>
+        )}
+      </button>
       {isBound && (
         <button
           type="button"
           className="settings-shortcut-delete"
           aria-label={t('clearShortcutActionAriaLabel').replace('{action}', title)}
-          title={t('clearShortcut')}
           disabled={saving}
           onClick={() => {
             if (saving) return;
@@ -196,15 +176,23 @@ export function ShortcutRow({ title, subtitle, unavailable, label, binding, maco
             onClear();
           }}
         >
-          <Trash2 aria-hidden="true" />
+          <X aria-hidden="true" />
         </button>
       )}
-    </>;
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {recording ? t('shortcutRecordingInstructions') : ''}
+      </span>
+    </div>;
   };
 
   return <div className="settings-field settings-shortcut-row" data-dimmed={dimmed || undefined}>
     <div className="settings-field-main">
-      <span className="settings-field-content">{title}</span>
+      {help
+        ? <div className="settings-field-label-row">
+            <span className="settings-field-content">{title}</span>
+            <SettingsHelpTip text={help} />
+          </div>
+        : <span className="settings-field-content">{title}</span>}
       {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
     </div>
     {renderControl()}

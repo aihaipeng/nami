@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronsUpDown, Search } from 'lucide-react';
 import { FloatingPanel, restorePanelFocus } from './FloatingPanel';
 import { normalizeSearchText } from './runtimeLanguages';
 import type { Translate } from './i18n';
@@ -10,7 +10,7 @@ function nextWrappedIndex(current: number, step: 1 | -1, length: number): number
 }
 
 export function SearchableDropdown({ value, onChange, label, items, t, side = 'top', align = 'start', swallowOutside = false, open, onOpenChange, searchable = true, id: triggerId, capsule = false, settings = false, menuWidth = 200, hiddenTrigger = false, disabled = false, description, valueLabel, iconTrigger, triggerTitle, triggerClassName, selectFocusTarget, onRestoreFocus, triggerTabIndex, preventTriggerMouseFocus = false, showTooltip = true }: {
-  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; searchText?: string; icon?: string; monochrome?: boolean; leading?: ReactNode }[];
+  value: string; onChange: (value: string) => void; label: string; items: readonly { code: string; name: string; hint?: string; searchText?: string; icon?: string; monochrome?: boolean; leading?: ReactNode }[];
   t: Translate; side?: 'top' | 'bottom'; align?: 'start' | 'center' | 'end'; swallowOutside?: boolean; open: boolean; onOpenChange: (open: boolean) => void; searchable?: boolean; id?: string; capsule?: boolean; settings?: boolean; menuWidth?: number;
   hiddenTrigger?: boolean; disabled?: boolean; description?: string; valueLabel?: string; iconTrigger?: ReactNode; triggerTitle?: string; triggerClassName?: string; selectFocusTarget?: RefObject<HTMLElement | null>; onRestoreFocus?: () => void; triggerTabIndex?: number; preventTriggerMouseFocus?: boolean; showTooltip?: boolean;
 }) {
@@ -52,7 +52,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
   }, [open, value]);
   useEffect(() => {
     if (!open || !scrollActiveIntoView.current) return;
-    list.current?.querySelector<HTMLElement>('[data-active=true]')?.scrollIntoView({ block: 'nearest' });
+    list.current?.querySelector<HTMLElement>('[data-active=true]')?.scrollIntoView?.({ block: 'center' });
   }, [active, open]);
   useLayoutEffect(() => {
     if (!open) return;
@@ -96,7 +96,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           : !valueLabel && selectedOption?.icon
             ? <span className="language-option-label"><ServiceMark icon={selectedOption.icon} monochrome={selectedOption.monochrome} className="language-option-icon" /><span className="language-picker-text">{selected}</span></span>
             : <span>{selected}</span>}
-        <ChevronDown aria-hidden="true" />
+        {settings ? <ChevronsUpDown aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
       </>}
     </button>
     {open && <FloatingPanel anchor={trigger} onRestoreFocus={onRestoreFocus} onClose={() => onOpenChange(false)} label={label} role="dialog" width={menuWidth} side={side} align={align} swallowOutside={swallowOutside} className={settings ? 'language-popover settings-popover' : 'language-popover'} dismissOnSettingsScroll={settings}>
@@ -154,10 +154,12 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           }}
           onMouseDown={(event) => event.preventDefault()} onClick={() => choose(option.code)}>
           {option.leading
-            ? <span className="language-option-label">{option.leading}<span>{option.name}</span></span>
+            ? <span className="language-option-label">{option.leading}<span>{option.name}</span>{option.hint && <span className="language-option-hint">{option.hint}</span>}</span>
             : option.icon
-              ? <span className="language-option-label"><ServiceMark icon={option.icon} monochrome={option.monochrome} className="language-option-icon" /><span>{option.name}</span></span>
-              : <span>{option.name}</span>}
+              ? <span className="language-option-label"><ServiceMark icon={option.icon} monochrome={option.monochrome} className="language-option-icon" /><span>{option.name}</span>{option.hint && <span className="language-option-hint">{option.hint}</span>}</span>
+              : option.hint
+                ? <span className="language-option-label"><span>{option.name}</span><span className="language-option-hint">{option.hint}</span></span>
+                : <span>{option.name}</span>}
           {value === option.code && <Check aria-hidden="true" />}
         </button>)}
         {!visible.length && <div className="language-no-results">{t('noMatches')}</div>}

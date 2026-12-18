@@ -6,8 +6,6 @@ import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState'
 
 export interface StorageLocationInfo {
   dataDir: string;
-  defaultDataDir: string;
-  isCustomDataDir: boolean;
   logDir: string;
 }
 
@@ -63,9 +61,7 @@ export function useStorageLocationInfo(locationsAvailable: boolean, t: Translate
 
   return {
     location,
-    setLocation,
     locationError,
-    setLocationError,
     reloadLocation,
     locationBusy: taskState.locationBusy,
     openDirectory,

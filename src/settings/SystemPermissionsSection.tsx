@@ -17,7 +17,7 @@ export function SystemPermissionsSection({
       granted: snapshot.accessibility,
       settingKey: 'system.accessibility',
       label: t('accessibility'),
-      subtitle: t('accessibilityPermissionSubtitle'),
+      help: t('accessibilityPermissionSubtitle'),
       actionLabel: t('requestPermission'),
     },
     {
@@ -26,7 +26,7 @@ export function SystemPermissionsSection({
       granted: snapshot.screenRecording,
       settingKey: 'system.screenRecording',
       label: t('screenRecording'),
-      subtitle: t('screenRecordingPermissionSubtitle'),
+      help: t('screenRecordingPermissionSubtitle'),
       actionLabel: t('requestPermission'),
     },
     {
@@ -35,7 +35,7 @@ export function SystemPermissionsSection({
       granted: snapshot.fullDiskAccess,
       settingKey: 'system.fullDiskAccess',
       label: t('fullDiskAccess'),
-      subtitle: t('fullDiskAccessPermissionSubtitle'),
+      help: t('fullDiskAccessPermissionSubtitle'),
       actionLabel: t('openSystemSettings'),
     },
   ].filter((row) => row.available);
@@ -50,20 +50,22 @@ export function SystemPermissionsSection({
     </div>
     {rows.length > 0 ? <div className="settings-group">
       {rows.map((row) => <div key={row.id} className="settings-search-row" data-setting-key={row.settingKey}>
-        <SettingsField label={row.label} subtitle={row.subtitle}>
-          <div className="settings-field-actions">
-            <span className="settings-badge" data-state={row.granted ? 'granted' : undefined}>
-              {row.granted ? <><Check aria-hidden="true" />{t('granted')}</> : t('notGranted')}
+        <SettingsField label={row.label} help={row.help}>
+          {row.granted ? (
+            <span className="settings-perm-pill" data-state="granted">
+              <Check aria-hidden="true" />
+              <span>{t('granted')}</span>
             </span>
-            {!row.granted && <button
+          ) : (
+            <button
               type="button"
-              className="settings-action"
+              className="settings-perm-pill settings-perm-action"
               disabled={!native}
               onClick={() => request(row.id)}
             >
               {row.actionLabel}
-            </button>}
-          </div>
+            </button>
+          )}
         </SettingsField>
       </div>)}
     </div> : <p className="settings-callout" data-setting-key="system.accessibility">{t('settingsPermissionUnavailable')}</p>}

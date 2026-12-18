@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, HelpCircle } from 'lucide-react';
 import type { WindowPositionMode } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
 
@@ -12,10 +13,92 @@ export function windowPositionItems(t: Translate): readonly { code: WindowPositi
   ];
 }
 
-/** Shared row layout enforcing uniform alignment, subtitles, and dimmed states across settings pages. */
+/** Compact '?' icon trigger that renders a viewport-clamped tooltip via Portal. */
+export function SettingsHelpTip({ text }: { text: string }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const tooltipId = useId();
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: 0,
+    left: 0,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !tooltipRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const tipRect = tooltipRef.current.getBoundingClientRect();
+    const margin = 8;
+    let top = rect.top - tipRect.height - 6;
+    if (top < margin) {
+      top = rect.bottom + 6;
+    }
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
+    setCoords({ top: Math.round(top), left: Math.round(left), ready: true });
+  }, [open, text]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const show = () => {
+    setCoords({ top: 0, left: 0, ready: false });
+    setOpen(true);
+  };
+
+  const hide = () => {
+    setOpen(false);
+  };
+
+  return <>
+    <button
+      ref={triggerRef}
+      type="button"
+      className="settings-help-trigger"
+      aria-label={text}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+    >
+      <HelpCircle aria-hidden="true" />
+    </button>
+    {open && typeof document !== 'undefined' && createPortal(
+      <div
+        ref={tooltipRef}
+        id={tooltipId}
+        role="tooltip"
+        className="settings-help-tooltip"
+        data-visible={coords.ready ? 'true' : 'false'}
+        style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
+      >
+        {text}
+      </div>,
+      document.body,
+    )}
+  </>;
+}
+
+/** Shared row layout enforcing uniform alignment, optional '?' help tips, and dimmed states across settings pages. */
 export function SettingsField({
   icon,
   label,
+  help,
   status,
   subtitle,
   subtitleId,
@@ -27,6 +110,7 @@ export function SettingsField({
 }: {
   icon?: ReactNode;
   label: string;
+  help?: string;
   status?: ReactNode;
   subtitle?: string;
   subtitleId?: string;
@@ -45,10 +129,12 @@ export function SettingsField({
     ? <label className="settings-field-content" htmlFor={htmlFor} id={labelId}>{label}</label>
     : <span className="settings-field-content" id={labelId}>{label}</span>;
 
+  const hasLabelExtras = Boolean(help || status);
   const mainNode = <div className="settings-field-main">
-    {status
+    {hasLabelExtras
       ? <div className="settings-field-label-row">
           {labelNode}
+          {help && <SettingsHelpTip text={help} />}
           {status}
         </div>
       : labelNode}
