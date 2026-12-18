@@ -1,7 +1,6 @@
-use crate::{clipboard_preferences, platform, AppState};
+use crate::{platform, AppState};
 use nami::shortcuts::{KeyBinding, ShortcutAction};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     AppHandle, Emitter, Manager,
@@ -283,52 +282,6 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> 
     Ok(())
 }
 
-pub(crate) fn refresh_disk_usage(app: &AppHandle, debounce_ms: u64) {
-    let state = app.state::<AppState>();
-    if nami::lock_or_recover(&state.storage_error).is_some() {
-        return;
-    }
-    if app.get_webview("settings").is_none() {
-        return;
-    }
-    let generation = state
-        .tray_disk_refresh_generation
-        .fetch_add(1, Ordering::SeqCst)
-        + 1;
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if debounce_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
-            if app
-                .state::<AppState>()
-                .tray_disk_refresh_generation
-                .load(Ordering::SeqCst)
-                != generation
-            {
-                return;
-            }
-        }
-        let revision = app
-            .state::<AppState>()
-            .clipboard_revision
-            .load(Ordering::SeqCst);
-        let Ok(usage) = clipboard_preferences::storage_usage_snapshot(&app).await else {
-            return;
-        };
-        let state = app.state::<AppState>();
-        if state.tray_disk_refresh_generation.load(Ordering::SeqCst) != generation
-            || state.clipboard_revision.load(Ordering::SeqCst) != revision
-        {
-            return;
-        }
-        *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
-        state.tray_disk_revision.store(revision, Ordering::SeqCst);
-        if let Some(view) = app.get_webview("settings") {
-            let _ = view.emit("records_storage_changed", usage);
-        }
-    });
-}
-
 #[allow(dead_code)]
 pub(crate) fn open_storage_settings(app: &AppHandle) -> Result<(), String> {
     *nami::lock_or_recover(&app.state::<AppState>().pending_settings_page) =
@@ -356,7 +309,6 @@ pub(crate) fn finish_open_storage_settings(app: &AppHandle) -> Result<(), String
             let _ = view.emit("settings_page_requested", "storage");
         }
     }
-    refresh_disk_usage(app, 0);
     Ok(())
 }
 

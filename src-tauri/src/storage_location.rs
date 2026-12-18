@@ -12,7 +12,6 @@ use tauri::{AppHandle, Manager, Webview};
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageLocationInfo {
     pub data_dir: String,
-    pub log_dir: String,
 }
 
 pub(crate) fn default_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -60,13 +59,8 @@ fn is_symlink_or_has_symlink_leaf(path: &Path) -> bool {
 
 fn build_location_info(app: &AppHandle) -> Result<StorageLocationInfo, String> {
     let data_dir = active_data_dir(app)?;
-    let log_dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|_| "storage_unavailable")?;
     Ok(StorageLocationInfo {
         data_dir: data_dir.to_string_lossy().into_owned(),
-        log_dir: log_dir.to_string_lossy().into_owned(),
     })
 }
 
@@ -94,24 +88,6 @@ pub async fn storage_open_data_dir(window: Webview, app: AppHandle) -> Result<()
     .map_err(|_| "storage_worker")?
 }
 
-#[tauri::command]
-pub async fn storage_open_log_dir(window: Webview, app: AppHandle) -> Result<(), String> {
-    authorize(&window, &["settings"])?;
-    if !platform::capabilities().storage_locations {
-        return Err("platform_unavailable".into());
-    }
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|_| "storage_unavailable")?;
-    tauri::async_runtime::spawn_blocking(move || {
-        fs::create_dir_all(&dir).map_err(|_| "storage_unavailable")?;
-        platform::open_directory(&dir)
-    })
-    .await
-    .map_err(|_| "storage_worker")?
-}
-
 const AUTO_CACHE_DRAG_MAX_AGE: Duration = Duration::from_secs(30 * 60);
 const AUTO_CACHE_STAGING_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
@@ -125,7 +101,7 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     platform::trim_icon_caches_idle();
     state.link_preview.prune_expired_memory_status();
     let cache_root_for_staging = app.path().app_cache_dir().ok();
-    let staging_removed = tauri::async_runtime::spawn_blocking(move || {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
         cache_root_for_staging.map_or(0, |cache_root| {
             crate::backup_runtime::cleanup_stale_backup_staging(
                 &cache_root,
@@ -134,27 +110,18 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
             .0
         })
     })
-    .await
-    .unwrap_or(0);
+    .await;
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
     let link_preview_dirty = crate::link_preview::take_cache_dirty();
     let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
     if !dirty && last_rev == current_rev {
-        let mut refreshed = staging_removed > 0;
         if link_preview_dirty {
             let app_for_lp = app.clone();
-            let (lp_removed, _) = tauri::async_runtime::spawn_blocking(move || {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
                 crate::link_preview::prune_caches(&app_for_lp)
             })
-            .await
-            .unwrap_or((0, 0));
-            if lp_removed > 0 {
-                refreshed = true;
-            }
-        }
-        if refreshed {
-            crate::tray_menu::refresh_disk_usage(app, 0);
+            .await;
         }
         return;
     }
@@ -170,11 +137,7 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     };
 
     // 1. Retry any pending image deletions first.
-    let pending_unlinked =
-        clipboard_preferences::retry_image_deletions_detailed_locked(app, root.clone())
-            .await
-            .map(|outcome| outcome.unlinked)
-            .unwrap_or(0);
+    let _ = clipboard_preferences::retry_image_deletions_detailed_locked(app, root.clone()).await;
 
     // 2. Remove orphan stored images & external blobs older than 60s and stale thumbnails.
     let Ok((referenced, referenced_blobs, blob_root)) = clipboard_runtime::database(app, |db| {
@@ -191,43 +154,36 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     };
     let referenced_for_orphans = referenced.clone();
     let root_for_orphans = root.clone();
-    let orphan_outcome = tauri::async_runtime::spawn_blocking(move || {
-        let (img_files, _img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
+    let orphan_paths = tauri::async_runtime::spawn_blocking(move || {
+        let (_img_files, _img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
             &root_for_orphans,
             &referenced_for_orphans,
             Duration::from_secs(60),
         );
-        let blob_files = if let Some(blob_dir) = blob_root {
-            nami::database::unlink_orphan_clipboard_blobs(
+        if let Some(blob_dir) = blob_root {
+            let _ = nami::database::unlink_orphan_clipboard_blobs(
                 &blob_dir,
                 &referenced_blobs,
                 Duration::from_secs(60),
-            )
-            .0
-        } else {
-            0
-        };
-        (img_files + blob_files, paths)
+            );
+        }
+        paths
     })
-    .await;
-    let (orphan_files, orphan_paths) = match orphan_outcome {
-        Ok((files, paths)) => (files, paths),
-        Err(_) => (0, Vec::new()),
-    };
+    .await
+    .unwrap_or_default();
     if !orphan_paths.is_empty() {
         crate::media::remove_thumbs_for_image_paths(app, &orphan_paths);
     }
 
     // 3. Prune unreferenced thumbnails and expired drag exports (>30 min) without touching hot thumbs.
     let app_for_cache = app.clone();
-    let (stale_files, _) = tauri::async_runtime::spawn_blocking(move || {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
         crate::media::prune_stale_caches(&app_for_cache, &referenced, AUTO_CACHE_DRAG_MAX_AGE)
     })
-    .await
-    .unwrap_or((0, 0));
+    .await;
 
     // 4. Reclaim unreferenced source_apps icon rows, truncate WAL, and compact SQLite above debounce floor.
-    let (removed_sources, compacted_bytes) = clipboard_runtime::database(app, |db| {
+    let (removed_sources, _) = clipboard_runtime::database(app, |db| {
         let (sources, _) = db.reclaim_unreferenced_source_apps()?;
         let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::DEBOUNCED)?;
         Ok((sources, compacted))
@@ -241,16 +197,6 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     state
         .cache_cleanup_revision
         .store(current_rev, Ordering::SeqCst);
-
-    if staging_removed > 0
-        || pending_unlinked > 0
-        || orphan_files > 0
-        || stale_files > 0
-        || removed_sources > 0
-        || compacted_bytes > 0
-    {
-        crate::tray_menu::refresh_disk_usage(app, 0);
-    }
 }
 
 #[cfg(test)]
@@ -273,17 +219,15 @@ mod tests {
     }
 
     #[test]
-    fn storage_location_info_serializes_data_and_log_dirs_only() {
+    fn storage_location_info_serializes_data_dir_only() {
         let info = StorageLocationInfo {
             data_dir: "/tmp/nami-data".into(),
-            log_dir: "/tmp/nami-logs".into(),
         };
         let value = serde_json::to_value(info).unwrap();
         assert_eq!(
             value,
             serde_json::json!({
-                "dataDir": "/tmp/nami-data",
-                "logDir": "/tmp/nami-logs"
+                "dataDir": "/tmp/nami-data"
             })
         );
     }

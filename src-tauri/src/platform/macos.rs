@@ -574,32 +574,6 @@ pub(crate) static FINDER_REVEALS: std::sync::atomic::AtomicUsize =
 pub(crate) static FILE_OPENS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-// Every AppKit call in this module runs on Tauri's main thread.
-pub fn current_apple_event() -> Option<serde_json::Value> {
-    unsafe {
-        let manager: *mut AnyObject =
-            msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
-        let event: Option<Retained<AnyObject>> = msg_send![manager, currentAppleEvent];
-        let event = event?;
-        let event_class: u32 = msg_send![&*event, eventClass];
-        let event_id: u32 = msg_send![&*event, eventID];
-        let sender: Option<Retained<AnyObject>> =
-            msg_send![&*event, attributeDescriptorForKeyword: u32::from_be_bytes(*b"spid")];
-        let sender_pid: Option<i32> = sender.map(|sender| msg_send![&*sender, int32Value]);
-        let sender_bundle = sender_pid.and_then(|pid| {
-            let application: Option<Retained<AnyObject>> = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
-            let bundle: Option<Retained<NSString>> = msg_send![&*application?, bundleIdentifier];
-            bundle.map(|bundle| bundle.to_string())
-        });
-        Some(serde_json::json!({
-            "class": event_class,
-            "id": event_id,
-            "senderPid": sender_pid,
-            "senderBundle": sender_bundle,
-        }))
-    }
-}
-
 #[cfg(not(feature = "portable-ui"))]
 pub fn reduce_motion() -> bool {
     unsafe {

@@ -30,7 +30,6 @@ pub(crate) use nami::is_allowed_app_navigation;
 
 use model::{TranslationOutput, TranslationScope, WindowState};
 use serde::Serialize;
-use std::io::Write;
 use std::str::FromStr;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
@@ -219,9 +218,6 @@ pub struct AppState {
     clipboard_options: Mutex<clipboard_preferences::ClipboardOptions>,
     clipboard_recording_menu: Mutex<Option<MenuItem<tauri::Wry>>>,
     tray_menu: Mutex<Option<tray_menu::TrayMenu>>,
-    tray_storage_snapshot: Mutex<Option<clipboard_preferences::StorageUsageSnapshot>>,
-    tray_disk_revision: AtomicU64,
-    tray_disk_refresh_generation: AtomicU64,
     pending_settings_page: Mutex<Option<String>>,
     settings_ready: AtomicBool,
     settings_pending_show: AtomicBool,
@@ -412,9 +408,6 @@ impl Default for AppState {
             clipboard_options: Mutex::new(clipboard_preferences::ClipboardOptions::default()),
             clipboard_recording_menu: Mutex::new(None),
             tray_menu: Mutex::new(None),
-            tray_storage_snapshot: Mutex::new(None),
-            tray_disk_revision: AtomicU64::new(u64::MAX),
-            tray_disk_refresh_generation: AtomicU64::new(0),
             pending_settings_page: Mutex::new(None),
             settings_ready: AtomicBool::new(false),
             settings_pending_show: AtomicBool::new(false),
@@ -506,81 +499,6 @@ impl Default for AppState {
             last_heavy_retention_sweep: Mutex::new(None),
         }
     }
-}
-
-struct LifecycleLogEntry {
-    directory: std::path::PathBuf,
-    line: String,
-}
-
-fn lifecycle_log_sender() -> &'static std::sync::mpsc::SyncSender<LifecycleLogEntry> {
-    static SENDER: std::sync::OnceLock<std::sync::mpsc::SyncSender<LifecycleLogEntry>> =
-        std::sync::OnceLock::new();
-    SENDER.get_or_init(|| {
-        const MAX_PENDING_LIFECYCLE_LOGS: usize = 64;
-        let (tx, rx) =
-            std::sync::mpsc::sync_channel::<LifecycleLogEntry>(MAX_PENDING_LIFECYCLE_LOGS);
-        let _ = std::thread::Builder::new()
-            .name("nami-lifecycle-log".into())
-            .spawn(move || {
-                while let Ok(entry) = rx.recv() {
-                    if let Err(error) = write_lifecycle_entry(&entry.directory, &entry.line) {
-                        eprintln!("Nami lifecycle diagnostic: {error}");
-                    }
-                }
-            });
-        tx
-    })
-}
-
-fn write_lifecycle_entry(
-    directory: &std::path::Path,
-    line: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(directory)?;
-    let path = directory.join("lifecycle.jsonl");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    // Keep diagnostics bounded while preserving the most recent history.
-    if file.metadata()?.len() >= 65_536 {
-        let rotated = directory.join("lifecycle.jsonl.1");
-        let _ = std::fs::remove_file(&rotated);
-        std::fs::rename(&path, &rotated)?;
-        file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
-    }
-    writeln!(file, "{line}")?;
-    Ok(())
-}
-
-fn record_lifecycle(app: &tauri::AppHandle, event: &str, code: Option<i32>) {
-    let Ok(directory) = app.path().app_log_dir() else {
-        return;
-    };
-    let Ok(unix_seconds) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-    else {
-        return;
-    };
-    let record = serde_json::json!({
-        "unixSeconds": unix_seconds.as_secs(),
-        "pid": std::process::id(),
-        "event": event,
-        "code": code,
-        "appleEvent": platform::current_apple_event(),
-    });
-    let line = record.to_string();
-    // Terminal lifecycle events must flush synchronously before the process exits.
-    if matches!(event, "exit" | "exit_requested" | "tray_quit") {
-        if let Err(error) = write_lifecycle_entry(&directory, &line) {
-            eprintln!("Nami lifecycle diagnostic: {error}");
-        }
-        return;
-    }
-    let _ = lifecycle_log_sender().try_send(LifecycleLogEntry { directory, line });
 }
 
 #[derive(Clone)]
@@ -1035,7 +953,6 @@ fn main() {
             clipboard_preferences::records_storage_cleanup_apply,
             storage_location::storage_location_info,
             storage_location::storage_open_data_dir,
-            storage_location::storage_open_log_dir,
             commands::clipboard_shortcut_set,
             commands::clipboard_image,
             commands::clipboard_files,
@@ -1269,7 +1186,6 @@ fn main() {
                 .on_menu_event(|app, event| {
                     let id = event.id().as_ref();
                     if id == "quit" {
-                        record_lifecycle(app, "tray_quit", Some(0));
                         app.exit(0)
                     } else if id == "clipboard_recording" {
                         let app = app.clone();
@@ -1349,7 +1265,6 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to build Nami")
         .run(|app, event| match &event {
-            tauri::RunEvent::Ready => record_lifecycle(app, "ready", None),
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 if let Err(code) = records_runtime::open_settings_window(app) {
@@ -1359,8 +1274,6 @@ fn main() {
             tauri::RunEvent::ExitRequested { code, api, .. } => {
                 if code.is_none() {
                     api.prevent_exit();
-                } else {
-                    record_lifecycle(app, "exit_requested", *code);
                 }
             }
             tauri::RunEvent::Exit => {
@@ -1369,7 +1282,6 @@ fn main() {
                 selection::clear_screenshot_session(app);
                 platform::close_enlarged_qr();
                 platform::shutdown_vision_worker();
-                record_lifecycle(app, "exit", None);
             }
             _ => {}
         });

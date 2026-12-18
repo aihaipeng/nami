@@ -319,7 +319,9 @@ describe('Unified popup card CSS and interaction invariants', () => {
     expect(settingsCss).not.toContain('box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65)');
     expect(settingsCss).toContain('animation: record-menu-in 120ms cubic-bezier(.2, .9, .3, 1);');
 
+    cleanup();
     const onCloseSettings = vi.fn();
+    const onConfirmSettings = vi.fn();
     render(
       <div className="settings-shell">
         <SettingsDialog
@@ -331,9 +333,9 @@ describe('Unified popup card CSS and interaction invariants', () => {
         >
           <div className="settings-dialog-actions">
             <button type="button" data-dialog-action="cancel" className="settings-action" onClick={onCloseSettings}>
-              取消<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
+              取消
             </button>
-            <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action">
+            <button type="button" data-dialog-action="confirm" className="settings-action clipboard-confirm-action" onClick={onConfirmSettings}>
               清理书签
             </button>
           </div>
@@ -352,6 +354,7 @@ describe('Unified popup card CSS and interaction invariants', () => {
     const sActionsStyle = window.getComputedStyle(settingsActions);
     const sBtnStyle = window.getComputedStyle(settingsCancelBtn);
 
+    expect(settingsDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     expect(sDialogStyle.paddingTop).toBe('14px');
     expect(sDialogStyle.paddingLeft).toBe('16px');
     expect(sDialogStyle.borderRadius).toBe('10px');
@@ -365,12 +368,13 @@ describe('Unified popup card CSS and interaction invariants', () => {
     expect(sBtnStyle.borderRadius).toBe('8px');
     expect(sBtnStyle.fontSize).toBe('12px');
 
-    // ArrowRight switches focus between action buttons in SettingsDialog.
+    // SettingsDialog does not move focus on ArrowRight or confirm on Enter; only Escape closes.
     settingsCancelBtn.focus();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(document.activeElement).toBe(settingsConfirmBtn);
-    fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(settingsCancelBtn);
+    settingsConfirmBtn.focus();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onConfirmSettings).toHaveBeenCalledTimes(0);
 
     // Clicking outside SettingsDialog backdrop dismisses it.
     settingsDialog.getBoundingClientRect = () => ({
@@ -378,6 +382,9 @@ describe('Unified popup card CSS and interaction invariants', () => {
     });
     fireEvent.pointerDown(settingsDialog, { button: 0, clientX: 20, clientY: 20 });
     expect(onCloseSettings).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCloseSettings).toHaveBeenCalledTimes(2);
 
     // ArrowLeft/ArrowRight also switches focus in ClipboardDeleteConfirm.
     cleanup();

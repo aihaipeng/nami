@@ -489,7 +489,6 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'storage_location_info') {
         return {
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
         };
       }
       if (name === 'records_cleanup_preview') return { count: 4, token: 'preview-token', ...(!(args as { policy: unknown }).policy && { categories: [1, 2, 2] }) };
@@ -696,7 +695,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
     const applyBtn = within(dialog).getByRole('button', { name: 'Apply & Remove' });
     expect(cancel).toBe(document.activeElement);
-    expect(cancel.textContent).toBe('CancelEsc');
+    expect(cancel.textContent).toBe('Cancel');
     expect(applyBtn.textContent).toBe('Apply & Remove');
     expect(applyBtn.getAttribute('aria-keyshortcuts')).toBeNull();
     fireEvent.keyDown(cancel, { key: 'Escape' });
@@ -779,27 +778,31 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('button', { name: 'Manual Cleanup' })).toBeNull();
     expect(screen.queryByText('Clear Last 15 Minutes')).toBeNull();
 
-    // Per-row content-type cleanup deletes ordinary items only without extra protected checkboxes.
+    // Per-row content-type cleanup renders unchecked protected option when protectedCount > 0, ignores Enter, and deletes on click.
     fireEvent.click(screen.getByRole('button', { name: 'Clean Up Text' }));
     let dialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
-    // Initial focus lands on Cancel so pressing Enter immediately closes safely without deleting.
+    expect(dialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
+    const protectedCheck = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also clean up pinned and tagged items' });
+    expect(protectedCheck.checked).toBe(false);
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }));
-    fireEvent.keyDown(within(dialog).getByRole('button', { name: 'Cancel' }), { key: 'Enter' });
+    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
+    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
+    expect(screen.queryByRole('alertdialog')).toBe(dialog);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean Up Text' }));
     dialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
     const confirm = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
-    expect(within(dialog).queryByRole('checkbox')).toBeNull();
-    expect(dialog.querySelector('p')?.textContent).toContain('Permanently deletes 3 items');
+    expect(within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also clean up pinned and tagged items' }).checked).toBe(false);
+    expect(dialog.querySelector('p')?.textContent).toBe('Permanently deletes 3 items (~1.5 KB).');
+    expect(dialog.querySelector('p')?.textContent).not.toContain('Pinned and tagged items are kept');
     expect(dialog.hasAttribute('aria-describedby')).toBe(true);
     expect(confirm.disabled).toBe(false);
     expect(confirm.textContent).toBe('Clean Up');
     expect(confirm.getAttribute('aria-keyshortcuts')).toBeNull();
-    // Destructive alertdialog requires explicitly focusing Clean Up before Enter applies deletion.
-    confirm.focus();
-    fireEvent.keyDown(confirm, { key: 'Enter' });
+    fireEvent.click(confirm);
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2 KB'));
     expect(screen.queryByText('4 KB')).toBeNull();
     const usageRegion = screen.getByRole('region', { name: 'Disk Usage' });
@@ -832,18 +835,52 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByRole('alert').textContent).toContain('some local image copies');
   });
 
-  it('protects pinned and bookmarked items on content-type rows without rendering a confirm button when only protected items remain', async () => {
+  it('shows protected cleanup checkbox when only protected items remain, updates preview text live, and passes includeProtected', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_cleanup_preview') {
-        return { token: 'b'.repeat(64), count: 0, bytes: 0, protectedCount: 2, protectedBytes: 800 };
+        return { token: 'b'.repeat(64), count: 0, bytes: 0, protectedCount: 11, protectedBytes: 3300 };
+      }
+      if (name === 'records_storage_cleanup_apply') {
+        return { removed: 11, reclaimedBytes: 3300, mediaCleanupFailed: false };
+      }
+      return invoke(name, args);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Clean Up Files' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Clean Up Files?' });
+    expect(dialog.querySelector('p')?.textContent).toBe('No ordinary items to clean up');
+    const confirmBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Clean Up' });
+    expect(confirmBtn.disabled).toBe(true);
+
+    const includeProtectedCheckbox = within(dialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also clean up pinned and tagged items' });
+    expect(includeProtectedCheckbox.checked).toBe(false);
+    fireEvent.click(includeProtectedCheckbox);
+    expect(includeProtectedCheckbox.checked).toBe(true);
+    expect(dialog.querySelector('p')?.textContent).toBe('Permanently deletes 11 items (~3.3 KB).');
+    expect(confirmBtn.disabled).toBe(false);
+
+    fireEvent.click(confirmBtn);
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
+    expect(calls('records_storage_cleanup_apply')[0][1]).toEqual({
+      target: 'files',
+      includeProtected: true,
+      token: 'b'.repeat(64),
+    });
+  });
+
+  it('omits confirm button when neither ordinary nor protected items remain', async () => {
+    await openStorageSettings();
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'records_storage_cleanup_preview') {
+        return { token: 'b'.repeat(64), count: 0, bytes: 0, protectedCount: 0, protectedBytes: 0 };
       }
       return invoke(name, args);
     });
     fireEvent.click(screen.getByRole('button', { name: 'Clean Up Images' }));
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.querySelector('p')?.textContent).toContain('No ordinary items to clean up');
+    expect(dialog.querySelector('p')?.textContent).toBe('There are no items to clean up');
     expect(within(dialog).queryByRole('checkbox')).toBeNull();
     expect(within(dialog).queryByRole('button', { name: 'Clean Up' })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
@@ -1240,7 +1277,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(usageRegion).queryByRole('button', { name: 'Refresh stats' })).toBeNull();
     expect(within(usageRegion).queryByRole('button', { name: /Storage breakdown view/ })).toBeNull();
     expect(within(usageRegion).getByRole('button', { name: /Text: plain\/rich text/ })).toBeTruthy();
-    expect(within(usageRegion).getByRole('button', { name: 'Clean Up All Ordinary Items' })).toBeTruthy();
+    expect(within(usageRegion).getByRole('button', { name: 'Clean Up All Items' })).toBeTruthy();
     expect(usageRegion.querySelectorAll('.storage-usage-row')).toHaveLength(4);
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
     const cacheUsageRow = usageRegion.querySelector<HTMLElement>('.storage-usage-row[data-storage-kind="cache"]')!;
@@ -1268,9 +1305,8 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(backupFoldersRegion).queryByRole('button', { name: /avoid cloud-synced folders/ })).toBeNull();
     expect(within(backupFoldersRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
 
-    // Log Folder now lives under Storage › Logs; About omits Log Folder.
-    const logsRegion = await screen.findByRole('region', { name: 'Logs' });
-    expect(within(logsRegion).getByText('~/Library/Logs/dev.local.nami')).toBeTruthy();
+    // Storage omits Logs and About omits Log Folder.
+    expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'About' }));
     const aboutRegion = await screen.findByRole('region', { name: 'About Nami' });
     expect(within(aboutRegion).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
@@ -1297,11 +1333,11 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
   });
 
-  it('displays Data Folder under Storage Backup & Migration and Log Folder under Storage Logs without migration buttons or tooltips', async () => {
+  it('displays Data Folder under Storage Backup & Migration without Logs section, migration buttons, or tooltips', async () => {
     await openStorageSettings();
     const invoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'storage_open_data_dir' || name === 'storage_open_log_dir') return undefined;
+      if (name === 'storage_open_data_dir') return undefined;
       return invoke(name, args);
     });
 
@@ -1323,15 +1359,8 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(openDataBtn);
     await waitFor(() => expect(calls('storage_open_data_dir')).toHaveLength(1));
 
-    // Log Folder lives in its own Logs section under Storage without button title tooltip.
-    const logsRegion = await screen.findByRole('region', { name: 'Logs' });
-    const logPathEl = logsRegion.querySelector<HTMLElement>('.storage-location-path')!;
-    expect(logPathEl.textContent).toBe('~/Library/Logs/dev.local.nami');
-    expect(logPathEl.getAttribute('title')).toBe('/Users/synthetic/Library/Logs/dev.local.nami');
-    const openLogBtn = within(logsRegion).getByRole('button', { name: 'Open' });
-    expect(openLogBtn.getAttribute('title')).toBeNull();
-    fireEvent.click(openLogBtn);
-    await waitFor(() => expect(calls('storage_open_log_dir')).toHaveLength(1));
+    // Logs section is completely removed.
+    expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
   });
 
   it('prevents Enter on Cancel from deleting in policy cleanup dialog, preserves sibling retention preset, and saves Preview Delay PopUp directly', async () => {
@@ -1344,9 +1373,12 @@ describe('clipboard privacy, retention and behavior', () => {
       policy: { limit: 100 },
     });
     const cancel = within(dialog).getByRole('button', { name: 'Cancel' });
+    expect(dialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     expect(document.activeElement).toBe(cancel);
     fireEvent.keyDown(cancel, { key: 'Enter', code: 'Enter' });
     expect(calls('records_cleanup_apply')).toHaveLength(0);
+    expect(screen.queryByRole('alertdialog')).toBe(dialog);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // Switching to Clipboard settings and picking a Preview Delay option persists cleanly.
@@ -1406,8 +1438,8 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
-    const openLog = within(screen.getByRole('region', { name: 'Logs' })).getByRole<HTMLButtonElement>('button', { name: 'Open' });
-    expect(openLog.disabled).toBe(false);
+    const openData = within(screen.getByRole('region', { name: 'Backup & Migration' })).getByRole<HTMLButtonElement>('button', { name: 'Open' });
+    expect(openData.disabled).toBe(false);
   });
 
   it('handles WKWebView null-relatedTarget clicks on proxy checkbox, flushes proxy on settings_before_close, and handles inline ignore edits', async () => {
@@ -1473,6 +1505,8 @@ describe('clipboard privacy, retention and behavior', () => {
     const unlockInput = await screen.findByLabelText<HTMLInputElement>('Backup Password');
     fireEvent.change(unlockInput, { target: { value: 'wrong-pass' } });
     fireEvent.submit(unlockInput.closest('form')!);
+    expect(calls('backup_import_unlock')).toHaveLength(0);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Unlock Encrypted Backup' })).getByRole('button', { name: 'Unlock' }));
     expect((await screen.findByRole('alert')).textContent).toContain('Incorrect password');
     expect(unlockInput.disabled).toBe(false);
     expect(document.activeElement).toBe(unlockInput);
@@ -1860,7 +1894,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(usageRegion.querySelectorAll('.storage-usage-segment')).toHaveLength(3);
   });
 
-  it('cleans ordinary items from Total trash cleanly while refreshing silently on focus and 5-minute interval', async () => {
+  it('cleans ordinary items from Total trash cleanly with protected option while refreshing on 10-minute interval and tab switch without focus scans', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       await openStorageSettings();
@@ -1899,11 +1933,17 @@ describe('clipboard privacy, retention and behavior', () => {
 
       const usageRegion = screen.getByRole('region', { name: 'Disk Usage' });
 
-      // Total trash requests target='ordinary' (protects pinned/bookmarked, no checkboxes).
-      fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean Up All Ordinary Items' }));
-      const overviewDialog = await screen.findByRole('alertdialog', { name: 'Clean Up All Ordinary Items?' });
-      expect(overviewDialog.querySelector('p')?.textContent).toContain('Pinned and tagged items are kept');
-      expect(within(overviewDialog).queryByRole('checkbox')).toBeNull();
+      // Total trash requests target='ordinary', drops kept-notice, and exposes include-protected checkbox when protectedCount > 0.
+      fireEvent.click(within(usageRegion).getByRole('button', { name: 'Clean Up All Items' }));
+      const overviewDialog = await screen.findByRole('alertdialog', { name: 'Clean Up All Items?' });
+      expect(overviewDialog.querySelector('p')?.textContent).toBe('Permanently deletes 10 items (~3 KB).');
+      expect(overviewDialog.querySelector('p')?.textContent).not.toContain('Pinned and tagged items are kept');
+      const totalProtectedCheck = within(overviewDialog).getByRole<HTMLInputElement>('checkbox', { name: 'Also clean up pinned and tagged items' });
+      expect(totalProtectedCheck.checked).toBe(false);
+      fireEvent.click(totalProtectedCheck);
+      expect(overviewDialog.querySelector('p')?.textContent).toBe('Permanently deletes 15 items (~4 KB).');
+      fireEvent.click(totalProtectedCheck);
+      expect(overviewDialog.querySelector('p')?.textContent).toBe('Permanently deletes 10 items (~3 KB).');
       expect(calls('records_storage_cleanup_preview')[0][1]).toEqual({ target: 'ordinary' });
       fireEvent.click(within(overviewDialog).getByRole('button', { name: 'Clean Up' }));
       await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
@@ -1912,22 +1952,30 @@ describe('clipboard privacy, retention and behavior', () => {
         token: 'e'.repeat(64),
       });
 
-      // Window focus after cooldown triggers silent refresh.
+      // Focus / visibilitychange do NOT trigger automatic disk scans, and 5 minutes does NOT refresh.
       const callsBeforeFocus = calls('records_storage_info').length;
       currentCount = 25;
       currentBytes = 8_000;
       await vi.advanceTimersByTimeAsync(1_500);
       fireEvent(window, new Event('focus'));
+      fireEvent(document, new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(calls('records_storage_info')).toHaveLength(callsBeforeFocus);
+      expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB');
+
+      // 10-minute interval triggers silent refresh while mounted on Storage page.
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
       await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeFocus));
       await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('8 KB'));
 
-      // 5-minute fallback interval triggers silent refresh while mounted on Storage page.
-      const callsBeforeInterval = calls('records_storage_info').length;
+      // Switching away and returning to Storage tab triggers immediate recalculation.
+      const callsBeforeSwitch = calls('records_storage_info').length;
       currentCount = 30;
       currentBytes = 9_000;
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-      await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeInterval));
-      await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('9 KB'));
+      fireEvent.click(screen.getByRole('button', { name: 'General' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(callsBeforeSwitch));
+      await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('9 KB'));
     } finally {
       vi.useRealTimers();
     }
@@ -1975,9 +2023,9 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(dialog.querySelector('p')?.textContent).toContain('12.4 MB');
     expect(dialog.querySelector('p')?.textContent).toContain('caches rebuild on demand');
     const clearCacheConfirm = within(dialog).getByRole('button', { name: /Clear Cache/ });
-    // Non-destructive cache dialog retains Enter shortcut affordance.
-    expect(clearCacheConfirm.textContent).toBe('Clear Cache↵');
-    expect(clearCacheConfirm.getAttribute('aria-keyshortcuts')).toBe('Enter');
+    expect(dialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
+    expect(clearCacheConfirm.textContent).toBe('Clear Cache');
+    expect(clearCacheConfirm.getAttribute('aria-keyshortcuts')).toBeNull();
     fireEvent.click(clearCacheConfirm);
 
     await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
@@ -2112,7 +2160,6 @@ describe('clipboard privacy, retention and behavior', () => {
         if (failLocationInfo) throw 'storage_unavailable';
         return {
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
         };
       }
       return baseInvoke(name, args);
@@ -2367,7 +2414,6 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'storage_location_info') {
         return Promise.resolve({
           dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-          logDir: '/Users/synthetic/Library/Logs/dev.local.nami',
         });
       }
       if (name === 'settings_section_reset') return Promise.resolve(undefined);

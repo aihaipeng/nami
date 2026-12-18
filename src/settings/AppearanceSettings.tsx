@@ -156,39 +156,38 @@ export function AppearanceSettings({
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="general.appearance">
           <div className="settings-field settings-appearance-inline-row" data-setting-key="general.theme">
-            <span className="settings-field-main">
-              <span className="settings-field-content">{t('themePalette')}</span>
-            </span>
+            <span className="settings-field-content">{t('themePalette')}</span>
+            {native && snapshot.storageError ? (
+              <span aria-hidden="true" />
+            ) : (
+              <ThemeDotPicker
+                activeTheme={activeTheme}
+                locale={snapshot.locale}
+                label={t('themePalette')}
+                onSelect={selectTheme}
+              />
+            )}
             {native && snapshot.storageError ? (
               <span className="settings-badge">{t('storageUnavailable')}</span>
             ) : (
-              <div className="appearance-inline-controls">
-                <ThemeDotPicker
-                  activeTheme={activeTheme}
-                  locale={snapshot.locale}
-                  label={t('themePalette')}
-                  onSelect={selectTheme}
-                />
-                <span className="appearance-inline-sep" aria-hidden="true" />
-                <SearchableDropdown
-                  id="interface-appearance"
-                  value={snapshot.appearance ?? 'system'}
-                  onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                  label={t('appearance')}
-                  items={[
-                    { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
-                    { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
-                    { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
-                  ]}
-                  open={openAppearance}
-                  onOpenChange={setOpenAppearance}
-                  t={t}
-                  side="bottom"
-                  align="end"
-                  searchable={false}
-                  settings
-                />
-              </div>
+              <SearchableDropdown
+                id="interface-appearance"
+                value={snapshot.appearance ?? 'system'}
+                onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
+                label={t('appearance')}
+                items={[
+                  { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
+                  { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
+                  { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
+                ]}
+                open={openAppearance}
+                onOpenChange={setOpenAppearance}
+                t={t}
+                side="bottom"
+                align="end"
+                searchable={false}
+                settings
+              />
             )}
           </div>
         </div>

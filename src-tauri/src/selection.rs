@@ -57,15 +57,6 @@ pub fn prepare_selected(app: &AppHandle) {
     }
     let target = platform::capture_selection_target();
     state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
-    crate::record_lifecycle(
-        app,
-        if target.is_some() {
-            "selection_pressed_target"
-        } else {
-            "selection_pressed_no_target"
-        },
-        None,
-    );
     *nami::lock_or_recover(&state.selection_origin) = Some(SelectionOrigin { target });
 }
 
@@ -115,11 +106,6 @@ impl Drop for CopyGuard {
     }
 }
 
-fn record_phase(app: &AppHandle, phase: &'static str) {
-    let owned = app.clone();
-    let _ = app.run_on_main_thread(move || crate::record_lifecycle(&owned, phase, None));
-}
-
 async fn selection_ax<T: Send + 'static>(
     app: &AppHandle,
     revision: u64,
@@ -161,12 +147,10 @@ async fn ax_capture(
         Err(code) => return Err(code),
     };
     if !direct.trim().is_empty() {
-        record_phase(app, "selection_ax_text");
         return Ok(direct);
     }
 
     let Some(target) = target else {
-        record_phase(app, "selection_ax_empty");
         return Ok(String::new());
     };
     match selection_ax(app, revision, move || {
@@ -174,15 +158,13 @@ async fn ax_capture(
     })
     .await??
     {
-        platform::ManualAccessibility::Enabled => record_phase(app, "selection_ax_activated"),
+        platform::ManualAccessibility::Enabled => {}
         platform::ManualAccessibility::AlreadyEnabled
         | platform::ManualAccessibility::Unsupported => {
-            record_phase(app, "selection_ax_empty");
             return Ok(String::new());
         }
     }
     if !selection_ax(app, revision, move || platform::wait_for_ax_ready(target)).await? {
-        record_phase(app, "selection_ax_not_ready");
         return Ok(String::new());
     }
     tokio::time::sleep(AX_STABILIZE_DELAY).await;
@@ -195,14 +177,6 @@ async fn ax_capture(
             Ok(Err(code)) => return Err(code),
             Err(code) => return Err(code),
         };
-    record_phase(
-        app,
-        if text.trim().is_empty() {
-            "selection_ax_empty"
-        } else {
-            "selection_ax_text"
-        },
-    );
     Ok(text)
 }
 
@@ -250,7 +224,6 @@ async fn wait_for_copy(
             return Ok(payload.version);
         }
     }
-    record_phase(app, "selection_copy_no_change");
     Err("selection_copy_no_change")
 }
 
@@ -407,7 +380,6 @@ async fn copy_capture(
             } else {
                 Arc::new(platform::begin_selection_copy(target)?)
             };
-        crate::record_lifecycle(&app, "selection_copy_sent", None);
         Ok(saved)
     })
     .await
@@ -489,7 +461,7 @@ async fn capture_text(
 ) -> Result<String, &'static str> {
     let mut last_error = "selection_unavailable";
     let mut reusable_snapshot: Option<Arc<platform::CopySnapshot>> = None;
-    for attempt in 0..CAPTURE_ATTEMPTS {
+    for _ in 0..CAPTURE_ATTEMPTS {
         let mut ax_error = None;
         match ax_capture(app, target, revision).await {
             Ok(text) if !text.trim().is_empty() => return Ok(text),
@@ -504,9 +476,6 @@ async fn capture_text(
                 last_error = ax_error.unwrap_or("selection_copy_no_change");
             }
             Err(code) => last_error = code,
-        }
-        if attempt + 1 < CAPTURE_ATTEMPTS {
-            record_phase(app, "selection_retry");
         }
     }
     Err(last_error)
@@ -787,15 +756,8 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
             let _guard = guard;
             let state = owned.state::<AppState>();
             if !selection_is_current(&state, revision) {
-                crate::record_lifecycle(&owned, "selection_discarded", None);
                 return;
             }
-            let phase = match &result {
-                Ok(text) if text.is_empty() => "selection_result_empty".to_string(),
-                Ok(_) => "selection_result_text".to_string(),
-                Err(code) => format!("selection_error_{code}"),
-            };
-            crate::record_lifecycle(&owned, &phase, None);
             let (text, error) = match result {
                 Ok(text) => (text, None),
                 // A completed capture with no new clipboard version means there
@@ -872,7 +834,6 @@ pub(crate) fn test_empty_summon(app: &AppHandle, open_when_empty: bool) -> Resul
             if !selection_is_current(&state, revision) {
                 return;
             }
-            crate::record_lifecycle(&owned, "selection_result_empty", None);
             if !open_when_empty {
                 return;
             }

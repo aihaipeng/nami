@@ -52,7 +52,14 @@ type StorageCleanupPreview = {
 type CleanupDialogState =
   | { mode: 'policy'; count: number; token: string; policy: Policy }
   | { mode: 'cache'; cacheBytes: number }
-  | { mode: 'target'; target: StorageCleanupTarget; label: string; preview: StorageCleanupPreview; fromTotal?: boolean };
+  | {
+    mode: 'target';
+    target: StorageCleanupTarget;
+    label: string;
+    preview: StorageCleanupPreview;
+    fromTotal?: boolean;
+    includeProtected: boolean;
+  };
 type StorageDisplayRow = {
   kind: StorageRowKind;
   labelKey: MessageKey;
@@ -105,8 +112,7 @@ function formatManualCleanupMessage(
 
 const RETENTION_LIMIT_PRESETS = [0, 100, 500, 1000, 5000, 10000] as const;
 const RETENTION_AGE_PRESETS = [0, 1, 7, 30, 90, 365] as const;
-const STORAGE_AUTO_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
-const STORAGE_FOCUS_REFRESH_COOLDOWN_MS = 1000;
+const STORAGE_AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 function buildStorageRows(storage: Storage | undefined): StorageDisplayRow[] {
   const breakdown = storage?.breakdown;
@@ -135,6 +141,10 @@ type CleanupDialogMeta = {
   destructive: boolean;
   empty: boolean;
 };
+
+function cleanupEffectiveCount(preview: StorageCleanupPreview, includeProtected: boolean): number {
+  return includeProtected ? preview.count + preview.protectedCount : preview.count;
+}
 
 function describeCleanupDialog(
   cleanup: CleanupDialogState,
@@ -165,24 +175,27 @@ function describeCleanupDialog(
       empty: false,
     };
   }
-  const { target, label, preview, fromTotal } = cleanup;
-  const empty = preview.count === 0;
+  const { label, preview, fromTotal, includeProtected } = cleanup;
+  const hasProtected = preview.protectedCount > 0;
+  const effectiveCount = cleanupEffectiveCount(preview, includeProtected);
+  const effectiveBytes = includeProtected ? preview.bytes + preview.protectedBytes : preview.bytes;
+  const empty = preview.count === 0 && !hasProtected;
   const confirmLabel = t('clipboardCleanupClear');
-  const formatCountAndSize = (oneKey: MessageKey, manyKey: MessageKey) => (
-    t(preview.count === 1 ? oneKey : manyKey)
-      .replace('{count}', number.format(preview.count))
-      .replace('{size}', storageSize(preview.bytes, locale))
+  const formatCountAndSize = (count: number, bytes: number, oneKey: MessageKey, manyKey: MessageKey) => (
+    t(count === 1 ? oneKey : manyKey)
+      .replace('{count}', number.format(count))
+      .replace('{size}', storageSize(bytes, locale))
   );
   const title = fromTotal
     ? t('storageClearAllHistoryHeading')
     : t('storageClearTargetHeading').replace('{label}', label);
   let description: string;
-  if (preview.count === 0 && (preview.protectedCount > 0 || fromTotal)) {
+  if (effectiveCount === 0 && hasProtected) {
     description = t('storageClearTargetProtectedOnlyDescription');
-  } else if (empty) {
+  } else if (effectiveCount === 0) {
     description = t('storageClearTargetEmpty');
   } else {
-    description = formatCountAndSize('storageClearTargetDescriptionOne', 'storageClearTargetDescription');
+    description = formatCountAndSize(effectiveCount, effectiveBytes, 'storageClearTargetDescriptionOne', 'storageClearTargetDescription');
   }
   return { title, description, confirmLabel, destructive: true, empty };
 }
@@ -193,6 +206,7 @@ export type HistoryStorageSettingsProps = {
   storageUnavailable?: boolean;
   locale: string;
   activity?: ActivityTracker;
+  refreshSignal?: number;
 };
 
 export function HistoryStorageSettings({
@@ -201,6 +215,7 @@ export function HistoryStorageSettings({
   storageUnavailable = false,
   locale,
   activity,
+  refreshSignal = 0,
 }: HistoryStorageSettingsProps) {
   const toast = useSettingsToast();
   const id = useId();
@@ -217,7 +232,6 @@ export function HistoryStorageSettings({
   const mounted = useRef(false);
   const storageRequestSeq = useRef(0);
   const storageFetching = useRef(false);
-  const lastStorageCompletedAt = useRef(0);
   const latestStorageEventSeq = useRef(0);
   const latestStorageEvent = useRef<StorageUpdate | null>(null);
   const activityRef = useRef(activity);
@@ -287,7 +301,6 @@ export function HistoryStorageSettings({
         const newerEvent = latestStorageEventSeq.current > eventSeqAtStart ? latestStorageEvent.current : null;
         setStorage(newerEvent ? mergeStorageUpdate(value, newerEvent) : value);
         setStorageError(false);
-        lastStorageCompletedAt.current = Date.now();
       },
       () => {
         if (mounted.current && current && requestSeq === storageRequestSeq.current && !silent) {
@@ -317,27 +330,15 @@ export function HistoryStorageSettings({
   useEffect(() => {
     if (!available) return;
     return requestStorageInfoRef.current();
-  }, [available, storageVersion]);
+  }, [available, storageVersion, refreshSignal]);
 
   useEffect(() => {
     if (!available) return;
-    const refreshSilently = (respectCooldown: boolean) => {
+    const timer = window.setInterval(() => {
       if (document.hidden || storageFetching.current || storageTasks.hasHeavyTask()) return;
-      if (respectCooldown && Date.now() - lastStorageCompletedAt.current < STORAGE_FOCUS_REFRESH_COOLDOWN_MS) {
-        return;
-      }
       requestStorageInfoRef.current({ silent: true });
-    };
-    const onFocus = () => refreshSilently(true);
-    const onVisibilityChange = () => {
-      if (!document.hidden) refreshSilently(true);
-    };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    const timer = window.setInterval(() => refreshSilently(false), STORAGE_AUTO_REFRESH_INTERVAL_MS);
+    }, STORAGE_AUTO_REFRESH_INTERVAL_MS);
     return () => {
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.clearInterval(timer);
     };
   }, [available, storageTasks]);
@@ -446,6 +447,7 @@ export function HistoryStorageSettings({
   ) {
     const result = await invoke<CleanupApplyResult>('records_storage_cleanup_apply', {
       target: dialog.target,
+      ...(dialog.includeProtected ? { includeProtected: true } : {}),
       token: dialog.preview.token,
     });
     notifyCleanupResult(result, false);
@@ -491,7 +493,14 @@ export function HistoryStorageSettings({
     void perform('preview-manual', async () => {
       const result = await invoke<StorageCleanupPreview>('records_storage_cleanup_preview', { target });
       if (!mounted.current) return;
-      setCleanupDialog({ mode: 'target', target, label, preview: result, fromTotal });
+      setCleanupDialog({
+        mode: 'target',
+        target,
+        label,
+        preview: result,
+        fromTotal,
+        includeProtected: false,
+      });
     });
   }
 
@@ -500,7 +509,7 @@ export function HistoryStorageSettings({
   }
 
   function openTotalCleanup() {
-    if ((historyTotalCount ?? 0) <= 0 || breakdown?.status?.ordinary.count === 0) return;
+    if ((historyTotalCount ?? 0) <= 0) return;
     openTargetCleanup('ordinary', t('storageHistoryHeading'), true);
   }
 
@@ -513,7 +522,7 @@ export function HistoryStorageSettings({
     if (!cleanup) return false;
     if (cleanup.mode === 'policy') return true;
     if (cleanup.mode === 'cache') return cleanup.cacheBytes > 0;
-    return cleanup.preview.count > 0;
+    return cleanupEffectiveCount(cleanup.preview, cleanup.includeProtected) > 0;
   })();
 
   function confirm() {
@@ -555,7 +564,7 @@ export function HistoryStorageSettings({
     </button>;
   }
 
-  const totalOrdinaryEmpty = (historyTotalCount ?? 0) <= 0 || breakdown?.status?.ordinary.count === 0;
+  const totalEmpty = (historyTotalCount ?? 0) <= 0;
   const retentionReady = available && Boolean(storage);
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
 
@@ -583,7 +592,7 @@ export function HistoryStorageSettings({
                 <span className="storage-usage-total" aria-live="polite">{totalDisplayText}</span>
                 {renderCleanupTrigger(
                   t('storageCleanOrdinaryAction'),
-                  !available || !storage || totalOrdinaryEmpty || heavyBusy || busy,
+                  !available || !storage || totalEmpty || heavyBusy || busy,
                   openTotalCleanup,
                 )}
               </div>
@@ -705,24 +714,38 @@ export function HistoryStorageSettings({
 
     {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialog.title} icon={<HistoryIcon name="trash" />} description={cleanupDialog.description}
-      onClose={close} onConfirm={confirm}>
-      <form onSubmit={(event) => { event.preventDefault(); confirm(); }}>
-        <div className="settings-dialog-actions">
-          <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-keyshortcuts="Escape" aria-disabled={busy || undefined} onClick={close}>
-            {t('clipboardCancel')}<span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
-          </button>
-          {!cleanupDialog.empty && <button
-            type="submit"
-            className="settings-action clipboard-confirm-action"
-            aria-keyshortcuts={cleanupDialog.destructive ? undefined : 'Enter'}
-            disabled={!canConfirmCleanup}
-            aria-disabled={busy || undefined}
-          >
-            {cleanupDialog.confirmLabel}
-            {!cleanupDialog.destructive && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
-          </button>}
-        </div>
-      </form>
+      onClose={close}>
+      {cleanup.mode === 'target' && cleanup.preview.protectedCount > 0 && (
+        <label className="settings-cleanup-option" htmlFor={`${id}-include-protected`}>
+          <input
+            id={`${id}-include-protected`}
+            type="checkbox"
+            className="settings-sv-check"
+            checked={cleanup.includeProtected}
+            disabled={busy}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setCleanup((previous) => (previous && previous.mode === 'target' ? { ...previous, includeProtected: checked } : previous));
+            }}
+          />
+          <span>{t('storageIncludeProtectedOption')}</span>
+        </label>
+      )}
+      <div className="settings-dialog-actions">
+        <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-disabled={busy || undefined} onClick={close}>
+          {t('clipboardCancel')}
+        </button>
+        {!cleanupDialog.empty && <button
+          type="button"
+          data-dialog-action="confirm"
+          className="settings-action clipboard-confirm-action"
+          disabled={!canConfirmCleanup}
+          aria-disabled={busy || undefined}
+          onClick={confirm}
+        >
+          {cleanupDialog.confirmLabel}
+        </button>}
+      </div>
     </SettingsDialog>}
   </>;
 }

@@ -6,7 +6,6 @@ import { useStorageTaskSnapshot, useStorageTaskStore } from './storageTaskState'
 
 export interface StorageLocationInfo {
   dataDir: string;
-  logDir: string;
 }
 
 export function useStorageLocationInfo(locationsAvailable: boolean, t: Translate) {
@@ -44,14 +43,11 @@ export function useStorageLocationInfo(locationsAvailable: boolean, t: Translate
 
   const reloadLocation = () => setLocationVersion((value) => value + 1);
 
-  async function openDirectory(
-    busyKind: 'openData' | 'openLog',
-    commandName: 'storage_open_data_dir' | 'storage_open_log_dir',
-  ) {
+  async function openDataDirectory() {
     if (!locationsAvailable || storageTasks.getSnapshot().locationBusy !== null) return;
-    storageTasks.setLocationBusy(busyKind);
+    storageTasks.setLocationBusy('openData');
     try {
-      await invoke(commandName);
+      await invoke('storage_open_data_dir');
     } catch {
       if (mounted.current) toast.error(t('storageOpenDirFailed'));
     } finally {
@@ -64,7 +60,7 @@ export function useStorageLocationInfo(locationsAvailable: boolean, t: Translate
     locationError,
     reloadLocation,
     locationBusy: taskState.locationBusy,
-    openDirectory,
+    openDataDirectory,
     storageTasks,
   };
 }

@@ -1750,42 +1750,12 @@ pub(crate) async fn storage_usage_snapshot(
 }
 
 async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
-    let state = app.state::<AppState>();
-    let revision = state.clipboard_revision.load(Ordering::SeqCst);
-    *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
-    state.tray_disk_revision.store(revision, Ordering::SeqCst);
     let _ = app.emit("records_storage_changed", usage);
 }
 
 #[tauri::command]
 pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<StorageInfo, String> {
     authorize(&window, &["settings"])?;
-    let state = app.state::<AppState>();
-    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
-    let cached = if state.tray_disk_revision.load(Ordering::SeqCst) == current_rev {
-        *nami::lock_or_recover(&state.tray_storage_snapshot)
-    } else {
-        None
-    };
-    if let Some(mut usage) = cached {
-        let (policy, refs) = database(&app, |db| {
-            Ok((db.clipboard_history_policy()?, collect_storage_refs(db)?))
-        })
-        .await?;
-        let cache_bytes = compute_total_cache_bytes(&app, refs).await;
-        let cache_changed = cache_bytes != usage.cache_bytes;
-        usage.cache_bytes = cache_bytes;
-        usage.bytes = usage.breakdown.total_bytes().saturating_add(cache_bytes);
-        if cache_changed && state.clipboard_revision.load(Ordering::SeqCst) == current_rev {
-            *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
-        }
-        return Ok(StorageInfo::from_parts(usage, policy));
-    }
-    let generation = state
-        .tray_disk_refresh_generation
-        .fetch_add(1, Ordering::SeqCst)
-        + 1;
-    let revision = state.clipboard_revision.load(Ordering::SeqCst);
     let (breakdown, policy, refs) = database(&app, move |db| {
         Ok((
             db.clipboard_storage_breakdown()?,
@@ -1795,12 +1765,6 @@ pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<Sto
     })
     .await?;
     let usage = build_storage_usage(&app, breakdown, refs).await?;
-    if state.tray_disk_refresh_generation.load(Ordering::SeqCst) == generation
-        && state.clipboard_revision.load(Ordering::SeqCst) == revision
-    {
-        *nami::lock_or_recover(&state.tray_storage_snapshot) = Some(usage);
-        state.tray_disk_revision.store(revision, Ordering::SeqCst);
-    }
     Ok(StorageInfo::from_parts(usage, policy))
 }
 
@@ -1914,8 +1878,6 @@ pub async fn records_cleanup_apply(
         let cleared_bytes = clear_caches_and_orphans_locked(&app).await;
         if let Ok(after_usage) = storage_usage_snapshot(&app).await {
             publish_storage_usage(&app, after_usage).await;
-        } else {
-            crate::tray_menu::refresh_disk_usage(&app, 100);
         }
         return Ok(CleanupResult {
             removed: 0,
@@ -1954,6 +1916,7 @@ pub async fn records_storage_cleanup_apply(
     app: AppHandle,
     target: StorageCleanupTarget,
     delete_groups: Option<bool>,
+    include_protected: Option<bool>,
     bookmark_ids: Option<Vec<Option<String>>>,
     token: String,
 ) -> Result<CleanupResult, String> {
@@ -1962,6 +1925,7 @@ pub async fn records_storage_cleanup_apply(
         return Err("invalid_argument".into());
     }
     let delete_groups = delete_groups.unwrap_or(false);
+    let include_protected = include_protected.unwrap_or(false);
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
@@ -1975,6 +1939,7 @@ pub async fn records_storage_cleanup_apply(
         let outcome = db.storage_cleanup_apply(
             target,
             delete_groups,
+            include_protected,
             bookmark_ids.as_deref(),
             &token,
             Some(&root_for_db),
@@ -2196,8 +2161,6 @@ pub(crate) async fn cleanup_locked(
         if notify {
             if let Ok(after_usage) = storage_usage_snapshot(app).await {
                 publish_storage_usage(app, after_usage).await;
-            } else {
-                crate::tray_menu::refresh_disk_usage(app, 100);
             }
         }
         return Ok(CleanupResult {
@@ -2331,9 +2294,6 @@ async fn finish_deleted_records_locked(
         })
         .await;
     }
-    if notify && removed > 0 && before_bytes.is_none() {
-        crate::tray_menu::refresh_disk_usage(app, 100);
-    }
     let reclaimed_bytes = finalize_cleanup_usage(
         notify,
         removed,
@@ -2347,7 +2307,6 @@ async fn finish_deleted_records_locked(
                 publish_storage_usage(app, after_usage).await;
                 Some(bytes)
             } else {
-                crate::tray_menu::refresh_disk_usage(app, 100);
                 None
             }
         },

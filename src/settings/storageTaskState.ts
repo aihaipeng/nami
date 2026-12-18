@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 
-export type LocationBusyKind = 'openData' | 'openLog';
+export type LocationBusyKind = 'openData';
 export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
 export type BackupBusyKind = 'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace';
 

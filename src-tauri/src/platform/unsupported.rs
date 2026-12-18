@@ -81,9 +81,6 @@ pub fn capture_selection_target() -> Option<Target> {
 pub fn target_app_info(_: Target) -> Option<serde_json::Value> {
     None
 }
-pub fn current_apple_event() -> Option<serde_json::Value> {
-    None
-}
 pub fn saved_window_sizes() -> nami::model::SavedWindowSizes {
     nami::model::SavedWindowSizes::default()
 }

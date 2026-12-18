@@ -3015,7 +3015,7 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   const storage=await invoke('records_storage_info');
   if(!storage.breakdown||storage.bytes!==storage.breakdown.text.bytes+storage.breakdown.image.bytes+storage.breakdown.files.bytes+(storage.cacheBytes??0))throw Error('storage breakdown does not match total bytes');
   const loc=await invoke('storage_location_info');
-  if(!loc.dataDir||!loc.logDir)throw Error('unexpected storage_location_info');
+  if(!loc.dataDir)throw Error('unexpected storage_location_info');
   const policy={limit:100};
   window.clipboardSettingsProbe.stage='preview';
   const preview=await invoke('records_cleanup_preview',{policy});
