@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 
-export type LocationBusyKind = 'openData' | 'changeData' | 'resetData' | 'openLog';
+export type LocationBusyKind = 'openData' | 'openLog';
 export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
 export type BackupBusyKind = 'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace';
 
@@ -45,16 +45,12 @@ export class StorageTaskStore {
   }
 
   hasHeavyTask(): boolean {
-    const { locationBusy, cleanupBusy, backupBusy } = this.snapshot;
-    return locationBusy === 'changeData'
-      || locationBusy === 'resetData'
-      || cleanupBusy !== null
-      || backupBusy !== null;
+    const { cleanupBusy, backupBusy } = this.snapshot;
+    return cleanupBusy !== null || backupBusy !== null;
   }
 
   hasBlockingCloseTask(allowMountedPreviewFlush = false): boolean {
-    const { locationBusy, cleanupBusy, backupBusy } = this.snapshot;
-    if (locationBusy === 'changeData' || locationBusy === 'resetData') return true;
+    const { cleanupBusy, backupBusy } = this.snapshot;
     if (
       backupBusy === 'export'
       || backupBusy === 'unlock'

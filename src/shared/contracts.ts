@@ -110,11 +110,6 @@ export interface ProxyScopes {
 
 export type ProxyScopeKey = keyof ProxyScopes;
 
-export interface ProxyProbeResult {
-  ok: boolean;
-  latencyMs?: number;
-}
-
 export const defaultProxyScopes: ProxyScopes = {
   microsoft: false,
   google: false,
@@ -215,11 +210,9 @@ export type ClipboardBehaviorSetParams =
   | { hoverPreviewDelayMs: number }
   | { leftClickAction: ClipboardLeftClickAction }
   | { middleClickAction: ClipboardMiddleClickAction }
-  | { promoteOnPaste: boolean }
   | { deleteConfirmPolicy: DeleteConfirmPolicy }
   | { keepSearchOnHide: boolean }
   | { keepFilterOnHide: boolean }
-  | { clearOnQuit: boolean }
   | { showInvisibleCharacters: boolean };
 
 export interface ClipboardResult {

@@ -19,7 +19,10 @@ export const DEFAULT_LEFT_CLICK_ACTION: ClipboardLeftClickAction = 'clickPaste';
 export const clipboardMiddleClickActions = ['paste', 'copy', 'toggleDetail', 'none'] as const;
 export type ClipboardMiddleClickAction = typeof clipboardMiddleClickActions[number];
 export const DEFAULT_MIDDLE_CLICK_ACTION: ClipboardMiddleClickAction = 'none';
+export const MIN_HOVER_PREVIEW_DELAY_MS = 200;
 export const DEFAULT_HOVER_PREVIEW_DELAY_MS = 1000;
+export const MAX_HOVER_PREVIEW_DELAY_MS = 3000;
+export const HOVER_PREVIEW_DELAY_STEP_MS = 100;
 
 export function normalizeClipboardLeftClickAction(value: unknown): ClipboardLeftClickAction {
   if (value === 'paste') return 'clickPaste';
@@ -34,7 +37,6 @@ export function normalizeClipboardMiddleClickAction(value: unknown): ClipboardMi
     ? (value as ClipboardMiddleClickAction)
     : DEFAULT_MIDDLE_CLICK_ACTION;
 }
-export const MAX_HOVER_PREVIEW_DELAY_MS = 5000;
 export const MIN_TEXT_CAPTURE_MB = 1;
 export const DEFAULT_MAX_TEXT_CAPTURE_MB = 16;
 export const MAX_TEXT_CAPTURE_MB = 16;

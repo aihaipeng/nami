@@ -42,8 +42,7 @@ import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import {
-  normalizeTranslationResultOrder,
-  sameTranslationResultOrder,
+  DEFAULT_TRANSLATION_RESULT_ORDER,
   translationShortcutEnabled,
   visibleTranslationResultOrder,
   type ClipboardResult,
@@ -190,22 +189,13 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const [detectedSource, setDetectedSource] = useState<string | null>(null);
   const [primary, setPrimary] = useState(snapshot.translationPreferences.primaryLanguage);
   const [secondary, setSecondary] = useState(snapshot.translationPreferences.secondaryLanguage);
-  const [resultOrder, setResultOrderState] = useState<ResultItem[]>(() => normalizeTranslationResultOrder(snapshot.translationPreferences.resultOrder));
+  const [resultOrder] = useState<ResultItem[]>(() => [...DEFAULT_TRANSLATION_RESULT_ORDER]);
   const resultOrderRef = useRef<ResultItem[]>(resultOrder);
   const [activeItem, setActiveItemState] = useState<ResultItem>(() => firstVisibleResultItem(resultOrder, false));
   const activeItemRef = useRef<ResultItem>(activeItem);
   function setActiveItem(next: ResultItem) {
     activeItemRef.current = next;
     setActiveItemState(next);
-  }
-  function updateResultOrder(next: readonly string[] | undefined) {
-    const normalized = normalizeTranslationResultOrder(next);
-    if (sameTranslationResultOrder(resultOrderRef.current, normalized)) return;
-    resultOrderRef.current = normalized;
-    setResultOrderState(normalized);
-    if (!standaloneVisibleRef.current || (!draftRef.current.trim() && !isScreenshotModeRef.current)) {
-      setActiveItem(firstVisibleResultItem(normalized, isScreenshotModeRef.current));
-    }
   }
   const [sourceEngine, setSourceEngineState] = useState<Engine>(snapshot.translationEngine);
   const sourceEngineRef = useRef<Engine>(snapshot.translationEngine);
@@ -662,10 +652,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       });
     }
   }, [snapshot.translationEngine]);
-
-  useEffect(() => {
-    updateResultOrder(snapshot.translationPreferences.resultOrder);
-  }, [snapshot.translationPreferences.resultOrder]);
 
   const wasStandaloneVisible = useRef(standaloneVisible);
   useEffect(() => {
@@ -2156,7 +2142,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const previous = lastBroadcast.current;
     lastBroadcast.current = preferences;
     preferencesRef.current = preferences;
-    updateResultOrder(preferences.resultOrder);
     const sync = computePreferenceSync({
       current: { source: sourceRef.current, primary: primaryRef.current, secondary: secondaryRef.current },
       previous,

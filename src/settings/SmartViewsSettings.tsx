@@ -1,13 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
+import { useId, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Braces,
   CalendarClock,
+  ChevronRight,
   Clock,
-  FileImage,
   FileText,
-  Info,
+  Image as ImageIcon,
   KeyRound,
   Link,
   Palette,
@@ -28,126 +27,52 @@ import {
 import {
   resolveSmartViews,
   SMART_VIEW_GROUP_ITEMS,
+  type SmartViewsGroupKey,
   type SmartViewsItemKey,
   type SmartViewsOptions,
   type SmartViewsPatch,
   type SmartViewToggleKey,
 } from '../shared/smartViews';
-import { useClipboardOptions } from './ClipboardOptions';
-import { SettingsField, SettingsWarningBanner } from './SettingsField';
+import type { OptionsState } from './ClipboardOptions';
+import { SettingsHelpTip } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
-const SMART_VIEW_ITEM_ICONS: Readonly<Record<SmartViewsItemKey | 'linkPreview', ReactNode>> = {
-  markdown: <MarkdownTextIcon />,
-  table: <Table2 aria-hidden="true" />,
-  filePreview: <FileText aria-hidden="true" />,
-  dateTime: <Clock aria-hidden="true" />,
-  linkPreview: <WebUrlIcon />,
-  urlParams: <Link aria-hidden="true" />,
-  imageFilePreview: <FileImage aria-hidden="true" />,
-  inlineImage: <SvgTextIcon />,
-  imageQr: <QrCode aria-hidden="true" />,
-  imagePalette: <Palette aria-hidden="true" />,
-  color: <Pipette aria-hidden="true" />,
-  json: <Braces aria-hidden="true" />,
-  curl: <ApiTextIcon />,
-  jwt: <KeyRound aria-hidden="true" />,
-  cron: <CalendarClock aria-hidden="true" />,
-  numberBase: <NumberTextIcon />,
-  identifier: <IdTextIcon />,
-  ipCidr: <IpTextIcon />,
-};
+type SmartViewId = SmartViewsItemKey | 'linkPreview';
 
-function InfoTooltipTrigger({ text }: { text: string }) {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const tooltipRef = useRef<HTMLDivElement>(null);
-  const tooltipId = useId();
-  const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
-    top: 0,
-    left: 0,
-    ready: false,
-  });
-
-  useLayoutEffect(() => {
-    if (!open || !triggerRef.current || !tooltipRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    const tipRect = tooltipRef.current.getBoundingClientRect();
-    const margin = 8;
-    let top = rect.top - tipRect.height - 6;
-    if (top < margin) {
-      top = rect.bottom + 6;
-    }
-    let left = rect.left + rect.width / 2 - tipRect.width / 2;
-    left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
-    setCoords({ top: Math.round(top), left: Math.round(left), ready: true });
-  }, [open, text]);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
-
-  const show = () => {
-    setCoords({ top: 0, left: 0, ready: false });
-    setOpen(true);
-  };
-
-  const hide = () => {
-    setOpen(false);
-  };
-
-  return <>
-    <button
-      ref={triggerRef}
-      type="button"
-      className="settings-info-trigger"
-      aria-label={text}
-      aria-describedby={open ? tooltipId : undefined}
-      onMouseEnter={show}
-      onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
-    >
-      <Info aria-hidden="true" />
-    </button>
-    {open && typeof document !== 'undefined' && createPortal(
-      <div
-        ref={tooltipRef}
-        id={tooltipId}
-        role="tooltip"
-        className="settings-info-tooltip"
-        data-visible={coords.ready ? 'true' : 'false'}
-        style={{ top: `${coords.top}px`, left: `${coords.left}px` }}
-      >
-        {text}
-      </div>,
-      document.body,
-    )}
-  </>;
+function SmartViewIcon({ id }: { id: SmartViewId }) {
+  switch (id) {
+    case 'markdown': return <MarkdownTextIcon />;
+    case 'table': return <Table2 aria-hidden="true" />;
+    case 'filePreview': return <FileText aria-hidden="true" />;
+    case 'dateTime': return <Clock aria-hidden="true" />;
+    case 'linkPreview': return <WebUrlIcon />;
+    case 'urlParams': return <Link aria-hidden="true" />;
+    case 'imageFilePreview': return <ImageIcon aria-hidden="true" />;
+    case 'inlineImage': return <SvgTextIcon />;
+    case 'imageQr': return <QrCode aria-hidden="true" />;
+    case 'imagePalette': return <Palette aria-hidden="true" />;
+    case 'color': return <Pipette aria-hidden="true" />;
+    case 'json': return <Braces aria-hidden="true" />;
+    case 'curl': return <ApiTextIcon />;
+    case 'jwt': return <KeyRound aria-hidden="true" />;
+    case 'cron': return <CalendarClock aria-hidden="true" />;
+    case 'numberBase': return <NumberTextIcon />;
+    case 'identifier': return <IdTextIcon />;
+    case 'ipCidr': return <IpTextIcon />;
+  }
 }
 
-export function SmartViewsSettings({
+export function SmartViewsCard({
   t,
   snapshot,
   native,
-  activity,
-}: Pick<ViewProps, 't' | 'snapshot' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
+  optionsState,
+}: Pick<ViewProps, 't' | 'snapshot' | 'native'> & {
+  optionsState: OptionsState;
+}) {
   const toast = useSettingsToast();
   const baseId = useId();
   const canManage = native && !snapshot.storageError;
-  const optionsState = useClipboardOptions(canManage, activity);
   const storageUnavailable = Boolean(snapshot.storageError);
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
 
@@ -156,6 +81,13 @@ export function SmartViewsSettings({
     [optionsState.options?.smartViews, snapshot.clipboardControls.smartViews],
   );
   const linkPreviewEnabled = (optionsState.options?.linkPreviewEnabled ?? snapshot.clipboardControls.linkPreviewEnabled) !== false;
+
+  const [expandedGroups, setExpandedGroups] = useState<Record<SmartViewsGroupKey, boolean>>({
+    docsUtilities: false,
+    urls: false,
+    imagesColors: false,
+    devDebugging: false,
+  });
 
   const inFlightKeysRef = useRef(new Set<SmartViewToggleKey>());
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<SmartViewToggleKey>>(() => new Set());
@@ -187,70 +119,101 @@ export function SmartViewsSettings({
     }
   }
 
-  return <div className="settings-sections clipboard-settings smart-views-settings">
-    {optionsState.loadError && <SettingsWarningBanner
-      role="alert"
-      standalone
-      message={t('clipboardSettingsLoadFailed')}
-      action={<button type="button" className="settings-action" onClick={optionsState.retry}>{t('retry')}</button>}
-    />}
+  return <section aria-labelledby="appearance-smart-views-heading" data-setting-key="smartViews">
+    <div className="settings-section-heading">
+      <div className="settings-section-title-wrap">
+        <h2 id="appearance-smart-views-heading">{t('smartViewsPage')}</h2>
+        <SettingsHelpTip text={t('smartViewsHelpTip')} />
+      </div>
+    </div>
 
-    {SMART_VIEW_GROUP_ITEMS.map((group) => {
-      const headingId = `${baseId}-heading-${group.id}`;
-      const groupOn = smartViews[group.id];
-      return <section key={group.id} aria-labelledby={headingId}>
-        <div className="settings-section-heading clipboard-section-heading">
-          <h2 id={headingId}>{t(group.titleKey)}</h2>
-          {canManage ? (
-            <input
-              type="checkbox"
-              className="settings-checkbox"
-              aria-labelledby={headingId}
-              checked={groupOn}
-              aria-disabled={savingKeys.has(group.id) || undefined}
-              onChange={(event) => void toggleSetting(group.id, event.target.checked)}
-            />
-          ) : (
-            <span className="settings-badge">{unavailableLabel}</span>
-          )}
-        </div>
-        <div
-          className="settings-group"
+    <div className="settings-group settings-smart-views-card" data-dimmed={(!canManage) ? 'true' : undefined}>
+      {SMART_VIEW_GROUP_ITEMS.map((group) => {
+        const groupOn = smartViews[group.id];
+        const open = expandedGroups[group.id];
+        const headingId = `${baseId}-sv-group-${group.id}`;
+        const panelId = `${baseId}-sv-panel-${group.id}`;
+        const groupActiveCount = groupOn
+          ? group.items.filter((item) => (item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id])).length
+          : 0;
+
+        return <div
+          key={group.id}
+          className="settings-sv-group"
           data-group-card={group.id}
-          data-dimmed={(!canManage || !groupOn) ? 'true' : undefined}
+          data-open={open || undefined}
         >
-          {group.items.map((item) => {
-            const inputId = `${baseId}-toggle-${item.id}`;
-            const subtitleId = `${baseId}-subtitle-${item.id}`;
-            const checked = item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id];
-            const infoText = item.infoTooltipKey ? t(item.infoTooltipKey) : undefined;
-            return <div key={item.id} className="settings-search-row" data-setting-key={item.settingKey}>
-              <SettingsField
-                icon={SMART_VIEW_ITEM_ICONS[item.id]}
-                htmlFor={canManage ? inputId : undefined}
-                label={t(item.labelKey)}
-                status={infoText ? <InfoTooltipTrigger text={infoText} /> : undefined}
-                subtitle={t(item.subtitleKey)}
-                subtitleId={subtitleId}
-              >
-                {canManage ? (
-                  <input
-                    id={inputId}
-                    type="checkbox"
-                    className="settings-checkbox"
-                    aria-describedby={subtitleId}
-                    checked={checked}
-                    aria-disabled={savingKeys.has(item.id) || undefined}
-                    onChange={(event) => void toggleSetting(item.id, event.target.checked)}
-                  />
-                ) : (
-                  <span className="settings-badge">{unavailableLabel}</span>
-                )}
-              </SettingsField>
-            </div>;
-          })}
-        </div>
-      </section>;
-    })}
-  </div>;
+          <div className="settings-sv-group-row">
+            <button
+              type="button"
+              className="settings-sv-group-toggle"
+              aria-expanded={open}
+              aria-controls={panelId}
+              onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+            >
+              <ChevronRight className="settings-sv-chevron" data-open={open || undefined} aria-hidden="true" />
+              <span id={headingId} className="settings-sv-group-name">{t(group.titleKey)}</span>
+            </button>
+            <span className="settings-sv-count">{`${groupActiveCount}/${group.items.length}`}</span>
+            {canManage ? (
+              <input
+                type="checkbox"
+                className="settings-checkbox"
+                aria-labelledby={headingId}
+                checked={groupOn}
+                aria-disabled={savingKeys.has(group.id) || undefined}
+                onChange={(event) => void toggleSetting(group.id, event.target.checked)}
+              />
+            ) : (
+              <span className="settings-badge">{unavailableLabel}</span>
+            )}
+          </div>
+
+          {open && <div
+            id={panelId}
+            className="settings-sv-sublist"
+            role="group"
+            aria-labelledby={headingId}
+            data-dimmed={(!canManage || !groupOn) ? 'true' : undefined}
+          >
+            <div className="settings-sv-sublist-inner">
+              {group.items.map((item) => {
+                const inputId = `${baseId}-sv-item-${item.id}`;
+                const checked = item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id];
+                const descText = item.infoTooltipKey ? t(item.infoTooltipKey) : t(item.subtitleKey);
+                return <div key={item.id} className="settings-sv-subrow" data-setting-key={item.settingKey}>
+                  <span className="settings-sv-subrow-icon" aria-hidden="true">
+                    <SmartViewIcon id={item.id} />
+                  </span>
+                  <div className="settings-sv-subrow-text">
+                    <div className="settings-field-label-row">
+                      {canManage
+                        ? <label className="settings-sv-item-label" htmlFor={inputId}>{t(item.labelKey)}</label>
+                        : <span className="settings-sv-item-label">{t(item.labelKey)}</span>}
+                      {item.id === 'linkPreview' && (
+                        <span className="settings-sv-net-badge">{t('smartViewsOnlineBadge')}</span>
+                      )}
+                    </div>
+                    <span className="settings-sv-subrow-desc">{descText}</span>
+                  </div>
+                  {canManage ? (
+                    <input
+                      id={inputId}
+                      type="checkbox"
+                      className="settings-sv-check"
+                      checked={checked}
+                      aria-disabled={savingKeys.has(item.id) || undefined}
+                      onChange={(event) => void toggleSetting(item.id, event.target.checked)}
+                    />
+                  ) : (
+                    <span className="settings-badge">{unavailableLabel}</span>
+                  )}
+                </div>;
+              })}
+            </div>
+          </div>}
+        </div>;
+      })}
+    </div>
+  </section>;
 }
