@@ -10178,7 +10178,16 @@ return {ready:true,labels,emailFilterIcon,width:rect.width,side:popover.dataset.
             Ok(())
         };
         for (option_id, expected) in [
-            ("text", vec!["kind-text-favorite", "kind-text-ordinary"]),
+            (
+                "text",
+                vec![
+                    "kind-color",
+                    "kind-email",
+                    "kind-link",
+                    "kind-text-favorite",
+                    "kind-text-ordinary",
+                ],
+            ),
             ("image", vec!["kind-image-blank", "kind-image-text"]),
             ("files", vec!["kind-files"]),
             ("link", vec!["kind-link"]),
@@ -10195,15 +10204,19 @@ return {ready:true,labels,emailFilterIcon,width:rect.width,side:popover.dataset.
             "clipboard",
             r#"const input=document.querySelector('.clipboard-panel .history-search input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Needle');input.dispatchEvent(new Event('input',{bubbles:true}));return true;"#,
         )?;
-        for (option_id, id) in [
-            ("text", "kind-text-favorite"),
-            ("image", "kind-image-text"),
-            ("files", "kind-files"),
-            ("link", "kind-link"),
-            ("email", "kind-email"),
+        for (option_id, expected) in [
+            (
+                "text",
+                vec!["kind-email", "kind-link", "kind-text-favorite"],
+            ),
+            ("image", vec!["kind-image-text"]),
+            ("files", vec!["kind-files"]),
+            ("link", vec!["kind-link"]),
+            ("email", vec!["kind-email"]),
         ] {
             select_filter(option_id)?;
-            samples.push(wait_records(app,&format!(r#"const p=document.querySelector('.clipboard-panel'),rows=[...p.querySelectorAll('.history-row:not([hidden])')];return {{ready:rows.length===1&&rows[0].dataset.recordId==='{id}'&&p.querySelector('.history-record-count').textContent==='1 record'&&p.querySelector('.history-filter-trigger')?.dataset.filter==={option_id:?},id:rows[0]?.dataset.recordId,total:p.querySelector('.history-record-count').textContent,filter:p.querySelector('.history-filter-trigger')?.dataset.filter,query:p.querySelector('.history-search input').value}};"#))?);
+            let expected_json = serde_json::to_string(&expected).unwrap();
+            samples.push(wait_records(app,&format!(r#"const p=document.querySelector('.clipboard-panel'),ids=[...p.querySelectorAll('.history-row:not([hidden])')].map(r=>r.dataset.recordId).sort(),total=p.querySelector('.history-record-count').textContent;return {{ready:JSON.stringify(ids)===JSON.stringify({expected_json}.sort())&&total===`${{ids.length}} ${{ids.length===1?'record':'records'}}`&&p.querySelector('.history-filter-trigger')?.dataset.filter==={option_id:?},ids,total,filter:p.querySelector('.history-filter-trigger')?.dataset.filter,query:p.querySelector('.history-search input').value}};"#))?);
         }
         // Hide and reopen while filtered + searching: retain selected type/favorites and clear query.
         let hide_and_reopen = |label: &str| -> Result<(), String> {

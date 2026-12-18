@@ -17,7 +17,7 @@ import {
   type BookmarkGroup,
 } from '../../src/shared/bookmarks';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
-import { recordFilterKind } from '../../src/clipboard/useClipboard';
+import { matchesKindFilter } from '../../src/clipboard/useClipboard';
 
 let records: ClipboardRecord[];
 let groups: BookmarkGroup[];
@@ -29,7 +29,7 @@ function queryPage(query = '', bookmarkId?: string, kind?: ClipboardKind): Clipb
   ];
   const matches = ordered.filter(
     (r) => (!bookmarkId || r.bookmarkId === bookmarkId)
-      && (!kind || recordFilterKind(r) === kind)
+      && matchesKindFilter(r, kind)
       && r.text.toLowerCase().includes(query.toLowerCase()),
   );
   return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };

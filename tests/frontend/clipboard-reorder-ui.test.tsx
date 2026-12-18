@@ -3,7 +3,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, mount } from './harness';
 import type { ClipboardKind, ClipboardPage, ClipboardRecord } from '../../src/clipboard/useClipboard';
-import { recordFilterKind } from '../../src/clipboard/useClipboard';
+import { matchesKindFilter } from '../../src/clipboard/useClipboard';
 import type { HistoryFilterId } from '../../src/shared/RecordToolbar';
 
 let records: ClipboardRecord[];
@@ -17,7 +17,7 @@ function queryPage(query = '', favoritesOnly = false, kind?: ClipboardKind, book
   const matches = ordered.filter(
     (record) => (!favoritesOnly || record.isFavorite)
       && (!bookmarkId || record.bookmarkId === bookmarkId)
-      && (!kind || recordFilterKind(record) === kind)
+      && matchesKindFilter(record, kind)
       && record.text.toLowerCase().includes(query.toLowerCase()),
   );
   return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };

@@ -2962,9 +2962,17 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
 
   records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.png"]', files: [{ path: '/tmp/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }], characterCount: null, width: 690, height: 398, size: 1_153_434, date: sampleDate };
   await emit('clipboard_changed', 6);
-  await waitFor(() => expect(typeValue(pane())).toBe('File'));
+  await waitFor(() => expect(typeValue(pane())).toBe('File · Image'));
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="size"] > span:last-child')?.textContent).toBe('690 × 398 · 1.1 MB');
   expect(pane().querySelector('.clipboard-detail-metadata [data-meta="characters"]')).toBeNull();
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.txt"]', files: [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], characterCount: null, size: 12, date: sampleDate };
+  await emit('clipboard_changed', 6.5);
+  await waitFor(() => expect(typeValue(pane())).toBe('File'));
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.png","/tmp/b.jpg"]', files: [{ path: '/tmp/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }, { path: '/tmp/b.jpg', name: 'b.jpg', exists: true, isDir: false, isImage: true, iconDataUrl: null }], characterCount: null, size: 24, date: sampleDate };
+  await emit('clipboard_changed', 6.75);
+  await waitFor(() => expect(typeValue(pane())).toBe('Files'));
 
   records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.txt","/tmp/b.txt"]', files: [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }, { path: '/tmp/b.txt', name: 'b.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], characterCount: null, size: 24, date: sampleDate };
   await emit('clipboard_changed', 7);
@@ -3013,6 +3021,10 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.txt"]', files: [{ path: '/tmp/a.txt', name: 'a.txt', exists: true, isDir: false, isImage: false, iconDataUrl: null }], characterCount: null, date: sampleDate };
   await emit('clipboard_changed', 13);
   await waitFor(() => expect(typeValue(zhPane)).toBe('文件'));
+
+  records[1] = { ...first(), id: 'first', kind: 'files', text: '["/tmp/a.png"]', files: [{ path: '/tmp/a.png', name: 'a.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }], characterCount: null, date: sampleDate };
+  await emit('clipboard_changed', 14);
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文件 · 图片'));
 });
 
 it('loads detail link preview image and places webpage title inside the URL card with copy action, keeping footer metadata fixed', async () => {

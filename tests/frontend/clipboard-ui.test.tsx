@@ -10,7 +10,7 @@ import { FilesPreviewIconSlot, ImagePreview } from '../../src/clipboard/Clipboar
 import { ClipboardNotePreview } from '../../src/clipboard/ClipboardNotePreview';
 import { ClipboardTextPreview } from '../../src/clipboard/ClipboardTextPreview';
 import { countUnicodeScalars, formatListTitle } from '../../src/clipboard/previewText';
-import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, pruneInactiveFilterBuckets, recordFilterKind, useClipboard } from '../../src/clipboard/useClipboard';
+import { classifyRecordTextSubtype, INACTIVE_BUCKET_MAX_RECORDS, matchesKindFilter, pruneInactiveFilterBuckets, useClipboard } from '../../src/clipboard/useClipboard';
 import { translator } from '../../src/shared/i18n';
 import { applyFaviconUpdate, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
@@ -27,7 +27,7 @@ let queryHandler: ((args: { direction?: 'older' | 'newer'; query: string; favori
 const cursor = { pinned: false, createdAt: 1794650400000, sequence: 100 };
 function page(query = '', favoritesOnly = false, kind?: ClipboardKind, bookmarkId?: string): ClipboardPage {
   const onlyBookmarked = Boolean(favoritesOnly || bookmarkId);
-  const matches = records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId || record.isFavorite) && (!onlyBookmarked || record.isFavorite || Boolean(record.bookmarkId)) && (!kind || recordFilterKind(record) === kind) && record.text.toLowerCase().includes(query.toLowerCase()));
+  const matches = records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId || record.isFavorite) && (!onlyBookmarked || record.isFavorite || Boolean(record.bookmarkId)) && matchesKindFilter(record, kind) && record.text.toLowerCase().includes(query.toLowerCase()));
   return { records: structuredClone(matches), cursor: null, hasMore: false, totalRecords: matches.length };
 }
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-record-id="${id}"]`)!;
@@ -168,25 +168,26 @@ describe('clipboard type filters', () => {
     expect(view.result.current.page.records.map(({ id }) => id)).toEqual(['pinned', 'first']);
   });
 
-  it('switches favorite and all six mutually exclusive type filters without combining them and retains the active filter across records sessions', async () => {
+  it('switches favorite and inclusive text/image/files plus subtype filters and retains the active filter across records sessions', async () => {
     records.push(
       { ...records[0], id: 'picture', kind: 'image', isFavorite: true, bookmarkId: 'bm-1' },
+      { ...records[0], id: 'img-file', kind: 'files', text: '["/tmp/shot.png"]', isImageFile: true, isFavorite: false, bookmarkId: null },
       { ...records[0], id: 'link-1', kind: 'text', textSubtype: 'link', text: 'https://example.test/path', isFavorite: false, bookmarkId: null },
       { ...records[0], id: 'email-1', kind: 'text', textSubtype: 'email', text: 'hello@example.test', isFavorite: false, bookmarkId: null },
       { ...records[0], id: 'color-1', kind: 'text', textSubtype: 'color', text: '#ff6b00', isFavorite: false, bookmarkId: null },
     );
     const ids = () => [...listRows()].map((element) => (element as HTMLElement).dataset.recordId);
-    await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(6));
+    await mount('clipboard'); await waitFor(() => expect(listRows()).toHaveLength(7));
     selectFooterFilter('files');
-    await waitFor(() => expect(ids()).toEqual(['pinned']));
+    await waitFor(() => expect(ids()).toEqual(['pinned', 'img-file']));
     expect(filterTrigger().dataset.filter).toBe('files');
     selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(ids()).toEqual(['pinned', 'picture']));
     expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1');
     selectFooterFilter('text');
-    await waitFor(() => expect(ids()).toEqual(['first']));
+    await waitFor(() => expect(ids()).toEqual(['first', 'link-1', 'email-1', 'color-1']));
     expect(filterTrigger().dataset.filter).toBe('text');
-    expect(document.querySelector('.history-record-count')?.textContent).toBe('1 record');
+    expect(document.querySelector('.history-record-count')?.textContent).toBe('4 records');
     selectFooterFilter('link');
     await waitFor(() => expect(ids()).toEqual(['link-1']));
     expect(filterTrigger().dataset.filter).toBe('link');
@@ -197,9 +198,9 @@ describe('clipboard type filters', () => {
     await waitFor(() => expect(ids()).toEqual(['color-1']));
     expect(filterTrigger().dataset.filter).toBe('color');
     selectFooterFilter('image');
-    await waitFor(() => expect(ids()).toEqual(['picture']));
+    await waitFor(() => expect(ids()).toEqual(['picture', 'img-file']));
     selectFooterFilter('all');
-    await waitFor(() => expect(ids()).toEqual(['pinned', 'first', 'picture', 'link-1', 'email-1', 'color-1']));
+    await waitFor(() => expect(ids()).toEqual(['pinned', 'first', 'picture', 'img-file', 'link-1', 'email-1', 'color-1']));
     expect(filterTrigger().dataset.filter).toBe('all');
     bridge.snapshot.clipboardControls.keepFilterOnHide = true;
     await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
@@ -6355,7 +6356,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['color-row']));
     expect(filterTrigger().dataset.filter).toBe('color');
 
-    // Editing a record in Links Only from a URL to plain text removes it from Links Only and shows it under Text Only.
+    // Editing a record in Links Only from a URL to plain text removes it from Links Only and keeps it in Text.
     selectFooterFilter('link');
     await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId)).toEqual(['link-row']));
     fireEvent.contextMenu(row('link-row'));
@@ -6365,7 +6366,7 @@ describe('clipboard open target', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(listRows()).toHaveLength(0));
     selectFooterFilter('text');
-    await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId).sort()).toEqual(['link-row', 'plain-row']));
+    await waitFor(() => expect([...listRows()].map((el) => (el as HTMLElement).dataset.recordId).sort()).toEqual(['color-row', 'email-row', 'link-row', 'plain-row']));
   });
 
   it('prevents truncated plain summaries from rendering as links, preserves long link hosts, and skips favicons for ftp/bare-conflicting names', async () => {
