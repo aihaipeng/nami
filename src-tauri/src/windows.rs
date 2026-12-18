@@ -23,10 +23,10 @@ use tauri::{
 
 const STAGE_DETAIL_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
-const SETTINGS_DEFAULT_WIDTH: f64 = 880.0;
-const SETTINGS_DEFAULT_HEIGHT: f64 = 941.0;
-const SETTINGS_MIN_WIDTH: f64 = 720.0;
-const SETTINGS_MIN_HEIGHT: f64 = 440.0;
+const SETTINGS_DEFAULT_WIDTH: f64 = 580.0;
+const SETTINGS_DEFAULT_HEIGHT: f64 = 830.0;
+const SETTINGS_MIN_WIDTH: f64 = 540.0;
+const SETTINGS_MIN_HEIGHT: f64 = 520.0;
 const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
 
 fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
@@ -2339,11 +2339,11 @@ const SETTINGS_READY_FALLBACK_MS: u64 = 450;
 
 fn settings_window_background_rgba(dark: bool) -> [f64; 4] {
     if dark {
-        // Matches --s-page-bg (#111111)
-        [17.0 / 255.0, 17.0 / 255.0, 17.0 / 255.0, 1.0]
+        // Matches --s-page-bg (#1e1f22)
+        [30.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0, 1.0]
     } else {
-        // Matches --s-page-bg (#f5f5f7)
-        [245.0 / 255.0, 245.0 / 255.0, 247.0 / 255.0, 1.0]
+        // Matches --s-page-bg (#f4f4f6)
+        [244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, 1.0]
     }
 }
 
@@ -2579,7 +2579,7 @@ fn create_on_main(
         builder
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(20.0, 34.0))
+            .traffic_light_position(tauri::LogicalPosition::new(14.0, 26.0))
     } else {
         builder.effects(
             EffectsBuilder::new()
@@ -5665,19 +5665,20 @@ mod stage_layout_tests {
 
     #[test]
     fn resolve_settings_default_dimensions_fit_and_clamp_to_screen() {
-        assert_eq!(resolve_settings_default_width(None), 880.0);
-        assert_eq!(resolve_settings_default_width(Some(1440.0)), 880.0);
-        assert_eq!(resolve_settings_default_width(Some(920.0)), 880.0);
-        assert_eq!(resolve_settings_default_width(Some(840.0)), 800.0);
-        assert_eq!(resolve_settings_default_width(Some(600.0)), 720.0);
-        assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 880.0);
+        assert_eq!(resolve_settings_default_width(None), 580.0);
+        assert_eq!(resolve_settings_default_width(Some(1440.0)), 580.0);
+        assert_eq!(resolve_settings_default_width(Some(620.0)), 580.0);
+        assert_eq!(resolve_settings_default_width(Some(600.0)), 560.0);
+        assert_eq!(resolve_settings_default_width(Some(500.0)), 540.0);
+        assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 580.0);
 
-        assert_eq!(resolve_settings_default_height(None), 941.0);
-        assert_eq!(resolve_settings_default_height(Some(1200.0)), 941.0);
-        assert_eq!(resolve_settings_default_height(Some(981.0)), 941.0);
-        assert_eq!(resolve_settings_default_height(Some(815.0)), 775.0);
-        assert_eq!(resolve_settings_default_height(Some(400.0)), 440.0);
-        assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 941.0);
+        assert_eq!(resolve_settings_default_height(None), 830.0);
+        assert_eq!(resolve_settings_default_height(Some(1200.0)), 830.0);
+        assert_eq!(resolve_settings_default_height(Some(900.0)), 830.0);
+        assert_eq!(resolve_settings_default_height(Some(720.0)), 680.0);
+        assert_eq!(resolve_settings_default_height(Some(640.0)), 600.0);
+        assert_eq!(resolve_settings_default_height(Some(400.0)), 520.0);
+        assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 830.0);
     }
 
     #[test]

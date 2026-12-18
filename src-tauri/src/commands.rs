@@ -1136,6 +1136,7 @@ pub fn permission_request(window: Webview, permission: Option<String>) -> Result
 }
 
 const PROJECT_GITHUB_URL: &str = "https://github.com/aihaipeng/nami";
+const PROJECT_SUPPORT_EMAIL_URL: &str = "mailto:aihaipeng2023@gmail.com";
 
 #[tauri::command]
 pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(), String> {
@@ -1147,6 +1148,21 @@ pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(),
     let url = reqwest::Url::parse(PROJECT_GITHUB_URL).map_err(|_| "invalid_argument".to_owned())?;
     on_main(&app, move |_| {
         platform::open_clipboard_target(OpenExecution::Link(url))
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn settings_open_support_email(window: Webview, app: AppHandle) -> Result<(), String> {
+    use nami::clipboard::open_target::OpenExecution;
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_open_target {
+        return Err("platform_unavailable".into());
+    }
+    let url = reqwest::Url::parse(PROJECT_SUPPORT_EMAIL_URL)
+        .map_err(|_| "invalid_argument".to_owned())?;
+    on_main(&app, move |_| {
+        platform::open_clipboard_target(OpenExecution::Email(url))
     })
     .await?
 }
@@ -1952,16 +1968,6 @@ pub async fn translation_preferences_set(
     let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled
         || preferences.screenshot_translate_enabled != previous_screenshot_translate_enabled;
     commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
-}
-
-#[tauri::command]
-pub async fn proxy_probe(
-    window: Webview,
-    scope: crate::translation::ProxyProbeScope,
-    proxy_url: String,
-) -> Result<crate::translation::ProxyProbeResult, String> {
-    authorize(&window, &["settings"])?;
-    Ok(crate::translation::probe_proxy(scope, &proxy_url).await)
 }
 
 #[tauri::command]
@@ -6464,15 +6470,15 @@ mod tests {
 
         let mut options = crate::clipboard_preferences::ClipboardOptions::load(&db).unwrap();
         assert_eq!(options.history_policy, custom_policy);
-        assert!(options.clear_on_quit);
+        assert!(!options.clear_on_quit);
 
         let err = super::reset_storage_retention_without_token_db(&mut db, &mut options, None)
             .unwrap_err();
         assert_eq!(err, "clipboard_cleanup_changed");
 
-        // Both history_policy and clear_on_quit remain completely untouched in memory and DB.
+        // history_policy remains untouched in memory and DB while clear_on_quit stays disabled.
         assert_eq!(options.history_policy, custom_policy);
-        assert!(options.clear_on_quit);
+        assert!(!options.clear_on_quit);
         assert_eq!(db.clipboard_history_policy().unwrap(), custom_policy);
         assert_eq!(
             db.preference("clipboard_clear_on_quit").unwrap().as_deref(),

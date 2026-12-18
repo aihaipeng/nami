@@ -41,9 +41,10 @@ pub(crate) fn defer_navigation_with_target(
 pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
     match page {
         Some(
-            value @ ("general" | "clipboard" | "capture" | "storage" | "translation" | "shortcuts"
-            | "advanced" | "about" | "hotkey" | "ignore" | "privacy" | "system"
-            | "network" | "permissions" | "backup"),
+            value @ ("general" | "appearance" | "clipboard" | "interaction" | "translation"
+            | "data" | "about" | "smartViews" | "capture" | "storage" | "shortcuts"
+            | "advanced" | "hotkey" | "ignore" | "privacy" | "system" | "network"
+            | "permissions" | "backup"),
         ) => Some(value.to_owned()),
         _ => None,
     }
@@ -187,13 +188,17 @@ mod tests {
     fn normalizes_known_settings_pages_and_rejects_unknown_values() {
         for valid in [
             "general",
+            "appearance",
             "clipboard",
+            "interaction",
+            "translation",
+            "data",
+            "about",
+            "smartViews",
             "capture",
             "storage",
-            "translation",
             "shortcuts",
             "advanced",
-            "about",
             "hotkey",
             "ignore",
             "privacy",

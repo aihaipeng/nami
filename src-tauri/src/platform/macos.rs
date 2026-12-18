@@ -3386,54 +3386,6 @@ pub(crate) fn pick_excluded_app(
     Ok(())
 }
 
-pub(crate) fn pick_storage_directory(
-    window: &tauri::Window,
-    initial_dir: &std::path::Path,
-    complete: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
-) -> Result<(), String> {
-    use std::cell::Cell;
-    unsafe {
-        let parent = window.ns_window().map_err(|_| "storage_dialog_failed")?;
-        let parent = parent.cast::<AnyObject>();
-        let visible: bool = msg_send![parent, isVisible];
-        let sheet: *mut AnyObject = msg_send![parent, attachedSheet];
-        if !visible || !sheet.is_null() {
-            return Err("storage_dialog_failed".into());
-        }
-        let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
-        if let Some(dir_str) = initial_dir.to_str() {
-            if initial_dir.is_dir() {
-                let dir_url = NSURL::fileURLWithPath(&NSString::from_str(dir_str));
-                let _: () = msg_send![&*panel, setDirectoryURL: &*dir_url];
-            }
-        }
-        let _: () = msg_send![&*panel, setCanChooseFiles: false];
-        let _: () = msg_send![&*panel, setCanChooseDirectories: true];
-        let _: () = msg_send![&*panel, setCanCreateDirectories: true];
-        let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
-        let result_panel = panel.clone();
-        let complete = Cell::new(Some(complete));
-        let finish = RcBlock::new(move |response: isize| {
-            let Some(complete) = complete.take() else {
-                return;
-            };
-            complete(match response {
-                1 => {
-                    let url: Option<Retained<NSURL>> = msg_send![&*result_panel, URL];
-                    url.and_then(|url| url.path())
-                        .map(|path| Some(path.to_string().into()))
-                        .ok_or_else(|| "storage_dialog_failed".into())
-                }
-                0 => Ok(None),
-                _ => Err("storage_dialog_failed".into()),
-            });
-        });
-        let _: () =
-            msg_send![&*panel, beginSheetModalForWindow: parent, completionHandler: &*finish];
-    }
-    Ok(())
-}
-
 const HELPER_CONTAINERS: [&str; 7] = [
     "Frameworks",
     "Helpers",

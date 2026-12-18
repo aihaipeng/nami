@@ -1119,15 +1119,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn backup_export_gate_defers_storage_migration_without_blocking_clipboard_writes() {
+    async fn backup_export_gate_defers_exclusive_migration_without_blocking_clipboard_writes() {
         let root =
             std::env::temp_dir().join(format!("nami-backup-migrate-race-{}", uuid::Uuid::new_v4()));
         let default_dir = root.join("default");
-        let target_dir = root.join("target");
+        let import_dir = root.join("import_stage");
         let dst_images = root.join("dst_images");
         let image_root = default_dir.join("resources").join("clipboard-images");
         std::fs::create_dir_all(&image_root).unwrap();
-        std::fs::create_dir_all(&target_dir).unwrap();
+        std::fs::create_dir_all(&import_dir).unwrap();
         std::fs::create_dir_all(&dst_images).unwrap();
 
         let db_cell = Arc::new(Mutex::new(Some(
@@ -1160,38 +1160,22 @@ mod tests {
                 .unwrap();
         }
 
-        // Concurrent storage directory migration starts while export is about to stream images.
+        // Concurrent exclusive gate holder (e.g. backup import) starts while export is about to stream images.
         let gate_for_mig = Arc::clone(&gate);
         let writes_for_mig = Arc::clone(&clipboard_writes);
-        let db_for_mig = Arc::clone(&db_cell);
-        let src_for_mig = default_dir.clone();
-        let dst_for_mig = target_dir.clone();
         let mig_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mig_started_clone = Arc::clone(&mig_started);
         let migration_task = tokio::spawn(async move {
             mig_started_clone.store(true, Ordering::SeqCst);
             let _mig_guard = gate_for_mig.lock_migration().await;
             let _write = writes_for_mig.lock().await;
-            let mut db_slot = db_for_mig.lock().unwrap();
-            let (new_db, canonical_target) = crate::storage_location::migrate_database_and_images(
-                db_slot.as_ref().unwrap(),
-                &src_for_mig,
-                &dst_for_mig,
-                &src_for_mig,
-                &[],
-            )
-            .unwrap();
-            *db_slot = Some(new_db);
-            drop(db_slot);
-            crate::storage_location::cleanup_migrated_source(&src_for_mig);
-            canonical_target
         });
 
         // Give migration_task time to block on gate.lock_migration().
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(mig_started.load(Ordering::SeqCst));
         assert!(!migration_task.is_finished());
-        // clipboard_writes is still unlocked while export streams images and migration waits.
+        // clipboard_writes is still unlocked while export streams images and exclusive gate waits.
         assert!(clipboard_writes.try_lock().is_ok());
         assert!(image_root.join(&rel_img).exists());
 
@@ -1200,20 +1184,11 @@ mod tests {
         assert_eq!(summary.clipboard_count, 1);
         assert_eq!(summary.image_count, 1);
 
-        // Release guard BEFORE encryption/publish so migration proceeds immediately.
+        // Release guard BEFORE encryption/publish so exclusive gate waiter proceeds immediately.
         let deferred = export_guard.release();
         assert!(!deferred.any());
 
-        let canonical_target = migration_task.await.unwrap();
-        assert!(!image_root.exists());
-        assert_eq!(
-            nami::clipboard::read_image(
-                &canonical_target.join("resources").join("clipboard-images"),
-                &rel_img
-            )
-            .unwrap(),
-            png
-        );
+        migration_task.await.unwrap();
 
         let mut restored_db = database::HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
         let report = restored_db

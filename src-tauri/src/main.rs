@@ -272,7 +272,6 @@ pub struct AppState {
     bookmark_groups: Mutex<Vec<nami::clipboard::BookmarkGroup>>,
     database: Mutex<Option<database::HistoryDatabase>>,
     read_database: Mutex<Option<database::HistoryDatabase>>,
-    data_dir: Mutex<Option<std::path::PathBuf>>,
     storage_error: Mutex<Option<String>>,
     windows: Mutex<WindowState>,
     window_position_mode: Mutex<model::WindowPositionMode>,
@@ -470,7 +469,6 @@ impl Default for AppState {
             bookmark_groups: Mutex::new(Vec::new()),
             database: Mutex::new(None),
             read_database: Mutex::new(None),
-            data_dir: Mutex::new(None),
             storage_error: Mutex::new(None),
             windows: Mutex::new(windows),
             window_position_mode: Mutex::new(model::WindowPositionMode::default()),
@@ -950,7 +948,6 @@ fn main() {
             commands::translation_engine_set,
             commands::translation_language_settings_open,
             commands::translation_preferences_set,
-            commands::proxy_probe,
             commands::proxy_detect_system,
             commands::translation_shortcut_set,
             commands::translation_shortcuts_restore,
@@ -1019,14 +1016,12 @@ fn main() {
             clipboard_preferences::clipboard_ignored_type_update,
             clipboard_preferences::clipboard_ignored_type_remove,
             clipboard_preferences::clipboard_ignored_types_reset,
-            clipboard_preferences::clipboard_ignore_secrets_set,
             clipboard_preferences::clipboard_ignored_regex_add,
             clipboard_preferences::clipboard_ignored_regex_update,
             clipboard_preferences::clipboard_ignored_regex_remove,
             clipboard_preferences::clipboard_behavior_set,
             clipboard_preferences::clipboard_link_preview_set,
             clipboard_preferences::clipboard_smart_views_set,
-            clipboard_preferences::clipboard_search_set,
             clipboard_preferences::records_open_focus_set,
             clipboard_preferences::records_preview_lines_set,
             clipboard_preferences::records_image_height_set,
@@ -1041,8 +1036,6 @@ fn main() {
             storage_location::storage_location_info,
             storage_location::storage_open_data_dir,
             storage_location::storage_open_log_dir,
-            storage_location::storage_data_dir_pick,
-            storage_location::storage_data_dir_reset,
             commands::clipboard_shortcut_set,
             commands::clipboard_image,
             commands::clipboard_files,
@@ -1054,6 +1047,7 @@ fn main() {
             commands::show_in_menu_bar_set,
             commands::settings_section_reset,
             commands::settings_open_github,
+            commands::settings_open_support_email,
             backup_runtime::backup_export,
             backup_runtime::backup_import_pick,
             backup_runtime::backup_import_unlock,
@@ -1118,9 +1112,7 @@ fn main() {
                 windows::start_ui_regression(app.handle()).map_err(std::io::Error::other)?;
                 return Ok(());
             }
-            let default_directory = app.path().app_data_dir()?;
-            let directory = storage_location::resolve_startup_data_dir(&default_directory);
-            *nami::lock_or_recover(&app.state::<AppState>().data_dir) = Some(directory.clone());
+            let directory = app.path().app_data_dir()?;
             let loaded = std::thread::spawn(move || -> Result<_, String> {
                 std::fs::create_dir_all(&directory).map_err(|_| "storage_unavailable")?;
                 #[cfg(unix)]

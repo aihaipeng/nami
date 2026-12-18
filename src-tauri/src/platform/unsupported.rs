@@ -376,14 +376,6 @@ pub fn open_directory(_: &std::path::Path) -> Result<(), String> {
     Err(UNAVAILABLE.into())
 }
 
-pub(crate) fn pick_storage_directory(
-    _: &tauri::Window,
-    _: &std::path::Path,
-    _: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
-) -> Result<(), String> {
-    Err(UNAVAILABLE.into())
-}
-
 #[allow(dead_code)]
 pub fn visible_frame_for_point(_: nami::model::ScreenPoint) -> Option<nami::model::ScreenRect> {
     None

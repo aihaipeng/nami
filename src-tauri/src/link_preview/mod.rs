@@ -577,16 +577,28 @@ pub(crate) fn detail_url_hash_for_text(text: &str) -> Option<String> {
     Some(meta_url_hash(&url))
 }
 
-fn app_proxy(app: &AppHandle) -> Option<String> {
+fn resolve_configured_link_proxy(
+    proxy_url: &str,
+    proxy_enabled: bool,
+    link_preview_scope: bool,
+) -> Result<Option<String>, ()> {
+    if !proxy_enabled || !link_preview_scope {
+        return Ok(None);
+    }
+    nami::translation::configured_proxy(proxy_url, true)
+        .map_err(|_| ())?
+        .map(|_| Some(proxy_url.trim().to_string()))
+        .ok_or(())
+}
+
+fn app_proxy(app: &AppHandle) -> Result<Option<String>, ()> {
     let state = app.state::<AppState>();
     let prefs = nami::lock_or_recover(&state.translation_preferences);
-    if !prefs.proxy_enabled || !prefs.proxy_scopes.link_preview {
-        return None;
-    }
-    nami::translation::configured_proxy(&prefs.proxy_url, true)
-        .ok()
-        .flatten()
-        .map(|_| prefs.proxy_url.trim().to_string())
+    resolve_configured_link_proxy(
+        &prefs.proxy_url,
+        prefs.proxy_enabled,
+        prefs.proxy_scopes.link_preview,
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -883,15 +895,17 @@ fn ensure_favicon_worker(app: &AppHandle) {
                             }
 
                             let writes = inner_app.state::<AppState>().link_preview.cache_writes.ticket();
-                            let proxy = app_proxy(&inner_app);
                             let policy = FetchPolicy::default();
-                            let result = tokio::select! {
-                                biased;
-                                _ = cancel.changed() => {
-                                    nami::lock_or_recover(&inner_app.state::<AppState>().link_preview.favicon_state).in_flight.remove(&inner_host);
-                                    return;
-                                }
-                                bytes = fetch_favicon_bytes(&inner_host,proxy.as_deref(),Some(&task_decode_sem),&policy) => bytes,
+                            let result = match app_proxy(&inner_app) {
+                                Ok(proxy) => tokio::select! {
+                                    biased;
+                                    _ = cancel.changed() => {
+                                        nami::lock_or_recover(&inner_app.state::<AppState>().link_preview.favicon_state).in_flight.remove(&inner_host);
+                                        return;
+                                    }
+                                    bytes = fetch_favicon_bytes(&inner_host, proxy.as_deref(), Some(&task_decode_sem), &policy) => bytes,
+                                },
+                                Err(()) => None,
                             };
 
                             if is_stale_refresh {
@@ -1933,10 +1947,12 @@ fn spawn_background_refresh(
         return;
     }
 
+    let Ok(proxy) = app_proxy(app) else {
+        return;
+    };
     let bg_app = app.clone();
     let check_app = app.clone();
     let emit_app = app.clone();
-    let proxy = app_proxy(app);
     let bg_sem = state.link_preview.bg_refresh_semaphore.clone();
     let decode_sem = state.link_preview.image_decode_semaphore.clone();
     let mut cancel_rx = state.link_preview.bg_refresh_cancel.subscribe();
@@ -2215,22 +2231,24 @@ pub(crate) async fn load_detail_preview(
                     },
                 );
             } else if let Some(resolved_url) = pending_stage2_resume(&meta, now) {
-                result.image_pending = spawn_detail_stage2(
-                    app,
-                    Stage2Job {
-                        record_id,
-                        origin_url: raw_text,
-                        request_id,
-                        policy,
-                        origin_hash,
-                        meta,
-                        resolved_url,
-                        root,
-                        proxy: app_proxy(app),
-                        generation,
-                    },
-                );
-                result.cache_ttl_secs = 0;
+                if let Ok(proxy) = app_proxy(app) {
+                    result.image_pending = spawn_detail_stage2(
+                        app,
+                        Stage2Job {
+                            record_id,
+                            origin_url: raw_text,
+                            request_id,
+                            policy,
+                            origin_hash,
+                            meta,
+                            resolved_url,
+                            root,
+                            proxy,
+                            generation,
+                        },
+                    );
+                    result.cache_ttl_secs = 0;
+                }
             }
             return result;
         }
@@ -2243,7 +2261,10 @@ pub(crate) async fn load_detail_preview(
     if !current() {
         return LinkPreviewResult::default();
     }
-    let proxy = app_proxy(app);
+    let Ok(proxy) = app_proxy(app) else {
+        runtime.clear_stage1_cancel_if_generation(generation);
+        return LinkPreviewResult::default();
+    };
     let stage1 = tokio::select! {
         biased;
         _ = cancel => return LinkPreviewResult::default(),
@@ -5218,5 +5239,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         assert_eq!(server.join().unwrap(), 1);
         assert!(detect_raster_mime(&bytes).is_some());
+    }
+
+    #[test]
+    fn invalid_configured_link_proxy_refuses_direct_fallback() {
+        assert_eq!(resolve_configured_link_proxy("", false, true), Ok(None));
+        assert_eq!(
+            resolve_configured_link_proxy("http://not-valid:abc", false, false),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_configured_link_proxy("http://not-valid:abc", true, false),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_configured_link_proxy("http://not-valid:abc", true, true),
+            Err(())
+        );
+        assert_eq!(
+            resolve_configured_link_proxy("http://user:pass@127.0.0.1:7890", true, true),
+            Err(())
+        );
+        assert_eq!(
+            resolve_configured_link_proxy("socks5://127.0.0.1:1080", true, true),
+            Ok(Some("socks5://127.0.0.1:1080".into()))
+        );
+        assert!(http_client(Some("http://not-valid:abc"), &loopback_policy()).is_err());
     }
 }

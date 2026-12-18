@@ -1918,26 +1918,19 @@ impl HistoryDatabase {
 
         // Resolve the rule before slicing by cursor, independently for each visual section.
         let section = |scope| {
-            for mode in [ClipboardSearchMode::Exact, ClipboardSearchMode::Regex] {
-                if mode == ClipboardSearchMode::Exact && exact_fts_empty.get() {
-                    continue;
-                }
-                match self.clipboard_page_for_mode(
+            if !exact_fts_empty.get() {
+                let page = self.clipboard_page_for_mode(
                     query,
-                    ClipboardSearchOptions { mode, ..options },
+                    ClipboardSearchOptions {
+                        mode: ClipboardSearchMode::Exact,
+                        ..options
+                    },
                     scope,
                     &budget,
                     Some(&exact_fts_empty),
-                ) {
-                    Ok(page) if page.page.total_records > 0 => return Ok(page),
-                    Ok(_) => continue,
-                    Err(error)
-                        if mode == ClipboardSearchMode::Regex
-                            && error == "clipboard_invalid_regex" =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
+                )?;
+                if page.page.total_records > 0 {
+                    return Ok(page);
                 }
             }
             self.clipboard_page_for_mode(
@@ -5752,13 +5745,13 @@ mod tests {
         let group = db.bookmark_group_create("Work", "crimson").unwrap();
         for (id, text, pinned, bookmarked, order) in [
             ("pin", "a.b literal", true, true, 0),
-            ("miss-pin", "axb pinned regex", true, true, 1),
-            ("r1", "axb one", false, true, 8),
-            ("r2", "axb two", false, true, 9),
-            ("r3", "axb three", false, true, 8),
-            ("r4", "axb four", false, true, 6),
-            ("r5", "axb five", false, true, 9),
-            ("miss-fuzzy", "a---.---b", false, true, 7),
+            ("miss-pin", "ax.yb pinned fuzzy", true, true, 1),
+            ("r1", "ax.yb one", false, true, 8),
+            ("r2", "ax.yb two", false, true, 9),
+            ("r3", "ax.yb three", false, true, 8),
+            ("r4", "ax.yb four", false, true, 6),
+            ("r5", "ax.yb five", false, true, 9),
+            ("miss-regex", "axb regex only", false, true, 7),
             ("miss-bookmark", "a.b outside", false, false, 8),
             ("miss-kind", "https://example.com/a.b", false, true, 9),
         ] {
@@ -6343,12 +6336,12 @@ mod tests {
                 .iter()
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
-            ["image-regex", "regular-regex"]
+            ["regular-fuzzy"]
         );
         assert!(!after_pinned.has_more);
         let first = search("a.b", false, None, None, 1);
         assert_eq!(first.records[0].id, "pin-literal-new");
-        assert_eq!(first.total_records, 4);
+        assert_eq!(first.total_records, 3);
         assert!(first.has_more);
         let second = search("a.b", false, None, first.cursor.as_ref(), 2);
         assert_eq!(
@@ -6357,25 +6350,14 @@ mod tests {
                 .iter()
                 .map(|item| item.id.as_str())
                 .collect::<Vec<_>>(),
-            ["pin-literal-old", "image-regex"]
+            ["pin-literal-old", "regular-fuzzy"]
         );
-        assert!(second.records[1].image_text_match);
-        assert!(second.has_more);
-        let last = search("a.b", false, None, second.cursor.as_ref(), 2);
-        assert_eq!(last.records[0].id, "regular-regex");
-        assert_eq!(last.total_records, 4);
-        assert!(!last.has_more);
-        let exhausted = search("a.b", false, None, last.cursor.as_ref(), 2);
+        assert!(!second.has_more);
+        let exhausted = search("a.b", false, None, second.cursor.as_ref(), 2);
         assert!(exhausted.records.is_empty());
-        assert_eq!(exhausted.total_records, 4);
-        assert_eq!(
-            search("a.b", true, Some("text"), None, 20)
-                .records
-                .iter()
-                .map(|item| item.id.as_str())
-                .collect::<Vec<_>>(),
-            ["pin-regex", "regular-regex"]
-        );
+        assert_eq!(exhausted.total_records, 3);
+        assert_eq!(search("a.b", true, Some("text"), None, 20).total_records, 0);
+        assert_eq!(search("^axb", false, None, None, 20).total_records, 0);
         let invalid = search("[nbk", false, None, None, 20);
         assert_eq!(invalid.total_records, 1);
         assert_eq!(invalid.records[0].id, "invalid-regex-fuzzy");
