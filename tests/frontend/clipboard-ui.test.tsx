@@ -1727,13 +1727,13 @@ describe('database clipboard history', () => {
       expect(row('note-text').dataset.noteRevealed).toBe('false');
       expect(row('note-text').querySelector('.clipboard-note-title-text')?.textContent).toBe('Text note');
 
-      // Pointer click sets focusModality=pointer before focus, so mouseLeave leaves the row collapsed on its note title.
+      // Pointer click sets focusModality=pointer before focus: keeps pointer reveal intact during press (avoiding DOM detachment before mouseup/click), then collapses cleanly on mouseLeave.
       fireEvent.mouseEnter(row('note-text'));
       expect(row('note-text').dataset.noteRevealed).toBe('true');
       fireEvent.pointerDown(btn1, { button: 0 });
       fireEvent.mouseDown(btn1, { button: 0 });
-      btn1.focus();
-      expect(row('note-text').dataset.noteRevealed).toBe('false');
+      act(() => btn1.focus());
+      expect(row('note-text').dataset.noteRevealed).toBe('true');
       fireEvent.mouseLeave(row('note-text'));
       expect(row('note-text').dataset.noteRevealed).toBe('false');
       expect(row('note-text').querySelector('.clipboard-note-title-text')?.textContent).toBe('Text note');
@@ -1751,6 +1751,79 @@ describe('database clipboard history', () => {
     } finally {
       vi.useRealTimers();
       vi.stubGlobal('ResizeObserver', previousObserver);
+    }
+  });
+
+  it('keeps hovered noted links and files connected across mousedown/focus so click reliably activates paste, and enforces pointer-events: none on row children', async () => {
+    records = [
+      { id: 'note-link', kind: 'text', textSubtype: 'link', title: 'Docs Link', text: 'https://example.com/very/long/path/to/resource?tab=1', date: '2026-12-01T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'note-file', kind: 'files', title: 'Release Archive', text: '["/tmp/archive.zip"]', date: '2026-12-01T10:01:00Z', isFavorite: false, isPinned: false },
+    ];
+    const original = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_files') {
+        return Promise.resolve([{ path: '/tmp/archive.zip', name: 'archive.zip', exists: true, isDir: false, isImage: false, iconDataUrl: null }]);
+      }
+      if (name === 'clipboard_record_use') {
+        return Promise.resolve({ code: 'copied', copyStatus: 'current', version: 2 });
+      }
+      return original(name, args);
+    });
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = clipboardCss;
+    document.head.appendChild(style);
+    try {
+      await mount('clipboard');
+      await waitFor(() => expect(listRows()).toHaveLength(2));
+
+      const linkRow = row('note-link');
+      const linkBtn = linkRow.querySelector<HTMLButtonElement>('.history-row-select')!;
+      const bodyChild = linkBtn.querySelector<HTMLElement>('.clipboard-record-body')!;
+      expect(window.getComputedStyle(bodyChild).pointerEvents).toBe('none');
+
+      // Hover reveals rich link child spans; pressing and pointer-focusing must NOT detach pressedNode or snap back to note title before click.
+      fireEvent.mouseEnter(linkRow);
+      expect(linkRow.dataset.noteRevealed).toBe('true');
+      const pressedNode = linkRow.querySelector<HTMLElement>('.clipboard-link-host')!;
+      expect(pressedNode).not.toBeNull();
+      expect(pressedNode.textContent).toBe('example.com');
+
+      fireEvent.pointerDown(linkBtn, { button: 0 });
+      fireEvent.mouseDown(linkBtn, { button: 0 });
+      act(() => linkBtn.focus());
+      expect(pressedNode.isConnected).toBe(true);
+      expect(linkRow.dataset.noteRevealed).toBe('true');
+
+      fireEvent.mouseUp(linkBtn, { button: 0 });
+      fireEvent.click(linkBtn);
+      await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(1));
+      expect(calls('clipboard_record_use').at(-1)?.[1]).toEqual({
+        recordId: 'note-link',
+        action: 'activate',
+      });
+
+      // Clicking another row clears a stale keyboard reveal from the previous row without preserving it on the wrong row.
+      fireEvent.mouseLeave(linkRow);
+      expect(linkRow.dataset.noteRevealed).toBe('false');
+      const searchBox = screen.getByRole('searchbox');
+      searchBox.focus();
+      delete document.documentElement.dataset.focusModality;
+      fireEvent.keyDown(searchBox, { key: 'ArrowDown' });
+      const fileRow = row('note-file');
+      const fileBtn = fileRow.querySelector<HTMLButtonElement>('.history-row-select')!;
+      expect(document.activeElement).toBe(fileBtn);
+      expect(fileRow.dataset.noteRevealed).toBe('true');
+
+      fireEvent.pointerDown(linkBtn, { button: 0 });
+      document.documentElement.dataset.focusModality = 'pointer';
+      fireEvent.mouseDown(linkBtn, { button: 0 });
+      act(() => linkBtn.focus());
+      expect(fileRow.dataset.noteRevealed).toBe('false');
+      expect(linkRow.dataset.noteRevealed).toBe('false');
+    } finally {
+      delete document.documentElement.dataset.focusModality;
+      style.remove();
     }
   });
 
@@ -6927,8 +7000,7 @@ describe('clipboard open target', () => {
     expect(stylesCss).toMatch(/\.history-panel\s*\{[^}]*user-select:\s*none;\s*-webkit-user-select:\s*none;/);
     expect(stylesCss).toMatch(/\.history-search input\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
     expect(clipboardCss).toMatch(/\.clipboard-editor input,\s*\.clipboard-editor textarea\s*\{[^}]*user-select:\s*text;\s*-webkit-user-select:\s*text;/);
-    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#065F63;/);
-    expect(clipboardCss).toMatch(/--clipboard-note-title-color:\s*#5EEAD4;/);
+    expect(clipboardCss).not.toMatch(/--clipboard-note-title-color\s*:/);
     expect(clipboardCss).toMatch(/\.clipboard-note-title-text\s*\{[^}]*color:\s*var\(--clipboard-note-title-color\);[^}]*font-weight:\s*600;/);
     expect(clipboardCss).not.toMatch(/\.clipboard-note-title-text\s*\{[^}]*(?:'New York'|font-style:\s*italic)/);
     expect(clipboardCss).toMatch(/\.clipboard-note-files\s+\.clipboard-file\s*\{\s*gap:\s*0;\s*\}/);

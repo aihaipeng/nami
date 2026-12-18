@@ -90,9 +90,11 @@ describe('theme catalog and compiler', () => {
     for (const theme of rawThemes) {
       expect(theme.name['zh-CN']).not.toMatch(COLOR_WORDS_ZH);
       expect(theme.name.en).not.toMatch(COLOR_WORDS_EN);
+      expect(theme.light.noteTitle).toBeTruthy();
+      expect(theme.dark.noteTitle).toBeTruthy();
+      expect(theme.light.noteTitle).not.toBe(theme.dark.noteTitle);
       for (const [modeName, dark] of [['light', false], ['dark', true]] as const) {
         const resolved = resolveThemeMode(theme[modeName], dark, `${theme.id}.${modeName}`);
-        const noteTitleColor = dark ? '#5EEAD4' : '#065F63';
         const linkColor = dark ? '#6EB5FF' : '#07418F';
         const curlPutText = dark ? '#F5B749' : '#7A3E00';
         const surfaces = [
@@ -120,8 +122,20 @@ describe('theme catalog and compiler', () => {
           `${theme.id}.${modeName} destructiveFg vs destructive`,
         ).toBeGreaterThanOrEqual(4.5);
         expect(
-          contrastRatio(noteTitleColor, resolved.backgroundSecondary),
+          contrastRatio(resolved.noteTitle, resolved.background),
+          `${theme.id}.${modeName} noteTitle vs bg`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(resolved.noteTitle, resolved.backgroundSecondary),
           `${theme.id}.${modeName} noteTitle vs bgSecondary`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(resolved.noteTitle, resolved.card),
+          `${theme.id}.${modeName} noteTitle vs card`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(resolved.noteTitle, mixHex(resolved.backgroundSecondary, resolved.selection, dark ? 0.14 : 0.1)),
+          `${theme.id}.${modeName} noteTitle vs selected row`,
         ).toBeGreaterThanOrEqual(4.5);
         expect(
           contrastRatio(linkColor, resolved.backgroundSecondary),
@@ -201,10 +215,15 @@ describe('theme catalog and compiler', () => {
     const minimalLight = resolveThemeMode(minimal.light, false, 'tide.light');
     expect(contrastRatio(minimalLight.destructiveText, minimalLight.background)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(minimalLight.successText, minimalLight.background)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(minimalLight.noteTitle, minimalLight.background)).toBeGreaterThanOrEqual(4.5);
 
     const css = compileThemesCss([...Object.values(rawThemeModules), minimal]);
     expect(css).toContain(':root {');
     expect(css).toContain('--background: 40 23.1% 97.5%;');
+    expect(css).toContain('--clipboard-note-title-color: #195B66;');
+    expect(css).toContain('--clipboard-note-title-color: #78BFC9;');
+    expect(css).toContain('--clipboard-note-title-color: #C7A2F5;');
+    expect(css).toContain(`--clipboard-note-title-color: ${minimalLight.noteTitle};`);
     expect(css).toContain('--destructive-text:');
     expect(css).toContain('--success-text:');
     expect(css).toContain(':root[data-theme="nebula"] {');
