@@ -1832,7 +1832,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       const pointerFocus = typeof document !== 'undefined' && document.documentElement.dataset.focusModality === 'pointer';
       const suppressed = suppressFocusNoteReveal.current === record.id;
       if (!suppressed) {
-        setNoteReveal(!pointerFocus && record.title && record.kind !== 'image' ? { mode: 'keyboard', id: record.id } : null);
+        if (!pointerFocus && record.title && record.kind !== 'image') {
+          setNoteReveal({ mode: 'keyboard', id: record.id });
+        } else {
+          setNoteReveal((current) => (current?.mode === 'pointer' && current.id === record.id ? current : null));
+        }
       }
       if (suppressFocusPreview.current === record.id) return;
       cancelRepeatSelect();
@@ -1850,7 +1854,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       cancelHoverPreview();
       cancelHoverSelect();
       cancelRepeatSelect();
-      clearNoteReveal();
       suppressedHoverRow.current = id;
       if (event.button === 1) {
         event.preventDefault();

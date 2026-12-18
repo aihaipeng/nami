@@ -29,6 +29,7 @@ export interface ThemeModeInput {
   readonly border?: string;
   readonly input?: string;
   readonly favorite?: string;
+  readonly noteTitle?: string;
   readonly success?: string;
   readonly successText?: string;
   readonly destructive?: string;
@@ -63,6 +64,7 @@ export interface ResolvedThemeMode {
   readonly border: string;
   readonly input: string;
   readonly favorite: string;
+  readonly noteTitle: string;
   readonly success: string;
   readonly successText: string;
   readonly destructive: string;
@@ -277,6 +279,13 @@ export function resolveThemeMode(input: ThemeModeInput, dark: boolean, label: st
       : [settings.card, mixHex(settings.sidebar, foreground, 0.06)];
 
   const contrastSurfaces = [background, backgroundSecondary, card, popover, settings.card];
+  const noteTitle = optHex(input.noteTitle, 'noteTitle', () => (
+    ensureContrastText(
+      selection,
+      dark ? '#FFFFFF' : '#000000',
+      contrastSurfaces,
+    )
+  ));
   const destructiveText = optHex(input.destructiveText, 'destructiveText', () => {
     const tintedSurfaces = contrastSurfaces.map((surface) => mixHex(surface, destructive, 0.14));
     return ensureContrastText(
@@ -308,6 +317,7 @@ export function resolveThemeMode(input: ThemeModeInput, dark: boolean, label: st
     border,
     input: inputColor,
     favorite,
+    noteTitle,
     success,
     successText,
     destructive,
@@ -377,6 +387,7 @@ function renderModeDeclarations(mode: ResolvedThemeMode): string {
     `--input: ${hexToHslCss(mode.input)};`,
     `--shadow-base: ${hexToRgbTriplet(mode.shadowBase)};`,
     `--record-favorite-color: ${mode.favorite};`,
+    `--clipboard-note-title-color: ${mode.noteTitle};`,
     `--record-success-color: ${mode.success};`,
     `--success-text: ${mode.successText};`,
     `--settings-sidebar: ${hexToRgbTriplet(mode.settings.sidebar)};`,
