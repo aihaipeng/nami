@@ -56,9 +56,9 @@ describe('theme catalog and compiler', () => {
     expect(settingsCss).not.toContain('var(--settings-card)');
     expect(settingsCss).not.toContain('var(--settings-sidebar)');
     expect(settingsCss).not.toContain('var(--settings-page-top)');
-    expect(settingsCss).toContain('--s-accent: #4fa3f8;');
-    expect(settingsCss).toContain('--s-accent: #138af2;');
-    expect(settingsCss).toMatch(/\.clipboard-icon-button\)\s*\{[^}]*color:\s*var\(--s-text-secondary\)/);
+    expect(settingsCss).toContain('--s-accent: #2988f5;');
+    expect(settingsCss).toContain('--s-accent: #007aff;');
+    expect(settingsCss).toContain('.settings-help-trigger');
     // Settings window suppresses focus outlines globally (except OS forced-colors high-contrast mode).
     expect(settingsCss).toContain('html:root[data-window="settings"] *:focus,');
     expect(settingsCss).toContain('html:root[data-window="settings"] *:focus-visible {');

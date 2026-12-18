@@ -209,10 +209,10 @@ def test_theme_palette_is_unified_across_css_and_native():
     assert 'rgb(22 21 19' not in settings
     assert 'html:root[data-window="settings"]' in settings
     assert 'html:root[data-window="settings"][data-appearance="dark"]' in settings
-    assert '--s-page-bg: #111111;' in settings
-    assert '--s-sidebar-bg: rgb(25 25 28);' in settings
-    assert '.settings-theme-swatch' in settings
-    assert '.settings-theme-divider' in settings
+    assert '--s-page-bg: #161617;' in settings
+    assert '--s-titlebar-bg: #161617;' in settings
+    assert '.appearance-theme-dot' in settings
+    assert '.settings-tabbar' in settings
 
     assert 'const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;' in windows
     assert 'CAGradientLayer' in windows

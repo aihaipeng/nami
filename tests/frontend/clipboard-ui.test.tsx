@@ -5979,7 +5979,7 @@ describe('clipboard open target', () => {
     expect(clipboardCss).not.toMatch(/:where\(:root:not\(\[data-window-moving=true\]\)\)/);
     expect(settingsCss).not.toMatch(/:where\(:root:not\(\[data-window-moving=true\]\)\)/);
     expect(clipboardCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-smart-files-more-button[data-hovered=true]:not(:disabled)');
-    expect(settingsCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-info-trigger:hover');
+    expect(settingsCss).toContain(':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-help-trigger[data-hovered="true"]');
     expect(stylesCss).toContain('.history-panel .history-toolbar > .icon-button:focus-visible');
     expect(stylesCss).toMatch(/\.history-row-actions\s+\.icon-button\.history-delete:focus-visible\s*\{\s*outline:\s*none;\s*\}/);
     expect(stylesCss).toContain(':where(:root:not([data-focus-modality=pointer])) .history-panel .history-toolbar > .icon-button:focus-visible');
