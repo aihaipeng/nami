@@ -1350,7 +1350,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(row('picture')).toBeTruthy());
     const open = () => { fireEvent.contextMenu(row('picture')); return screen.getByRole('menu'); };
     const menu = open();
-    expect(menu.style.width).toBe('244px');
+    expect(menu.style.width).toBe('216px');
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
@@ -5808,7 +5808,7 @@ describe('clipboard open target', () => {
         return { x: left, y: top, left, top, right: left, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
       }
       if (this.classList.contains('record-context-menu')) {
-        return { x: 0, y: 0, left: 0, top: 0, right: 244, bottom: 260, width: 244, height: 260, toJSON: () => ({}) } as DOMRect;
+        return { x: 0, y: 0, left: 0, top: 0, right: 216, bottom: 260, width: 216, height: 260, toJSON: () => ({}) } as DOMRect;
       }
       return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
     });
@@ -5826,7 +5826,7 @@ describe('clipboard open target', () => {
       fireEvent.contextMenu(row('second'), { clientX: 280, clientY: 440 });
       const topMenu = screen.getByRole('menu', { name: 'Actions' });
       expect(topMenu.getAttribute('data-side')).toBe('top');
-      expect(topMenu.style.getPropertyValue('--panel-origin-x')).toBe('212px');
+      expect(topMenu.style.getPropertyValue('--panel-origin-x')).toBe('184px');
     } finally {
       rectSpy.mockRestore();
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
