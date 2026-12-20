@@ -194,6 +194,8 @@ function describeCleanupDialog(
     description = t('storageClearTargetProtectedOnlyDescription');
   } else if (effectiveCount === 0) {
     description = t('storageClearTargetEmpty');
+  } else if (!includeProtected && hasProtected) {
+    description = formatCountAndSize(effectiveCount, effectiveBytes, 'storageClearTargetDescriptionOrdinaryOnlyOne', 'storageClearTargetDescriptionOrdinaryOnly');
   } else {
     description = formatCountAndSize(effectiveCount, effectiveBytes, 'storageClearTargetDescriptionOne', 'storageClearTargetDescription');
   }
@@ -251,7 +253,8 @@ export function HistoryStorageSettings({
     ? breakdown.text.bytes + breakdown.image.bytes + breakdown.files.bytes
     : (storage ? storage.bytes : null);
   const cacheBytes = storage ? (storage.cacheBytes ?? 0) : null;
-  const barTotal = displayRows.reduce((sum, row) => sum + (row.barBytes ?? 0), 0);
+  const combinedTotalBytes = historyTotalBytes !== null ? historyTotalBytes + (cacheBytes ?? 0) : null;
+  const barTotal = displayRows.reduce((sum, row) => sum + (row.barBytes ?? 0), 0) + (cacheBytes ?? 0);
 
   const limitItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
@@ -265,7 +268,7 @@ export function HistoryStorageSettings({
   const ageItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
     const formatAge = (days: number) => {
-      if (days === 0) return t('retentionUnlimited');
+      if (days === 0) return t('retentionForever');
       if (days === 1) return t('retentionDayOne');
       if (days === 90) return t('retentionMonths').replace('{count}', '3');
       if (days === 365) return t('retentionYearOne');
@@ -543,7 +546,7 @@ export function HistoryStorageSettings({
   const cleanupDialog = cleanup ? describeCleanupDialog(cleanup, locale, number, t) : null;
   const totalDisplayText = (() => {
     if (storageUnavailable || storageError) return t('clipboardStorageUnavailable');
-    if (historyTotalBytes !== null) return storageSize(historyTotalBytes, locale);
+    if (combinedTotalBytes !== null) return storageSize(combinedTotalBytes, locale);
     return '—';
   })();
 
@@ -587,6 +590,9 @@ export function HistoryStorageSettings({
                   if (!bytes) return null;
                   return <span key={row.kind} className="storage-usage-segment" data-kind={row.kind} style={{ width: `${(bytes / barTotal) * 100}%` }} />;
                 })}
+                {barTotal > 0 && (cacheBytes ?? 0) > 0 && (
+                  <span key="cache" className="storage-usage-segment" data-kind="cache" style={{ width: `${((cacheBytes ?? 0) / barTotal) * 100}%` }} />
+                )}
               </div>
               <div className="storage-usage-meta">
                 <span className="storage-usage-total" aria-live="polite">{totalDisplayText}</span>
@@ -738,7 +744,7 @@ export function HistoryStorageSettings({
         {!cleanupDialog.empty && <button
           type="button"
           data-dialog-action="confirm"
-          className="settings-action clipboard-confirm-action"
+          className={cleanupDialog.destructive ? 'settings-action clipboard-confirm-action' : 'settings-action'}
           disabled={!canConfirmCleanup}
           aria-disabled={busy || undefined}
           onClick={confirm}

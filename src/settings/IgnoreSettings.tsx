@@ -7,7 +7,7 @@ import {
   type OptionsState,
   useClipboardOptions,
 } from './ClipboardOptions';
-import { registerSettingsFlush } from './autoSave';
+import { flushSettingsBeforeClose, registerSettingsFlush } from './autoSave';
 import { SettingsHelpTip, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
@@ -132,7 +132,7 @@ function IgnoreRulePanel({
     if (target === null) return false;
     const shouldRestoreFocus = restoreFocus && document.activeElement === editInputRef.current;
     const trimmed = editDraft.trim();
-    if (trimmed === target) {
+    if (!trimmed || trimmed === target) {
       onClearInvalid();
       if (shouldRestoreFocus) restoreEditFocus.current = target;
       setEditing((current) => (current === target ? null : current));
@@ -157,14 +157,14 @@ function IgnoreRulePanel({
     }
   }
 
-  const editFlushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
+  const editFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
   editFlushRef.current = () => {
-    if (inFlightEdit.current) return inFlightEdit.current.then(() => 'ok');
+    if (inFlightEdit.current) return inFlightEdit.current.then((ok) => (ok ? 'ok' : 'blocked'));
     if (editing !== null && editDraft.trim() && editDraft.trim() !== editing) {
-      return saveEdit(false).then(() => 'ok');
+      return saveEdit(false).then((ok) => (ok ? 'ok' : 'blocked'));
     }
     if (open && draft.trim()) {
-      return onSubmit().then(() => 'ok');
+      return onSubmit().then((ok) => (ok ? 'ok' : 'blocked'));
     }
     return 'ok';
   };
@@ -629,6 +629,20 @@ export function IgnoreTabSettings({
     { id: 'regex', labelKey: 'ignoreTabRegex' },
   ];
   const segmentRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const switchSubTab = (next: IgnoreSubTab, focusTab = false) => {
+    if (next === subTab) return;
+    const result = flushSettingsBeforeClose('navigate');
+    const commit = () => {
+      setSubTab(next);
+      if (focusTab) {
+        const nextIndex = segmentTabs.findIndex((tab) => tab.id === next);
+        segmentRefs.current[nextIndex]?.focus({ preventScroll: true });
+      }
+    };
+    if (result === 'ok') { commit(); return; }
+    if (result === 'blocked') return;
+    void result.then((outcome) => { if (outcome === 'ok') commit(); });
+  };
 
   let body: ReactNode = null;
   if (!canCapture) {
@@ -640,6 +654,7 @@ export function IgnoreTabSettings({
       settingKey="clipboard.ignoredTypes"
       headingId="clipboard-ignored-types-heading"
       heading={t('ignoreTabTypes')}
+      helpTip={t('clipboardIgnoredTypesNote')}
       emptyText={t('ignoreTypesEmpty')}
       addLabel={t('clipboardAddType')}
       cancelLabel={t('clipboardCancel')}
@@ -699,31 +714,36 @@ export function IgnoreTabSettings({
       action={<button type="button" className="settings-action" onClick={state.retry}>{t('retry')}</button>}
     />}
 
-    <div className="settings-segmented" role="tablist" aria-label={t('ignorePage')}>
-      {segmentTabs.map((tab, index) => (
-        <button
-          key={tab.id}
-          ref={(node) => { segmentRefs.current[index] = node; }}
-          type="button"
-          role="tab"
-          className="settings-segmented-btn"
-          aria-selected={subTab === tab.id}
-          tabIndex={subTab === tab.id ? 0 : -1}
-          onClick={() => setSubTab(tab.id)}
-          onKeyDown={(event) => {
-            if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-            event.preventDefault();
-            const delta = event.key === 'ArrowRight' ? 1 : -1;
-            const nextIndex = (index + delta + segmentTabs.length) % segmentTabs.length;
-            segmentRefs.current[nextIndex]?.focus({ preventScroll: true });
-            setSubTab(segmentTabs[nextIndex].id);
-          }}
-        >
-          {t(tab.labelKey)}
-        </button>
-      ))}
-    </div>
+    {canCapture ? <>
+      <div className="settings-segmented" role="tablist" aria-label={t('ignorePage')}>
+        {segmentTabs.map((tab, index) => (
+          <button
+            key={tab.id}
+            id={`ignore-tab-${tab.id}`}
+            ref={(node) => { segmentRefs.current[index] = node; }}
+            type="button"
+            role="tab"
+            className="settings-segmented-btn"
+            aria-selected={subTab === tab.id}
+            aria-controls={`ignore-panel-${tab.id}`}
+            tabIndex={subTab === tab.id ? 0 : -1}
+            onClick={() => switchSubTab(tab.id)}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+              event.preventDefault();
+              const delta = event.key === 'ArrowRight' ? 1 : -1;
+              const nextIndex = (index + delta + segmentTabs.length) % segmentTabs.length;
+              switchSubTab(segmentTabs[nextIndex].id, true);
+            }}
+          >
+            {t(tab.labelKey)}
+          </button>
+        ))}
+      </div>
 
-    {body}
+      <div id={`ignore-panel-${subTab}`} role="tabpanel" aria-labelledby={`ignore-tab-${subTab}`}>
+        {body}
+      </div>
+    </> : body}
   </div>;
 }

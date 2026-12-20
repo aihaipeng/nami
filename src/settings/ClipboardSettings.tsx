@@ -140,6 +140,10 @@ export function ClipboardTabSettings({
           </SettingsField>
         </div>
 
+        {canCapture && !types.text && !types.image && !types.files && (
+          <SettingsWarningBanner role="status" message={t('clipboardNoTypes')} />
+        )}
+
         <div className="settings-search-row" data-setting-key="clipboard.autoImageOcr">
           <SettingsField
             htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}

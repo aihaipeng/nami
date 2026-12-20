@@ -151,8 +151,9 @@ export function ShortcutRow({ title, help, subtitle, unavailable, label, binding
         aria-label={isBound ? `${label}: ${keys.join(' ')}` : label}
         aria-description={recording ? t('shortcutRecordingInstructions') : undefined}
         aria-pressed={recording}
+        disabled={dimmed}
         aria-disabled={saving || undefined}
-        onClick={() => { if (!saving) onToggle(); }}
+        onClick={() => { if (!saving && !dimmed) onToggle(); }}
       >
         {isBound ? (
           <span className="settings-shortcut-keys">
@@ -169,9 +170,9 @@ export function ShortcutRow({ title, help, subtitle, unavailable, label, binding
           type="button"
           className="settings-shortcut-delete"
           aria-label={t('clearShortcutActionAriaLabel').replace('{action}', title)}
-          disabled={saving}
+          disabled={saving || dimmed}
           onClick={() => {
-            if (saving) return;
+            if (saving || dimmed) return;
             focusAfterClear.current = true;
             onClear();
           }}

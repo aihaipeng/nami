@@ -180,7 +180,9 @@ export function SmartViewsCard({
               {group.items.map((item) => {
                 const inputId = `${baseId}-sv-item-${item.id}`;
                 const checked = item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id];
-                const descText = item.infoTooltipKey ? t(item.infoTooltipKey) : t(item.subtitleKey);
+                const descText = item.id === 'linkPreview'
+                  ? t('clipboardLinkPreviewsSubtitle')
+                  : (item.infoTooltipKey ? t(item.infoTooltipKey) : t(item.subtitleKey));
                 return <div key={item.id} className="settings-sv-subrow" data-setting-key={item.settingKey}>
                   <span className="settings-sv-subrow-icon" aria-hidden="true">
                     <SmartViewIcon id={item.id} />
@@ -202,6 +204,7 @@ export function SmartViewsCard({
                       type="checkbox"
                       className="settings-sv-check"
                       checked={checked}
+                      disabled={!groupOn}
                       aria-disabled={savingKeys.has(item.id) || undefined}
                       onChange={(event) => void toggleSetting(item.id, event.target.checked)}
                     />

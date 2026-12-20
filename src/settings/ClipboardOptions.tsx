@@ -9,13 +9,6 @@ import {
   DEFAULT_HOVER_PREVIEW_DELAY_MS,
   DEFAULT_MAX_IMAGE_CAPTURE_MB,
   DEFAULT_MAX_TEXT_CAPTURE_MB,
-  HOVER_PREVIEW_DELAY_STEP_MS,
-  MAX_HOVER_PREVIEW_DELAY_MS,
-  MAX_IMAGE_CAPTURE_MB,
-  MAX_TEXT_CAPTURE_MB,
-  MIN_HOVER_PREVIEW_DELAY_MS,
-  MIN_IMAGE_CAPTURE_MB,
-  MIN_TEXT_CAPTURE_MB,
   normalizeClipboardLeftClickAction,
   normalizeClipboardMiddleClickAction,
   normalizeDeleteConfirmPolicy,
@@ -25,6 +18,10 @@ import {
   type DeleteConfirmPolicy,
   type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
+
+const TEXT_CAPTURE_MB_PRESETS = [1, 2, 4, 8, 16] as const;
+const IMAGE_CAPTURE_MB_PRESETS = [1, 2, 4, 8, 16, 32, 64] as const;
+const HOVER_PREVIEW_DELAY_PRESETS = [200, 300, 500, 700, 1000, 1500, 2000, 3000] as const;
 import type { Translate } from '../shared/i18n';
 import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
@@ -182,16 +179,12 @@ export function useClipboardOptions(available: boolean, activity?: ActivityTrack
 
 export type OptionsState = ReturnType<typeof useClipboardOptions>;
 
-function buildMbItems(min: number, max: number, defaultValue: number, unit: string, defaultTag: string) {
-  const items: { code: string; name: string; hint?: string }[] = [];
-  for (let mb = min; mb <= max; mb += 1) {
-    items.push({
-      code: String(mb),
-      name: `${mb} ${unit}`,
-      ...(mb === defaultValue ? { hint: defaultTag } : {}),
-    });
-  }
-  return items;
+function buildMbItems(presets: readonly number[], defaultValue: number, unit: string, defaultTag: string) {
+  return presets.map((mb) => ({
+    code: String(mb),
+    name: `${mb} ${unit}`,
+    ...(mb === defaultValue ? { hint: defaultTag } : {}),
+  }));
 }
 
 export function ClipboardCaptureSizeLimits({
@@ -219,11 +212,11 @@ export function ClipboardCaptureSizeLimits({
   const defaultTag = t('settingsDefaultTag');
 
   const textLimitItems = useMemo(
-    () => buildMbItems(MIN_TEXT_CAPTURE_MB, MAX_TEXT_CAPTURE_MB, DEFAULT_MAX_TEXT_CAPTURE_MB, unit, defaultTag),
+    () => buildMbItems(TEXT_CAPTURE_MB_PRESETS, DEFAULT_MAX_TEXT_CAPTURE_MB, unit, defaultTag),
     [unit, defaultTag],
   );
   const imageLimitItems = useMemo(
-    () => buildMbItems(MIN_IMAGE_CAPTURE_MB, MAX_IMAGE_CAPTURE_MB, DEFAULT_MAX_IMAGE_CAPTURE_MB, unit, defaultTag),
+    () => buildMbItems(IMAGE_CAPTURE_MB_PRESETS, DEFAULT_MAX_IMAGE_CAPTURE_MB, unit, defaultTag),
     [unit, defaultTag],
   );
 
@@ -266,6 +259,7 @@ export function ClipboardCaptureSizeLimits({
           <SearchableDropdown
             id="clipboard-max-text-size"
             value={String(maxTextSizeMb)}
+            valueLabel={textLimitItems.some((item) => item.code === String(maxTextSizeMb)) ? undefined : `${maxTextSizeMb} ${unit}`}
             onChange={(value) => void saveTextLimit(value)}
             label={t('clipboardMaxTextSize')}
             items={textLimitItems}
@@ -295,6 +289,7 @@ export function ClipboardCaptureSizeLimits({
           <SearchableDropdown
             id="clipboard-max-image-size"
             value={String(maxImageSizeMb)}
+            valueLabel={imageLimitItems.some((item) => item.code === String(maxImageSizeMb)) ? undefined : `${maxImageSizeMb} ${unit}`}
             onChange={(value) => void saveImageLimit(value)}
             label={t('clipboardMaxImageSize')}
             items={imageLimitItems}
@@ -365,15 +360,11 @@ export function InteractionBehaviorSettings({
 
   const previewDelayItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
-    const list: { code: string; name: string; hint?: string }[] = [];
-    for (let ms = MIN_HOVER_PREVIEW_DELAY_MS; ms <= MAX_HOVER_PREVIEW_DELAY_MS; ms += HOVER_PREVIEW_DELAY_STEP_MS) {
-      list.push({
-        code: String(ms),
-        name: `${ms} ms`,
-        ...(ms === DEFAULT_HOVER_PREVIEW_DELAY_MS ? { hint: defaultTag } : {}),
-      });
-    }
-    return list;
+    return HOVER_PREVIEW_DELAY_PRESETS.map((ms) => ({
+      code: String(ms),
+      name: `${ms} ms`,
+      ...(ms === DEFAULT_HOVER_PREVIEW_DELAY_MS ? { hint: defaultTag } : {}),
+    }));
   }, [t]);
 
   async function changeBehavior(
