@@ -13,8 +13,11 @@ coverage/
 *.dmg
 
 # Local documentation and agent configuration
-/docs/
+/docs/*
+!/docs/readme-assets/
 *.[mM][dD]
+!/README.md
+!/README.zh-CN.md
 /.agents/
 /.codex/
 
