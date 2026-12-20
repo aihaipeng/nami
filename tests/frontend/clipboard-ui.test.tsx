@@ -5188,10 +5188,12 @@ describe('clipboard open target', () => {
       { id: 'url-gh', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
       { id: 'url-bili', kind: 'text', text: 'https://b23.tv/BV1xx411c7mD', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
       { id: 'url-gmail', kind: 'text', text: 'https://mail.google.com/mail/u/0/#inbox', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'url-oauth-hash', kind: 'text', text: 'https://tenant.example.com/cb#access_token=secret123', date: '2026-11-24T00:02:30Z', isFavorite: false, isPinned: false },
+      { id: 'url-oauth-both', kind: 'text', text: 'https://auth.example.com/cb?v=1#id_token=jwt123', date: '2026-11-24T00:02:15Z', isFavorite: false, isPinned: false },
       { id: 'email-addr', kind: 'text', text: 'alice@gmail.com', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
-    await waitFor(() => expect(listRows()).toHaveLength(4));
+    await waitFor(() => expect(listRows()).toHaveLength(6));
 
     expect(calls('clipboard_link_favicons_prefetch')).toHaveLength(0);
     for (const id of ['url-gh', 'url-bili', 'url-gmail']) {

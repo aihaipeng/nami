@@ -142,6 +142,15 @@ function parseImageDataDescriptor(trimmed: string): ParsedImageData | null {
     if (match[3]) {
       const validated = validateStandardBase64(payload, spec.extension);
       if (!validated) return null;
+      if (subtype === 'svg+xml') {
+        let decodedSvg = '';
+        try {
+          decodedSvg = atob(validated.clean);
+        } catch {
+          return null;
+        }
+        if (!parseInlineSvgEnvelope(decodedSvg)) return null;
+      }
       return {
         kind: 'base64',
         header,
