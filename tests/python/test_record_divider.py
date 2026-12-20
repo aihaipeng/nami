@@ -59,16 +59,14 @@ def test_record_labels_share_the_theme_secondary_color():
 
 def test_translation_results_use_the_clipboard_detail_font():
     styles = (ROOT / 'src/styles.css').read_text(encoding='utf-8')
-    clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     translation = (ROOT / 'src/translation/Translation.tsx').read_text(encoding='utf-8')
-    family = "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
-    detail = next(block for block in clipboard.split('}') if block.lstrip().startswith('.clipboard-detail-text {'))
-    records = next(block for block in styles.split('}') if block.lstrip().startswith('.history-panel {'))
+    family = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue'"
+    detail = next(block for block in styles.split('}') if block.lstrip().startswith('.clipboard-detail-text {'))
     assert 'className="translation-detail history-panel"' in translation
     assert 'className="clipboard-detail-text"' in translation
     assert 'font-size: 13px' in detail
     assert 'line-height: 1.38' in detail
-    assert f'font-family: {family}' in records
+    assert f'font-family: {family}' in styles
 
 
 def test_detail_metadata_height_stays_four_rows():
@@ -230,14 +228,15 @@ def test_detail_image_preview_clips_zoom_and_focus_ring_inside_layout_bounds():
     clipboard = (ROOT / 'src/clipboard/clipboard.css').read_text(encoding='utf-8')
     preview = next(block for block in clipboard.split('}') if '.clipboard-detail .clipboard-image-preview {' in block)
     trigger = next(block for block in clipboard.split('}') if '.clipboard-image-trigger {' in block)
-    focus = next(block for block in clipboard.split('}') if '.clipboard-image-trigger:focus-visible {' in block)
+    focus = next(block for block in clipboard.split('}') if ':where(:root:not([data-focus-modality=pointer])) .clipboard-image-trigger:focus-visible {' in block)
     assert 'overflow: hidden' in preview
     assert 'overflow: visible' not in preview
     assert 'overflow: hidden' in trigger
     assert 'clip-path: inset(0 round 8px)' in trigger
     assert '.clipboard-image-trigger:hover {' not in clipboard
     assert '.clipboard-image-trigger:active {' not in clipboard
-    assert '.clipboard-image-trigger:hover img { transform: scale(1.01); }' in clipboard
+    assert ':where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-image-trigger[data-hovered=true] img { transform: scale(1.01); }' in clipboard
+    assert '.clipboard-image-trigger:hover img' not in clipboard
     assert '.clipboard-image-trigger:active img { transform: scale(.99); }' in clipboard
     assert 'outline-offset: -2px' in focus
     assert '.clipboard-image-trigger img, .clipboard-smart-image-img { transition: none; transform: none !important; }' in clipboard
