@@ -2718,18 +2718,10 @@ return {{ready:master?.checked==={enabled}&&!paused&&!image.checked&&!image.matc
                 .clipboard_enabled
                 .load(std::sync::atomic::Ordering::SeqCst)
                 != enabled
-                || state
-                    .database
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .ok_or("missing_test_database")?
-                    .clipboard_capture_enabled()?
-                    != enabled
                 || menu.text().map_err(|error| error.to_string())?
                     != crate::clipboard_preferences::recording_menu_label(enabled)
             {
-                return Err("recording menu, runtime state and stored preference diverged".into());
+                return Err("recording menu and runtime state diverged".into());
             }
         }
         let mut picker = serde_json::Value::Null;

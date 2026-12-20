@@ -108,6 +108,12 @@ pub(crate) fn install_window_shortcuts(app: &AppHandle) {
                 return event.as_ptr();
             }
             let state = app.state::<crate::AppState>();
+            if state
+                .shortcuts_disabled
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return event.as_ptr();
+            }
             let preferences = nami::lock_or_recover(&state.translation_preferences);
             let action = nami::shortcuts::ShortcutAction::OpenSettings;
             if preferences.disabled_shortcuts.contains(&action)

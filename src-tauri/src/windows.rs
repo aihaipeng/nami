@@ -84,23 +84,33 @@ unsafe fn view_is_dark(view: *const AnyObject) -> bool {
     name.is_some_and(|name| name.to_string().contains("Dark"))
 }
 
-const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;
-
 fn palette_ink_rgb(dark: bool) -> (f64, f64, f64) {
     let [r, g, b] = nami::theme::active_theme().palette(dark).ink;
     (r, g, b)
 }
 
-fn translation_surface_gradient_rgba(dark: bool, reduced: bool) -> ([f64; 4], [f64; 4]) {
+fn translation_surface_gradient_rgba_for_opacity(
+    dark: bool,
+    reduced: bool,
+    opacity: u8,
+) -> ([f64; 4], [f64; 4]) {
     let alpha = if reduced {
         1.0_f64
     } else {
-        TRANSLATION_SURFACE_TINT_ALPHA
+        f64::from(nami::theme::normalize_window_opacity(opacity)) / 100.0
     };
     let palette = nami::theme::active_theme().palette(dark);
     let [tr, tg, tb] = palette.gradient_top;
     let [br, bg, bb] = palette.gradient_bottom;
     ([tr, tg, tb, alpha], [br, bg, bb, alpha])
+}
+
+fn translation_surface_gradient_rgba(dark: bool, reduced: bool) -> ([f64; 4], [f64; 4]) {
+    translation_surface_gradient_rgba_for_opacity(
+        dark,
+        reduced,
+        nami::theme::active_window_opacity(),
+    )
 }
 
 unsafe fn srgb_ns_color(rgba: [f64; 4]) -> Retained<AnyObject> {
@@ -222,7 +232,7 @@ impl TranslationSurface {
                 } else {
                     (NSPoint::new(0.5, 1.0), NSPoint::new(0.5, 0.0))
                 };
-                // 72% theme gradient over macOS native glass; 100% opaque gradient when Reduce Transparency is enabled.
+                // Configurable theme gradient alpha over macOS native glass; 100% opaque gradient when Reduce Transparency is enabled.
                 let _: () = objc2::msg_send![layer, setBackgroundColor: std::ptr::null::<std::ffi::c_void>()];
                 let _: () = objc2::msg_send![layer, setColors: &*colors];
                 let _: () = objc2::msg_send![layer, setLocations: &*locations];
@@ -495,6 +505,8 @@ struct StageState {
     clipboard_view: Cell<usize>,
     divider_view: Cell<usize>,
     motion_link: RefCell<Option<Retained<AnyObject>>>,
+    app: RefCell<Option<AppHandle>>,
+    tracking_area: RefCell<Option<Retained<AnyObject>>>,
 }
 
 impl StageState {
@@ -687,6 +699,13 @@ objc2::define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: *mut AnyObject) {
             unsafe { handle_stage_key_down(event); }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _: *mut AnyObject) {
+            if let Some(app) = self.ivars().app.borrow().as_ref() {
+                reset_host_webviews_hover(app, "clipboard");
+            }
         }
 
         #[unsafe(method(setStageView:forTag:))]
@@ -1714,8 +1733,15 @@ fn destroy_floating_window(app: &AppHandle, label: &str) {
     }
     reopen_flag.store(false, Ordering::SeqCst);
     if label == "clipboard" {
+        state.reset_clipboard_presentation();
         if let Ok(stage) = clipboard_stage(&window) {
             stage.stop_motion();
+            if let Some(area) = stage.ivars().tracking_area.borrow_mut().take() {
+                unsafe {
+                    let _: () = objc2::msg_send![&*stage, removeTrackingArea: &*area];
+                }
+            }
+            stage.ivars().app.borrow_mut().take();
             stage.ivars().detail_view.set(0);
             stage.ivars().clipboard_view.set(0);
         }
@@ -2003,8 +2029,22 @@ fn install_clipboard_surface(window: &Window) -> Result<(), String> {
         let stage = TranslationStage::alloc(marker).set_ivars(StageState::default());
         let stage: Retained<TranslationStage> =
             objc2::msg_send![super(stage), initWithFrame: bounds];
+        *stage.ivars().app.borrow_mut() = Some(window.app_handle().clone());
         let _: () = objc2::msg_send![&*stage, setAutoresizingMask: 18usize];
         let _: () = objc2::msg_send![content, addSubview: &*stage];
+        let alloc: *mut AnyObject = objc2::msg_send![objc2::class!(NSTrackingArea), alloc];
+        // NSTrackingMouseEnteredAndExited (0x01) | NSTrackingActiveAlways (0x80) | NSTrackingInVisibleRect (0x200)
+        let area: *mut AnyObject = objc2::msg_send![
+            alloc,
+            initWithRect: NSRect::ZERO,
+            options: 0x01usize | 0x80usize | 0x200usize,
+            owner: &*stage,
+            userInfo: std::ptr::null::<AnyObject>()
+        ];
+        if let Some(area) = Retained::from_raw(area) {
+            let _: () = objc2::msg_send![&*stage, addTrackingArea: &*area];
+            *stage.ivars().tracking_area.borrow_mut() = Some(area);
+        }
         objc_setAssociatedObject(
             native,
             &STAGE_KEY,
@@ -2336,6 +2376,7 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
 }
 
 const SETTINGS_READY_FALLBACK_MS: u64 = 450;
+const CLIPBOARD_READY_FALLBACK_MS: u64 = 300;
 
 fn settings_window_background_rgba(dark: bool) -> [f64; 4] {
     if dark {
@@ -2429,6 +2470,18 @@ unsafe fn refresh_translation_surfaces(ns_window: *mut AnyObject) {
             let surface = &*view.cast::<TranslationSurface>();
             surface.refresh_layer();
             surface.setNeedsDisplay(true);
+        }
+    }
+}
+
+pub fn sync_window_opacity(app: &AppHandle) {
+    for label in ["clipboard", "translation"] {
+        if let Some(window) = app.get_window(label) {
+            if let Ok(ns_window) = window.ns_window() {
+                unsafe {
+                    refresh_translation_surfaces(ns_window.cast::<AnyObject>());
+                }
+            }
         }
     }
 }
@@ -2573,10 +2626,10 @@ fn create_on_main(
         .accept_first_mouse(true)
         .visible(false)
         .focused(false)
-        .center()
         .with_webview_configuration(config);
     let builder = if label == "settings" {
         builder
+            .center()
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(14.0, 26.0))
@@ -2653,6 +2706,7 @@ fn create_on_main(
         .map_err(|_| "window_create")?;
     }
     if label == "clipboard" {
+        app.state::<AppState>().reset_clipboard_presentation();
         install_clipboard_surface(&window)?;
         sync_clipboard_views(app, &window)?;
         observe_clipboard_resize(app, &window)?;
@@ -2700,6 +2754,7 @@ fn create_on_main(
             state
                 .clipboard_detail_destroying
                 .store(false, Ordering::SeqCst);
+            state.reset_clipboard_presentation();
             platform::clear_url_cache();
             platform::release_allocator_memory();
             if state.clipboard_reopen_pending.swap(false, Ordering::SeqCst) {
@@ -3600,6 +3655,13 @@ fn set_native_frame(
     finished: bool,
 ) -> Result<(), String> {
     let stage = clipboard_stage(window)?;
+    let tx_cls = objc2::runtime::AnyClass::get(c"CATransaction");
+    if let Some(tx) = tx_cls {
+        unsafe {
+            let _: () = objc2::msg_send![tx, begin];
+            let _: () = objc2::msg_send![tx, setDisableActions: true];
+        }
+    }
     stage.configure_with_motion(
         layout.stage_geometry(frame.map(|(frame, _)| frame)),
         frame.is_some() && !finished,
@@ -3618,13 +3680,22 @@ fn set_native_frame(
             if current != rect {
                 let origin_changed = (current.origin.x - rect.origin.x).abs() >= 0.5
                     || (current.origin.y - rect.origin.y).abs() >= 0.5;
-                let _: () = objc2::msg_send![native, setFrame: rect, display: origin_changed];
+                let _: () = objc2::msg_send![
+                    native,
+                    setFrame: rect,
+                    display: finished && origin_changed
+                ];
             }
         }
     }
-    // Lay out both WebViews in the same turn as the window frame change. The
+    // Lay out both WebViews in the same transaction as the window frame change. The
     // stage, not AppKit autoresizing, owns the sibling pane geometry.
     stage.finish_layout();
+    if let Some(tx) = tx_cls {
+        unsafe {
+            let _: () = objc2::msg_send![tx, commit];
+        }
+    }
     if finished {
         invalidate_shadow(window);
     }
@@ -4101,6 +4172,7 @@ fn layout_clipboard_with_visibility(
         let mut state = nami::lock_or_recover(&app_state.windows);
         state.motion_revision += 1;
         if !state.clipboard_visible {
+            app_state.cancel_clipboard_pending_show();
             let prev_origin = if visible {
                 current_ns_before.map(|frame| {
                     let left_shift = clipboard_left_detail_shift(&state);
@@ -4570,6 +4642,66 @@ pub fn blur_unpinned_windows(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn point_in_rect(point: NSPoint, rect: NSRect) -> bool {
+    point.x.is_finite()
+        && point.y.is_finite()
+        && rect.origin.x.is_finite()
+        && rect.origin.y.is_finite()
+        && rect.size.width.is_finite()
+        && rect.size.height.is_finite()
+        && rect.size.width > 0.0
+        && rect.size.height > 0.0
+        && point.x >= rect.origin.x
+        && point.x <= rect.origin.x + rect.size.width
+        && point.y >= rect.origin.y
+        && point.y <= rect.origin.y + rect.size.height
+}
+
+fn pointer_inside_clipboard_list_on_main(app: &AppHandle) -> bool {
+    let Some(window) = app.get_window("clipboard") else {
+        return false;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let (Ok(native), Ok(stage)) = (window.ns_window(), clipboard_stage(&window)) else {
+        return false;
+    };
+    let clipboard_view = stage.ivars().clipboard_view.get() as *mut AnyObject;
+    if clipboard_view.is_null() {
+        return false;
+    }
+    unsafe {
+        let bounds: NSRect = objc2::msg_send![clipboard_view, bounds];
+        let window_rect: NSRect = objc2::msg_send![
+            clipboard_view,
+            convertRect: bounds,
+            toView: std::ptr::null::<AnyObject>()
+        ];
+        let screen_rect: NSRect =
+            objc2::msg_send![native.cast::<AnyObject>(), convertRectToScreen: window_rect];
+        let mouse: NSPoint = objc2::msg_send![objc2::class!(NSEvent), mouseLocation];
+        point_in_rect(mouse, screen_rect)
+    }
+}
+
+pub fn pointer_inside_clipboard_list(app: &AppHandle) -> bool {
+    if objc2::MainThreadMarker::new().is_some() {
+        return pointer_inside_clipboard_list_on_main(app);
+    }
+    let handle = app.clone();
+    let (send, receive) = std::sync::mpsc::sync_channel(1);
+    if app
+        .run_on_main_thread(move || {
+            let _ = send.send(pointer_inside_clipboard_list_on_main(&handle));
+        })
+        .is_err()
+    {
+        return false;
+    }
+    receive.recv().unwrap_or(false)
+}
+
 pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Result<(), String> {
     let invalidate_preview = {
         let state = app.state::<AppState>();
@@ -4705,6 +4837,97 @@ pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
     present_settings_on_main(app)
 }
 
+fn present_clipboard_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    window.show().map_err(|_| "window_show")?;
+    window.set_focus().map_err(|_| "window_focus")?;
+    activate_application();
+    sync_deferred_unhide_clipboard(app)?;
+    if let Some(view) = app.get_webview("clipboard") {
+        view.set_focus().map_err(|_| "window_focus")?;
+    }
+    Ok(())
+}
+
+fn present_clipboard_on_main(app: &AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if !handle.state::<AppState>().clipboard_can_present() {
+            return;
+        }
+        if let Some(window) = handle.get_window("clipboard") {
+            let _ = present_clipboard_window(&handle, &window);
+        }
+    })
+    .map_err(|_| "window_show".to_owned())
+}
+
+fn schedule_clipboard_presentation(
+    app: &AppHandle,
+    window: &Window,
+    existed: bool,
+) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let already_ready = existed
+        && (state.clipboard_ready.load(Ordering::SeqCst) || window.is_visible().unwrap_or(false));
+    if already_ready {
+        state.clipboard_pending_show.store(false, Ordering::SeqCst);
+        state
+            .clipboard_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_clipboard_window(app, window);
+    }
+    state.clipboard_pending_show.store(true, Ordering::SeqCst);
+    let generation = state
+        .clipboard_show_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    if state.clipboard_ready.load(Ordering::SeqCst)
+        && state.clipboard_pending_show.swap(false, Ordering::SeqCst)
+    {
+        state
+            .clipboard_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+        return present_clipboard_window(app, window);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(
+            CLIPBOARD_READY_FALLBACK_MS,
+        ))
+        .await;
+        let state = handle.state::<AppState>();
+        if state.clipboard_show_generation.load(Ordering::SeqCst) != generation
+            || !state.clipboard_can_present()
+            || !state.clipboard_pending_show.swap(false, Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = present_clipboard_on_main(&handle);
+    });
+    Ok(())
+}
+
+pub fn mark_clipboard_ready(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.clipboard_can_present() {
+        return Ok(());
+    }
+    state.clipboard_ready.store(true, Ordering::SeqCst);
+    if !state.clipboard_pending_show.swap(false, Ordering::SeqCst) {
+        return Ok(());
+    }
+    state
+        .clipboard_show_generation
+        .fetch_add(1, Ordering::SeqCst);
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Some(window) = app.get_window("clipboard") {
+            return present_clipboard_window(app, &window);
+        }
+        return Ok(());
+    }
+    present_clipboard_on_main(app)
+}
+
 pub fn resume_navigation(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, false)
 }
@@ -4775,6 +4998,7 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         state.capture_suspend.request_poll();
     }
     let settings_existed = target == "settings" && app.get_window("settings").is_some();
+    let clipboard_existed = target == "clipboard" && app.get_window("clipboard").is_some();
     let window = create(app, target)?;
     if target == "settings" {
         return schedule_settings_presentation(app, &window, settings_existed);
@@ -4785,6 +5009,14 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             let mut regions = nami::lock_or_recover(&state.windows);
             regions.show_clipboard();
             regions.records_focus += 1;
+        }
+        let clipboard_already_ready =
+            clipboard_existed && (state.clipboard_ready.load(Ordering::SeqCst) || !defer_unhide);
+        if !clipboard_already_ready {
+            // Position the hidden NSWindow and unhide the WKWebView offscreen so WebKit
+            // finishes initial layout and first paint before the window is ordered front.
+            layout_clipboard_with_visibility(app, false, true)?;
+            return schedule_clipboard_presentation(app, &window, clipboard_existed);
         }
         // Defer unhiding child WKWebViews until after NSWindow is ordered front so WebKit's
         // viewDidUnhide observes a visible window and reliably resumes document visibility / rAF.
@@ -5027,6 +5259,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
         }
         "clipboard" => {
             let state = app.state::<AppState>();
+            state.cancel_clipboard_pending_show();
             state.operation.fetch_add(1, Ordering::SeqCst);
             state.clipboard_side_translation.clear();
             state.link_preview.on_clipboard_hidden();
@@ -5498,6 +5731,28 @@ mod stage_layout_tests {
     }
 
     #[test]
+    fn translation_surface_gradient_rgba_respects_opacity_and_reduce_transparency() {
+        for (opacity, expected_alpha) in [(0, 0.0), (45, 0.45), (72, 0.72), (100, 1.0)] {
+            let (light_top, light_bottom) =
+                translation_surface_gradient_rgba_for_opacity(false, false, opacity);
+            assert_eq!(light_top[3], expected_alpha);
+            assert_eq!(light_bottom[3], expected_alpha);
+            let (dark_top, dark_bottom) =
+                translation_surface_gradient_rgba_for_opacity(true, false, opacity);
+            assert_eq!(dark_top[3], expected_alpha);
+            assert_eq!(dark_bottom[3], expected_alpha);
+        }
+        let (light_top_reduced, light_bottom_reduced) =
+            translation_surface_gradient_rgba_for_opacity(false, true, 0);
+        assert_eq!(light_top_reduced[3], 1.0);
+        assert_eq!(light_bottom_reduced[3], 1.0);
+        let (dark_top_reduced, dark_bottom_reduced) =
+            translation_surface_gradient_rgba_for_opacity(true, true, 45);
+        assert_eq!(dark_top_reduced[3], 1.0);
+        assert_eq!(dark_bottom_reduced[3], 1.0);
+    }
+
+    #[test]
     fn divider_stroke_and_gradient_match_spec() {
         assert_eq!(divider_alpha(false), 0.22);
         assert_eq!(divider_alpha(true), 0.26);
@@ -5752,5 +6007,59 @@ mod stage_layout_tests {
             assert!((frame.origin.x + local.x - screen.x).abs() < 1e-9);
             assert!((frame.origin.y + local.y - screen.y).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn point_in_rect_checks_bounds_and_rejects_degenerate_or_non_finite_rects() {
+        let rect = NSRect::new(NSPoint::new(100.0, 200.0), NSSize::new(360.0, 560.0));
+        assert!(point_in_rect(NSPoint::new(100.0, 200.0), rect));
+        assert!(point_in_rect(NSPoint::new(460.0, 760.0), rect));
+        assert!(point_in_rect(NSPoint::new(280.0, 480.0), rect));
+        assert!(!point_in_rect(NSPoint::new(99.9, 480.0), rect));
+        assert!(!point_in_rect(NSPoint::new(460.1, 480.0), rect));
+        assert!(!point_in_rect(NSPoint::new(280.0, 199.9), rect));
+        assert!(!point_in_rect(NSPoint::new(280.0, 760.1), rect));
+        assert!(!point_in_rect(NSPoint::new(f64::NAN, 480.0), rect));
+        assert!(!point_in_rect(
+            NSPoint::new(100.0, 200.0),
+            NSRect::new(NSPoint::new(100.0, 200.0), NSSize::new(0.0, 560.0))
+        ));
+    }
+
+    #[test]
+    fn clipboard_presentation_gate_resets_and_preserves_ready_on_warm_hide() {
+        let state = AppState::default();
+        assert!(!state.clipboard_ready.load(Ordering::SeqCst));
+        assert!(!state.clipboard_pending_show.load(Ordering::SeqCst));
+        assert!(!state.clipboard_can_present());
+
+        // Visible and not destroying -> can present.
+        nami::lock_or_recover(&state.windows).show_clipboard();
+        assert!(state.clipboard_can_present());
+
+        // Simulate cold-show pending and ready transition.
+        state.clipboard_pending_show.store(true, Ordering::SeqCst);
+        let gen1 = state
+            .clipboard_show_generation
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        state.clipboard_ready.store(true, Ordering::SeqCst);
+
+        // Warm hide cancels pending show and bumps generation while keeping ready = true.
+        state.cancel_clipboard_pending_show();
+        assert!(!state.clipboard_pending_show.load(Ordering::SeqCst));
+        assert!(state.clipboard_ready.load(Ordering::SeqCst));
+        assert!(state.clipboard_show_generation.load(Ordering::SeqCst) > gen1);
+
+        // Destroying blocks presentation even while clipboard_visible is true.
+        state.clipboard_destroying.store(true, Ordering::SeqCst);
+        assert!(!state.clipboard_can_present());
+
+        // Full reset (destroy / cold recreate) clears ready, pending, and bumps generation.
+        let gen2 = state.clipboard_show_generation.load(Ordering::SeqCst);
+        state.reset_clipboard_presentation();
+        assert!(!state.clipboard_ready.load(Ordering::SeqCst));
+        assert!(!state.clipboard_pending_show.load(Ordering::SeqCst));
+        assert!(state.clipboard_show_generation.load(Ordering::SeqCst) > gen2);
     }
 }

@@ -110,13 +110,16 @@ pub struct Snapshot {
     locale: String,
     appearance: nami::model::AppearanceMode,
     theme: nami::theme::ThemeId,
+    window_opacity: u8,
     window_position_mode: nami::model::WindowPositionMode,
     launch_at_login: bool,
     show_in_menu_bar: bool,
+    show_recent_copy_in_menu_bar: bool,
     accessibility: bool,
     screen_recording: bool,
     full_disk_access: bool,
     shortcut_errors: Vec<String>,
+    shortcuts_disabled: bool,
     translation_engine: String,
     translation_preferences: crate::translation::Preferences,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,6 +157,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         locale: nami::lock_or_recover(&state.locale).clone(),
         appearance: *nami::lock_or_recover(&state.appearance),
         theme: *nami::lock_or_recover(&state.theme),
+        window_opacity: state.window_opacity.load(Ordering::SeqCst),
         window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
         launch_at_login: if window.label() == "settings" {
             platform::launch_at_login_enabled()
@@ -161,10 +165,12 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
             false
         },
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
+        show_recent_copy_in_menu_bar: state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
         screen_recording: platform::screen_recording(),
         full_disk_access: platform::full_disk_access(),
         shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
+        shortcuts_disabled: state.shortcuts_disabled.load(Ordering::SeqCst),
         translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
         translation_preferences: nami::lock_or_recover(&state.translation_preferences).clone(),
         apple_languages,
@@ -200,8 +206,25 @@ pub async fn show_in_menu_bar_set(
     })
     .await?;
     state.show_in_menu_bar.store(visible, Ordering::SeqCst);
+    state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
+    let recent_title = if visible && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst) {
+        crate::clipboard_runtime::database_read(&app, |db| {
+            db.clipboard_latest_unpinned_text_summary()
+        })
+        .await
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(crate::tray_menu::format_recent_copy_title)
+    } else {
+        None
+    };
     let applied = on_main(&app, move |app| {
-        crate::tray_menu::set_visible(&app, visible)
+        crate::tray_menu::set_visible(&app, visible)?;
+        if visible {
+            crate::tray_menu::apply_recent_copy_title(&app, recent_title.as_deref())?;
+        }
+        Ok(())
     })
     .await
     .and_then(|result| result);
@@ -221,6 +244,63 @@ pub async fn show_in_menu_bar_set(
         }
     }
     Ok(visible)
+}
+
+#[tauri::command]
+pub async fn show_recent_copy_in_menu_bar_set(
+    window: Webview,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<bool, String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().menu_bar_toggle {
+        return Err("platform_unavailable".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let previous = state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst);
+    let stored = enabled.to_string();
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.preference_set("show_recent_copy_in_menu_bar", &stored)
+    })
+    .await?;
+    state
+        .show_recent_copy_in_menu_bar
+        .store(enabled, Ordering::SeqCst);
+    state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
+    let title = if enabled && state.show_in_menu_bar.load(Ordering::SeqCst) {
+        crate::clipboard_runtime::database_read(&app, |db| {
+            db.clipboard_latest_unpinned_text_summary()
+        })
+        .await?
+        .as_deref()
+        .and_then(crate::tray_menu::format_recent_copy_title)
+    } else {
+        None
+    };
+    let applied = on_main(&app, move |app| {
+        crate::tray_menu::apply_recent_copy_title(&app, title.as_deref())
+    })
+    .await
+    .and_then(|result| result);
+    if let Err(error) = applied {
+        state
+            .show_recent_copy_in_menu_bar
+            .store(previous, Ordering::SeqCst);
+        let rollback = previous.to_string();
+        let _ = crate::clipboard_runtime::database(&app, move |database| {
+            database.preference_set("show_recent_copy_in_menu_bar", &rollback)
+        })
+        .await;
+        return Err(error);
+    }
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("show_recent_copy_in_menu_bar_changed", enabled)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(enabled)
 }
 
 #[tauri::command]
@@ -280,6 +360,12 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
 pub fn settings_ready(window: Webview, app: AppHandle) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     windows::mark_settings_ready(&app)
+}
+
+#[tauri::command]
+pub fn clipboard_ready(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    windows::mark_clipboard_ready(&app)
 }
 
 #[tauri::command]
@@ -350,6 +436,10 @@ pub async fn translation_copy(
         };
         let version = platform::write_text(&text).map_err(|(code, _)| code.to_owned())?;
         state.clipboard_version.store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(
+            &app,
+            crate::tray_menu::format_recent_copy_title(&text).as_deref(),
+        );
         Ok::<_, String>(text)
     })
     .await??;
@@ -362,7 +452,7 @@ pub async fn translation_copy(
         {
             Ok(()) => {
                 crate::clipboard_preferences::enforce_history_live_capture_locked(&app).await;
-                let _ = crate::clipboard_runtime::changed(&app);
+                let _ = crate::clipboard_runtime::changed_without_tray_sync(&app);
             }
             Err(error) => eprintln!("Nami clipboard history after translation copy: {error}"),
         }
@@ -435,6 +525,7 @@ pub fn records_details_toggle(
     app: AppHandle,
     record_id: Option<String>,
     return_focus: Option<bool>,
+    from_hover: Option<bool>,
 ) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     if record_id
@@ -442,6 +533,9 @@ pub fn records_details_toggle(
         .is_some_and(|id| id.is_empty() || id.len() > 160)
     {
         return Err("invalid_argument".into());
+    }
+    if from_hover == Some(true) && !windows::pointer_inside_clipboard_list(&app) {
+        return Ok(());
     }
     windows::toggle_record_details(&app, record_id)?;
     let detail_visible =
@@ -931,6 +1025,82 @@ pub async fn theme_set(
     Ok(())
 }
 
+async fn apply_window_opacity_live(app: &AppHandle, opacity: u8) -> Result<(), String> {
+    nami::theme::set_active_window_opacity(opacity);
+    if platform::capabilities().native_material {
+        let sync_app = app.clone();
+        on_main(app, move |_| {
+            crate::windows::sync_window_opacity(&sync_app);
+        })
+        .await?;
+    } else {
+        for label in ["clipboard", "translation"] {
+            if let Some(view) = app.get_webview(label) {
+                view.emit("window_opacity_changed", opacity)
+                    .map_err(|_| "event_emit")?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn window_opacity_preview(
+    window: Webview,
+    app: AppHandle,
+    opacity: u8,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if opacity > nami::theme::MAX_WINDOW_OPACITY {
+        return Err("invalid_argument".into());
+    }
+    apply_window_opacity_live(&app, opacity).await
+}
+
+#[tauri::command]
+pub async fn window_opacity_set(
+    window: Webview,
+    app: AppHandle,
+    opacity: u8,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if opacity > nami::theme::MAX_WINDOW_OPACITY {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let previous = state.window_opacity.load(Ordering::SeqCst);
+    if previous == opacity {
+        apply_window_opacity_live(&app, opacity).await?;
+        return Ok(());
+    }
+    let stored = opacity.to_string();
+    if let Err(error) = crate::clipboard_runtime::database(&app, move |database| {
+        database.preference_set("window_opacity", &stored)
+    })
+    .await
+    {
+        let _ = apply_window_opacity_live(&app, previous).await;
+        return Err(error);
+    }
+    state.window_opacity.store(opacity, Ordering::SeqCst);
+    nami::theme::set_active_window_opacity(opacity);
+    if platform::capabilities().native_material {
+        let sync_app = app.clone();
+        on_main(&app, move |_| {
+            crate::windows::sync_window_opacity(&sync_app);
+        })
+        .await?;
+    }
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("window_opacity_changed", opacity)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn window_position_mode_set(
     window: Webview,
@@ -1305,6 +1475,10 @@ pub async fn clipboard_record_use(
             }
         };
         state.clipboard_version.store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(
+            &app,
+            crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
+        );
         let written_at = std::time::Instant::now();
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
@@ -1505,6 +1679,10 @@ async fn clipboard_record_copy_inner(
             }
         };
         state.clipboard_version.store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(
+            &app,
+            crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
+        );
         Ok(())
     })
     .await?;
@@ -1725,7 +1903,7 @@ async fn deliver_pasted_keys(
 async fn promote_pasted_record(app: &AppHandle, id: String) -> Result<(), String> {
     crate::clipboard_runtime::database(app, move |database| database.clipboard_promote(&id))
         .await?;
-    crate::clipboard_runtime::changed(app)
+    crate::clipboard_runtime::changed_without_tray_sync(app)
 }
 
 async fn reveal_failure(
@@ -2184,6 +2362,38 @@ pub async fn translation_shortcut_capture(
         Ok(())
     })
     .await?
+}
+
+pub(crate) async fn set_shortcuts_disabled(
+    app: &AppHandle,
+    disabled: Option<bool>,
+) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let next = disabled.unwrap_or_else(|| !state.shortcuts_disabled.load(Ordering::SeqCst));
+    on_main(app, move |app| {
+        app.state::<AppState>()
+            .shortcuts_disabled
+            .store(next, Ordering::SeqCst);
+        crate::sync_global_shortcuts(&app);
+        for label in crate::ALL_WEBVIEWS {
+            if let Some(view) = app.get_webview(label) {
+                let _ = view.emit("shortcuts_disabled_changed", next);
+            }
+        }
+        Ok::<_, String>(next)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn shortcuts_disabled_set(
+    window: Webview,
+    app: AppHandle,
+    disabled: bool,
+) -> Result<bool, String> {
+    authorize(&window, &["settings"])?;
+    set_shortcuts_disabled(&app, Some(disabled)).await
 }
 
 #[tauri::command]
@@ -4034,6 +4244,7 @@ pub async fn translation_screenshot_copy(
         app.state::<AppState>()
             .clipboard_version
             .store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(&app, None);
         Ok::<_, String>(())
     })
     .await??;
@@ -4120,6 +4331,10 @@ pub async fn translation_screenshot_paste(
             }
         };
         state.clipboard_version.store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(
+            &app,
+            crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
+        );
         let written_at = std::time::Instant::now();
         let return_session = if platform::capabilities().native_history
             && window.window().is_focused().unwrap_or(false)
@@ -4175,11 +4390,13 @@ async fn clipboard_text_copy_inner(
     let _write = state.clipboard_writes.lock().await;
     let copied = text.clone();
     on_main(app, move |app| {
+        let live_title = crate::tray_menu::format_recent_copy_title(&copied);
         let version = platform::write_clipboard(&platform::ClipboardPayload::Text(copied))
             .map_err(|(code, _)| code.to_owned())?;
         app.state::<AppState>()
             .clipboard_version
             .store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(&app, live_title.as_deref());
         Ok::<_, String>(())
     })
     .await??;
@@ -4197,7 +4414,7 @@ async fn clipboard_text_copy_inner(
         {
             Ok(()) => {
                 crate::clipboard_preferences::enforce_history_live_capture_locked(app).await;
-                let _ = crate::clipboard_runtime::changed(app);
+                let _ = crate::clipboard_runtime::changed_without_tray_sync(app);
             }
             Err(error) => eprintln!("Nami clipboard history after detail copy: {error}"),
         }
@@ -4267,6 +4484,10 @@ async fn clipboard_payload_paste_inner(
             }
         };
         state.clipboard_version.store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(
+            &app,
+            crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
+        );
         let written_at = std::time::Instant::now();
         let return_session = if platform::capabilities().native_history
             && window_for_main.window().is_focused().unwrap_or(false)
@@ -4463,6 +4684,7 @@ pub async fn clipboard_data_image_copy(
         app.state::<AppState>()
             .clipboard_version
             .store(version, Ordering::SeqCst);
+        crate::tray_menu::apply_live_recent_copy_title_on_main(&app, None);
         Ok::<_, String>(())
     })
     .await?;

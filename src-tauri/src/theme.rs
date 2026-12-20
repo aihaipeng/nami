@@ -1,5 +1,5 @@
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemeSurfacePalette {
@@ -87,12 +87,37 @@ impl<'de> Deserialize<'de> for ThemeId {
 
 static ACTIVE_THEME: AtomicU16 = AtomicU16::new(DEFAULT_THEME_INDEX);
 
+pub const DEFAULT_WINDOW_OPACITY: u8 = 72;
+pub const MIN_WINDOW_OPACITY: u8 = 0;
+pub const MAX_WINDOW_OPACITY: u8 = 100;
+
+static WINDOW_OPACITY: AtomicU8 = AtomicU8::new(DEFAULT_WINDOW_OPACITY);
+
 pub fn active_theme() -> ThemeId {
     ThemeId::from_u16(ACTIVE_THEME.load(Ordering::Relaxed))
 }
 
 pub fn set_active_theme(theme: ThemeId) {
     ACTIVE_THEME.store(theme.as_u16(), Ordering::SeqCst);
+}
+
+pub fn normalize_window_opacity(value: u8) -> u8 {
+    value.clamp(MIN_WINDOW_OPACITY, MAX_WINDOW_OPACITY)
+}
+
+pub fn parse_window_opacity(stored: Option<&str>) -> u8 {
+    stored
+        .and_then(|value| value.trim().parse::<u8>().ok())
+        .filter(|value| *value <= MAX_WINDOW_OPACITY)
+        .unwrap_or(DEFAULT_WINDOW_OPACITY)
+}
+
+pub fn active_window_opacity() -> u8 {
+    WINDOW_OPACITY.load(Ordering::Relaxed)
+}
+
+pub fn set_active_window_opacity(opacity: u8) {
+    WINDOW_OPACITY.store(normalize_window_opacity(opacity), Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -142,5 +167,27 @@ mod tests {
         assert_eq!(active_theme(), lunar);
         set_active_theme(original);
         assert_eq!(active_theme(), original);
+    }
+
+    #[test]
+    fn window_opacity_parses_valid_range_and_round_trips() {
+        assert_eq!(parse_window_opacity(None), DEFAULT_WINDOW_OPACITY);
+        assert_eq!(
+            parse_window_opacity(Some("invalid")),
+            DEFAULT_WINDOW_OPACITY
+        );
+        assert_eq!(parse_window_opacity(Some("101")), DEFAULT_WINDOW_OPACITY);
+        assert_eq!(parse_window_opacity(Some("-1")), DEFAULT_WINDOW_OPACITY);
+        assert_eq!(parse_window_opacity(Some("0")), 0);
+        assert_eq!(parse_window_opacity(Some("72")), 72);
+        assert_eq!(parse_window_opacity(Some(" 100 ")), 100);
+
+        let original = active_window_opacity();
+        set_active_window_opacity(45);
+        assert_eq!(active_window_opacity(), 45);
+        set_active_window_opacity(150);
+        assert_eq!(active_window_opacity(), MAX_WINDOW_OPACITY);
+        set_active_window_opacity(original);
+        assert_eq!(active_window_opacity(), original);
     }
 }

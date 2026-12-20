@@ -140,11 +140,15 @@ pub(crate) fn visibility(app: &AppHandle, visible: bool) -> Result<(), String> {
 }
 
 pub(crate) fn changed(app: &AppHandle) -> Result<(), String> {
-    emit_changed(app, false)
+    emit_changed(app, false, true)
 }
 
 pub(crate) fn changed_immediate(app: &AppHandle) -> Result<(), String> {
-    emit_changed(app, true)
+    emit_changed(app, true, true)
+}
+
+pub(crate) fn changed_without_tray_sync(app: &AppHandle) -> Result<(), String> {
+    emit_changed(app, false, false)
 }
 
 fn changed_payload(revision: u64, immediate: bool) -> serde_json::Value {
@@ -155,7 +159,10 @@ fn changed_payload(revision: u64, immediate: bool) -> serde_json::Value {
     }
 }
 
-fn emit_changed(app: &AppHandle, immediate: bool) -> Result<(), String> {
+fn emit_changed(app: &AppHandle, immediate: bool, sync_tray: bool) -> Result<(), String> {
+    if sync_tray {
+        crate::tray_menu::sync_recent_copy_title_on_clipboard_change(app);
+    }
     let revision = app
         .state::<AppState>()
         .clipboard_revision
@@ -1159,8 +1166,13 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                     )
                                 });
                         if capture_ignored {
-                            return Ok::<Option<(bool, Option<String>)>, String>(None);
+                            return Ok::<Option<(bool, Option<String>, Option<String>)>, String>(
+                                None,
+                            );
                         }
+                        let live_title = crate::tray_menu::format_recent_copy_title_for_payload(
+                            &capture.payload,
+                        );
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
                         let mut index_job = Ok(None);
@@ -1212,7 +1224,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         if had_image {
                             platform::release_allocator_memory();
                         }
-                        index_job.map(|job| Some((saved, job)))
+                        index_job.map(|job| Some((saved, job, live_title)))
                     })
                     .await
                     .map_err(|_| "storage_worker".to_owned())
@@ -1222,11 +1234,11 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         retry_state.reset();
                         continue;
                     }
-                    if matches!(result, Ok(Some((true, _)))) {
+                    if matches!(result, Ok(Some((true, _, _)))) {
                         crate::clipboard_preferences::enforce_history_live_capture_locked(&app)
                             .await;
                     }
-                    if let Ok(Some((_, Some(id)))) = &result {
+                    if let Ok(Some((_, Some(id), _))) = &result {
                         enqueue_image_index_job(
                             &state.image_index_jobs,
                             &index_tx,
@@ -1236,14 +1248,15 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     }
                     drop(_write);
                     match result {
-                        Ok(Some((saved, _))) => {
+                        Ok(Some((saved, _, live_title))) => {
                             // A slow save already spent the polling interval. Check the latest
                             // version next, without queueing missed ticks or overlapping captures.
                             delay = interval.saturating_sub(now.elapsed());
                             acknowledge(&state.clipboard_version, baseline, captured_version);
                             retry_state.reset();
                             if saved {
-                                let _ = changed(&app);
+                                crate::tray_menu::sync_live_recent_copy_title(&app, live_title);
+                                let _ = changed_without_tray_sync(&app);
                             }
                         }
                         Ok(None) => unreachable!("ignored captures continue above"),
