@@ -9,6 +9,7 @@ import { ClipboardDeleteConfirm } from './ClipboardDeleteConfirm';
 import { SettingsDialog } from '../settings/SettingsDialog';
 import { MAX_BOOKMARK_GROUPS, type BookmarkGroup } from '../shared/bookmarks';
 import { RecordToolbar } from '../shared/RecordToolbar';
+import { HistoryFooter } from '../shared/HistoryFooter';
 import { clipboardClearHistoryBinding, isClipboardClearHistoryKey } from '../shared/clipboardShortcuts';
 import { initialSnapshot } from '../shared/contracts';
 import { translator } from '../shared/i18n';
@@ -208,66 +209,160 @@ describe('ClipboardClearDialog', () => {
   });
 });
 
-describe('RecordToolbar clear button placement', () => {
-  it('places the clear button directly to the left of the pin button and wires click & disabled states', () => {
+describe('RecordToolbar and HistoryFooter action placement', () => {
+  it('removes Clear History from RecordToolbar and places Clear History, Shortcuts, and Settings in Option A order in HistoryFooter', () => {
     const onClear = vi.fn();
+    const command = vi.fn(async () => {});
     const searchRef = { current: null };
     const macSnapshot = {
       ...initialSnapshot,
       capabilities: { ...initialSnapshot.capabilities, platform: 'macos' as const, primaryModifier: 'meta' as const },
+      translationPreferences: {
+        ...initialSnapshot.translationPreferences,
+        shortcuts: {
+          ...initialSnapshot.translationPreferences.shortcuts,
+          openSettings: { code: 'Comma', modifiers: ['meta'] as ['meta'] },
+        },
+      },
     };
-    const { container, rerender } = render(
+
+    const toolbarView = render(
       <RecordToolbar
         t={translator('en')}
         snapshot={macSnapshot}
-        command={vi.fn(async () => {})}
+        command={command}
         query=""
         onQuery={() => {}}
         search={searchRef}
         onFilterChange={() => {}}
-        onClearHistory={onClear}
-        clearHistoryDisabled={false}
       />,
     );
-
-    const toolbarButtons = [...container.querySelectorAll<HTMLButtonElement>('.history-toolbar > button')];
+    const toolbarButtons = [...toolbarView.container.querySelectorAll<HTMLButtonElement>('.history-toolbar > button')];
     expect(toolbarButtons.map((button) => button.className)).toEqual([
       'icon-button history-filter-trigger',
-      'icon-button history-clear',
       'icon-button history-pin',
       'icon-button records-details',
     ]);
+    toolbarView.unmount();
 
-    const clearButton = toolbarButtons[1]!;
-    expect(clearButton.getAttribute('aria-label')).toBe('Clear History');
-    expect(clearButton.getAttribute('aria-keyshortcuts')).toBe('Alt+Meta+Backspace');
-    expect(clearButton.disabled).toBe(false);
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/styles.css', 'utf8');
+    document.head.appendChild(style);
+    try {
+      const { container, rerender } = render(
+        <>
+          <div className="history-viewport" />
+          <HistoryFooter
+            t={translator('en')}
+            snapshot={macSnapshot}
+            command={command}
+            native={true}
+            active={true}
+            search={searchRef}
+            total={12}
+            clipboard={true}
+            onClearHistory={onClear}
+            clearHistoryDisabled={false}
+          />
+        </>,
+      );
 
-    act(() => {
-      fireEvent.click(clearButton);
-    });
-    expect(onClear).toHaveBeenCalledTimes(1);
+      const actionGroup = container.querySelector<HTMLElement>('.history-footer-actions')!;
+      const footerButtons = [...actionGroup.querySelectorAll<HTMLButtonElement>('button')];
+      expect(footerButtons.map((button) => button.className)).toEqual([
+        'icon-button history-clear',
+        'icon-button history-shortcuts',
+        'icon-button history-settings',
+      ]);
 
-    const winSnapshot = {
-      ...initialSnapshot,
-      capabilities: { ...initialSnapshot.capabilities, platform: 'windows' as const, primaryModifier: 'control' as const },
-    };
-    rerender(
-      <RecordToolbar
-        t={translator('en')}
-        snapshot={winSnapshot}
-        command={vi.fn(async () => {})}
-        query=""
-        onQuery={() => {}}
-        search={searchRef}
-        onFilterChange={() => {}}
-        onClearHistory={onClear}
-        clearHistoryDisabled={true}
-      />,
-    );
-    const updatedClear = container.querySelector<HTMLButtonElement>('.history-clear')!;
-    expect(updatedClear.disabled).toBe(true);
-    expect(updatedClear.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+Backspace');
+      const clearButton = footerButtons[0]!;
+      expect(clearButton.getAttribute('aria-label')).toBe('Clear History');
+      expect(clearButton.getAttribute('aria-keyshortcuts')).toBe('Alt+Meta+Backspace');
+      expect(clearButton.disabled).toBe(false);
+
+      const settingsButton = footerButtons[2]!;
+      expect(settingsButton.getAttribute('aria-label')).toBe('Open Settings');
+      expect(settingsButton.getAttribute('aria-keyshortcuts')).toBe('Meta+Comma');
+
+      act(() => {
+        fireEvent.click(clearButton);
+        fireEvent.click(settingsButton);
+      });
+      expect(onClear).toHaveBeenCalledTimes(1);
+      expect(command).toHaveBeenCalledWith('window_show', { target: 'settings' });
+
+      const groupStyle = window.getComputedStyle(actionGroup);
+      expect(groupStyle.display).toBe('flex');
+      expect(groupStyle.alignItems).toBe('center');
+      expect(groupStyle.gap).toBe('2px');
+      expect(groupStyle.marginLeft).toBe('auto');
+
+      const viewportStyle = window.getComputedStyle(container.querySelector<HTMLElement>('.history-viewport')!);
+      const footerStyle = window.getComputedStyle(container.querySelector<HTMLElement>('.history-footer')!);
+      expect(viewportStyle.bottom).toBe('32px');
+      expect(footerStyle.bottom).toBe('4px');
+      expect(footerStyle.height).toBe('24px');
+
+      const settingsSvgStyle = window.getComputedStyle(settingsButton.querySelector('svg')!);
+      expect(settingsSvgStyle.width).toBe('13px');
+      expect(settingsSvgStyle.height).toBe('13px');
+      expect(settingsSvgStyle.pointerEvents).toBe('none');
+
+      const winSnapshot = {
+        ...initialSnapshot,
+        capabilities: { ...initialSnapshot.capabilities, platform: 'windows' as const, primaryModifier: 'control' as const },
+      };
+      rerender(
+        <HistoryFooter
+          t={translator('en')}
+          snapshot={winSnapshot}
+          command={command}
+          native={true}
+          active={true}
+          search={searchRef}
+          total={0}
+          clipboard={true}
+          onClearHistory={onClear}
+          clearHistoryDisabled={true}
+        />,
+      );
+      const updatedClear = container.querySelector<HTMLButtonElement>('.history-clear')!;
+      expect(updatedClear.disabled).toBe(true);
+      expect(updatedClear.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+Backspace');
+      const disabledClearStyle = window.getComputedStyle(updatedClear);
+      expect(disabledClearStyle.opacity).toBe('0.38');
+      expect(disabledClearStyle.cursor).toBe('default');
+
+      const disabledShortcutsSnapshot = {
+        ...macSnapshot,
+        shortcutsDisabled: true,
+      };
+      rerender(
+        <HistoryFooter
+          t={translator('en')}
+          snapshot={disabledShortcutsSnapshot}
+          command={command}
+          native={true}
+          active={true}
+          search={searchRef}
+          total={5}
+          clipboard={true}
+          onClearHistory={onClear}
+          clearHistoryDisabled={false}
+        />,
+      );
+      const updatedClearDisabled = container.querySelector<HTMLButtonElement>('.history-clear')!;
+      const updatedSettingsDisabled = container.querySelector<HTMLButtonElement>('.history-settings')!;
+      expect(updatedClearDisabled.hasAttribute('aria-keyshortcuts')).toBe(false);
+      expect(updatedSettingsDisabled.hasAttribute('aria-keyshortcuts')).toBe(false);
+      command.mockClear();
+      act(() => {
+        fireEvent.click(updatedSettingsDisabled);
+      });
+      expect(command).toHaveBeenCalledWith('window_show', { target: 'settings' });
+    } finally {
+      style.remove();
+    }
   });
 });
 
@@ -411,5 +506,70 @@ describe('Unified popup card CSS and interaction invariants', () => {
     expect(document.activeElement).toBe(delCancel);
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(document.activeElement).toBe(delConfirm);
+  });
+
+  it('prevents English overflow/wrapping/truncation in clear dialog, confirm buttons, context menu, and footer', () => {
+    const style = document.createElement('style');
+    const rootCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    style.textContent = `${rootCss}\n${clipboardCss}`;
+    document.head.appendChild(style);
+
+    // 1. ClipboardClearDialog in English uses concise 'Clear Ordinary' and single-row sizing + narrow stack media query.
+    render(
+      <ClipboardClearDialog
+        preview={{ total: 10, ordinary: 7, protectedCount: 3, token: 'a'.repeat(64) }}
+        t={translator('en')}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    const clearDialog = document.querySelector<HTMLElement>('.clipboard-clear-dialog')!;
+    const ordinaryButton = clearDialog.querySelector<HTMLButtonElement>('button[data-clear-action="ordinary"]')!;
+    expect(ordinaryButton.childNodes[0]?.textContent).toBe('Clear Ordinary');
+    expect(window.getComputedStyle(clearDialog).width).toBe('376px');
+    expect(clipboardCss).toContain('.clipboard-clear-dialog { width: min(376px, calc(100vw - 20px)); }');
+    const clearBtnStyle = window.getComputedStyle(ordinaryButton);
+    expect(clearBtnStyle.paddingLeft).toBe('7px');
+    expect(clearBtnStyle.paddingRight).toBe('7px');
+    expect(clearBtnStyle.columnGap || clearBtnStyle.gap).toBe('4px');
+    expect(clearBtnStyle.whiteSpace).toBe('nowrap');
+    expect(clearBtnStyle.flexShrink).toBe('0');
+    expect(clipboardCss).toContain('@media (max-width: 364px)');
+    expect(clipboardCss).toContain('flex-direction: column-reverse');
+
+    // 2. Shared confirm/editor buttons do not wrap or shrink.
+    cleanup();
+    render(
+      <ClipboardDeleteConfirm
+        t={translator('en')}
+        description="This record cannot be recovered once deleted."
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    const delBtnStyle = window.getComputedStyle(document.querySelector<HTMLButtonElement>('[data-delete-action="confirm"]')!);
+    expect(delBtnStyle.whiteSpace).toBe('nowrap');
+    expect(delBtnStyle.flexShrink).toBe('0');
+
+    // 3. RecordMenu labels stay single-line with ellipsis instead of wrapping to 2 lines.
+    cleanup();
+    const menuWrap = document.createElement('div');
+    menuWrap.className = 'record-context-menu record-context-menu-keys';
+    const menuBtn = document.createElement('button');
+    const menuLabel = document.createElement('span');
+    menuLabel.className = 'record-menu-label';
+    menuLabel.textContent = 'Switch Translation Service';
+    menuBtn.appendChild(menuLabel);
+    menuWrap.appendChild(menuBtn);
+    document.body.appendChild(menuWrap);
+    const menuLabelStyle = window.getComputedStyle(menuLabel);
+    expect(menuLabelStyle.whiteSpace).toBe('nowrap');
+    expect(menuLabelStyle.overflow).toBe('hidden');
+    expect(menuLabelStyle.textOverflow).toBe('ellipsis');
+    menuWrap.remove();
+
+    // 4. HistoryFooter record count allows '10,000 records' when a bookmark/filter chip is shown.
+    expect(rootCss).toContain('.history-footer:has(.history-footer-bookmark) .history-record-count { max-width: 82px; }');
   });
 });

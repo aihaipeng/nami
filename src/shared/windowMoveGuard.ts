@@ -207,6 +207,9 @@ export function installWindowMoveGuard(): () => void {
 
     const onDown = (event: MouseEvent) => {
       setFocusModality('pointer');
+      if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        lastPointerPos = { x: event.clientX, y: event.clientY };
+      }
       if (event.type === 'mousedown') {
         pendingWindowDrag = isPrimaryDragRegionPress(event)
           ? { x: event.clientX, y: event.clientY }
@@ -250,6 +253,7 @@ export function installWindowMoveGuard(): () => void {
           void invoke('window_start_drag').catch(() => {});
         }
       }
+      const prevPointerPos = lastPointerPos;
       const insideViewport = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
         && event.clientX >= 0 && event.clientY >= 0
         && event.clientX <= window.innerWidth && event.clientY <= window.innerHeight;
@@ -269,6 +273,11 @@ export function installWindowMoveGuard(): () => void {
       if (active || dragPress) {
         if (event.buttons !== 0) {
           lastMoveAt = performance.now();
+          setHoveredButton(null);
+          return;
+        }
+        if (active && !dragPress && prevPointerPos !== null
+          && event.clientX === prevPointerPos.x && event.clientY === prevPointerPos.y) {
           setHoveredButton(null);
           return;
         }
@@ -294,9 +303,18 @@ export function installWindowMoveGuard(): () => void {
       }
     };
 
-    const onHoverReset = () => {
+    let dispatchingHoverReset = false;
+    const onHoverReset = (event: Event) => {
       pendingWindowDrag = null;
       suppressHover();
+      if (event.type !== 'nami:hover-reset' && !dispatchingHoverReset) {
+        dispatchingHoverReset = true;
+        try {
+          window.dispatchEvent(new Event('nami:hover-reset'));
+        } finally {
+          dispatchingHoverReset = false;
+        }
+      }
     };
 
     const onKeyDown = (event: KeyboardEvent) => {

@@ -875,16 +875,20 @@ describe('unified records workspace', () => {
     expect(document.activeElement).not.toBe(input);
   });
 
-  it('has one ordered toolbar with icon-only filter trigger left of pin and a clean footer without filter buttons', async () => {
+  it('has one ordered toolbar with icon-only filter trigger left of pin and footer actions in Option A order', async () => {
     await mount('clipboard');
     const toolbar = panel().querySelector<HTMLElement>('.history-toolbar')!;
-    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Clear History', 'Pin window', 'Expand preview']);
+    expect(within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Filter records: All', 'Pin window', 'Expand preview']);
     expect(within(toolbar).queryByRole('button', { name: 'Clipboard' })).toBeNull();
     expect(within(toolbar).queryByRole('button', { name: 'Translations' })).toBeNull();
     const trigger = filterTrigger();
     expect(toolbar.contains(trigger)).toBe(true);
     expect(trigger.closest('.history-footer')).toBeNull();
     expect(panel().querySelector('.history-footer .history-filters')).toBeNull();
+    const footerActions = panel().querySelector<HTMLElement>('.history-footer .history-footer-actions')!;
+    expect(within(footerActions).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Clear History', 'Shortcuts', 'Open Settings']);
+    fireEvent.click(within(footerActions).getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(calls('window_show').some(([, args]) => (args as { target?: string })?.target === 'settings')).toBe(true));
     selectFilter('bookmark:bm-1');
     expect(trigger.dataset.filter).toBe('bookmark:bm-1');
     await waitFor(() => expect(within(panel()).getByText('1 record')).toBeTruthy());

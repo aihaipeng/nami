@@ -116,7 +116,7 @@ export function useRecordsOpenFocus(search: RefObject<HTMLInputElement | null>, 
     if (button) {
       pending.current = null;
       options.current.onTarget(button.closest<HTMLElement>('[data-record-id]')?.dataset.recordId ?? null);
-      button.focus();
+      button.focus({ preventScroll: true });
       return;
     }
     if (!settled) return;

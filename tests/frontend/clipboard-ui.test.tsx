@@ -1347,7 +1347,7 @@ describe('database clipboard history', () => {
     await waitFor(() => expect(row('picture')).toBeTruthy());
     const open = () => { fireEvent.contextMenu(row('picture')); return screen.getByRole('menu'); };
     const menu = open();
-    expect(menu.style.width).toBe('220px');
+    expect(menu.style.width).toBe('244px');
     const layout = [...menu.querySelectorAll('[role=menuitem], [role=separator]')].map((item) =>
       item.getAttribute('role') === 'separator' ? '/' : [item.querySelector('.record-menu-label')?.textContent, item.querySelector('kbd')?.textContent]);
     expect(layout).toEqual([
@@ -5431,7 +5431,7 @@ describe('clipboard open target', () => {
       expect(calls('records_details_toggle')).toHaveLength(0);
       await act(async () => { vi.advanceTimersByTime(100); });
       expect(calls('records_details_toggle')).toHaveLength(1);
-      expect(calls('records_details_toggle')[0]?.[1]).toEqual({ recordId: 'pinned' });
+      expect(calls('records_details_toggle')[0]?.[1]).toEqual({ recordId: 'pinned', fromHover: true });
 
       // Manually closing details suppresses reopening in place until moving to another row.
       await windowState({ clipboardDetailVisible: true, clipboardDetailId: 'pinned' });
@@ -5445,7 +5445,7 @@ describe('clipboard open target', () => {
       fireEvent.mouseMove(row('first'), { clientX: 46, clientY: 84 });
       await act(async () => { vi.advanceTimersByTime(600); });
       expect(calls('records_details_toggle')).toHaveLength(2);
-      expect(calls('records_details_toggle')[1]?.[1]).toEqual({ recordId: 'first' });
+      expect(calls('records_details_toggle')[1]?.[1]).toEqual({ recordId: 'first', fromHover: true });
 
       // Close details again, then verify leaving rows, scrolling, or pressing ArrowUp cancels pending timers.
       await windowState({ clipboardDetailVisible: false });
@@ -5453,6 +5453,20 @@ describe('clipboard open target', () => {
       fireEvent.mouseMove(row('first'), { clientX: 48, clientY: 84 });
       await act(async () => { vi.advanceTimersByTime(300); });
       fireEvent.scroll(document.querySelector('.history-list')!);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(calls('records_details_toggle')).toHaveLength(2);
+
+      // mouseLeave alone (without pointerLeave) cancels pending preview.
+      fireEvent.mouseMove(row('first'), { clientX: 49, clientY: 84 });
+      await act(async () => { vi.advanceTimersByTime(300); });
+      fireEvent.mouseLeave(row('first'), { relatedTarget: document.body });
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(calls('records_details_toggle')).toHaveLength(2);
+
+      // document mouseleave (without window blur) cancels pending preview.
+      fireEvent.mouseMove(row('first'), { clientX: 49, clientY: 86 });
+      await act(async () => { vi.advanceTimersByTime(300); });
+      fireEvent(document, new MouseEvent('mouseleave'));
       await act(async () => { vi.advanceTimersByTime(500); });
       expect(calls('records_details_toggle')).toHaveLength(2);
 
@@ -5468,7 +5482,7 @@ describe('clipboard open target', () => {
       await emit('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
       fireEvent.mouseMove(row('pinned'), { clientX: 52, clientY: 22 });
       expect(calls('records_details_toggle')).toHaveLength(3);
-      expect(calls('records_details_toggle')[2]?.[1]).toEqual({ recordId: 'pinned' });
+      expect(calls('records_details_toggle')[2]?.[1]).toEqual({ recordId: 'pinned', fromHover: true });
     } finally {
       vi.useRealTimers();
     }
@@ -5791,7 +5805,7 @@ describe('clipboard open target', () => {
         return { x: left, y: top, left, top, right: left, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
       }
       if (this.classList.contains('record-context-menu')) {
-        return { x: 0, y: 0, left: 0, top: 0, right: 220, bottom: 260, width: 220, height: 260, toJSON: () => ({}) } as DOMRect;
+        return { x: 0, y: 0, left: 0, top: 0, right: 244, bottom: 260, width: 244, height: 260, toJSON: () => ({}) } as DOMRect;
       }
       return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
     });
@@ -5809,7 +5823,7 @@ describe('clipboard open target', () => {
       fireEvent.contextMenu(row('second'), { clientX: 280, clientY: 440 });
       const topMenu = screen.getByRole('menu', { name: 'Actions' });
       expect(topMenu.getAttribute('data-side')).toBe('top');
-      expect(topMenu.style.getPropertyValue('--panel-origin-x')).toBe('188px');
+      expect(topMenu.style.getPropertyValue('--panel-origin-x')).toBe('212px');
     } finally {
       rectSpy.mockRestore();
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalHeight });
@@ -5911,9 +5925,12 @@ describe('clipboard open target', () => {
       expect(document.documentElement.dataset.windowMoving).toBeUndefined();
       expect(screen.queryByRole('tooltip')).toBeNull();
 
-      // 3b) Unpressed mousemove arriving shortly after programmatic resize (e.g. opening detail pane) must unlock immediately instead of being swallowed.
+      // 3b) Stationary synthetic mousemove during window motion stays suppressed; moving to new coords unlocks immediately.
       fireEvent(window, new Event('nami:window-resized'));
       expect(document.documentElement.dataset.windowMoving).toBe('true');
+      fireEvent.mouseMove(pinButton, { buttons: 0, clientX: 180, clientY: 20 });
+      expect(document.documentElement.dataset.windowMoving).toBe('true');
+      expect(pinButton.dataset.hovered).toBeUndefined();
       await act(async () => { vi.advanceTimersByTime(20); });
       fireEvent.mouseMove(firstRow, { buttons: 0, clientX: 140, clientY: 120 });
       expect(document.documentElement.dataset.windowMoving).toBeUndefined();
@@ -8734,8 +8751,8 @@ describe('clipboard clear history dialog and shortcut', () => {
     fireEvent.click(clearButton);
     const dialog1 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
     expect([...within(dialog1).getByRole('button', { name: 'Clear All' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['⌘', '↵']);
-    expect([...within(dialog1).getByRole('button', { name: 'Clear Ordinary Records' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
-    fireEvent.click(within(dialog1).getByRole('button', { name: 'Clear Ordinary Records' }));
+    expect([...within(dialog1).getByRole('button', { name: 'Clear Ordinary' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Clear Ordinary' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
     expect(calls('clipboard_clear_apply')).toEqual([['clipboard_clear_apply', { scope: 'ordinary', token: token1 }]]);
@@ -8746,7 +8763,7 @@ describe('clipboard clear history dialog and shortcut', () => {
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
     const dialog2 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    expect(within(dialog2).getByRole<HTMLButtonElement>('button', { name: 'Clear Ordinary Records' }).disabled).toBe(true);
+    expect(within(dialog2).getByRole<HTMLButtonElement>('button', { name: 'Clear Ordinary' }).disabled).toBe(true);
 
     fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
@@ -8780,6 +8797,112 @@ describe('clipboard clear history dialog and shortcut', () => {
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
     expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
     expect(calls('clipboard_clear_preview')).toHaveLength(0);
+  });
+});
+
+describe('cold-open readiness and list image loading stability', () => {
+  it('signals clipboard_ready once after initial records load and also on initial query error', async () => {
+    const view = await mount('clipboard');
+    await act(async () => { flushFrames(); });
+    await waitFor(() => expect(calls('clipboard_ready')).toHaveLength(1));
+    await act(async () => {
+      emit('clipboard_changed', { revision: 2 });
+    });
+    await waitFor(() => expect(calls('clipboard_query').length).toBeGreaterThanOrEqual(2));
+    await act(async () => { flushFrames(); });
+    expect(calls('clipboard_ready')).toHaveLength(1);
+    view.unmount();
+
+    queryHandler = async () => { throw new Error('load'); };
+    bridge.invoke.mockClear();
+    await mount('clipboard');
+    await act(async () => { flushFrames(); });
+    await waitFor(() => expect(calls('clipboard_ready')).toHaveLength(1));
+  });
+
+  it('marks list image previews as data-list-loading until loaded or failed and enforces real CSS min-height', async () => {
+    records = [{
+      id: 'img-cold-1',
+      kind: 'image',
+      text: '',
+      date: '2026-12-20T00:00:00Z',
+      isFavorite: false,
+      isPinned: false,
+      sourceApp: null,
+      imagePath: '/tmp/cold.png',
+    }];
+    const { container } = await mount('clipboard');
+    await waitFor(() => expect(container.querySelector('.clipboard-image-preview')).not.toBeNull());
+    const preview = container.querySelector<HTMLElement>('.clipboard-image-preview')!;
+    expect(preview.getAttribute('data-list-loading')).toBe('true');
+
+    await waitFor(() => expect(preview.querySelector('img')).not.toBeNull());
+    const img = preview.querySelector('img')!;
+    expect(preview.getAttribute('data-list-loading')).toBe('true');
+    fireEvent.load(img);
+    expect(preview.getAttribute('data-list-loading')).toBeNull();
+
+    // Error state also removes data-list-loading so fallback renders cleanly.
+    fireEvent.error(img);
+    await waitFor(() => expect(preview.getAttribute('data-list-loading')).toBeNull());
+    expect(preview.querySelector('[role="img"]')).not.toBeNull();
+
+    // Real CSS cascade check for pre-snapshot fallback surface and list image loading min-height.
+    const style = document.createElement('style');
+    style.textContent = `${readFileSync('src/styles.css', 'utf8')}\n${readFileSync('src/clipboard/clipboard.css', 'utf8')}`;
+    document.head.appendChild(style);
+    const prevNative = document.documentElement.dataset.native;
+    const prevMaterial = document.documentElement.dataset.nativeMaterial;
+    const surface = document.createElement('main');
+    surface.className = 'app-surface clipboard';
+    const panel = document.createElement('section');
+    panel.className = 'history-panel clipboard-panel';
+    panel.style.setProperty('--clipboard-image-height', '80px');
+    const listLoading = document.createElement('span');
+    listLoading.className = 'clipboard-image-preview';
+    listLoading.setAttribute('data-list-loading', 'true');
+    const defaultPanel = document.createElement('section');
+    defaultPanel.className = 'history-panel clipboard-panel';
+    const defaultLoading = document.createElement('span');
+    defaultLoading.className = 'clipboard-image-preview';
+    defaultLoading.setAttribute('data-list-loading', 'true');
+    const detailPanel = document.createElement('section');
+    detailPanel.className = 'history-panel clipboard-detail';
+    const detailPreview = document.createElement('span');
+    detailPreview.className = 'clipboard-image-preview';
+    detailPreview.setAttribute('data-list-loading', 'true');
+    panel.appendChild(listLoading);
+    defaultPanel.appendChild(defaultLoading);
+    detailPanel.appendChild(detailPreview);
+    document.body.append(surface, panel, defaultPanel, detailPanel);
+    try {
+      document.documentElement.dataset.native = 'true';
+      delete document.documentElement.dataset.nativeMaterial;
+      expect(getComputedStyle(surface).backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+      expect(getComputedStyle(surface).boxShadow).toBe('none');
+
+      document.documentElement.dataset.nativeMaterial = 'false';
+      expect(getComputedStyle(surface).boxShadow).not.toBe('none');
+
+      document.documentElement.dataset.nativeMaterial = 'true';
+      expect(getComputedStyle(surface).backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+      expect(getComputedStyle(surface).boxShadow).toBe('none');
+
+      expect(getComputedStyle(listLoading).minHeight).toBe('80px');
+      expect(getComputedStyle(defaultLoading).minHeight).toBe('64px');
+      expect(getComputedStyle(detailPreview).minHeight).not.toBe('64px');
+      expect(getComputedStyle(detailPreview).minHeight).not.toBe('80px');
+    } finally {
+      if (prevNative === undefined) delete document.documentElement.dataset.native;
+      else document.documentElement.dataset.native = prevNative;
+      if (prevMaterial === undefined) delete document.documentElement.dataset.nativeMaterial;
+      else document.documentElement.dataset.nativeMaterial = prevMaterial;
+      surface.remove();
+      panel.remove();
+      defaultPanel.remove();
+      detailPanel.remove();
+      style.remove();
+    }
   });
 });
 

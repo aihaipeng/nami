@@ -560,8 +560,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     hoverPreviewTarget.current = null;
     const ctx = hoverPreviewContext.current;
     if (!ctx.active || !ctx.clipboardVisible || !ctx.enabled || ctx.detailVisible || hoverPreviewOpening.current || ctx.blocked || !ctx.displayReady || !ctx.visibleIds.has(recordId) || hoveredRow.current !== recordId || suppressedHoverRow.current === recordId) return;
+    if (typeof document !== 'undefined' && document.documentElement.dataset.hoverInactive === 'true') return;
     hoverPreviewOpening.current = true;
-    void command('records_details_toggle', { recordId }).finally(() => { hoverPreviewOpening.current = false; });
+    void command('records_details_toggle', { recordId, fromHover: true }).finally(() => { hoverPreviewOpening.current = false; });
   });
   function scheduleHoverPreview(recordId: string) {
     const ctx = hoverPreviewContext.current;
@@ -629,6 +630,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       cancelHoverPreview();
     } else if (wasDetailVisible.current && active && snapshot.window.clipboardVisible) {
       cancelRepeatSelect();
+      lockPointerHover();
       suppressedHoverRow.current = hoveredRow.current;
       cancelHoverPreview();
     } else {
@@ -670,6 +672,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     window.addEventListener('nami:window-moving', clearHoverState);
     window.addEventListener('nami:window-moved', clearHoverState);
     window.addEventListener('nami:window-resized', clearHoverState);
+    document.addEventListener('mouseleave', clearHoverState);
     return () => {
       unsubscribeMove();
       window.removeEventListener('blur', clearHoverState);
@@ -677,6 +680,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('nami:window-moving', clearHoverState);
       window.removeEventListener('nami:window-moved', clearHoverState);
       window.removeEventListener('nami:window-resized', clearHoverState);
+      document.removeEventListener('mouseleave', clearHoverState);
     };
   }, [active, cancelHoverPreview, cancelHoverSelect, clearNoteReveal]);
   useEffect(() => { cancelHoverPreview(); }, [hoverPreviewEnabled, hoverPreviewDelayMs, snapshot.window.recordsSession, cancelHoverPreview]);
@@ -788,6 +792,30 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => { if (!active) { clearTranslateHoverLock(false); resetTransientState(); } }, [active, clearTranslateHoverLock, resetTransientState]);
   useRecordsOpenFocus(search, active, snapshot.window.clipboardVisible, snapshot.window.recordsFocus, snapshot.clipboardControls.recordsOpenFocus === 'list',
     clipboard.displayReady, !clipboard.loading, setSelected, keyboardId);
+  const clipboardReadySent = useRef(false);
+  const canSignalClipboardReady = native && active && ((clipboard.displayReady && !clipboard.loading) || clipboard.error);
+  useLayoutEffect(() => {
+    if (!canSignalClipboardReady || clipboardReadySent.current) return;
+    void document.documentElement.offsetHeight;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    const notifyReady = () => {
+      if (cancelled || clipboardReadySent.current) return;
+      clipboardReadySent.current = true;
+      void invoke('clipboard_ready').catch(() => {});
+    };
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(notifyReady);
+    });
+    const timer = window.setTimeout(notifyReady, 32);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [canSignalClipboardReady]);
 
   useEffect(() => {
     if (!native) return;
@@ -1463,19 +1491,19 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    if (!action && isClipboardClearHistoryKey(key, snapshot.capabilities.primaryModifier)) {
+    if (!snapshot.shortcutsDisabled && !action && isClipboardClearHistoryKey(key, snapshot.capabilities.primaryModifier)) {
       key.preventDefault();
       if (!key.repeat && canClearHistory) void openClearHistoryDialog(fromSearch);
       return;
     }
 
-    if (shiftOnly && !action && key.key === 'Tab') {
+    if (!snapshot.shortcutsDisabled && shiftOnly && !action && key.key === 'Tab') {
       key.preventDefault();
       if (!key.repeat) setFilterToggle((value) => value + 1);
       return;
     }
 
-    if (plain && !action && key.key === 'Tab') {
+    if (!snapshot.shortcutsDisabled && plain && !action && key.key === 'Tab') {
       key.preventDefault();
       if (!key.repeat && snapshot.window.clipboardDetailVisible) {
         lastDetailCycleAtRef.current = Date.now();
@@ -1488,7 +1516,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    const quickSlot = quickPaste && isQuickPasteModifier(key) ? quickPasteDigitSlot(key.code, shortcuts, snapshot) : null;
+    const quickSlot = !snapshot.shortcutsDisabled && quickPaste && isQuickPasteModifier(key) ? quickPasteDigitSlot(key.code, shortcuts, snapshot) : null;
     if (quickSlot !== null) {
       key.preventDefault();
       const id = quickPasteCandidates[quickSlot - 1];
@@ -1589,7 +1617,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    if (!action && isClipboardCopyKey(key, snapshot.capabilities.primaryModifier)) {
+    if (!snapshot.shortcutsDisabled && !action && isClipboardCopyKey(key, snapshot.capabilities.primaryModifier)) {
       if (hasActiveTextSelection(target)) return;
       if (record && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite) {
         key.preventDefault();
@@ -1887,6 +1915,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     onPointerLeaveRow: pointerLeftRow,
     onMouseLeaveRow: (id) => {
       if (middlePressId.current === id) middlePressId.current = null;
+      if (hoverPreviewTarget.current === id) cancelHoverPreview();
+      if (hoveredRow.current === id) hoveredRow.current = null;
       setNoteReveal((current) => (current?.mode === 'pointer' && current.id === id ? null : current));
     },
     onContextMenuRow: (event, id) => {
@@ -2083,8 +2113,6 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onQuery={setQuery}
       search={search}
       onDetailsToggle={() => { void toggleDetails(); }}
-      onClearHistory={() => { void openClearHistoryDialog(document.activeElement === search.current); }}
-      clearHistoryDisabled={!canClearHistory}
       active={active && !menuOpen && editing === null && pickerTarget === null && !pendingDelete && clearDialog === null}
       bookmarkId={bookmarkId}
       kind={kindFilter}
@@ -2127,7 +2155,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
+    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onClearHistory={() => { void openClearHistoryDialog(document.activeElement === search.current); }} clearHistoryDisabled={!canClearHistory} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canCopy={native && !snapshot.storageError && snapshot.capabilities.clipboardWrite} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={() => closeMenu()} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action, pointer) => {
       closeMenu(pointer);
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths') void useRecord(menuRecord.id, action);
