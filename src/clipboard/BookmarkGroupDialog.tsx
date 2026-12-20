@@ -13,6 +13,7 @@ import {
   nextDefaultBookmarkName,
   normalizeBookmarkColorId,
   sanitizeBookmarkNameInput,
+  usedBookmarkColors,
   validateBookmarkName,
   type BookmarkColorId,
   type BookmarkGroup,
@@ -125,6 +126,11 @@ export function BookmarkGroupDialog({
   }, [scoped]);
 
   const excludeId = mode === 'edit' ? initialGroup?.id : undefined;
+  const occupiedColors = usedBookmarkColors(groups, excludeId);
+  const colorOccupied = occupiedColors.has(color);
+  const firstFocusableColor = !colorOccupied
+    ? color
+    : BOOKMARK_COLORS.find((item) => !occupiedColors.has(item.id))?.id;
   const localError = validateBookmarkName(name, groups, excludeId);
   const errorText = localError === 'empty'
     ? t('bookmarkNameEmptyError')
@@ -132,10 +138,12 @@ export function BookmarkGroupDialog({
       ? t('bookmarkNameTooLongError')
       : localError === 'duplicate'
         ? t('bookmarkNameDuplicateError')
-        : serverError;
+        : colorOccupied
+          ? t('bookmarkColorDuplicateError')
+          : serverError;
 
   async function handleSubmit() {
-    if (savingRef.current || localError !== null) return;
+    if (savingRef.current || localError !== null || colorOccupied) return;
     if (!native) {
       const now = Date.now();
       const synthetic: BookmarkGroup = mode === 'edit' && initialGroup
@@ -157,6 +165,7 @@ export function BookmarkGroupDialog({
       if (!mounted.current) return;
       const code = reason instanceof Error ? reason.message : String(reason);
       if (code === 'bookmark_name_duplicate') setServerError(t('bookmarkNameDuplicateError'));
+      else if (code === 'bookmark_color_duplicate') setServerError(t('bookmarkColorDuplicateError'));
       else if (code === 'bookmark_name_empty') setServerError(t('bookmarkNameEmptyError'));
       else if (code === 'bookmark_limit_reached') setServerError(t('bookmarkLimitReachedError'));
       else setServerError(t('bookmarkSaveFailedError'));
@@ -217,11 +226,20 @@ export function BookmarkGroupDialog({
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               const currentIndex = BOOKMARK_COLORS.findIndex((item) => item.id === color);
+              let step = 0;
+              if (event.key === 'ArrowRight') step = 1;
+              else if (event.key === 'ArrowLeft') step = -1;
+              else if (event.key === 'ArrowDown') step = 5;
+              else if (event.key === 'ArrowUp') step = -5;
+              if (step === 0) return;
               let nextIndex = -1;
-              if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % BOOKMARK_COLORS.length;
-              else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + BOOKMARK_COLORS.length) % BOOKMARK_COLORS.length;
-              else if (event.key === 'ArrowDown') nextIndex = (currentIndex + 5) % BOOKMARK_COLORS.length;
-              else if (event.key === 'ArrowUp') nextIndex = (currentIndex - 5 + BOOKMARK_COLORS.length) % BOOKMARK_COLORS.length;
+              for (let attempt = 1; attempt <= BOOKMARK_COLORS.length; attempt += 1) {
+                const candidate = (currentIndex + step * attempt + BOOKMARK_COLORS.length * 10) % BOOKMARK_COLORS.length;
+                if (!occupiedColors.has(BOOKMARK_COLORS[candidate].id)) {
+                  nextIndex = candidate;
+                  break;
+                }
+              }
               if (nextIndex < 0) return;
               event.preventDefault();
               event.stopPropagation();
@@ -233,21 +251,28 @@ export function BookmarkGroupDialog({
           >
             {BOOKMARK_COLORS.map((option) => {
               const selected = option.id === color;
+              const occupiedBy = occupiedColors.get(option.id);
+              const colorLabel = t(option.labelKey);
+              const label = occupiedBy
+                ? t('bookmarkColorOccupiedLabel').replace('{color}', colorLabel).replace('{name}', occupiedBy.name)
+                : colorLabel;
               return <button
                 key={option.id}
                 type="button"
                 role="radio"
                 aria-checked={selected}
-                aria-label={t(option.labelKey)}
+                aria-label={label}
+                title={label}
                 data-color={option.id}
-                tabIndex={selected ? 0 : -1}
-                disabled={saving}
+                data-occupied={occupiedBy ? 'true' : undefined}
+                tabIndex={option.id === firstFocusableColor ? 0 : -1}
+                disabled={saving || Boolean(occupiedBy)}
                 className="bookmark-swatch-button"
                 style={{
                   '--swatch-color': bookmarkColorVar(option.id),
                   '--swatch-check': bookmarkCheckVar(option.id),
                 } as CSSProperties}
-                onClick={() => setColor(option.id)}
+                onClick={() => { if (!occupiedBy) setColor(option.id); }}
               >
                 {selected && <Check className="bookmark-swatch-check" aria-hidden="true" />}
               </button>;
@@ -261,7 +286,7 @@ export function BookmarkGroupDialog({
           </button>
           <button
             type="submit"
-            disabled={saving || localError !== null}
+            disabled={saving || localError !== null || colorOccupied}
             aria-keyshortcuts="Enter"
           >
             {t(mode === 'edit' ? 'bookmarkSaveConfirm' : 'bookmarkCreateConfirm')}

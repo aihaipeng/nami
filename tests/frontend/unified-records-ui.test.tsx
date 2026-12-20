@@ -647,7 +647,7 @@ describe('unified records workspace', () => {
     const row = panel().querySelector<HTMLButtonElement>('.history-row-select')!;
     row.focus();
     expect(fireEvent.keyDown(row, { key: 'F10', code: 'F10', shiftKey: true })).toBe(false);
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'clip-first', action: 'bookmark', bookmarkId: 'bm-1' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'clip-first', action: 'bookmark', bookmarkIds: ['bm-1'] }));
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
@@ -672,7 +672,7 @@ describe('unified records workspace', () => {
     expect(fireEvent.keyDown(input, { key: 'ArrowDown', code: 'ArrowDown' })).toBe(false);
     expect(document.activeElement).toBe(row);
     expect(fireEvent.keyDown(row, { key: 'f', code: 'KeyF' })).toBe(false);
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: row.closest('article')?.dataset.recordId, action: 'bookmark', bookmarkId: 'bm-1' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: row.closest('article')?.dataset.recordId, action: 'bookmark', bookmarkIds: ['bm-1'] }));
     fireEvent.keyDown(document.activeElement!, { key: 'f', code: 'KeyF', metaKey: true });
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('Saved');

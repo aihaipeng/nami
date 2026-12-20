@@ -696,6 +696,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .record-context-menu .clipboard-menu-delete { color: var(--history-red); }
 
 .clipboard-menu-bookmark-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex: 0 0 14px; }
+.bookmark-gradient-icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-noted, .record-context-menu button.record-noted .history-symbol { color: var(--record-favorite-color); }
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-favorite { color: var(--action-bookmark-color, var(--record-favorite-color)); }
 .record-context-menu button.record-favorite .history-symbol { color: inherit; }

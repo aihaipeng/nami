@@ -82,7 +82,7 @@ beforeEach(() => {
       return { title: record.title ?? '', text: record.text, kind: record.kind };
     }
     if (name === 'clipboard_record_update') {
-      const { recordId, action, title, text, bookmarkId: nextBookmarkId } = args as { recordId: string; action: string; title?: string; text?: string; bookmarkId?: string | null };
+      const { recordId, action, title, text, bookmarkId: nextBookmarkId, bookmarkIds: nextBookmarkIds } = args as { recordId: string; action: string; title?: string; text?: string; bookmarkId?: string | null; bookmarkIds?: string[] };
       const record = records.find(({ id }) => id === recordId)!;
       if (action === 'edit') {
         record.title = title;
@@ -95,10 +95,13 @@ beforeEach(() => {
       if (action === 'favorite') {
         record.isFavorite = !record.isFavorite;
         record.bookmarkId = record.isFavorite ? (bridge.snapshot.bookmarkGroups[0]?.id ?? null) : null;
+        (record as { bookmarkIds?: string[] }).bookmarkIds = record.bookmarkId ? [record.bookmarkId] : [];
       }
       if (action === 'bookmark') {
-        record.bookmarkId = nextBookmarkId ?? null;
-        record.isFavorite = record.bookmarkId !== null;
+        const nextIds = nextBookmarkIds ?? (nextBookmarkId ? [nextBookmarkId] : []);
+        (record as { bookmarkIds?: string[] }).bookmarkIds = [...nextIds];
+        record.bookmarkId = nextIds.at(-1) ?? null;
+        record.isFavorite = nextIds.length > 0;
       }
       if (action === 'pin') record.isPinned = !record.isPinned;
       bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: ++revision, immediate: true } }));
@@ -1372,7 +1375,7 @@ describe('database clipboard history', () => {
     expect(fireEvent.keyDown(favorite, { key: 'ArrowDown', altKey: true })).toBe(true);
     expect(document.activeElement).toBe(favorite);
     await user.keyboard('{Enter}');
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'bookmark', bookmarkId: 'bm-1' }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'picture', action: 'bookmark', bookmarkIds: ['bm-1'] }));
     expect(calls('clipboard_record_use')).toHaveLength(0);
     open();
     await user.keyboard('{Enter}');
@@ -2650,7 +2653,7 @@ describe('database clipboard history', () => {
     fireEvent.keyDown(search, { key: 'c', code: 'KeyC', metaKey: true });
     fireEvent.keyDown(search, { key: 'Enter', code: 'Enter', shiftKey: true });
     fireEvent.keyDown(search, { key: 'd', code: 'KeyD', metaKey: true });
-    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkId: null }));
+    await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'bookmark', bookmarkIds: [] }));
     fireEvent.keyDown(search, { key: 'p', code: 'KeyP', metaKey: true });
     await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned', action: 'pin' }));
     expect(calls('records_details_toggle')).toHaveLength(1);

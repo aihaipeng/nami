@@ -4,7 +4,8 @@ import { ClipboardPaste, Send } from 'lucide-react';
 import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { RecordMenu, recordMenuItems, type RecordMenuItem } from '../shared/RecordMenu';
 import type { AppSnapshot } from '../shared/contracts';
-import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
+import { bookmarkColorVar, resolveRecordBookmarkIds, type BookmarkGroup } from '../shared/bookmarks';
+import { BookmarkTagIcon } from '../shared/BookmarkTagIcon';
 import { clipboardCopyBinding, clipboardPanelShortcuts, isClipboardCopyBindingTaken } from '../shared/clipboardShortcuts';
 import { keycapLabels } from '../shared/shortcuts';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -41,12 +42,16 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
   const copy: Item = {
     action: 'copy', label: t('copy'), icon: <HistoryIcon name="doc.on.doc" />, disabled: !canCopy,
   };
-  const assignedGroup = record.bookmarkId ? bookmarkGroups.find((group) => group.id === record.bookmarkId) : undefined;
-  const bookmarkIcon = assignedGroup
-    ? <span className="clipboard-menu-bookmark-icon" style={{ color: bookmarkColorVar(assignedGroup.color) } as CSSProperties}><HistoryIcon name="bookmark.fill" /></span>
-    : <HistoryIcon name="bookmark" />;
+  const assignedGroups = resolveRecordBookmarkIds(record, bookmarkGroups)
+    .map((id) => bookmarkGroups.find((group) => group.id === id))
+    .filter((group): group is BookmarkGroup => group !== undefined);
+  const bookmarkIcon = assignedGroups.length >= 2
+    ? <span className="clipboard-menu-bookmark-icon"><BookmarkTagIcon colors={assignedGroups.map((group) => group.color)} size={14} /></span>
+    : assignedGroups.length === 1
+      ? <span className="clipboard-menu-bookmark-icon" style={{ color: bookmarkColorVar(assignedGroups[0].color) } as CSSProperties}><HistoryIcon name="bookmark.fill" /></span>
+      : <HistoryIcon name="bookmark" />;
   const marks: Item[] = [
-    { action: 'favorite', label: bookmarkGroups.length === 1 && assignedGroup ? t('unfavorite') : t('bookmarkMenuManage'), icon: bookmarkIcon, active: Boolean(assignedGroup) },
+    { action: 'favorite', label: bookmarkGroups.length === 1 && assignedGroups.length === 1 ? t('unfavorite') : t('bookmarkMenuManage'), icon: bookmarkIcon, active: assignedGroups.length > 0 },
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];

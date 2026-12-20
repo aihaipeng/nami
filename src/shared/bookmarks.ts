@@ -1,6 +1,7 @@
 import type { MessageKey } from './i18n';
 
 export const MAX_BOOKMARK_GROUPS = 5;
+export const MAX_RECORD_BOOKMARKS = 3;
 export const MAX_BOOKMARK_NAME_CHARS = 24;
 
 export type BookmarkColorId =
@@ -97,6 +98,38 @@ export function nextDefaultBookmarkName(groups: readonly BookmarkGroup[], prefix
 export function nextDefaultBookmarkColor(groups: readonly BookmarkGroup[]): BookmarkColorId {
   const used = new Set(groups.map((group) => normalizeBookmarkColorId(group.color)));
   return DEFAULT_BOOKMARK_COLOR_ORDER.find((id) => !used.has(id)) ?? DEFAULT_BOOKMARK_COLOR_ORDER[0];
+}
+
+export function usedBookmarkColors(
+  groups: readonly BookmarkGroup[],
+  excludeId?: string,
+): Map<BookmarkColorId, BookmarkGroup> {
+  const map = new Map<BookmarkColorId, BookmarkGroup>();
+  for (const group of groups) {
+    if (group.id === excludeId) continue;
+    const color = normalizeBookmarkColorId(group.color);
+    if (!map.has(color)) map.set(color, group);
+  }
+  return map;
+}
+
+export function resolveRecordBookmarkIds(
+  record: { bookmarkId?: string | null; bookmarkIds?: readonly string[] | null } | null | undefined,
+  groups?: readonly BookmarkGroup[],
+): string[] {
+  if (!record) return [];
+  const raw = record.bookmarkIds && record.bookmarkIds.length > 0
+    ? record.bookmarkIds
+    : (record.bookmarkId ? [record.bookmarkId] : []);
+  const validGroupIds = groups ? new Set(groups.map((group) => group.id)) : null;
+  const result: string[] = [];
+  for (const id of raw) {
+    if (!id || result.includes(id)) continue;
+    if (validGroupIds && !validGroupIds.has(id)) continue;
+    result.push(id);
+    if (result.length >= MAX_RECORD_BOOKMARKS) break;
+  }
+  return result;
 }
 
 export type BookmarkNameError = 'empty' | 'tooLong' | 'duplicate' | null;
