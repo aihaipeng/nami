@@ -28,9 +28,6 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -45,7 +42,6 @@ jobs:
           libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
           libssl-dev librsvg2-dev libayatana-appindicator3-dev patchelf
       - run: npm ci
-      - run: npm run setup:python
       - run: npm run verify:portable
       - name: Link the platform application without signing or packaging
         run: npm run tauri -- build --no-bundle
