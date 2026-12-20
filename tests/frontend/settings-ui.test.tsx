@@ -411,6 +411,34 @@ describe('Settings', () => {
     expect(within(screen.getByRole('region', { name: 'Backup & Data Folder' })).getByRole<HTMLButtonElement>('button', { name: 'Export' }).disabled).toBe(true);
   });
 
+  it('shows specific error messages for backup_export storage failures', async () => {
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    const cases: Array<[string, string]> = [
+      ['storage_corrupt', 'Local clipboard data or images failed verification. Couldn’t complete backup.'],
+      ['clipboard_image_missing', 'Some clipboard image files are missing. Couldn’t complete backup.'],
+      ['storage_busy', 'Database is busy. Try again shortly.'],
+      ['storage_unavailable', 'Couldn’t access storage. Check permissions or disk space.'],
+    ];
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
+
+    for (const [code, message] of cases) {
+      bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
+        name === 'backup_export' ? Promise.reject(code) : baseInvoke(name, args),
+      );
+      fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
+      const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
+      fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
+      await waitFor(() => {
+        expect(screen.getAllByRole('alert').some((node) => node.textContent === message)).toBe(true);
+      });
+      fireEvent.click(within(exportDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export Backup' })).toBeNull());
+    }
+  });
+
   it('supports password-encrypted backup export and encrypted backup unlock/import with retry under Data', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {

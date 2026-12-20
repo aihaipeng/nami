@@ -494,6 +494,18 @@ pub async fn backup_export(
     password: Option<String>,
 ) -> Result<Option<BackupSummary>, String> {
     authorize(&window, &["settings"])?;
+    let result = run_backup_export(window, app, password).await;
+    if let Err(code) = &result {
+        eprintln!("[nami] backup_export failed: {code}");
+    }
+    result
+}
+
+async fn run_backup_export(
+    window: Webview,
+    app: AppHandle,
+    password: Option<String>,
+) -> Result<Option<BackupSummary>, String> {
     if !platform::capabilities().local_backup {
         return Err("platform_unavailable".into());
     }
