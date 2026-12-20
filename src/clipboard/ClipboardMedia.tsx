@@ -605,6 +605,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
   const placeholderHasIntrinsic = !overviewStage && boxDimensions !== null;
   const placeholderStyle = placeholderHasIntrinsic ? boxStyle : undefined;
   const imagePending = Boolean(src && !loaded);
+  const listImageLoading = !detailScope && !overviewStage && Boolean(maxDisplayHeight) && !loaded && !failed;
 
   const image = src
     ? <PreviewImage
@@ -639,7 +640,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
     ? fallback
     : <span className="clipboard-media-placeholder" role="img" aria-label={t('imageUnavailableAria')}><span className="clipboard-row-icon"><Image className="clipboard-row-icon-svg" /></span></span>;
 
-  return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
+  return <span ref={element} className="clipboard-image-preview" data-overview-stage={overviewStage ? 'true' : undefined} data-list-loading={listImageLoading ? 'true' : undefined} data-tauri-drag-region={onEnlarge ? 'false' : undefined}>{image ? (onEnlarge ? <button type="button" className="clipboard-image-trigger" data-intrinsic={boxDimensions ? 'true' : undefined} data-vector={vector ? 'true' : undefined} data-loading={imagePending ? 'true' : undefined} style={boxStyle} data-tauri-drag-region="false" aria-label={enlargeLabel} onClick={() => { void onEnlarge(); }}>{image}{imagePending && <ActivityBeam label={t('working')} />}</button> : image) : failed ? fallbackNode : <span className="clipboard-media-placeholder" data-intrinsic={placeholderHasIntrinsic ? 'true' : undefined} style={placeholderStyle}>{mediaActive && visible && loadDelayMs <= 0 ? <ActivityBeam label={t('working')} /> : null}</span>}</span>;
 });
 
 export function FileIcon({ entry }: { entry: FileEntry }) {

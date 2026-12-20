@@ -35,6 +35,7 @@
 .clipboard-image-preview { display: flex; align-items: flex-start; min-width: 0; overflow: hidden; }
 .clipboard-image-preview > .clipboard-files { width: 100%; }
 .clipboard-image-preview img { display: block; max-width: 100%; max-height: var(--clipboard-image-height, 64px); width: auto; height: auto; border-radius: 5px; object-fit: contain; pointer-events: none; }
+.clipboard-panel .clipboard-image-preview[data-list-loading=true] { min-height: var(--clipboard-image-height, 64px); }
 .clipboard-media { display: block; min-width: 0; }
 .clipboard-media-placeholder { position: relative; display: flex; align-items: center; min-height: 22px; color: hsl(var(--muted-foreground)); }
 .clipboard-media-placeholder:not([data-intrinsic=true]) { flex: 1 1 auto; width: 100%; }
@@ -138,7 +139,7 @@
 .clipboard-delete-confirm-actions,
 .clipboard-editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 12px; }
 .clipboard-delete-confirm-actions button,
-.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); }
+.clipboard-editor-actions button { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 400; line-height: 1; white-space: nowrap; flex-shrink: 0; color: hsl(var(--foreground)); background: hsl(var(--foreground) / .07); }
 .clipboard-delete-confirm-actions button:not(:disabled),
 .clipboard-editor-actions button:not(:disabled) { cursor: pointer; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-delete-confirm-actions button[data-hovered=true]:not(:disabled),
@@ -170,9 +171,13 @@
 .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; }
 :where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .2); }
-.clipboard-clear-dialog { width: min(368px, calc(100vw - 32px)); }
+.clipboard-clear-dialog { width: min(376px, calc(100vw - 20px)); }
 .clipboard-delete-confirm .clipboard-clear-actions { flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
-.clipboard-delete-confirm .clipboard-clear-actions button { gap: 5px; padding: 0 8px; white-space: nowrap; flex-shrink: 0; }
+.clipboard-delete-confirm .clipboard-clear-actions button { gap: 4px; padding: 0 7px; white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 364px) {
+  .clipboard-clear-dialog .clipboard-clear-actions { flex-direction: column-reverse; align-items: stretch; flex-wrap: nowrap; gap: 6px; }
+  .clipboard-clear-dialog .clipboard-clear-actions button { width: 100%; justify-content: space-between; padding: 0 10px; }
+}
 .bookmark-group-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-group-dialog { width: min(312px, 100%); }
 .clipboard-delete-confirm strong.bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { Settings } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
 import { clipboardClearHistoryBinding, clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, isClipboardCopyBindingTaken, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
@@ -296,9 +297,9 @@ export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys,
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, onClearHistory, clearHistoryDisabled = false, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; totalPending?: boolean; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
-  kind?: ClipboardKind | null; onShortcutsOpen?: () => void; resetSignal?: number; primaryModifier?: 'meta' | 'control';
+  kind?: ClipboardKind | null; onShortcutsOpen?: () => void; onClearHistory?: () => void; clearHistoryDisabled?: boolean; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
   const panelStateRef = useRef(panelState);
@@ -467,7 +468,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   // Registered once per activation. Holding Command re-renders the panel during the same key dispatch, and a
   // listener removed mid-dispatch never runs for that key in WebKit.
   const keydown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Dead' || editsText(event)) return;
+    if (snapshot.shortcutsDisabled || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key === 'Dead' || editsText(event)) return;
     const target = event.target;
     if (target instanceof HTMLElement && target !== document.body && !footer.current?.parentElement?.contains(target)) return;
     const shortcut = shortcuts.find(({ action, binding }) => action !== 'openSettings' && matchesBinding(binding, event));
@@ -501,8 +502,14 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
 
   const resolvedPrimaryModifier = primaryModifier ?? capabilities.primaryModifier ?? 'meta';
   const primaryModSymbol = resolvedPrimaryModifier === 'meta' ? '⌘' : 'Ctrl';
-  const showShortcutsAria = translationShortcutEnabled(preferences, 'showShortcuts')
+  const showShortcutsAria = !snapshot.shortcutsDisabled && translationShortcutEnabled(preferences, 'showShortcuts')
     ? ariaKeyShortcuts(preferences.shortcuts.showShortcuts, resolvedPrimaryModifier)
+    : undefined;
+  const clearShortcutAria = !snapshot.shortcutsDisabled
+    ? (resolvedPrimaryModifier === 'control' ? 'Control+Alt+Backspace' : 'Alt+Meta+Backspace')
+    : undefined;
+  const openSettingsAria = !snapshot.shortcutsDisabled && translationShortcutEnabled(preferences, 'openSettings')
+    ? ariaKeyShortcuts(preferences.shortcuts.openSettings, resolvedPrimaryModifier)
     : undefined;
   const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
     const entry = shortcuts.find((item) => item.action === action);
@@ -558,7 +565,33 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     {!clipboard && onFavorites && <div className="history-filters" role="group" aria-label={t('filterRecordsAria')}>
       <button type="button" className={`icon-button history-favorites${favoritesOnly ? ' record-favorite' : ''}`} aria-label={t('favoriteHistoryAria')} data-tooltip={t('clipboardCleanupFavorites')} aria-pressed={favoritesOnly} onClick={onFavorites}><HistoryIcon name={favoritesOnly ? 'bookmark.fill' : 'bookmark'} /></button>
     </div>}
-    <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? shortcutsDialogId : undefined} aria-keyshortcuts={showShortcutsAria} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}><HistoryIcon name="keyboard" /></button>
+    <div className="history-footer-actions">
+      {clipboard && onClearHistory && <button
+        type="button"
+        className="icon-button history-clear"
+        aria-label={t('clipboardClearHistory')}
+        aria-keyshortcuts={clearShortcutAria}
+        disabled={clearHistoryDisabled}
+        onClick={() => {
+          previousFocus.current = null;
+          closePopover(true);
+          onClearHistory();
+        }}
+      ><HistoryIcon name="trash" /></button>}
+      <button ref={button} type="button" className="icon-button history-shortcuts" aria-label={t('hotKey')} data-tooltip={clipboard || open ? undefined : t('hotKey')} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? shortcutsDialogId : undefined} aria-keyshortcuts={showShortcutsAria} onClick={() => { previousFocus.current = null; if (open) closePopover(); else openPopover(); }}><HistoryIcon name="keyboard" /></button>
+      {clipboard && <button
+        type="button"
+        className="icon-button history-settings"
+        aria-label={t('openSettings')}
+        aria-keyshortcuts={openSettingsAria}
+        onClick={() => {
+          previousFocus.current = null;
+          onShortcutsOpen?.();
+          closePopover(true);
+          void command('window_show', { target: 'settings' });
+        }}
+      ><Settings aria-hidden="true" /></button>}
+    </div>
     {!clipboard && <ActionTooltipHost />}
     {mounted && <ShortcutsPopover
       id={shortcutsDialogId}

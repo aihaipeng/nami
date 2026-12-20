@@ -15,7 +15,7 @@
     --ring: var(--selection);
     --radius: 0.625rem;
     --window-gradient: linear-gradient(to bottom, hsl(var(--background)), hsl(var(--background-secondary)));
-    --window-tint-gradient: linear-gradient(to bottom, hsl(var(--background) / .72), hsl(var(--background-secondary) / .72));
+    --window-tint-gradient: linear-gradient(to bottom, hsl(var(--background) / var(--window-tint-alpha, .72)), hsl(var(--background-secondary) / var(--window-tint-alpha, .72)));
     --glass-surface: var(--window-tint-gradient);
     --popover-glass: hsl(var(--popover) / .84);
     --popover-border: hsl(var(--foreground) / .12);
@@ -251,7 +251,8 @@
 @layer components {
   .app-surface { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--glass-surface); }
   html[data-native=true], html[data-native=true] body { background: transparent; }
-  html[data-native=true] .app-surface:not(.settings) { background: var(--glass-surface); border-radius: 20px; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .13); }
+  html[data-native=true][data-native-material=false] .app-surface:not(.settings) { background: var(--glass-surface); border-radius: 20px; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .13); }
+  html[data-native=true]:not([data-native-material=false]) .app-surface { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native-material=true] .app-surface.translation, html[data-native-material=true] .app-surface.history, html[data-native-material=true] .app-surface.clipboard, html[data-native-material=true] .app-surface.clipboard-detail, html[data-native-material=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   @media (prefers-reduced-transparency: reduce) {
@@ -478,7 +479,7 @@
   .history-search button { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 24px; height: 24px; margin-left: -6px; margin-right: -6px; padding: 0; border-radius: 8px; background: transparent; color: hsl(var(--muted-foreground)); transition: color 120ms ease-out; }
   .history-search button[hidden] { display: flex; visibility: hidden; pointer-events: none; }
   .history-search button > svg { width: 16px; height: 16px; stroke-width: 1.65; }
-  .history-viewport { position: absolute; inset: 48px 0 28px; display: flex; flex-direction: column; min-height: 0; }
+  .history-viewport { position: absolute; inset: 48px 0 32px; display: flex; flex-direction: column; min-height: 0; }
   .history-list-frame { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
   .history-pinned { position: relative; flex: 0 0 auto; padding: 4px 8px 8px; background: transparent; }
   .history-pinned:not(.empty)::after { content: ''; position: absolute; pointer-events: none; left: 3%; bottom: 0; }
@@ -496,7 +497,8 @@
   :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-scrollbar:hover .history-scrollbar-thumb, .history-scrollbar:focus-visible .history-scrollbar-thumb { background: var(--history-scroll-thumb-hover, hsl(var(--foreground) / .42)); }
   .history-scrollbar:focus-visible .history-scrollbar-thumb { box-shadow: 0 0 0 1px hsl(var(--foreground) / .24); }
   .history-footer { position: absolute; bottom: 4px; left: 0; right: 0; height: 24px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px 0 14px; color: var(--history-secondary); font-size: 11px; }
-  .history-footer .history-shortcuts { color: var(--history-secondary); margin-left: auto; }
+  .history-footer-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; flex-shrink: 0; }
+  .history-footer .history-shortcuts { color: var(--history-secondary); }
   .history-footer .history-filters { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 1px; }
   .history-toolbar > .history-filter-trigger .history-symbol,
   .history-toolbar > .history-filter-trigger .history-filter-svg { width: 14px; height: 14px; flex-shrink: 0; stroke-width: 1.5; }
@@ -531,7 +533,9 @@
   .history-filter-popover .record-menu-divider { margin: 3px auto; }
   .history-record-count { max-width: calc(100% - 36px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .history-footer:has(.history-filters) .history-record-count { max-width: calc(50% - 28px); }
-  .history-footer:has(.history-footer-bookmark) .history-record-count { max-width: 76px; }
+  .history-footer:has(.history-footer-actions .history-clear) .history-record-count,
+  .history-footer:has(.history-footer-actions .history-settings) .history-record-count { max-width: calc(100% - 88px); }
+  .history-footer:has(.history-footer-bookmark) .history-record-count { max-width: 82px; }
   .history-footer-bookmark { position: absolute; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 4px; max-width: calc(100% - 196px); min-width: 0; pointer-events: none; color: var(--history-label); font-size: 11px; line-height: 16px; }
   .history-footer-bookmark-icon { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; flex-shrink: 0; }
   .history-footer-bookmark-icon .history-symbol,
@@ -548,6 +552,7 @@
   .record-view[hidden] { display: none; }
 
   .history-shortcuts-panel { --history-label: hsl(var(--foreground)); --history-secondary: hsl(var(--muted-foreground)); position: absolute; right: 12px; bottom: 36px; width: min(296px, calc(100% - 24px)); max-height: calc(100vh - 72px); display: flex; flex-direction: column; overflow: hidden; padding: 0; font-size: 11.5px; transform-origin: calc(100% - 12px) 100%; animation: shortcuts-popover-in 120ms cubic-bezier(.2, .9, .3, 1); }
+  .clipboard-panel .history-shortcuts-panel { transform-origin: calc(100% - 38px) 100%; }
   .history-shortcuts-panel[data-closing=true] { pointer-events: none; animation: shortcuts-popover-out 100ms cubic-bezier(.4, 0, 1, 1) forwards; }
   @keyframes shortcuts-popover-in {
     from { opacity: 0; transform: translateY(4px) scale(.97); }
@@ -673,7 +678,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .record-context-menu-keys > div { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; max-height: calc(100vh - 24px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .record-context-menu-keys > div::-webkit-scrollbar { display: none; }
 .record-context-menu-keys button { display: flex; align-items: center; gap: 8px; height: auto; min-height: 29px; padding: 4px 8px; }
-.record-context-menu-keys .record-menu-label { flex: 1 1 auto; min-width: 0; padding-inline: 2px 4px; }
+.record-context-menu-keys .record-menu-label { flex: 1 1 auto; min-width: 0; padding-inline: 2px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .record-shortcut-hint { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; margin-left: auto; font: inherit; white-space: nowrap; }
 .record-shortcut-modifiers { display: inline-flex; align-items: center; gap: 4px; }
 .record-shortcut-empty { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; color: var(--history-secondary, hsl(var(--muted-foreground))); font-size: 11px; line-height: 1; }
@@ -706,7 +711,8 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .history-panel .history-toolbar > .icon-button,
 .history-footer .icon-button,
 .record-context-menu button .history-symbol { transition: color 150ms ease-out; }
-.history-panel .history-toolbar > .icon-button:disabled { opacity: .38; cursor: default; }
+.history-panel .history-toolbar > .icon-button:disabled,
+.history-footer .icon-button:disabled { opacity: .38; cursor: default; }
 .history-panel .history-toolbar > .icon-button:not(:disabled),
 .history-panel .history-search button:not(:disabled),
 .history-footer .icon-button:not(:disabled),
@@ -725,9 +731,9 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .history-row-actions .icon-button:active:not(:disabled) { background: hsl(var(--foreground) / .17); }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-row-actions .icon-button.record-active[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .18); }
 .history-row-actions .icon-button.record-active:active:not(:disabled) { background: hsl(var(--foreground) / .24); }
-:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-panel .history-toolbar > .icon-button.history-clear[data-hovered=true]:not(:disabled),
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-footer .icon-button.history-clear[data-hovered=true]:not(:disabled),
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .history-row-actions .icon-button.history-delete[data-hovered=true]:not(:disabled) { background: hsl(var(--destructive) / .14); color: var(--history-red); }
-.history-panel .history-toolbar > .icon-button.history-clear:active:not(:disabled),
+.history-footer .icon-button.history-clear:active:not(:disabled),
 .history-row-actions .icon-button.history-delete:active:not(:disabled) { background: hsl(var(--destructive) / .22); color: var(--history-red); }
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-noted[data-hovered=true]:not(:disabled),
 :is(.history-row-actions, .history-toolbar, .history-footer) .icon-button.record-noted:active:not(:disabled) { color: var(--record-favorite-color); }
@@ -746,7 +752,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 :where(:root:not([data-focus-modality=pointer])) .history-footer .history-filters .icon-button:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .history-row-actions .icon-button:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .history-row-actions .icon-button[aria-pressed=true]:focus-visible { background: hsl(var(--foreground) / .11); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .22); }
-:where(:root:not([data-focus-modality=pointer])) .history-panel .history-toolbar > .icon-button.history-clear:focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .history-footer .icon-button.history-clear:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .history-row-actions .icon-button.history-delete:focus-visible { background: hsl(var(--destructive) / .14); color: var(--history-red); box-shadow: inset 0 0 0 1px hsl(var(--destructive) / .38); }
 .history-row-actions .icon-button.record-copied,
 .history-row-actions .icon-button.record-copied.record-active,
@@ -760,7 +766,8 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
 .clipboard-smart-icon-button.record-copied:focus-visible { outline: none; background: transparent; color: var(--success-text); }
 :where(:root:not([data-focus-modality=pointer])) .history-row-actions .icon-button.record-copied:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .clipboard-smart-icon-button.record-copied:focus-visible { box-shadow: inset 0 0 0 1px var(--success-text); }
-.history-row-actions .icon-button > svg, .clipboard-smart-icon-button > svg { width: 14px; height: 14px; stroke-width: 1.5; pointer-events: none; }
+.history-footer .icon-button > svg, .history-row-actions .icon-button > svg, .clipboard-smart-icon-button > svg { width: 14px; height: 14px; stroke-width: 1.5; pointer-events: none; }
+.history-footer .icon-button.history-settings > svg { width: 13px; height: 13px; }
 .copy-success { animation: record-done-pop 240ms cubic-bezier(.22, 1.2, .36, 1); }
 @keyframes record-done-pop {
   0% { opacity: 0; transform: scale(.6); }

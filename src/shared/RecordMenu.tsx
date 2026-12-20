@@ -58,7 +58,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', width, onClose
   }, []);
   return <>
     <span ref={anchor} className="record-menu-anchor" style={{ left: x, top: y }} />
-    <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={width ?? (showKeys ? 220 : 176)} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
+    <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={width ?? (showKeys ? 244 : 176)} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
       <div onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Dead') return;
         const item = items.find((item) => !item.disabled && item.shortcut && matchesBinding(item.shortcut.binding, event));

@@ -533,6 +533,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const secondarySupported = supportsLanguageWithFallback(secondarySlot.requestedEngine, 'target', secondary, secondaryAllowFallback, capabilities.appleTranslation);
 
   const shortcutBinding = (action: ShortcutAction) => {
+    if (snapshot.shortcutsDisabled) return null;
     const preferences = preferencesRef.current;
     return translationShortcutEnabled(preferences, action) ? preferences.shortcuts[action] : null;
   };
@@ -1914,7 +1915,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           keyHint: keycapLabels({ code: 'Space', modifiers: [] }, mac, t)[0],
         }]] : []),
       ];
-      return recordMenuItems(groups, mac, t, (itemAction) => (itemAction === 'copy' ? copyBinding : null));
+      return recordMenuItems(groups, mac, t, (itemAction) => (!snapshot.shortcutsDisabled && itemAction === 'copy' ? copyBinding : null));
     }
     const engineBinding: KeyBinding = { code: 'Tab', modifiers: ['shift'] };
     const languageBinding: KeyBinding = { code: 'Tab', modifiers: [] };
@@ -1949,6 +1950,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       ],
     ];
     return recordMenuItems(groups, mac, t, (itemAction) => {
+      if (snapshot.shortcutsDisabled) return null;
       if (itemAction === 'copy') return copyBinding;
       if (itemAction === 'switchEngine') return engineBinding;
       if (itemAction === 'switchLanguage') return languageBinding;
@@ -2018,7 +2020,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       }
       return;
     }
-    const tabTarget = tabPopupTarget(event);
+    const tabTarget = snapshot.shortcutsDisabled ? null : tabPopupTarget(event);
     if (tabTarget) {
       event.preventDefault();
       if (!event.repeat && canSwitchDetailLanguage) {
@@ -2026,7 +2028,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       }
       return;
     }
-    if (isClearInputShortcutEvent(event)) {
+    if (!snapshot.shortcutsDisabled && isClearInputShortcutEvent(event)) {
       if (popup || shortcutsOpen) return;
       event.preventDefault();
       if (!event.repeat) {
@@ -2038,7 +2040,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       }
       return;
     }
-    if (isClipboardCopyKey(event, capabilities.primaryModifier)) {
+    if (!snapshot.shortcutsDisabled && isClipboardCopyKey(event, capabilities.primaryModifier)) {
       if (popup || shortcutsOpen || hasActiveTextSelection(event.target)) return;
       if (showCopy) {
         event.preventDefault();
@@ -2928,7 +2930,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         {contextMenu && <RecordMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          width={240}
+          width={mac ? 280 : 300}
           items={buildContextMenuItems(contextMenu.item)}
           mac={mac}
           label={t('actions')}

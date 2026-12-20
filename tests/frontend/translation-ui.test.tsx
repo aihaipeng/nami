@@ -1532,6 +1532,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     fireEvent.contextMenu(resultRow('secondary'), { clientX: 80, clientY: 120 });
     expect(resultRow('secondary').dataset.selected).toBe('true');
     let menu = screen.getByRole('menu', { name: 'Actions' });
+    expect(menu.style.width).toBe('280px');
     let items = within(menu).getAllByRole<HTMLButtonElement>('menuitem');
     expect(items.map((el) => el.querySelector('.record-menu-label')?.textContent)).toEqual([
       'Paste Secondary',
