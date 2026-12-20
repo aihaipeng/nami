@@ -342,6 +342,7 @@ pub struct ClipboardFileRepresentation {
 }
 
 pub const MAX_BOOKMARK_GROUPS: usize = 5;
+pub const MAX_RECORD_BOOKMARKS: usize = 3;
 pub const MAX_BOOKMARK_NAME_CHARS: usize = 24;
 pub const BOOKMARK_COLOR_IDS: [&str; 10] = [
     "crimson", "coral", "amber", "emerald", "teal", "azure", "violet", "magenta", "brown", "slate",
@@ -481,6 +482,8 @@ pub struct ClipboardSummary {
     pub is_favorite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_ids: Vec<String>,
     pub is_pinned: bool,
     pub source_app_id: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -541,6 +544,8 @@ pub struct ClipboardDetail {
     pub is_favorite: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_ids: Vec<String>,
     pub is_pinned: bool,
     pub source_app: Option<serde_json::Value>,
     pub width: Option<u32>,

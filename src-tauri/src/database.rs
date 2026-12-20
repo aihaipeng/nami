@@ -28,7 +28,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 26;
+const VERSION: i64 = 27;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 pub const PAGE_SIZE: usize = 50;
 
@@ -43,6 +43,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_is_image_file: bool,
     pub(crate) has_favorite_order: bool,
     pub(crate) has_bookmark_groups: bool,
+    pub(crate) has_record_bookmarks: bool,
     pub(crate) has_external_blobs: bool,
     pub(crate) has_padded_folded: bool,
 }
@@ -494,6 +495,9 @@ impl HistoryDatabase {
         if version < 26 {
             migrate_v26(&mut connection)?;
         }
+        if version < 27 {
+            clipboard::migrate_v27(&mut connection)?;
+        }
         ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
         clipboard::ensure_filter_indexes(&connection)?;
         clipboard::ensure_translation_preferences(&connection)?;
@@ -745,6 +749,10 @@ impl HistoryDatabase {
             )?,
             has_bookmark_groups: clipboard::has_table(&self.connection, "bookmark_groups")?
                 && clipboard::has_column(&self.connection, "clipboard_records", "bookmark_id")?,
+            has_record_bookmarks: clipboard::has_table(
+                &self.connection,
+                "clipboard_record_bookmarks",
+            )?,
             has_padded_folded: clipboard::has_column(
                 &self.connection,
                 "clipboard_contents",
