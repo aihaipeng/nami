@@ -153,6 +153,7 @@ function parseXmlDocument(trimmed: string, svgOnly = false): ParsedXmlDocument |
   let hasHtmlDoctype = false;
   let elementCount = 0;
   let nodeCount = 0;
+  let svgUseCount = 0;
   let pos = 0;
 
   const countNode = () => {
@@ -279,6 +280,14 @@ function parseXmlDocument(trimmed: string, svgOnly = false): ParsedXmlDocument |
 
     elementCount += 1;
     if (!countNode()) return null;
+    if (svgOnly) {
+      const lowerName = name.toLowerCase();
+      if (lowerName === 'script' || lowerName === 'foreignobject') return null;
+      if (lowerName === 'use') {
+        svgUseCount += 1;
+        if (svgUseCount > 64) return null;
+      }
+    }
 
     // A preview only needs balanced tags, not an AST retaining every SVG path.
     if (svgOnly && selfClosing && stack.length > 0) {

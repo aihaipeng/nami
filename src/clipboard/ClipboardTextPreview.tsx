@@ -71,10 +71,36 @@ function isSensitiveQueryKey(key: string): boolean {
   });
 }
 
+function hasSensitiveFragmentParam(text: string): boolean {
+  const hashIdx = text.indexOf('#');
+  if (hashIdx < 0) return false;
+  const rawHash = text.slice(hashIdx + 1);
+  const queryIdx = rawHash.indexOf('?');
+  const pairs = (queryIdx >= 0 ? rawHash.slice(queryIdx + 1) : rawHash).split('&');
+  for (const pair of pairs) {
+    if (!pair) continue;
+    const eqIdx = pair.indexOf('=');
+    const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
+    if (!rawKey) continue;
+    let key = rawKey;
+    try {
+      key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    } catch {
+      return true;
+    }
+    if (isSensitiveQueryKey(key)) return true;
+  }
+  return false;
+}
+
 function canPrefetchLinkFavicon(text: string, truncated: boolean): boolean {
   // The missing suffix may contain an entire query, even when the summary contains no '?'.
   if (truncated) return false;
-  if (!text.includes('?')) return true;
+  const hasQuery = text.includes('?');
+  const hasHash = text.includes('#');
+  if (!hasQuery && !hasHash) return true;
+  if (hasHash && hasSensitiveFragmentParam(text)) return false;
+  if (!hasQuery) return true;
   const query = parseUrlQueryParams(text);
   return query !== null && !query.truncated && !query.params.some(({ key }) => isSensitiveQueryKey(key));
 }

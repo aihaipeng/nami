@@ -1493,4 +1493,25 @@ describe('smartDetail', () => {
     check('<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist><dict/></plist>', 'code', 'xml');
     check('sudo curl -X POST https://api.example.com -d \'{"ok":true}\'', 'curl', 'curl');
   });
+
+  it('rejects unclosed repeated markdown link prefixes in linear time without stalling', () => {
+    const payload = '![a](http://a'.repeat(5_040);
+    expect(payload.length).toBeLessThanOrEqual(65_536);
+    const start = performance.now();
+    expect(parseSmartMarkdown(payload)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    expect(parseSmartMarkdown('[Docs](https://example.test/docs)')).not.toBeNull();
+  });
+
+  it('validates base64 SVGs through XML guard and rejects script, foreignObject, and >64 use elements', () => {
+    const toDataUri = (svg: string) => `data:image/svg+xml;base64,${btoa(svg)}`;
+    const valid = toDataUri('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+    const withScript = toDataUri('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const withForeign = toDataUri('<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>');
+    const useBomb = toDataUri(`<svg xmlns="http://www.w3.org/2000/svg"><defs><rect id="r"/></defs>${'<use href="#r"/>'.repeat(65)}</svg>`);
+    expect(buildSmartImageDataSrc(valid)).toBe(valid);
+    expect(buildSmartImageDataSrc(withScript)).toBeNull();
+    expect(buildSmartImageDataSrc(withForeign)).toBeNull();
+    expect(buildSmartImageDataSrc(useBomb)).toBeNull();
+  });
 });

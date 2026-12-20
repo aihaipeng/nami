@@ -46,7 +46,53 @@ const ORDERED_ITEM_RE = /^[ \t]{0,3}(\d{1,6})\.[ \t]+(.*)$/;
 const TASK_PREFIX_RE = /^\[([ xX])\][ \t]+(.*)$/;
 const BLOCKQUOTE_RE = /^[ \t]{0,3}>[ \t]?(.*)$/;
 
-const LINK_SIGNAL_RE = /!?\[[^\[\]\r\n]+\]\((?:https?:\/\/|mailto:)[^)\s\r\n]+\)/i;
+function hasMarkdownLinkSignal(line: string): boolean {
+  let pos = 0;
+  while (pos < line.length) {
+    const mid = line.indexOf('](', pos);
+    if (mid < 0) return false;
+
+    let open = mid - 1;
+    let validLabel = false;
+    while (open >= 0) {
+      const ch = line.charCodeAt(open);
+      if (ch === 91) { // '['
+        validLabel = open + 1 < mid;
+        break;
+      }
+      if (ch === 93 || ch === 10 || ch === 13) break;
+      open -= 1;
+    }
+
+    const urlStart = mid + 2;
+    const after = line.slice(urlStart, urlStart + 8).toLowerCase();
+    const schemeLen = after.startsWith('https://')
+      ? 8
+      : after.startsWith('http://') || after.startsWith('mailto:')
+        ? 7
+        : 0;
+
+    if (validLabel && schemeLen > 0) {
+      const scanLimit = Math.min(line.length, urlStart + MAX_MARKDOWN_LINK_URL_CHARS);
+      let cursor = urlStart + schemeLen;
+      let hasBody = false;
+      while (cursor < scanLimit) {
+        const ch = line.charCodeAt(cursor);
+        if (ch === 41) { // ')'
+          if (hasBody) return true;
+          break;
+        }
+        if (ch <= 32 || ch === 10 || ch === 13) break;
+        hasBody = true;
+        cursor += 1;
+      }
+      pos = Math.max(cursor, urlStart);
+    } else {
+      pos = urlStart;
+    }
+  }
+  return false;
+}
 
 function hasMarkdownHintChar(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -359,7 +405,7 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
       }
     }
 
-    if (line.includes('](') && LINK_SIGNAL_RE.test(line)) {
+    if (line.includes('](') && hasMarkdownLinkSignal(line)) {
       return finishMarkdownMatch(trimmed, pos, lineCount);
     }
 
