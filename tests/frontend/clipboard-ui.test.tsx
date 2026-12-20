@@ -2912,7 +2912,9 @@ describe('database clipboard history', () => {
     expect(wordmark.classList.contains('history-wordmark')).toBe(true);
     expect(wordmark.textContent).toBe('');
     expect(wordmark.hasAttribute('data-tauri-drag-region')).toBe(true);
-    expect(wordmark.style.getPropertyValue('--wordmark-url')).toContain('nami-wordmark.svg');
+    expect(wordmark.style.getPropertyValue('--wordmark-url')).toContain('toolbar-nami-wordmark.svg');
+    expect(getComputedStyle(wordmark).width).toBe('48px');
+    expect(getComputedStyle(wordmark).height).toBe('20px');
     expect(document.querySelector('.history-toolbar .history-search .history-symbol')).toBeTruthy();
     expect(row('first').querySelector('.history-row-heading')).toBeNull();
     expect(row('first').querySelector('.history-preview')).toBeTruthy();
