@@ -24,11 +24,13 @@ export const RecordHeading = memo(function RecordHeading({ date: value, label, s
   const date = new Date(value);
   const two = (part: number) => String(part).padStart(2, '0');
   const time = `${date.toDateString() === todayKey() ? '' : `${two(date.getMonth() + 1)}-${two(date.getDate())} `}${two(date.getHours())}:${two(date.getMinutes())}`;
-  const name = sourceApp?.name ?? 'Nami';
+  const name = sourceApp?.name ?? '';
   return <span className="history-row-heading">
     {sourceApp?.iconDataUrl && !iconFailed
       ? <img className="history-origin" src={sourceApp.iconDataUrl} decoding="async" alt={decorativeIcon ? '' : name} aria-hidden={decorativeIcon || undefined} onError={() => setIconFailed(true)} />
-      : <span className="history-origin history-symbol" role={decorativeIcon ? undefined : 'img'} aria-label={decorativeIcon ? undefined : name} aria-hidden={decorativeIcon || undefined} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />}
+      : sourceApp
+        ? <span className="history-origin history-symbol" role={decorativeIcon ? undefined : 'img'} aria-label={decorativeIcon ? undefined : name} aria-hidden={decorativeIcon || undefined} style={{ '--symbol-url': `url("${fallbackIcon}")`, borderRadius: 0 } as CSSProperties} />
+        : null}
     <span className="history-languages">{label}</span>
     <time dateTime={value}>{time}</time>
   </span>;
