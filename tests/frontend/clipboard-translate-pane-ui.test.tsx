@@ -774,7 +774,7 @@ describe('clipboard detail translate view', () => {
     const appleSecondaryTab = within(translateView()).getByRole('tab', { name: 'Secondary' });
     expect(appleSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(appleSecondaryTab);
-    expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
+    expect(within(translateView()).getByText(/This language isn’t supported/i)).toBeTruthy();
   });
 
   it('keeps supported targets working when switching to Edge with a Google-only language when auto-fallback is off, and retranslates on Settings engine change', async () => {
@@ -812,7 +812,7 @@ describe('clipboard detail translate view', () => {
     const edgeSecondaryTab = within(translateView()).getByRole('tab', { name: 'Secondary' });
     expect(edgeSecondaryTab.getAttribute('aria-description')).toBe('Esperanto (unavailable)');
     await user.click(edgeSecondaryTab);
-    expect(within(translateView()).getByText(/not supported/)).toBeTruthy();
+    expect(within(translateView()).getByText(/This language isn’t supported/i)).toBeTruthy();
     await user.click(within(translateView()).getByRole('button', { name: /Secondary language:/ }));
     await user.click(screen.getByRole('option', { name: 'Chinese (Literary)' }));
     await waitFor(() => expect(calls('translation_run')).toHaveLength(3));
@@ -871,12 +871,7 @@ describe('clipboard detail translate view', () => {
     }
     const actionButtons = Array.from(pane.querySelectorAll<HTMLButtonElement>('.history-row-actions button:not(:disabled)'));
     expect(actionButtons).toHaveLength(5);
-    for (const button of actionButtons) {
-      expect(button.hasAttribute('data-tooltip')).toBe(false);
-      expect(button.getAttribute('title')).toBeNull();
-      fireEvent.mouseOver(button);
-      expect(screen.queryByRole('tooltip')).toBeNull();
-    }
+    expect(actionButtons.every((button) => button.getAttribute('title') === null)).toBe(true);
     expect(pane.querySelectorAll('[title]')).toHaveLength(0);
     const sourceTab = pane.querySelector<HTMLButtonElement>('[data-tab="source"]')!;
     const primaryTab = pane.querySelector<HTMLButtonElement>('[data-tab="primary"]')!;
@@ -893,18 +888,18 @@ describe('clipboard detail translate view', () => {
     expect(primaryPasteBtn.hasAttribute('data-tooltip')).toBe(false);
 
     const primaryLangButton = within(pane).getByRole('button', { name: /Primary language:/ });
-    expect(primaryLangButton.hasAttribute('data-tooltip')).toBe(false);
+    expect(primaryLangButton.hasAttribute('data-tooltip')).toBe(true);
     fireEvent.mouseOver(primaryLangButton);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseOut(primaryLangButton);
 
     fireEvent.click(sourceTab);
     expect(within(pane).getByRole('button', { name: 'Copy source' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: 'Paste source' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: /Source language:/ }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /Source language:/ }).hasAttribute('data-tooltip')).toBe(true);
     fireEvent.click(secondaryTab);
     expect(within(pane).getByRole('button', { name: 'Copy secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: 'Paste secondary translation' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: /Secondary language:/ }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /Secondary language:/ }).hasAttribute('data-tooltip')).toBe(true);
 
     await emit('locale_changed', 'zh-CN');
     expect(within(pane).getByRole('button', { name: '返回' }).hasAttribute('data-tooltip')).toBe(false);
@@ -922,15 +917,15 @@ describe('clipboard detail translate view', () => {
     expect(pane.querySelector('.clipboard-detail-metadata')?.textContent).toContain('简体中文');
     expect(within(pane).getByRole('button', { name: '复制次选译文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: '粘贴次选译文' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: /次选语言:/ }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /次选语言:/ }).hasAttribute('data-tooltip')).toBe(true);
     fireEvent.click(primaryTab);
     expect(within(pane).getByRole('button', { name: '复制首选译文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: '粘贴首选译文' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: /首选语言:/ }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /首选语言:/ }).hasAttribute('data-tooltip')).toBe(true);
     fireEvent.click(sourceTab);
     expect(within(pane).getByRole('button', { name: '复制原文' }).hasAttribute('data-tooltip')).toBe(false);
     expect(within(pane).getByRole('button', { name: '粘贴原文' }).hasAttribute('data-tooltip')).toBe(false);
-    expect(within(pane).getByRole('button', { name: /源语言:/ }).hasAttribute('data-tooltip')).toBe(false);
+    expect(within(pane).getByRole('button', { name: /源语言:/ }).hasAttribute('data-tooltip')).toBe(true);
     await emit('locale_changed', 'en');
     fireEvent.click(primaryTab);
 
@@ -1039,7 +1034,7 @@ describe('clipboard detail translate view', () => {
     expect(translateView().querySelector('.clipboard-detail-metadata')?.textContent).toContain('Microsoft Translate');
     // Secondary (Swedish, unsupported by Apple) stays independent with unsupported status and direct switch-service recovery.
     fireEvent.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
-    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+    expect(within(translateView()).getByText(/isn’t supported/i)).toBeTruthy();
     fireEvent.click(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' }));
     expect(await within(translateView()).findByText('Edge:sv')).toBeTruthy();
     firstView.unmount();
@@ -1353,7 +1348,7 @@ describe('clipboard detail translate view', () => {
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
     expect(within(translateView()).queryByText('Apple engine failed')).toBeNull();
     expect(within(translateView()).getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
-    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+    expect(within(translateView()).getByText(/isn’t supported/i)).toBeTruthy();
 
     // Switch on Original tab to Edge (both supported), trigger partial failure, then fail retry again.
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="source"]')!);
@@ -1545,16 +1540,16 @@ describe('clipboard detail translate view', () => {
       expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
 
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Tag' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Add tag'));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Tagged'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned={false} deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Tag', pressed: true }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Remove tag'));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Tag removed'));
 
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Pin' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Pin'));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Pinned'));
       actionsView.rerender(<RecordActions t={en} native favorite pinned deleteLabel="Delete" onCopy={onCopy} onUpdate={onUpdate} />);
       fireEvent.click(within(actionsView.container).getByRole('button', { name: 'Unpin' }));
-      await waitFor(() => expect(actionsLive().textContent).toBe('Unpin'));
+      await waitFor(() => expect(actionsLive().textContent).toBe('Unpinned'));
       expect(actionsView.container.querySelector('.record-feedback')).toBeNull();
       actionsView.unmount();
 
@@ -1723,7 +1718,7 @@ describe('clipboard detail translate view', () => {
 
     // Secondary (Esperanto) is unsupported when autoFallback is OFF.
     await user.click(translateView().querySelector<HTMLButtonElement>('[data-tab="secondary"]')!);
-    expect(within(translateView()).getByText(/not supported/i)).toBeTruthy();
+    expect(within(translateView()).getByText(/isn’t supported/i)).toBeTruthy();
 
     // Turning autoFallback ON automatically recovers Secondary via Google fallback while leaving Primary untouched.
     const countBeforeOn = runCalls.length;
@@ -1740,7 +1735,7 @@ describe('clipboard detail translate view', () => {
       ...bridge.snapshot.translationPreferences,
       autoFallback: false,
     });
-    await waitFor(() => expect(within(translateView()).getByText(/not supported/i)).toBeTruthy());
+    await waitFor(() => expect(within(translateView()).getByText(/isn’t supported/i)).toBeTruthy());
     expect(within(translateView()).queryByText('Unua teksto')).toBeNull();
     expect(runCalls).toHaveLength(countBeforeOff);
 

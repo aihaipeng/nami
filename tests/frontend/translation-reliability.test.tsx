@@ -96,8 +96,8 @@ describe('translation reliability', () => {
     expect(run).toHaveBeenCalledTimes(1);
     fireEvent.click(button);
     expect(screen.getByRole('progressbar')).toBeTruthy();
-    expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
-    expect(document.querySelector('.translation-detail-loading .translation-empty-art')).toBeTruthy();
+    expect(document.querySelector<HTMLElement>('.translation-detail-skeleton')?.dataset.state).toBe('loading');
+    expect(document.querySelectorAll('.translation-detail-skeleton > span')).toHaveLength(3);
     if (partial) {
       expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
       expect(resultRow('secondary').dataset.pending).toBe('true');
@@ -172,7 +172,7 @@ describe('translation reliability', () => {
     ]);
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(screen.getByRole('progressbar')).toBeTruthy();
-    expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
+    expect(document.querySelector<HTMLElement>('.translation-detail-skeleton')?.dataset.state).toBe('loading');
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
     expect(resultRow('secondary').dataset.pending).toBe('true');
     await act(async () => pending.resolve({
@@ -211,7 +211,7 @@ describe('translation reliability', () => {
     expect(document.querySelector('.translation-body')).toBeTruthy();
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
     expect(resultRow('secondary').dataset.pending).toBe('true');
-    expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
+    expect(document.querySelector<HTMLElement>('.translation-detail-skeleton')?.dataset.state).toBe('loading');
     expect(run.mock.calls[0][0]).toEqual({ text: 'Change cached target', source: 'auto', targets: ['fr'], scope: 'standalone', lane: 'secondary' });
     await act(async () => pending.resolve({ partial: { id: 'partial-test', sourceLanguage: 'ja', translations: [''], errors: ['Target unavailable'] } }));
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Synthetic translation 1');
@@ -245,8 +245,7 @@ describe('translation reliability', () => {
     expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
     if (change === 'edit') {
       expect(document.querySelector('.translation-body')).toBeTruthy();
-      expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
-      expect(document.querySelector('.translation-detail-loading .translation-empty-label')?.textContent).toBe('Translating…');
+      expect(document.querySelector('.translation-detail-skeleton')).toBeNull();
       expect(resultRow('source').querySelector('.translation-result-preview')?.textContent).toBe('New text');
       expect(screen.queryByText('Partial first')).toBeNull();
     } else if (change === 'engine') {
@@ -344,8 +343,9 @@ describe('translation reliability', () => {
     fireEvent.change(source(), { target: { value: 'New draft' } });
     await act(async () => pending.resolve(result('Old input')));
     expect(source().value).toBe('New draft');
-    expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('loading');
-    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Translating…');
+    // During debounce before the request fires, empty state stays idle rather than falsely reporting Translating…
+    expect(document.querySelector<HTMLElement>('.translation-empty')?.dataset.state).toBe('empty');
+    expect(document.querySelector('.translation-empty-label')?.textContent).toBe('Type to translate');
     expect(screen.queryByText('Translated Old input')).toBeNull();
     expect(screen.queryByRole('progressbar')).toBeNull();
     expect(calls('translation_cancel').length).toBeGreaterThan(0);
@@ -393,7 +393,7 @@ describe('translation reliability', () => {
     await emit('translation_engine_changed', 'edge');
     expect(resultRow('primary').querySelector('.translation-result-lang')?.textContent).toBe('Primary');
     expect(summaryPill('primary').textContent).toBe('Esperanto (unavailable)');
-    expect(screen.getByRole('status').textContent).toContain('not supported');
+    expect(screen.getByRole('status').textContent).toContain('isn’t supported');
     expect(calls('translation_preferences_set')).toHaveLength(0);
     // Secondary target (zh-CN) is supported by Edge and still translates cleanly.
     await waitFor(() => expect(calls('translation_run')).toHaveLength(2));
@@ -531,7 +531,7 @@ describe('translation reliability', () => {
     expect(document.querySelector('.translation-body')).toBeTruthy();
     expect(resultRow('primary').querySelector('.translation-result-preview')?.textContent).toBe('Partial first');
     expect(resultRow('secondary').dataset.pending).toBe('true');
-    expect(document.querySelector<HTMLElement>('.translation-detail-loading')?.dataset.state).toBe('loading');
+    expect(document.querySelector<HTMLElement>('.translation-detail-skeleton')?.dataset.state).toBe('loading');
     expect(screen.getByRole('progressbar')).toBeTruthy();
 
     // Retry fails again with the same Apple language pack error.
@@ -621,7 +621,7 @@ describe('translation reliability', () => {
     fireEvent.click(resultRow('secondary'));
     expect(resultRow('secondary').querySelector('.translation-result-preview')?.textContent).toBe('Translation failed');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe('Selected languages are not supported by this service. Choose others.');
+    expect(screen.getByRole('status').textContent).toBe('This language isn’t supported by this service. Choose another.');
     expect(document.querySelector('.translation-retry-hint')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry with Microsoft' })).toBeTruthy();
 
@@ -700,7 +700,7 @@ describe('translation reliability', () => {
 
     // Secondary (eo) is unsupported while autoFallback is OFF.
     fireEvent.click(resultRow('secondary'));
-    expect(screen.getByRole('status').textContent).toContain('not supported');
+    expect(screen.getByRole('status').textContent).toContain('isn’t supported');
 
     // Enabling autoFallback recovers Secondary via Google fallback without re-running Primary.
     const beforeOn = runCalls.length;
@@ -716,7 +716,7 @@ describe('translation reliability', () => {
       ...bridge.snapshot.translationPreferences,
       autoFallback: false,
     });
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('not supported'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('isn’t supported'));
     fireEvent.click(resultRow('primary'));
     expect(detailRegion('primary').textContent).toBe('你好-2');
   });
