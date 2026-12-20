@@ -1,8 +1,8 @@
 use crate::{
     clipboard_preferences, clipboard_runtime,
     commands::{authorize, on_main},
-    load_clipboard_shortcut, parse_show_in_menu_bar, parse_ui_locale, platform,
-    sync_global_shortcuts, AppState,
+    load_clipboard_shortcut, parse_show_in_menu_bar, parse_show_recent_copy_in_menu_bar,
+    parse_ui_locale, platform, sync_global_shortcuts, AppState,
 };
 use nami::{
     clipboard::RecordingTypes,
@@ -843,11 +843,25 @@ pub async fn backup_import_apply(
             let ui_locale = parse_ui_locale(db.preference("ui_locale")?.as_deref());
             let show_in_menu_bar =
                 parse_show_in_menu_bar(db.preference("show_in_menu_bar")?.as_deref());
+            let show_recent_copy_in_menu_bar = parse_show_recent_copy_in_menu_bar(
+                db.preference("show_recent_copy_in_menu_bar")?.as_deref(),
+            );
+            let restored_recent_title = if platform::capabilities().menu_bar_toggle
+                && show_in_menu_bar
+                && show_recent_copy_in_menu_bar
+            {
+                db.clipboard_latest_unpinned_text_summary()?
+                    .as_deref()
+                    .and_then(crate::tray_menu::format_recent_copy_title)
+            } else {
+                None
+            };
             let appearance = AppearanceMode::parse(db.preference("appearance")?.as_deref());
             let theme = nami::theme::ThemeId::parse(db.preference("theme")?.as_deref());
+            let window_opacity =
+                nami::theme::parse_window_opacity(db.preference("window_opacity")?.as_deref());
             let window_position_mode =
                 WindowPositionMode::parse(db.preference("window_position_mode")?.as_deref());
-            let capture = db.clipboard_capture_enabled()?;
             let mut preferences = translation::Preferences::from_store(
                 |key| db.preference(key).ok().flatten(),
                 primary_modifier,
@@ -876,10 +890,12 @@ pub async fn backup_import_apply(
             Some((
                 ui_locale,
                 show_in_menu_bar,
+                show_recent_copy_in_menu_bar,
+                restored_recent_title,
                 appearance,
                 theme,
+                window_opacity,
                 window_position_mode,
-                capture,
                 preferences,
                 recording_types,
                 clipboard_options,
@@ -898,18 +914,21 @@ pub async fn backup_import_apply(
     if let Some((
         ui_locale,
         show_in_menu_bar,
+        show_recent_copy_in_menu_bar,
+        restored_recent_title,
         appearance,
         theme,
+        window_opacity,
         window_position_mode,
-        capture,
         preferences,
         recording_types,
         clipboard_options,
         clipboard_shortcut,
     )) = reloaded_prefs
     {
-        let capture_active = capture && platform::capabilities().clipboard_write;
         let show_in_menu_bar = show_in_menu_bar || !platform::capabilities().menu_bar_toggle;
+        let show_recent_copy_in_menu_bar =
+            show_recent_copy_in_menu_bar && platform::capabilities().menu_bar_toggle;
         let controls = clipboard_options.controls();
         let restored_binding = clipboard_shortcut.binding.clone();
         let restored_enabled = clipboard_shortcut.enabled;
@@ -917,17 +936,20 @@ pub async fn backup_import_apply(
         state
             .show_in_menu_bar
             .store(show_in_menu_bar, Ordering::SeqCst);
+        state
+            .show_recent_copy_in_menu_bar
+            .store(show_recent_copy_in_menu_bar, Ordering::SeqCst);
+        state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
         *nami::lock_or_recover(&state.appearance) = appearance;
         *nami::lock_or_recover(&state.theme) = theme;
+        state.window_opacity.store(window_opacity, Ordering::SeqCst);
+        nami::theme::set_active_window_opacity(window_opacity);
         *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
         *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
         *nami::lock_or_recover(&state.translation_preferences) = preferences.clone();
         *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
         *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
         *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard_shortcut;
-        state
-            .clipboard_enabled
-            .store(capture_active, Ordering::SeqCst);
         if state.clipboard_version.load(Ordering::SeqCst) != pre_import_clipboard_version {
             // Live capture recorded an item while Replace import was restoring images off-lock;
             // reset the acknowledged pasteboard changeCount so clipboard_runtime re-captures it.
@@ -948,6 +970,10 @@ pub async fn backup_import_apply(
             sync_global_shortcuts(&sync_app);
             crate::tray_menu::sync(&sync_app);
             let _ = crate::tray_menu::set_visible(&sync_app, show_in_menu_bar);
+            let _ = crate::tray_menu::apply_recent_copy_title(
+                &sync_app,
+                restored_recent_title.as_deref(),
+            );
             crate::windows::sync_settings_title(&sync_app);
         })
         .await;
@@ -962,12 +988,16 @@ pub async fn backup_import_apply(
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("locale_changed", &ui_locale);
                 let _ = view.emit("show_in_menu_bar_changed", show_in_menu_bar);
+                let _ = view.emit(
+                    "show_recent_copy_in_menu_bar_changed",
+                    show_recent_copy_in_menu_bar,
+                );
                 let _ = view.emit("appearance_changed", appearance);
                 let _ = view.emit("theme_changed", theme);
+                let _ = view.emit("window_opacity_changed", window_opacity);
                 let _ = view.emit("window_position_mode_changed", window_position_mode);
                 let _ = view.emit("translation_preferences_changed", &preferences);
                 let _ = view.emit("translation_engine_changed", &preferences.engine);
-                let _ = view.emit("clipboard_capture_changed", capture_active);
                 let _ = view.emit("clipboard_controls_changed", &controls);
                 let _ = view.emit("clipboard_binding_changed", &binding_payload);
                 if *label == "settings" {

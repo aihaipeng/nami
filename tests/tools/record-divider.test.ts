@@ -238,7 +238,8 @@ describe('record divider and visual tokens', () => {
     expect(settings).toContain('.appearance-theme-dot');
     expect(settings).toContain('.settings-tabbar');
 
-    expect(windows).toContain('const TRANSLATION_SURFACE_TINT_ALPHA: f64 = 0.72;');
+    expect(windows).toContain('nami::theme::active_window_opacity()');
+    expect(windows).toContain('pub fn sync_window_opacity(app: &AppHandle)');
     expect(windows).toContain('CAGradientLayer');
     expect(windows).toContain('self.refresh_layer();');
     expect(windows).toContain('nami::theme::active_theme().palette(dark)');
@@ -248,6 +249,7 @@ describe('record divider and visual tokens', () => {
     expect(macos).toContain('nami::theme::active_theme().palette(dark)');
     expect(rustTheme).toContain('pub struct ThemeSurfacePalette');
     expect(rustTheme).toContain('pub fn set_active_theme(theme: ThemeId)');
+    expect(rustTheme).toContain('pub const DEFAULT_WINDOW_OPACITY: u8 = 72;');
   });
 
   it('detail image preview clips zoom and focus ring inside layout bounds', () => {

@@ -3,7 +3,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 const TAG: isize = 301;
 pub(super) const EDGE: f64 = 8.0;
-const CORNER: f64 = 16.0;
+const CORNER: f64 = 10.0;
 pub(super) const LEFT: u32 = 1;
 pub(super) const RIGHT: u32 = 2;
 const BOTTOM: u32 = 4;
@@ -281,8 +281,9 @@ mod tests {
             (NSPoint::new(993.0, 100.0), RIGHT),
             (NSPoint::new(100.0, 7.0), BOTTOM),
             (NSPoint::new(100.0, 593.0), TOP),
-            (NSPoint::new(12.0, 12.0), LEFT | BOTTOM),
-            (NSPoint::new(988.0, 588.0), RIGHT | TOP),
+            (NSPoint::new(9.0, 9.0), LEFT | BOTTOM),
+            (NSPoint::new(991.0, 591.0), RIGHT | TOP),
+            (NSPoint::new(988.0, 588.0), 0),
             (NSPoint::new(20.0, 20.0), 0),
             (NSPoint::new(-1.0, 10.0), 0),
         ] {

@@ -7,6 +7,156 @@ use tauri::{
 };
 
 pub(crate) const TRAY_ID: &str = "nami-tray";
+const MENU_BAR_RECENT_COPY_MAX_WIDTH: usize = 20;
+
+fn is_invisible_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+fn char_display_width(ch: char) -> usize {
+    let code = ch as u32;
+    match code {
+        // Combining marks and variation selectors
+        0x0300..=0x036F
+        | 0x1AB0..=0x1AFF
+        | 0x1DC0..=0x1DFF
+        | 0x20D0..=0x20FF
+        | 0xFE00..=0xFE0F
+        | 0xFE20..=0xFE2F
+        | 0xE0100..=0xE01EF => 0,
+        // CJK, Hangul, Hiragana, Katakana, fullwidth forms, and common emoji blocks
+        0x1100..=0x115F
+        | 0x231A..=0x231B
+        | 0x23E9..=0x23EC
+        | 0x23F0
+        | 0x23F3
+        | 0x25FD..=0x25FE
+        | 0x2614..=0x2615
+        | 0x2648..=0x2653
+        | 0x267F
+        | 0x2693
+        | 0x26A1
+        | 0x26AA..=0x26AB
+        | 0x26BD..=0x26BE
+        | 0x26C4..=0x26C5
+        | 0x26CE
+        | 0x26D4
+        | 0x26EA
+        | 0x26F2..=0x26F3
+        | 0x26F5
+        | 0x26FA
+        | 0x26FD
+        | 0x2705
+        | 0x270A..=0x270B
+        | 0x2728
+        | 0x274C
+        | 0x274E
+        | 0x2753..=0x2755
+        | 0x2757
+        | 0x2795..=0x2797
+        | 0x27B0
+        | 0x27BF
+        | 0x2B1B..=0x2B1C
+        | 0x2B50
+        | 0x2B55
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE10..=0xFE19
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F000..=0x1FAFF
+        | 0x20000..=0x2FFFD
+        | 0x30000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+pub(crate) fn format_recent_copy_title(summary: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut used_width = 0usize;
+    let mut pending_space = false;
+    let mut truncated = false;
+
+    for ch in summary.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() || is_invisible_format_char(ch) {
+            continue;
+        }
+        let width = char_display_width(ch);
+        let needed = width + usize::from(pending_space);
+        if used_width + needed > MENU_BAR_RECENT_COPY_MAX_WIDTH {
+            truncated = true;
+            break;
+        }
+        if pending_space {
+            out.push(' ');
+            used_width += 1;
+            pending_space = false;
+        }
+        out.push(ch);
+        used_width += width;
+    }
+
+    if out.is_empty() {
+        return None;
+    }
+    if truncated {
+        while out.ends_with([' ', '\u{200D}']) {
+            out.pop();
+        }
+        out.push('…');
+    }
+    Some(out)
+}
+
+pub(crate) fn format_recent_copy_title_for_payload(
+    payload: &platform::ClipboardPayload,
+) -> Option<String> {
+    match payload {
+        platform::ClipboardPayload::Text(text)
+        | platform::ClipboardPayload::RichText { text, .. } => format_recent_copy_title(text),
+        platform::ClipboardPayload::Files(paths)
+        | platform::ClipboardPayload::FilesImage {
+            paths,
+            image_fallback: false,
+            ..
+        } => {
+            let names: Vec<&str> = paths
+                .iter()
+                .map(|path| {
+                    std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(path.as_str())
+                })
+                .collect();
+            format_recent_copy_title(&names.join(" "))
+        }
+        platform::ClipboardPayload::Image { .. }
+        | platform::ClipboardPayload::FilesImage {
+            image_fallback: true,
+            ..
+        } => None,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct TrayMenu {
@@ -14,6 +164,7 @@ pub(crate) struct TrayMenu {
     quick_translate: MenuItem<tauri::Wry>,
     screenshot_translate: Option<MenuItem<tauri::Wry>>,
     settings: MenuItem<tauri::Wry>,
+    shortcuts: MenuItem<tauri::Wry>,
     recording: Option<MenuItem<tauri::Wry>>,
     quit: MenuItem<tauri::Wry>,
 }
@@ -28,6 +179,15 @@ pub(crate) fn recording_label(enabled: bool, is_zh: bool) -> &'static str {
         (false, true) => "恢复记录",
         (true, false) => "Pause Recording",
         (false, false) => "Resume Recording",
+    }
+}
+
+pub(crate) fn shortcuts_label(disabled: bool, is_zh: bool) -> &'static str {
+    match (disabled, is_zh) {
+        (false, true) => "禁用快捷键",
+        (true, true) => "启用快捷键",
+        (false, false) => "Disable Shortcuts",
+        (true, false) => "Enable Shortcuts",
     }
 }
 
@@ -78,6 +238,7 @@ fn quit_accelerator() -> &'static str {
 
 struct TraySnapshot {
     is_zh: bool,
+    shortcuts_disabled: bool,
     clipboard_acc: Option<String>,
     quick_translate_acc: Option<String>,
     quick_translate_enabled: bool,
@@ -90,7 +251,10 @@ struct TraySnapshot {
 
 fn snapshot(state: &AppState) -> TraySnapshot {
     let is_zh = is_zh_locale(&nami::lock_or_recover(&state.locale));
-    let clipboard_acc = {
+    let shortcuts_disabled = state.shortcuts_disabled.load(Ordering::SeqCst);
+    let clipboard_acc = if shortcuts_disabled {
+        None
+    } else {
         let shortcut = nami::lock_or_recover(&state.clipboard_shortcut);
         shortcut
             .enabled
@@ -108,6 +272,9 @@ fn snapshot(state: &AppState) -> TraySnapshot {
         let prefs = nami::lock_or_recover(&state.translation_preferences);
         let screenshot_active = prefs.screenshot_translate_active();
         let enabled_binding = |action: ShortcutAction| -> Option<String> {
+            if shortcuts_disabled {
+                return None;
+            }
             let enabled = match action {
                 ShortcutAction::OpenTranslation => prefs.quick_translate_enabled,
                 ShortcutAction::ScreenshotTranslation => screenshot_active,
@@ -130,6 +297,7 @@ fn snapshot(state: &AppState) -> TraySnapshot {
     let storage_available = nami::lock_or_recover(&state.storage_error).is_none();
     TraySnapshot {
         is_zh,
+        shortcuts_disabled,
         clipboard_acc,
         quick_translate_acc,
         quick_translate_enabled,
@@ -190,6 +358,13 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         snap.settings_acc.as_deref(),
     )?;
+    let shortcuts = MenuItem::with_id(
+        app,
+        "shortcuts_toggle",
+        shortcuts_label(snap.shortcuts_disabled, snap.is_zh),
+        true,
+        None::<&str>,
+    )?;
     let recording = if platform::capabilities().clipboard_write {
         let item = MenuItem::with_id(
             app,
@@ -210,7 +385,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if let Some(screenshot_item) = &screenshot_translate {
         menu.append(screenshot_item)?;
     }
-    menu.append_items(&[&sep_primary, &settings])?;
+    menu.append_items(&[&sep_primary, &settings, &shortcuts])?;
     if let Some(recording_item) = &recording {
         menu.append(recording_item)?;
     }
@@ -221,6 +396,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         quick_translate,
         screenshot_translate,
         settings,
+        shortcuts,
         recording,
         quit,
     });
@@ -263,6 +439,9 @@ pub(crate) fn sync(app: &AppHandle) {
     }
     let _ = menu.settings.set_text(settings_text);
     let _ = menu.settings.set_accelerator(snap.settings_acc.as_deref());
+    let _ = menu
+        .shortcuts
+        .set_text(shortcuts_label(snap.shortcuts_disabled, snap.is_zh));
     if let Some(recording) = &menu.recording {
         let _ = recording.set_text(recording_label(snap.recording_enabled, snap.is_zh));
         let _ = recording.set_enabled(snap.storage_available);
@@ -280,6 +459,95 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> 
         sync(app);
     }
     Ok(())
+}
+
+pub(crate) fn apply_recent_copy_title(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
+    if !platform::capabilities().menu_bar_toggle {
+        return Ok(());
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        tray.set_title(title)
+            .map_err(|_| "tray_title_failed".to_owned())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_live_recent_copy_title_on_main(app: &AppHandle, title: Option<&str>) {
+    if !platform::capabilities().menu_bar_toggle {
+        return;
+    }
+    let state = app.state::<AppState>();
+    state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
+    if state.show_in_menu_bar.load(Ordering::SeqCst)
+        && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+    {
+        let _ = apply_recent_copy_title(app, title);
+    }
+}
+
+pub(crate) fn sync_live_recent_copy_title(app: &AppHandle, title: Option<String>) {
+    if !platform::capabilities().menu_bar_toggle {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if !state.show_in_menu_bar.load(Ordering::SeqCst)
+        || !state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    let generation = state.tray_title_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let owned = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = owned.state::<AppState>();
+        if state.tray_title_generation.load(Ordering::SeqCst) == generation
+            && state.show_in_menu_bar.load(Ordering::SeqCst)
+            && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+        {
+            let _ = apply_recent_copy_title(&owned, title.as_deref());
+        }
+    });
+}
+
+pub(crate) fn sync_recent_copy_title_on_clipboard_change(app: &AppHandle) {
+    if !platform::capabilities().menu_bar_toggle {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if !state.show_in_menu_bar.load(Ordering::SeqCst)
+        || !state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    refresh_recent_copy_title_async(app);
+}
+
+pub(crate) fn refresh_recent_copy_title_async(app: &AppHandle) {
+    let generation = app
+        .state::<AppState>()
+        .tray_title_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let title = match crate::clipboard_runtime::database_read(&app, |db| {
+            db.clipboard_latest_unpinned_text_summary()
+        })
+        .await
+        {
+            Ok(summary) => summary.as_deref().and_then(format_recent_copy_title),
+            Err(_) => return,
+        };
+        let _ = crate::commands::on_main(&app, move |app| {
+            let state = app.state::<AppState>();
+            if state.tray_title_generation.load(Ordering::SeqCst) == generation
+                && state.show_in_menu_bar.load(Ordering::SeqCst)
+                && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+            {
+                let _ = apply_recent_copy_title(&app, title.as_deref());
+            }
+        })
+        .await;
+    });
 }
 
 #[allow(dead_code)]
@@ -346,9 +614,141 @@ mod tests {
         assert_eq!(recording_label(false, true), "恢复记录");
         assert_eq!(recording_label(true, false), "Pause Recording");
         assert_eq!(recording_label(false, false), "Resume Recording");
+        assert_eq!(shortcuts_label(false, true), "禁用快捷键");
+        assert_eq!(shortcuts_label(true, true), "启用快捷键");
+        assert_eq!(shortcuts_label(false, false), "Disable Shortcuts");
+        assert_eq!(shortcuts_label(true, false), "Enable Shortcuts");
         assert!(is_zh_locale("zh-CN"));
         assert!(!is_zh_locale("en"));
         assert!(!is_zh_locale("system"));
         assert!(!is_zh_locale(""));
+    }
+
+    #[test]
+    fn formats_recent_copy_titles_with_single_line_normalization_and_display_width() {
+        // Empty, whitespace-only, and control/invisible-only return None
+        assert_eq!(format_recent_copy_title(""), None);
+        assert_eq!(format_recent_copy_title("   \n\t\r\u{2028}  "), None);
+        assert_eq!(
+            format_recent_copy_title("\u{0007}\u{200B}\u{FEFF}\u{202E}"),
+            None
+        );
+
+        // Short ASCII stays intact
+        assert_eq!(format_recent_copy_title("hello"), Some("hello".into()));
+        assert_eq!(
+            format_recent_copy_title("12345678901234567890"),
+            Some("12345678901234567890".into())
+        );
+
+        // >20 ASCII truncates with ellipsis
+        assert_eq!(
+            format_recent_copy_title("123456789012345678901"),
+            Some("12345678901234567890…".into())
+        );
+
+        // Short CJK (<=10 chars = 20 width) stays intact; >10 truncates
+        assert_eq!(
+            format_recent_copy_title("一二三四五六七八九十"),
+            Some("一二三四五六七八九十".into())
+        );
+        assert_eq!(
+            format_recent_copy_title("一二三四五六七八九十一"),
+            Some("一二三四五六七八九十…".into())
+        );
+
+        // Mixed CJK and ASCII
+        assert_eq!(
+            format_recent_copy_title("你好world12345678901"),
+            Some("你好world12345678901".into())
+        );
+        assert_eq!(
+            format_recent_copy_title("你好world123456789012"),
+            Some("你好world12345678901…".into())
+        );
+
+        // Multiline, tabs, and repeated spaces collapse cleanly; no trailing space before ellipsis
+        assert_eq!(
+            format_recent_copy_title("  hello\n\t  world  "),
+            Some("hello world".into())
+        );
+        assert_eq!(
+            format_recent_copy_title("1234567890123456789   tail"),
+            Some("1234567890123456789…".into())
+        );
+
+        // Invisible bidi/format chars and control chars are stripped
+        assert_eq!(
+            format_recent_copy_title("a\u{200B}b\u{0000}c\u{FEFF}d"),
+            Some("abcd".into())
+        );
+
+        // Emoji counts as width 2
+        assert_eq!(
+            format_recent_copy_title("😀😀😀😀😀😀😀😀😀😀"),
+            Some("😀😀😀😀😀😀😀😀😀😀".into())
+        );
+        assert_eq!(
+            format_recent_copy_title("😀😀😀😀😀😀😀😀😀😀😀"),
+            Some("😀😀😀😀😀😀😀😀😀😀…".into())
+        );
+    }
+
+    #[test]
+    fn formats_recent_copy_titles_for_clipboard_payloads() {
+        use crate::platform::ClipboardPayload;
+
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::Text("  hello\nworld ".into())),
+            Some("hello world".into())
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::RichText {
+                text: "rich copy".into(),
+                formatting: nami::clipboard::ClipboardTextFormatting {
+                    html: Some(b"<b>rich</b>".to_vec()),
+                    rtf: None,
+                },
+            }),
+            Some("rich copy".into())
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::Files(vec![
+                "/Users/test/Desktop/report.pdf".into(),
+            ])),
+            Some("report.pdf".into())
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::Files(vec![
+                "/tmp/dawn.css".into(),
+                "/tmp/dawn.json".into(),
+            ])),
+            Some("dawn.css dawn.json".into())
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::FilesImage {
+                paths: vec!["/tmp/shot.png".into()],
+                bytes: vec![1, 2, 3],
+                extension: "png".into(),
+                image_fallback: false,
+            }),
+            Some("shot.png".into())
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::FilesImage {
+                paths: vec!["/tmp/shot.png".into()],
+                bytes: vec![1, 2, 3],
+                extension: "png".into(),
+                image_fallback: true,
+            }),
+            None
+        );
+        assert_eq!(
+            format_recent_copy_title_for_payload(&ClipboardPayload::Image {
+                bytes: vec![1, 2, 3],
+                extension: "png".into(),
+            }),
+            None
+        );
     }
 }

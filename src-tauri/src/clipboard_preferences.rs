@@ -2465,7 +2465,6 @@ pub(crate) async fn set_recording(app: &AppHandle, enabled: Option<bool>) -> Res
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let enabled = enabled.unwrap_or_else(|| !state.clipboard_enabled.load(Ordering::SeqCst));
-    database(app, move |db| db.clipboard_capture_set(enabled)).await?;
     on_main(app, move |app| {
         let state = app.state::<AppState>();
         state

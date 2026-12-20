@@ -50,6 +50,8 @@ pub fn sync_settings_background(_app: &AppHandle) {}
 
 pub fn sync_theme(_app: &AppHandle) {}
 
+pub fn sync_window_opacity(_app: &AppHandle) {}
+
 fn any_nami_window_focused(app: &AppHandle) -> bool {
     ["clipboard", "translation", "settings"]
         .into_iter()
@@ -149,6 +151,8 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         app.state::<AppState>()
             .settings_ready
             .store(false, Ordering::SeqCst);
+    } else if label == "clipboard" {
+        app.state::<AppState>().reset_clipboard_presentation();
     }
     let handle = app.clone();
     let label = label.to_owned();
@@ -510,6 +514,10 @@ pub fn update_translation_level(app: &AppHandle) -> Result<(), String> {
     emit_state(app)
 }
 
+pub fn pointer_inside_clipboard_list(_app: &AppHandle) -> bool {
+    true
+}
+
 pub fn toggle_record_details(app: &AppHandle, record_id: Option<String>) -> Result<(), String> {
     let changed = {
         let state = app.state::<AppState>();
@@ -637,6 +645,16 @@ pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
         .settings_show_generation
         .fetch_add(1, Ordering::SeqCst);
     present_settings_on_main(app)
+}
+
+pub fn mark_clipboard_ready(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    if !state.clipboard_can_present() {
+        return Ok(());
+    }
+    state.clipboard_ready.store(true, Ordering::SeqCst);
+    state.cancel_clipboard_pending_show();
+    Ok(())
 }
 
 pub fn resume_navigation(app: &AppHandle, target: &str) -> Result<(), String> {

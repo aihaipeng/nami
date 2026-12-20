@@ -3005,6 +3005,8 @@ mod tests {
         let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
         src.preferences_set_batch(&[
             ("show_in_menu_bar", "false".into()),
+            ("show_recent_copy_in_menu_bar", "true".into()),
+            ("window_opacity", "45".into()),
             ("clipboard_clear_on_quit", "true".into()),
             ("clipboard_show_invisible_characters", "true".into()),
         ])
@@ -3019,7 +3021,12 @@ mod tests {
             dst.preference("show_in_menu_bar").unwrap().as_deref(),
             Some("false")
         );
+        assert_eq!(
+            dst.preference("window_opacity").unwrap().as_deref(),
+            Some("45")
+        );
         for key in [
+            "show_recent_copy_in_menu_bar",
             "clipboard_clear_on_quit",
             "clipboard_show_invisible_characters",
         ] {
@@ -3038,6 +3045,8 @@ mod tests {
             .unwrap();
         for key in [
             "show_in_menu_bar",
+            "show_recent_copy_in_menu_bar",
+            "window_opacity",
             "clipboard_clear_on_quit",
             "clipboard_show_invisible_characters",
         ] {

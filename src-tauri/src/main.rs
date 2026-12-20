@@ -222,6 +222,9 @@ pub struct AppState {
     settings_ready: AtomicBool,
     settings_pending_show: AtomicBool,
     settings_show_generation: AtomicU64,
+    clipboard_ready: AtomicBool,
+    clipboard_pending_show: AtomicBool,
+    clipboard_show_generation: AtomicU64,
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
     settings_destroying: AtomicBool,
@@ -275,8 +278,11 @@ pub struct AppState {
     window_position_memory: Mutex<model::WindowPositionMemory>,
     locale: Mutex<String>,
     show_in_menu_bar: AtomicBool,
+    show_recent_copy_in_menu_bar: AtomicBool,
+    tray_title_generation: AtomicU64,
     appearance: Mutex<model::AppearanceMode>,
     theme: Mutex<nami::theme::ThemeId>,
+    window_opacity: std::sync::atomic::AtomicU8,
     shortcut_errors: Mutex<Vec<String>>,
     target: Mutex<Option<platform::Target>>,
     operation: AtomicU64,
@@ -285,6 +291,7 @@ pub struct AppState {
     translation_engine: Mutex<String>,
     translation_preferences: Mutex<translation::Preferences>,
     shortcuts_suspended: AtomicBool,
+    shortcuts_disabled: AtomicBool,
     shortcut_writes: tokio::sync::Mutex<()>,
     registered_shortcuts: Mutex<Vec<Shortcut>>,
     selection: Mutex<Option<selection::SelectionContext>>,
@@ -388,6 +395,27 @@ impl AppState {
         self.settings_pending_show.store(false, Ordering::SeqCst);
         self.settings_show_generation.fetch_add(1, Ordering::SeqCst);
     }
+
+    pub(crate) fn clipboard_can_present(&self) -> bool {
+        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        if self.clipboard_destroying.load(Ordering::SeqCst) {
+            return false;
+        }
+        nami::lock_or_recover(&self.windows).clipboard_visible
+    }
+
+    pub(crate) fn reset_clipboard_presentation(&self) {
+        self.clipboard_ready.store(false, Ordering::SeqCst);
+        self.clipboard_pending_show.store(false, Ordering::SeqCst);
+        self.clipboard_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn cancel_clipboard_pending_show(&self) {
+        self.clipboard_pending_show.store(false, Ordering::SeqCst);
+        self.clipboard_show_generation
+            .fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 impl Default for AppState {
@@ -412,6 +440,9 @@ impl Default for AppState {
             settings_ready: AtomicBool::new(false),
             settings_pending_show: AtomicBool::new(false),
             settings_show_generation: AtomicU64::new(0),
+            clipboard_ready: AtomicBool::new(false),
+            clipboard_pending_show: AtomicBool::new(false),
+            clipboard_show_generation: AtomicU64::new(0),
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
             settings_destroying: AtomicBool::new(false),
@@ -469,8 +500,11 @@ impl Default for AppState {
             window_position_memory: Mutex::new(model::WindowPositionMemory::default()),
             locale: Mutex::new("en".into()),
             show_in_menu_bar: AtomicBool::new(true),
+            show_recent_copy_in_menu_bar: AtomicBool::new(false),
+            tray_title_generation: AtomicU64::new(0),
             appearance: Mutex::new(model::AppearanceMode::default()),
             theme: Mutex::new(nami::theme::ThemeId::default()),
+            window_opacity: std::sync::atomic::AtomicU8::new(nami::theme::DEFAULT_WINDOW_OPACITY),
             shortcut_errors: Mutex::new(Vec::new()),
             target: Mutex::new(None),
             operation: AtomicU64::new(0),
@@ -481,6 +515,7 @@ impl Default for AppState {
                 platform::capabilities().primary_modifier,
             )),
             shortcuts_suspended: AtomicBool::new(false),
+            shortcuts_disabled: AtomicBool::new(false),
             shortcut_writes: tokio::sync::Mutex::new(()),
             registered_shortcuts: Mutex::new(Vec::new()),
             selection: Mutex::new(None),
@@ -542,6 +577,14 @@ pub(crate) fn parse_ui_locale(stored: Option<&str>) -> String {
 
 pub(crate) fn parse_show_in_menu_bar(stored: Option<&str>) -> bool {
     !matches!(stored, Some("false"))
+}
+
+pub(crate) fn parse_show_recent_copy_in_menu_bar(stored: Option<&str>) -> bool {
+    matches!(stored, Some("true"))
+}
+
+pub(crate) fn initial_clipboard_capture_enabled(can_write: bool) -> bool {
+    can_write
 }
 
 pub(crate) fn ensure_default_launch_at_login<F, G>(
@@ -613,10 +656,13 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     let suspended = state
         .shortcuts_suspended
         .load(std::sync::atomic::Ordering::SeqCst);
+    let disabled = state
+        .shortcuts_disabled
+        .load(std::sync::atomic::Ordering::SeqCst);
     use shortcuts::ShortcutAction::{OpenTranslation, ScreenshotTranslation};
     let previous = nami::lock_or_recover(&state.registered_shortcuts).clone();
     let mut desired = Vec::new();
-    if !suspended {
+    if !suspended && !disabled {
         desired.extend(clipboard_shortcut(&state));
         let preferences = nami::lock_or_recover(&state.translation_preferences);
         for action in [OpenTranslation, ScreenshotTranslation] {
@@ -722,6 +768,9 @@ fn main() {
                         if state
                             .shortcuts_suspended
                             .load(std::sync::atomic::Ordering::SeqCst)
+                            || state
+                                .shortcuts_disabled
+                                .load(std::sync::atomic::Ordering::SeqCst)
                         {
                             return;
                         }
@@ -875,6 +924,7 @@ fn main() {
             commands::window_show,
             commands::window_hide,
             commands::settings_ready,
+            commands::clipboard_ready,
             commands::settings_close_complete,
             commands::window_pin,
             commands::window_start_drag,
@@ -959,9 +1009,13 @@ fn main() {
             commands::locale_set,
             commands::appearance_set,
             commands::theme_set,
+            commands::window_opacity_preview,
+            commands::window_opacity_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
             commands::show_in_menu_bar_set,
+            commands::show_recent_copy_in_menu_bar_set,
+            commands::shortcuts_disabled_set,
             commands::settings_section_reset,
             commands::settings_open_github,
             commands::settings_open_support_email,
@@ -1044,13 +1098,31 @@ fn main() {
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
                 let show_in_menu_bar =
                     parse_show_in_menu_bar(database.preference("show_in_menu_bar")?.as_deref());
+                let show_recent_copy_in_menu_bar = parse_show_recent_copy_in_menu_bar(
+                    database
+                        .preference("show_recent_copy_in_menu_bar")?
+                        .as_deref(),
+                );
+                let initial_recent_copy_title = if platform::capabilities().menu_bar_toggle
+                    && show_in_menu_bar
+                    && show_recent_copy_in_menu_bar
+                {
+                    database
+                        .clipboard_latest_unpinned_text_summary()?
+                        .as_deref()
+                        .and_then(tray_menu::format_recent_copy_title)
+                } else {
+                    None
+                };
                 let appearance =
                     model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
                 let theme = nami::theme::ThemeId::parse(database.preference("theme")?.as_deref());
+                let window_opacity = nami::theme::parse_window_opacity(
+                    database.preference("window_opacity")?.as_deref(),
+                );
                 let window_position_mode = model::WindowPositionMode::parse(
                     database.preference("window_position_mode")?.as_deref(),
                 );
-                let capture = database.clipboard_capture_enabled()?;
                 let mut preferences = translation::Preferences::from_store(
                     |key| database.preference(key).ok().flatten(),
                     platform::capabilities().primary_modifier,
@@ -1094,10 +1166,12 @@ fn main() {
                     read_database,
                     ui_locale,
                     show_in_menu_bar,
+                    show_recent_copy_in_menu_bar,
+                    initial_recent_copy_title,
                     appearance,
                     theme,
+                    window_opacity,
                     window_position_mode,
-                    capture,
                     preferences,
                     recording_types,
                     clipboard_shortcut,
@@ -1108,22 +1182,26 @@ fn main() {
             .join()
             .map_err(|_| "storage_worker".to_owned())
             .and_then(|loaded| loaded);
+            let mut startup_recent_copy_title: Option<String> = None;
             match loaded {
                 Ok((
                     mut database,
                     read_database,
                     ui_locale,
                     show_in_menu_bar,
+                    show_recent_copy_in_menu_bar,
+                    initial_recent_copy_title,
                     appearance,
                     theme,
+                    window_opacity,
                     window_position_mode,
-                    capture,
                     preferences,
                     recording_types,
                     clipboard_shortcut,
                     clipboard_options,
                     bookmark_groups,
                 )) => {
+                    startup_recent_copy_title = initial_recent_copy_title;
                     ensure_default_launch_at_login(
                         &mut database,
                         platform::capabilities().launch_at_login,
@@ -1136,10 +1214,16 @@ fn main() {
                         show_in_menu_bar || !platform::capabilities().menu_bar_toggle,
                         Ordering::SeqCst,
                     );
+                    state.show_recent_copy_in_menu_bar.store(
+                        show_recent_copy_in_menu_bar && platform::capabilities().menu_bar_toggle,
+                        Ordering::SeqCst,
+                    );
                     *nami::lock_or_recover(&state.appearance) = appearance;
                     *nami::lock_or_recover(&state.theme) = theme;
+                    state.window_opacity.store(window_opacity, Ordering::SeqCst);
                     platform::apply_app_appearance(appearance);
                     platform::apply_app_theme(theme);
+                    nami::theme::set_active_window_opacity(window_opacity);
                     *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
                     *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
                     *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
@@ -1148,7 +1232,7 @@ fn main() {
                     *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
                     *nami::lock_or_recover(&state.translation_preferences) = preferences;
                     state.clipboard_enabled.store(
-                        capture && platform::capabilities().clipboard_write,
+                        initial_clipboard_capture_enabled(platform::capabilities().clipboard_write),
                         std::sync::atomic::Ordering::SeqCst,
                     );
                     *nami::lock_or_recover(&state.database) = Some(database);
@@ -1183,10 +1267,33 @@ fn main() {
             let tray = TrayIconBuilder::with_id(tray_menu::TRAY_ID)
                 .tooltip("Nami")
                 .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle().clone();
+                        let _ = tray.app_handle().run_on_main_thread(move || {
+                            if let Err(code) = records_runtime::toggle_clipboard_window(&app) {
+                                eprintln!("Nami tray toggle clipboard: {code}");
+                            }
+                        });
+                    }
+                })
                 .on_menu_event(|app, event| {
                     let id = event.id().as_ref();
                     if id == "quit" {
                         app.exit(0)
+                    } else if id == "shortcuts_toggle" {
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = commands::set_shortcuts_disabled(&app, None).await {
+                                eprintln!("Nami shortcuts toggle: {error}");
+                            }
+                        });
                     } else if id == "clipboard_recording" {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
@@ -1245,6 +1352,13 @@ fn main() {
             {
                 if let Err(error) = tray_menu::set_visible(app.handle(), false) {
                     eprintln!("Nami tray visibility: {error}");
+                }
+            } else if startup_recent_copy_title.is_some() {
+                if let Err(error) = tray_menu::apply_recent_copy_title(
+                    app.handle(),
+                    startup_recent_copy_title.as_deref(),
+                ) {
+                    eprintln!("Nami tray title: {error}");
                 }
             }
             sync_global_shortcuts(app.handle());
@@ -1446,6 +1560,102 @@ mod shortcut_tests {
         ));
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn show_recent_copy_in_menu_bar_persists_across_reopen_and_defaults_false() {
+        let directory = std::env::temp_dir().join(format!(
+            "nami-show-recent-copy-menu-bar-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.sqlite3");
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            database.preference("show_recent_copy_in_menu_bar").unwrap(),
+            None
+        );
+        assert!(!parse_show_recent_copy_in_menu_bar(None));
+        assert!(!parse_show_recent_copy_in_menu_bar(Some("invalid")));
+        assert!(!parse_show_recent_copy_in_menu_bar(Some("false")));
+        assert!(parse_show_recent_copy_in_menu_bar(Some("true")));
+
+        database
+            .preference_set("show_recent_copy_in_menu_bar", "true")
+            .unwrap();
+        drop(database);
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert!(parse_show_recent_copy_in_menu_bar(
+            database
+                .preference("show_recent_copy_in_menu_bar")
+                .unwrap()
+                .as_deref()
+        ));
+
+        database
+            .preference_set("show_recent_copy_in_menu_bar", "false")
+            .unwrap();
+        drop(database);
+
+        let database = database::HistoryDatabase::open(&path).unwrap();
+        assert!(!parse_show_recent_copy_in_menu_bar(
+            database
+                .preference("show_recent_copy_in_menu_bar")
+                .unwrap()
+                .as_deref()
+        ));
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn window_opacity_persists_across_reopen_and_defaults_72() {
+        let directory =
+            std::env::temp_dir().join(format!("nami-window-opacity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("test.sqlite3");
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(database.preference("window_opacity").unwrap(), None);
+        assert_eq!(
+            nami::theme::parse_window_opacity(None),
+            nami::theme::DEFAULT_WINDOW_OPACITY
+        );
+
+        database.preference_set("window_opacity", "42").unwrap();
+        drop(database);
+
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            nami::theme::parse_window_opacity(
+                database.preference("window_opacity").unwrap().as_deref()
+            ),
+            42
+        );
+
+        database.preference_set("window_opacity", "100").unwrap();
+        drop(database);
+
+        let database = database::HistoryDatabase::open(&path).unwrap();
+        assert_eq!(
+            nami::theme::parse_window_opacity(
+                database.preference("window_opacity").unwrap().as_deref()
+            ),
+            100
+        );
+        drop(database);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn shortcuts_disabled_and_capture_reset_on_restart() {
+        assert!(!AppState::default()
+            .shortcuts_disabled
+            .load(Ordering::SeqCst));
+        assert!(initial_clipboard_capture_enabled(true));
+        assert!(!initial_clipboard_capture_enabled(false));
     }
 
     #[test]

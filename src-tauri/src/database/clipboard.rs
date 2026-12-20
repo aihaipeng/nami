@@ -4733,6 +4733,22 @@ impl HistoryDatabase {
         Ok(())
     }
 
+    pub fn clipboard_latest_unpinned_text_summary(&self) -> Result<Option<String>, String> {
+        let row: Option<(String, String)> = self
+            .connection
+            .query_row(
+                "SELECT kind, summary FROM clipboard_records WHERE is_pinned = 0 ORDER BY created_at DESC, sequence DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(match row {
+            Some((kind, summary)) if kind == "text" || kind == "files" => Some(summary),
+            _ => None,
+        })
+    }
+
     pub fn clipboard_cleanup(
         &mut self,
         policy: Option<HistoryPolicy>,
@@ -5283,8 +5299,10 @@ impl HistoryDatabase {
             "ui_locale",
             "appearance",
             "theme",
+            "window_opacity",
             "window_position_mode",
             "show_in_menu_bar",
+            "show_recent_copy_in_menu_bar",
             "launch_at_login_initialized",
             "clipboard_recording_types",
             "clipboard_auto_image_ocr",
@@ -5351,8 +5369,10 @@ impl HistoryDatabase {
                 "ui_locale",
                 "appearance",
                 "theme",
+                "window_opacity",
                 "window_position_mode",
                 "show_in_menu_bar",
+                "show_recent_copy_in_menu_bar",
                 "launch_at_login_initialized",
                 "clipboard_recording_types",
                 "clipboard_auto_image_ocr",
@@ -12417,6 +12437,116 @@ mod tests {
         assert_eq!(db.clipboard_preview_link("missing").unwrap(), None);
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn clipboard_latest_unpinned_text_summary_tracks_latest_unpinned_text_and_uses_index() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+
+        // Empty DB
+        assert_eq!(db.clipboard_latest_unpinned_text_summary().unwrap(), None);
+
+        // Verify query plan uses clipboard_order index without a temp B-tree sort.
+        let mut plan_rows = Vec::new();
+        {
+            let mut stmt = db
+                .connection
+                .prepare(
+                    "EXPLAIN QUERY PLAN SELECT kind, summary FROM clipboard_records WHERE is_pinned = 0 ORDER BY created_at DESC, sequence DESC LIMIT 1",
+                )
+                .unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, String>(3)).unwrap();
+            for detail in rows {
+                plan_rows.push(detail.unwrap());
+            }
+        }
+        let plan = plan_rows.join("\n");
+        assert!(
+            plan.contains("clipboard_order"),
+            "expected clipboard_order index, got: {plan}"
+        );
+        assert!(
+            !plan.contains("USE TEMP B-TREE"),
+            "unexpected temp B-tree sort in plan: {plan}"
+        );
+
+        // Insert older text, newer text
+        let mut first = record("t1", "first copied");
+        first.date = "2026-12-20T10:00:00.000Z".into();
+        db.clipboard_insert(&first).unwrap();
+        assert_eq!(
+            db.clipboard_latest_unpinned_text_summary()
+                .unwrap()
+                .as_deref(),
+            Some("first copied")
+        );
+
+        let mut second = record("t2", "second copied");
+        second.date = "2026-12-20T10:01:00.000Z".into();
+        db.clipboard_insert(&second).unwrap();
+        assert_eq!(
+            db.clipboard_latest_unpinned_text_summary()
+                .unwrap()
+                .as_deref(),
+            Some("second copied")
+        );
+
+        // Pinned record with a later timestamp must not override unpinned recency.
+        let mut pinned = record("p1", "pinned item");
+        pinned.date = "2026-12-20T12:00:00.000Z".into();
+        pinned.is_pinned = true;
+        db.clipboard_insert(&pinned).unwrap();
+        assert_eq!(
+            db.clipboard_latest_unpinned_text_summary()
+                .unwrap()
+                .as_deref(),
+            Some("second copied")
+        );
+
+        // Latest unpinned image returns None even though older text exists.
+        let img = ClipboardRecord {
+            id: "img1".into(),
+            kind: "image".into(),
+            text: "ocr text".into(),
+            date: "2026-12-20T10:02:00.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some("img1.png".into()),
+            fingerprint: fingerprint("image", b"img1"),
+        };
+        db.clipboard_insert(&img).unwrap();
+        assert_eq!(db.clipboard_latest_unpinned_text_summary().unwrap(), None);
+
+        // Deleting image falls back to previous unpinned text record.
+        db.clipboard_update("img1", "delete").unwrap();
+        assert_eq!(
+            db.clipboard_latest_unpinned_text_summary()
+                .unwrap()
+                .as_deref(),
+            Some("second copied")
+        );
+
+        // Latest unpinned files record returns filename summary (matching Maccy).
+        let files_json = serde_json::to_string(&[file_path("example.txt")]).unwrap();
+        let files = ClipboardRecord {
+            id: "f1".into(),
+            kind: "files".into(),
+            text: files_json.clone(),
+            date: "2026-12-20T10:03:00.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: fingerprint("files", files_json.as_bytes()),
+        };
+        db.clipboard_insert(&files).unwrap();
+        assert_eq!(
+            db.clipboard_latest_unpinned_text_summary()
+                .unwrap()
+                .as_deref(),
+            Some("example.txt")
+        );
     }
 
     use std::path::Path;
