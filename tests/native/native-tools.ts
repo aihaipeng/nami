@@ -83,8 +83,8 @@ function checkNamiArtwork(): void {
   const menu = artwork(`${reference}/nami-menu-mark.svg`, 1);
   const wordmark = artwork(`${reference}/nami-wordmark.svg`, 4);
   const toolbar = artwork(`${reference}/toolbar-nami-wordmark.svg`, 4);
-  assert(app.paths[0].attrs.includes('fill="#141414"'), 'App icon must have the dark Flow background');
-  assert(app.paths[1].attrs.includes('fill="#FFFFFF"'), 'App N must be white');
+  assert(app.svg.includes('<linearGradient id="bg"') && app.svg.includes('fill="url(#bg)"'), 'App icon must have the matte Flow background');
+  assert(app.paths[1].attrs.includes('fill="url(#n)"'), 'App N must use the satin white gradient');
   assert(menu.paths[0].attrs.includes('fill="#FFFFFF"'), 'Menu N must be a white template');
   for (const mark of [wordmark, toolbar]) {
     assert(mark.svg.includes('viewBox="-10 -10 320 120"'), 'Flow wordmark proportions changed');
