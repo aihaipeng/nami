@@ -412,12 +412,11 @@ pub(crate) async fn remove_thumbs_for_image_paths_async(
 }
 
 pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths: &[String]) {
-    let prefixes: Vec<String> = relative_paths
+    let hashes: std::collections::HashSet<&str> = relative_paths
         .iter()
         .filter_map(|path| extract_stored_image_hash(path))
-        .map(|hash| format!("img_{hash}_"))
         .collect();
-    if prefixes.is_empty() {
+    if hashes.is_empty() {
         return;
     }
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -426,7 +425,11 @@ pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths:
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if prefixes.iter().any(|prefix| name.starts_with(prefix)) {
+        if name
+            .strip_prefix("img_")
+            .and_then(|rest| rest.split('_').next())
+            .is_some_and(|hash| hashes.contains(hash))
+        {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -1445,10 +1448,7 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
 fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
     match route {
         MediaRoute::Image { .. } | MediaRoute::Favicon { .. } | MediaRoute::LinkPreview { .. } => {
-            matches!(
-                webview_label,
-                "clipboard" | "clipboard-detail" | "translation"
-            )
+            matches!(webview_label, "clipboard" | "clipboard-detail")
         }
         MediaRoute::Icon { .. } => {
             matches!(
@@ -1770,6 +1770,12 @@ mod tests {
             }
         ));
         assert!(authorize_media_request(
+            "clipboard-detail",
+            &MediaRoute::LinkPreview {
+                hash: sample_hash.clone()
+            }
+        ));
+        assert!(!authorize_media_request(
             "translation",
             &MediaRoute::LinkPreview { hash: sample_hash }
         ));

@@ -6,17 +6,20 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use rusqlite::{
-    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+    config::DbConfig, limits::Limit, params, Connection, OpenFlags, OptionalExtension, Transaction,
+    TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 const BACKUP_FORMAT_VERSION: &str = "1";
 const MAX_BACKUP_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_BACKUP_PREFERENCE_ROWS: usize = 512;
 
 const ENCRYPTED_BACKUP_PREFIX: &[u8; 7] = b"NAMIBAK";
 const ENCRYPTED_BACKUP_VERSION: u8 = 1;
@@ -463,13 +466,73 @@ fn backup_has_table(backup: &Connection, table: &str) -> Result<bool, String> {
     })
 }
 
+const MAX_BACKUP_SQLITE_VALUE_BYTES: i32 = 65 * 1024 * 1024;
+const BACKUP_INSPECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn validate_sqlite_file_header(path: &Path, main_len: u64) -> Result<(), String> {
+    let mut file = std::fs::File::open(path).map_err(|_| "backup_invalid")?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).map_err(|_| "backup_invalid")?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return Err("backup_invalid".into());
+    }
+    if header[18] == 2 || header[19] == 2 {
+        let mut wal_name = path.as_os_str().to_os_string();
+        wal_name.push("-wal");
+        if let Ok(wal_meta) = std::fs::symlink_metadata(PathBuf::from(wal_name)) {
+            if !wal_meta.is_file()
+                || main_len.saturating_add(wal_meta.len()) > MAX_BACKUP_FILE_BYTES
+            {
+                return Err("backup_invalid".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reject_unsafe_backup_schema(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("SELECT type, sql FROM sqlite_master")
+        .map_err(|_| "backup_invalid")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|_| "backup_invalid")?;
+    for row in rows {
+        let (kind, sql) = row.map_err(|_| "backup_invalid")?;
+        if kind.eq_ignore_ascii_case("view") || kind.eq_ignore_ascii_case("trigger") {
+            return Err("backup_invalid".into());
+        }
+        if let Some(sql) = sql {
+            if sql
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("create virtual table")
+            {
+                return Err("backup_invalid".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn open_validated_backup(path: &Path) -> Result<(Connection, u64), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|_| "backup_invalid")?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BACKUP_FILE_BYTES {
         return Err("backup_invalid".into());
     }
+    validate_sqlite_file_header(path, meta.len())?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags).map_err(|_| "backup_invalid")?;
+    let mut conn = Connection::open_with_flags(path, flags).map_err(|_| "backup_invalid")?;
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false);
+    let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_BACKUP_SQLITE_VALUE_BYTES);
+    let deadline = Instant::now() + BACKUP_INSPECT_TIMEOUT;
+    conn.progress_handler(10_000, Some(move || Instant::now() >= deadline))
+        .map_err(|_| "backup_invalid")?;
     // Keep validation, image restoration and record import on one snapshot until connection drop.
     conn.execute_batch("BEGIN DEFERRED").map_err(backup_error)?;
     let app_id: i64 = conn
@@ -487,6 +550,7 @@ fn open_validated_backup(path: &Path) -> Result<(Connection, u64), String> {
     if version < 10 {
         return Err("backup_invalid".into());
     }
+    reject_unsafe_backup_schema(&conn)?;
     let quick_check: String = conn
         .pragma_query_value(None, "quick_check", |row| row.get(0))
         .map_err(|_| "backup_invalid")?;
@@ -884,9 +948,9 @@ fn parse_valid_path_list(json: &str, allow_empty: bool) -> Result<Vec<String>, S
     let paths: Vec<String> = serde_json::from_str(json).map_err(|_| "backup_invalid")?;
     if (!allow_empty && paths.is_empty())
         || paths.len() > clipboard::MAX_FILE_COUNT
-        || paths
-            .iter()
-            .any(|path| !Path::new(path).is_absolute() || path.contains('\0'))
+        || paths.iter().any(|path| {
+            path.contains('\0') || !clipboard::open_target::is_safe_local_file_path(Path::new(path))
+        })
     {
         return Err("backup_invalid".into());
     }
@@ -1554,9 +1618,12 @@ impl HistoryDatabase {
                     Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(backup_error)?;
+            let mut pref_count = 0usize;
             for row in rows {
                 let (key, value) = row.map_err(backup_error)?;
-                if key.is_empty()
+                pref_count += 1;
+                if pref_count > MAX_BACKUP_PREFERENCE_ROWS
+                    || key.is_empty()
                     || key.len() > 256
                     || key.contains('\0')
                     || value.contains('\0')
@@ -3008,6 +3075,78 @@ mod tests {
 
         drop(src);
         drop(dst);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn open_validated_backup_rejects_views_triggers_and_symlinked_wal() {
+        let root = std::env::temp_dir().join(format!("nami-bk-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // 1) Crafted backup containing a VIEW must be rejected before querying.
+        let view_path = root.join("view.namibak");
+        {
+            let conn = Connection::open(&view_path).unwrap();
+            conn.pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            conn.pragma_update(None, "user_version", VERSION).unwrap();
+            conn.execute_batch(
+                "CREATE VIEW _nami_backup_meta AS SELECT 'format_version' AS key, '1' AS value;",
+            )
+            .unwrap();
+        }
+        assert_eq!(inspect_backup(&view_path).unwrap_err(), "backup_invalid");
+
+        // 2) Crafted backup containing a TRIGGER must be rejected before querying.
+        let trigger_path = root.join("trigger.namibak");
+        {
+            let conn = Connection::open(&trigger_path).unwrap();
+            conn.pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            conn.pragma_update(None, "user_version", VERSION).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE _nami_backup_meta (key TEXT PRIMARY KEY, value TEXT);
+                 CREATE TRIGGER bad_trigger AFTER INSERT ON _nami_backup_meta BEGIN SELECT 1; END;",
+            )
+            .unwrap();
+        }
+        assert_eq!(inspect_backup(&trigger_path).unwrap_err(), "backup_invalid");
+
+        // 3) WAL-flagged backup with a symlinked -wal sidecar must be rejected.
+        #[cfg(unix)]
+        {
+            let wal_path = root.join("wal.namibak");
+            {
+                let conn = Connection::open(&wal_path).unwrap();
+                conn.pragma_update(None, "application_id", APPLICATION_ID)
+                    .unwrap();
+                conn.pragma_update(None, "user_version", VERSION).unwrap();
+                conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+                conn.execute(
+                    "CREATE TABLE _nami_backup_meta (key TEXT PRIMARY KEY, value TEXT)",
+                    [],
+                )
+                .unwrap();
+            }
+            let target = root.join("real.wal");
+            std::fs::write(&target, b"fake").unwrap();
+            let sidecar = root.join("wal.namibak-wal");
+            let _ = std::fs::remove_file(&sidecar);
+            std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+            assert_eq!(inspect_backup(&wal_path).unwrap_err(), "backup_invalid");
+        }
+
+        // 4) Valid backup whose path contains '#', '?', and spaces opens cleanly.
+        let src_img = root.join("src-img");
+        std::fs::create_dir_all(&src_img).unwrap();
+        let src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
+        let special_dir = root.join("dir #1 ? copy");
+        std::fs::create_dir_all(&special_dir).unwrap();
+        let special_path = special_dir.join("backup #1?.namibak");
+        src.export_backup(&src_img, &special_path).unwrap();
+        assert!(inspect_backup(&special_path).is_ok());
+
+        drop(src);
         let _ = std::fs::remove_dir_all(root);
     }
 }

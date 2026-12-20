@@ -2367,7 +2367,10 @@ pub fn extract_plain_text_from_html(bytes: &[u8]) -> Option<String> {
         }
 
         if raw[i] == b'&' {
-            if let Some(rel_semi) = s[i + 1..raw.len().min(i + 16)].find(';') {
+            if let Some(rel_semi) = raw[i + 1..raw.len().min(i + 16)]
+                .iter()
+                .position(|&b| b == b';')
+            {
                 let entity = &s[i + 1..i + 1 + rel_semi];
                 if let Some(ch) = decode_html_entity(entity) {
                     out.push(ch);
@@ -3385,6 +3388,15 @@ mod file_display_tests {
         assert_eq!(
             single_raster_image_file_path_with_dirs(&serde_json::to_string(&[txt]).unwrap(), &[]),
             None
+        );
+    }
+
+    #[test]
+    fn extract_plain_text_from_html_handles_utf8_across_entity_window_boundary() {
+        let html = "<p>&aaaaaaaaaaaaaa中文</p><p>&amp;中文</p>";
+        assert_eq!(
+            extract_plain_text_from_html(html.as_bytes()),
+            Some("&aaaaaaaaaaaaaa中文\n&中文".into())
         );
     }
 }

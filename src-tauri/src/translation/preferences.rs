@@ -454,6 +454,19 @@ pub struct PreferencePatch {
     pub result_order: Option<Vec<TranslationResultItem>>,
 }
 
+impl PreferencePatch {
+    pub fn has_settings_only_fields(&self) -> bool {
+        self.proxy_url.is_some()
+            || self.proxy_enabled.is_some()
+            || self.proxy_scopes.is_some()
+            || self.quick_translate_enabled.is_some()
+            || self.screenshot_translate_enabled.is_some()
+            || self.autofill_selected_text.is_some()
+            || self.window_position_mode.is_some()
+            || self.result_order.is_some()
+    }
+}
+
 pub fn reusable_results(
     engine: &str,
     text: &str,
@@ -1202,5 +1215,55 @@ mod tests {
             "meta",
         );
         assert_eq!(reloaded.result_order, DEFAULT_TRANSLATION_RESULT_ORDER);
+    }
+
+    #[test]
+    fn preference_patch_distinguishes_settings_only_fields() {
+        let non_settings = PreferencePatch {
+            engine: Some("google".into()),
+            auto_fallback: Some(true),
+            source_language: Some("auto".into()),
+            primary_language: Some("en".into()),
+            secondary_language: Some("zh-CN".into()),
+            ..Default::default()
+        };
+        assert!(!non_settings.has_settings_only_fields());
+
+        for patch in [
+            PreferencePatch {
+                proxy_url: Some("http://127.0.0.1:7890".into()),
+                ..Default::default()
+            },
+            PreferencePatch {
+                proxy_enabled: Some(true),
+                ..Default::default()
+            },
+            PreferencePatch {
+                proxy_scopes: Some(ProxyScopes::default()),
+                ..Default::default()
+            },
+            PreferencePatch {
+                quick_translate_enabled: Some(false),
+                ..Default::default()
+            },
+            PreferencePatch {
+                screenshot_translate_enabled: Some(false),
+                ..Default::default()
+            },
+            PreferencePatch {
+                autofill_selected_text: Some(false),
+                ..Default::default()
+            },
+            PreferencePatch {
+                window_position_mode: Some(WindowPositionMode::Mouse),
+                ..Default::default()
+            },
+            PreferencePatch {
+                result_order: Some(Vec::new()),
+                ..Default::default()
+            },
+        ] {
+            assert!(patch.has_settings_only_fields());
+        }
     }
 }
