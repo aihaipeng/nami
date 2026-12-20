@@ -4949,6 +4949,7 @@ async fn clipboard_record_update_inner(
     title: Option<String>,
     text: Option<String>,
     bookmark_id: Option<String>,
+    bookmark_ids: Option<Vec<String>>,
 ) -> Result<(ClipboardRecordUpdateResult, Option<&'static str>), String> {
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
@@ -4956,7 +4957,7 @@ async fn clipboard_record_update_inner(
     let deleting = action == "delete";
     let outcome = crate::clipboard_runtime::database(app, move |database| {
         if action == "edit" {
-            if bookmark_id.is_some() {
+            if bookmark_id.is_some() || bookmark_ids.is_some() {
                 return Err("invalid_argument".into());
             }
             let edit = database.clipboard_edit_with_outcome(
@@ -4973,11 +4974,19 @@ async fn clipboard_record_update_inner(
             });
         }
         if action == "bookmark" {
-            if title.is_some() || text.is_some() {
+            if title.is_some()
+                || text.is_some()
+                || (bookmark_id.is_some() && bookmark_ids.is_some())
+            {
                 return Err("invalid_argument".into());
             }
-            let bookmarked = bookmark_id.is_some();
-            database.clipboard_set_bookmark(&record_id, bookmark_id.as_deref())?;
+            let bookmarked = if let Some(ref ids) = bookmark_ids {
+                database.clipboard_set_bookmarks(&record_id, ids)?;
+                !ids.is_empty()
+            } else {
+                database.clipboard_set_bookmark(&record_id, bookmark_id.as_deref())?;
+                bookmark_id.is_some()
+            };
             return Ok(ClipboardRecordUpdateOutcome {
                 feedback: Some(if bookmarked {
                     "bookmarked"
@@ -4987,7 +4996,7 @@ async fn clipboard_record_update_inner(
                 ..Default::default()
             });
         }
-        if title.is_some() || text.is_some() || bookmark_id.is_some() {
+        if title.is_some() || text.is_some() || bookmark_id.is_some() || bookmark_ids.is_some() {
             return Err("invalid_argument".into());
         }
         // Read lightweight metadata first so pin/favorite/delete never hydrate multi-MiB external blobs.
@@ -5090,6 +5099,7 @@ async fn clipboard_record_update_inner(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn clipboard_record_update(
     window: Webview,
     app: AppHandle,
@@ -5098,10 +5108,21 @@ pub async fn clipboard_record_update(
     title: Option<String>,
     text: Option<String>,
     bookmark_id: Option<String>,
+    bookmark_ids: Option<Vec<String>>,
 ) -> Result<ClipboardRecordUpdateResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let emit_error = action != "edit";
-    match clipboard_record_update_inner(&app, record_id, action, title, text, bookmark_id).await {
+    match clipboard_record_update_inner(
+        &app,
+        record_id,
+        action,
+        title,
+        text,
+        bookmark_id,
+        bookmark_ids,
+    )
+    .await
+    {
         Ok((result, feedback)) => {
             if let Some(kind) = feedback {
                 emit_clipboard_feedback(&app, &window, kind);
@@ -5125,17 +5146,19 @@ pub async fn clipboard_record_reorder(
     record_id: String,
     before_id: Option<String>,
     after_id: Option<String>,
+    bookmark_id: Option<String>,
 ) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let parsed_scope = nami::clipboard::ClipboardReorderScope::parse(&scope)?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     crate::clipboard_runtime::database(&app, move |database| {
-        database.clipboard_reorder(
+        database.clipboard_reorder_in_bookmark(
             parsed_scope,
             &record_id,
             before_id.as_deref(),
             after_id.as_deref(),
+            bookmark_id.as_deref(),
         )
     })
     .await?;
