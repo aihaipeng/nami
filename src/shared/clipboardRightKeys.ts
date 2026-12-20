@@ -93,13 +93,15 @@ export function classifyClipboardRightKey(
     Boolean(binding && enabled && !globalConflict && clipboardShortcutAvailable(snapshot, native, action)));
   const preferences = snapshot.translationPreferences;
 
-  for (const windowAction of recordWindowActions) {
-    if (windowAction === 'openSettings') continue;
-    const binding = preferences.shortcuts[windowAction];
-    if (!binding || !translationShortcutEnabled(preferences, windowAction)) continue;
-    if (localAvailable.some((local) => local.binding && sameBinding(local.binding, binding))) continue;
-    if (matchesBinding(binding, event)) {
-      return { focusClipboard: windowAction !== 'pin', repeatable: false };
+  if (!snapshot.shortcutsDisabled) {
+    for (const windowAction of recordWindowActions) {
+      if (windowAction === 'openSettings') continue;
+      const binding = preferences.shortcuts[windowAction];
+      if (!binding || !translationShortcutEnabled(preferences, windowAction)) continue;
+      if (localAvailable.some((local) => local.binding && sameBinding(local.binding, binding))) continue;
+      if (matchesBinding(binding, event)) {
+        return { focusClipboard: windowAction !== 'pin', repeatable: false };
+      }
     }
   }
 
@@ -108,13 +110,15 @@ export function classifyClipboardRightKey(
   const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, event));
   if (!action && globalBinding) return null;
 
-  if (!action
+  if (!snapshot.shortcutsDisabled
+    && !action
     && native && !snapshot.storageError
     && isClipboardClearHistoryKey(event, snapshot.capabilities.primaryModifier)) {
     return { focusClipboard: true, repeatable: false };
   }
 
-  if (!action
+  if (!snapshot.shortcutsDisabled
+    && !action
     && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite
     && isClipboardCopyKey(event, snapshot.capabilities.primaryModifier)) {
     if (hasActiveTextSelection(target)) return null;

@@ -119,6 +119,7 @@ export const clipboardShortcutLabels = {
 } as const satisfies Record<ClipboardRecordAction, MessageKey>;
 
 export function clipboardGlobalBindings(snapshot: AppSnapshot) {
+  if (snapshot.shortcutsDisabled) return [];
   const { translationPreferences: preferences } = snapshot;
   return [
     snapshot.clipboardShortcutEnabled ? snapshot.clipboardBinding : null,
@@ -128,6 +129,12 @@ export function clipboardGlobalBindings(snapshot: AppSnapshot) {
 }
 
 export function clipboardPanelShortcuts(snapshot: AppSnapshot, actions: readonly ClipboardRecordAction[] = clipboardRecordActions) {
+  if (snapshot.shortcutsDisabled) {
+    return actions.map((action) => {
+      const shortcut = snapshot.clipboardControls.shortcuts[action] ?? defaultClipboardShortcuts(snapshot.capabilities.primaryModifier)[action];
+      return { action, ...shortcut, enabled: false, globalConflict: false };
+    });
+  }
   const globals = clipboardGlobalBindings(snapshot);
   return actions.map((action) => {
     const shortcut = snapshot.clipboardControls.shortcuts[action] ?? defaultClipboardShortcuts(snapshot.capabilities.primaryModifier)[action];
@@ -248,6 +255,7 @@ export function quickPasteDigitSlot(
   shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
   snapshot: AppSnapshot,
 ): number | null {
+  if (snapshot.shortcutsDisabled) return null;
   const match = /^Digit([1-9])$/.exec(code);
   if (!match) return null;
   const digit = Number(match[1]);

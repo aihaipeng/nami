@@ -168,6 +168,10 @@ describe('native view connection and feedback', () => {
     expect(document.documentElement.dataset.theme).toBe('nebula');
     await emit('theme_changed', 'unknown-id');
     expect(document.documentElement.dataset.theme).toBe('lunar');
+    await emit('window_opacity_changed', 50);
+    expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0.5');
+    await emit('window_opacity_changed', 0);
+    expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0.3');
   });
 
   it('unsubscribes all native listeners when a view is removed', async () => {
@@ -176,18 +180,21 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('clipboard_capture_changed')?.size).toBe(1);
     expect(bridge.listeners.get('launch_at_login_changed')?.size).toBe(1);
     expect(bridge.listeners.get('show_in_menu_bar_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('show_recent_copy_in_menu_bar_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('shortcuts_disabled_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_recording_types_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_binding_changed')?.size).toBe(1);
     expect(bridge.listeners.get('clipboard_controls_changed')?.size).toBe(1);
     expect(bridge.listeners.get('appearance_changed')?.size).toBe(1);
     expect(bridge.listeners.get('theme_changed')?.size).toBe(1);
+    expect(bridge.listeners.get('window_opacity_changed')?.size).toBe(1);
     expect(bridge.listeners.get('window_position_mode_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_preferences_changed')?.size).toBe(2);
     expect(bridge.listeners.get('bookmark_groups_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_screenshot_ocr_ready')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(19);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(22);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { initialSnapshot } from './contracts';
+import { clipboardGlobalBindings, clipboardPanelShortcuts, quickPasteDigitSlot } from './clipboardShortcuts';
 import { translator } from './i18n';
 import { defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
 
@@ -43,5 +45,19 @@ describe('translation shortcuts', () => {
     expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV', 'Alt+Space'], true, t)).toBe('⌃`, ⇧⌘V, ⌥Space');
     expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV'], false, t)).toBe('Ctrl+`, Shift+Ctrl+V');
     expect(formatShortcutErrorList(['', 'unknown+WeirdKey'], true, t)).toBe('unknown+WeirdKey');
+  });
+
+  it('suppresses global, panel, and quick-paste shortcuts when shortcutsDisabled is true', () => {
+    const disabledSnapshot = {
+      ...initialSnapshot,
+      clipboardShortcutEnabled: true,
+      clipboardBinding: { code: 'Backquote', modifiers: ['control'] as ['control'] },
+      shortcutsDisabled: true,
+    };
+    expect(clipboardGlobalBindings(disabledSnapshot)).toEqual([]);
+    const panel = clipboardPanelShortcuts(disabledSnapshot);
+    expect(panel.length).toBeGreaterThan(0);
+    expect(panel.every((item) => !item.enabled && !item.globalConflict)).toBe(true);
+    expect(quickPasteDigitSlot('Digit1', panel, disabledSnapshot)).toBeNull();
   });
 });

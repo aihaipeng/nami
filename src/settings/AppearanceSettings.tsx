@@ -1,8 +1,16 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Contrast, Moon, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
-import type { AppearanceMode, Locale, ThemeId } from '../shared/contracts';
+import {
+  DEFAULT_WINDOW_OPACITY,
+  MAX_WINDOW_OPACITY,
+  MIN_WINDOW_OPACITY,
+  normalizeWindowOpacity,
+  type AppearanceMode,
+  type Locale,
+  type ThemeId,
+} from '../shared/contracts';
 import {
   DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
   normalizeClipboardImageHeight,
@@ -11,6 +19,7 @@ import {
 const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
+import { registerSettingsFlush } from './autoSave';
 import { useClipboardOptions } from './ClipboardOptions';
 import { SettingsField, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
@@ -79,18 +88,150 @@ export function AppearanceSettings({
   const [openHeight, setOpenHeight] = useState(false);
   const [savingHeight, setSavingHeight] = useState(false);
   const [savingInvisible, setSavingInvisible] = useState(false);
+  const [savingMenuBar, setSavingMenuBar] = useState(false);
+  const [savingRecentCopyMenuBar, setSavingRecentCopyMenuBar] = useState(false);
   const canManage = native && !snapshot.storageError;
   const storageUnavailable = Boolean(snapshot.storageError);
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const optionsState = useClipboardOptions(canManage, activity);
   const activeTheme = normalizeThemeId(snapshot.theme);
+  const savedOpacity = normalizeWindowOpacity(snapshot.windowOpacity);
+  const savedOpacityRef = useRef(savedOpacity);
+  savedOpacityRef.current = savedOpacity;
+  const [localOpacity, setLocalOpacity] = useState(savedOpacity);
+  const opacityInputRef = useRef<HTMLInputElement>(null);
+  const dirtyOpacityRef = useRef<number | null>(null);
+  const previewRafRef = useRef(0);
+  const pendingPreviewRef = useRef<number | null>(null);
   const savedImageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const [localHeight, setLocalHeight] = useState(savedImageHeight);
+  useEffect(() => {
+    if (dirtyOpacityRef.current === null) setLocalOpacity(savedOpacity);
+  }, [savedOpacity]);
   useEffect(() => { setLocalHeight(savedImageHeight); }, [savedImageHeight]);
   useEffect(() => {
     setOpenAppearance(false);
     setOpenHeight(false);
   }, [snapshot.locale]);
+
+  const cancelPendingPreview = useCallback(() => {
+    if (previewRafRef.current) {
+      window.cancelAnimationFrame(previewRafRef.current);
+      previewRafRef.current = 0;
+    }
+    pendingPreviewRef.current = null;
+  }, []);
+
+  useEffect(() => cancelPendingPreview, [cancelPendingPreview]);
+
+  const previewOpacity = useCallback((next: number) => {
+    setLocalOpacity(next);
+    dirtyOpacityRef.current = next;
+    if (!native) {
+      void command('window_opacity_preview', { opacity: next });
+      return;
+    }
+    if (snapshot.storageError) return;
+    pendingPreviewRef.current = next;
+    if (previewRafRef.current) return;
+    previewRafRef.current = window.requestAnimationFrame(() => {
+      previewRafRef.current = 0;
+      const pending = pendingPreviewRef.current;
+      pendingPreviewRef.current = null;
+      if (pending === null) return;
+      void invoke('window_opacity_preview', { opacity: pending }).catch(() => {});
+    });
+  }, [command, native, snapshot.storageError]);
+
+  const commitOpacity = useCallback(async (targetValue?: number) => {
+    const next = targetValue ?? dirtyOpacityRef.current;
+    if (next === null) return 'ok' as const;
+    cancelPendingPreview();
+    dirtyOpacityRef.current = null;
+    setLocalOpacity(next);
+    if (!native) {
+      void command('window_opacity_set', { opacity: next });
+      return 'ok' as const;
+    }
+    if (snapshot.storageError) return 'ok' as const;
+    try {
+      await invoke('window_opacity_set', { opacity: next });
+    } catch {
+      const fallback = savedOpacityRef.current;
+      setLocalOpacity(fallback);
+      void invoke('window_opacity_preview', { opacity: fallback }).catch(() => {});
+      toast.error(t('settingsSaveFailed'));
+    }
+    return 'ok' as const;
+  }, [cancelPendingPreview, command, native, snapshot.storageError, t, toast]);
+
+  useEffect(() => {
+    const input = opacityInputRef.current;
+    if (!input) return;
+    const onNativeChange = () => {
+      void commitOpacity(normalizeWindowOpacity(Number(input.value)));
+    };
+    input.addEventListener('change', onNativeChange);
+    return () => { input.removeEventListener('change', onNativeChange); };
+  }, [commitOpacity, native, snapshot.storageError]);
+
+  useEffect(() => registerSettingsFlush(() => {
+    if (dirtyOpacityRef.current === null) return 'ok';
+    return commitOpacity();
+  }), [commitOpacity]);
+
+  async function saveShowInMenuBar(visible: boolean) {
+    if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
+    setSavingMenuBar(true);
+    try { await invoke('show_in_menu_bar_set', { visible }); }
+    catch { toast.error(t('showInMenuBarFailed')); }
+    finally { setSavingMenuBar(false); }
+  }
+
+  async function saveShowRecentCopyInMenuBar(enabled: boolean) {
+    if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || !snapshot.showInMenuBar || savingRecentCopyMenuBar) return;
+    setSavingRecentCopyMenuBar(true);
+    try { await invoke('show_recent_copy_in_menu_bar_set', { enabled }); }
+    catch { toast.error(t('showRecentCopyInMenuBarFailed')); }
+    finally { setSavingRecentCopyMenuBar(false); }
+  }
+
+  function renderShowInMenuBarControl() {
+    if (!native || !snapshot.capabilities.menuBarToggle) {
+      return <span className="settings-badge">{t('platformUnavailable')}</span>;
+    }
+    if (snapshot.storageError) {
+      return <span className="settings-badge">{t('storageUnavailable')}</span>;
+    }
+    return <input
+      id="show-in-menu-bar"
+      type="checkbox"
+      className="settings-checkbox"
+      checked={snapshot.showInMenuBar}
+      aria-disabled={savingMenuBar || undefined}
+      onChange={(event) => void saveShowInMenuBar(event.target.checked)}
+    />;
+  }
+
+  function renderShowRecentCopyInMenuBarControl() {
+    if (!native || !snapshot.capabilities.menuBarToggle) {
+      return <span className="settings-badge">{t('platformUnavailable')}</span>;
+    }
+    if (snapshot.storageError) {
+      return <span className="settings-badge">{t('storageUnavailable')}</span>;
+    }
+    return <input
+      id="show-recent-copy-in-menu-bar"
+      type="checkbox"
+      className="settings-checkbox"
+      checked={snapshot.showRecentCopyInMenuBar}
+      disabled={!snapshot.showInMenuBar}
+      aria-disabled={savingRecentCopyMenuBar || undefined}
+      onChange={(event) => void saveShowRecentCopyInMenuBar(event.target.checked)}
+    />;
+  }
+
+  const showInMenuBarInteractive = native && snapshot.capabilities.menuBarToggle && !snapshot.storageError;
 
   const heightItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
@@ -188,6 +329,74 @@ export function AppearanceSettings({
               />
             )}
           </div>
+        </div>
+
+        <div className="settings-search-row" data-setting-key="appearance.windowOpacity">
+          <div className="settings-field settings-appearance-inline-row">
+            {native && snapshot.storageError ? (
+              <span className="settings-field-content">{t('windowOpacity')}</span>
+            ) : (
+              <label htmlFor={`${id}-window-opacity`} className="settings-field-content">{t('windowOpacity')}</label>
+            )}
+            {native && snapshot.storageError ? (
+              <span aria-hidden="true" />
+            ) : (
+              <div className="settings-slider-control">
+                <input
+                  ref={opacityInputRef}
+                  id={`${id}-window-opacity`}
+                  type="range"
+                  className="settings-slider"
+                  min={MIN_WINDOW_OPACITY}
+                  max={MAX_WINDOW_OPACITY}
+                  step={1}
+                  value={localOpacity}
+                  aria-valuetext={`${localOpacity}%`}
+                  style={{ '--slider-ratio': String(localOpacity / 100) } as CSSProperties}
+                  onChange={(event) => previewOpacity(normalizeWindowOpacity(Number(event.target.value)))}
+                  onBlur={() => { void commitOpacity(); }}
+                />
+                <span className="settings-slider-value" aria-hidden="true">{localOpacity}%</span>
+              </div>
+            )}
+            {native && snapshot.storageError ? (
+              <span className="settings-badge">{t('storageUnavailable')}</span>
+            ) : (
+              <button
+                type="button"
+                className="settings-action"
+                disabled={localOpacity === DEFAULT_WINDOW_OPACITY}
+                onClick={() => void commitOpacity(DEFAULT_WINDOW_OPACITY)}
+              >
+                {t('windowOpacityReset')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="settings-menu-bar-heading">
+      <div className="settings-section-heading">
+        <h2 id="settings-menu-bar-heading">{t('settingsMenuBarHeading')}</h2>
+      </div>
+      <div className="settings-group">
+        <div className="settings-search-row" data-setting-key="appearance.showInMenuBar">
+          <SettingsField
+            htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
+            label={t('showInMenuBar')}
+          >
+            {renderShowInMenuBarControl()}
+          </SettingsField>
+        </div>
+        <div className="settings-search-row" data-setting-key="appearance.showRecentCopyInMenuBar">
+          <SettingsField
+            htmlFor={showInMenuBarInteractive ? 'show-recent-copy-in-menu-bar' : undefined}
+            label={t('showRecentCopyInMenuBar')}
+            dimmed={showInMenuBarInteractive && !snapshot.showInMenuBar}
+          >
+            {renderShowRecentCopyInMenuBarControl()}
+          </SettingsField>
         </div>
       </div>
     </section>
