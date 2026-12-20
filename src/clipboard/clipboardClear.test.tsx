@@ -385,10 +385,10 @@ describe('Unified popup card CSS and interaction invariants', () => {
     render(
       <BookmarkPickerDialog
         groups={groups}
-        currentBookmarkId="b1"
+        currentBookmarkIds={['b1']}
         t={translator('zh-CN')}
         onCancel={onCancelPicker}
-        onSelect={() => {}}
+        onConfirm={() => {}}
       />,
     );
 

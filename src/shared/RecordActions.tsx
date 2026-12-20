@@ -2,6 +2,8 @@ import type { ViewProps } from '../App';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CircleCheck, ClipboardPaste, Send, Undo2 } from 'lucide-react';
 import { HistoryIcon } from '../translation/HistoryIcon';
+import { BookmarkTagIcon } from './BookmarkTagIcon';
+import type { BookmarkColorId } from './bookmarks';
 import { OpenExternalIcon } from './OpenExternalIcon';
 import { useActionDone } from './useActionDone';
 import { useReducedMotion } from './useReducedMotion';
@@ -9,13 +11,13 @@ import { useReducedMotion } from './useReducedMotion';
 type ActionOutcome = boolean | void | Promise<boolean | void>;
 const DELETE_EXIT_MS = 160;
 
-export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
+export function RecordActions({ t, favorite, pinned, noted = false, native, deleteLabel, onOpenTarget, onCopy, onPaste, onUpdate, onTranslate, translateActive = false, onNote, busy = false, deleteBusy = busy, retainDelete = false, allowMarkedDelete = false, showBookmark = true, bookmarkColor, bookmarkColors, bookmarkDescription, bookmarkOpensDialog = false, detailMode = false, tabIndex, recordId }: Pick<ViewProps, 't' | 'native'> & {
   favorite: boolean; pinned: boolean; noted?: boolean; deleteLabel: string;
   onOpenTarget?: { kind: 'file' | 'link' | 'email'; label: string; onClick: () => ActionOutcome };
   onCopy?: () => ActionOutcome;
   onPaste?: () => ActionOutcome;
   onUpdate: (action: 'favorite' | 'pin' | 'delete') => ActionOutcome;
-  onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; showBookmark?: boolean; bookmarkColor?: string; bookmarkOpensDialog?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
+  onTranslate?: () => ActionOutcome; translateActive?: boolean; onNote?: () => void; busy?: boolean; deleteBusy?: boolean; retainDelete?: boolean; allowMarkedDelete?: boolean; showBookmark?: boolean; bookmarkColor?: string; bookmarkColors?: readonly BookmarkColorId[]; bookmarkDescription?: string; bookmarkOpensDialog?: boolean; detailMode?: boolean; tabIndex?: number; recordId?: string;
 }) {
   const { doneKey, announcement, run, clear } = useActionDone(recordId);
   const wasTranslateActive = useRef(translateActive);
@@ -95,7 +97,16 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
     ...(onPaste ? [{ id: 'paste', label: t('clipboardMenuPaste'), customIcon: <ClipboardPaste aria-hidden="true" />, onClick: () => { void run('paste', onPaste, { lockWhileDone: true, announcement: t('clipboardFeedbackPasted') }); } }] : []),
     ...(onCopy ? [{ id: 'copy', label: t('copy'), icon: 'doc.on.doc' as const, onClick: () => { void run('copy', onCopy, { lockWhileDone: true, announcement: t('copiedToClipboard') }); } }] : []),
     ...(onNote ? [{ id: 'note', label: t('noteActionAria'), icon: 'note' as const, onClick: onNote }] : []),
-    ...(showBookmark ? [{ id: 'favorite', label: t('bookmarkMenuManage'), icon: favorite ? 'bookmark.fill' as const : 'bookmark' as const, ...(bookmarkOpensDialog ? { haspopup: 'dialog' as const } : { pressed: favorite }), onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('clipboardFeedbackUnbookmarked') : t('clipboardFeedbackBookmarked') }); } }] : []),
+    ...(showBookmark ? [{
+      id: 'favorite',
+      label: t('bookmarkMenuManage'),
+      ...(bookmarkDescription ? { description: bookmarkDescription } : {}),
+      ...(favorite && bookmarkColors && bookmarkColors.length >= 2
+        ? { customIcon: <BookmarkTagIcon colors={bookmarkColors} size={14} /> }
+        : { icon: favorite ? 'bookmark.fill' as const : 'bookmark' as const }),
+      ...(bookmarkOpensDialog ? { haspopup: 'dialog' as const } : { pressed: favorite }),
+      onClick: () => { void run('favorite', () => onUpdate('favorite'), { animate: !favorite, announcement: favorite ? t('clipboardFeedbackUnbookmarked') : t('clipboardFeedbackBookmarked') }); },
+    }] : []),
     { id: 'pin', label: pinned ? t('unpinRecord') : t('pinRecord'), icon: pinned ? 'pin.fill' as const : 'pin' as const, pressed: pinned, onClick: () => { void run('pin', () => onUpdate('pin'), { animate: !pinned, announcement: pinned ? t('clipboardFeedbackUnpinned') : t('clipboardFeedbackPinned') }); } },
     ...(!animatedDelete && (!protectedRecord || retainDelete) ? [{ id: 'delete', label: deleteLabel, icon: 'trash' as const, disabled: protectedRecord || deleteBusy, onClick: () => { void onUpdate('delete'); } }] : []),
   ];

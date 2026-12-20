@@ -149,6 +149,7 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
         recordId: 'f2',
         beforeId: null,
         afterId: 'f1',
+        bookmarkId: 'bm-1',
       });
     });
     expect(visibleIds()).toEqual(['p1', 'p3', 'f2', 'f1']);
@@ -291,6 +292,7 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
         recordId: 'f-img',
         beforeId: 'f-txt',
         afterId: null,
+        bookmarkId: 'bm-1',
       });
     });
     expect(visibleIds()).toEqual(['p-img', 'f-txt', 'f-img']);
@@ -376,6 +378,7 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
       recordId: 'f-0',
       beforeId: 'f-5',
       afterId: null,
+      bookmarkId: 'bm-1',
     });
   });
 });

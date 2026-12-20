@@ -7,6 +7,7 @@ import { resolveUpdatedPinState } from './clipboardFeedback';
 import { hibernateMediaCaches } from './ClipboardMedia';
 import { hibernateFaviconSessionCache } from './linkPreview';
 import { classifyClipboardTextSubtype } from './textClassify';
+import { resolveRecordBookmarkIds } from '../shared/bookmarks';
 
 export type ClipboardTextSubtype = 'link' | 'email' | 'color';
 export type ClipboardFilterKind = 'text' | 'image' | 'files' | 'link' | 'email' | 'color';
@@ -25,6 +26,7 @@ export interface ClipboardRecord {
   date: string;
   isFavorite: boolean;
   bookmarkId?: string | null;
+  bookmarkIds?: string[];
   isPinned: boolean;
   sourceApp?: { name: string; iconDataUrl?: string | null } | null;
   imagePath?: string | null;
@@ -81,7 +83,7 @@ const matchesCache = (record: ClipboardRecord, key: string) => {
   const kindPart = colon >= 0 ? key.slice(0, colon) : key;
   const bookmarkPart = colon >= 0 ? key.slice(colon + 1) : '';
   const kindMatches = kindPart === 'all' || matchesKindFilter(record, kindPart as ClipboardFilterKind);
-  const bookmarkMatches = !bookmarkPart || record.bookmarkId === bookmarkPart;
+  const bookmarkMatches = !bookmarkPart || resolveRecordBookmarkIds(record).includes(bookmarkPart);
   return kindMatches && bookmarkMatches;
 };
 export interface ClipboardCursor { pinned: boolean; createdAt: number; sequence: number; favoriteOrder?: number }
@@ -576,7 +578,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
 
   const applyBookmarkPatch = useCallback((
     recordId: string,
-    targetBookmarkId: string | null,
+    targetBookmarkIds: string[],
     previous: ClipboardRecord | undefined,
     prevDefaultRevision: number,
   ) => {
@@ -587,8 +589,9 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
     const updated: ClipboardRecord = {
       ...previous,
-      bookmarkId: targetBookmarkId,
-      isFavorite: targetBookmarkId !== null,
+      bookmarkIds: targetBookmarkIds,
+      bookmarkId: targetBookmarkIds.length > 0 ? targetBookmarkIds[targetBookmarkIds.length - 1] : null,
+      isFavorite: targetBookmarkIds.length > 0,
     };
     if (defaultPage.current) {
       const def = defaultPage.current.page;
@@ -638,9 +641,9 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     if (next) { if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve(); latest.current = next; setPage(next); }
   }, [fetchPage]);
 
-  const setBookmark = useCallback(async (
+  const setBookmarks = useCallback(async (
     recordId: string,
-    targetBookmarkId: string | null | ((current: ClipboardRecord | undefined) => string | null),
+    targetBookmarkIds: string[] | ((current: ClipboardRecord | undefined) => string[]),
   ): Promise<boolean> => {
     if (!native || !active.current) return false;
     setWriteError(false);
@@ -655,11 +658,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     if (!active.current || session !== lifecycle.current) { --localWrites.current; release(); return false; }
     const previous = latest.current.records.find((record) => record.id === recordId)
       ?? defaultPage.current?.page.records.find((record) => record.id === recordId);
-    const resolvedTarget = typeof targetBookmarkId === 'function' ? targetBookmarkId(previous) : targetBookmarkId;
+    const resolvedIds = resolveRecordBookmarkIds({
+      bookmarkIds: typeof targetBookmarkIds === 'function' ? targetBookmarkIds(previous) : targetBookmarkIds,
+    });
     try {
-      await invoke('clipboard_record_update', { recordId, action: 'bookmark', bookmarkId: resolvedTarget });
+      await invoke('clipboard_record_update', { recordId, action: 'bookmark', bookmarkIds: resolvedIds });
       if (!active.current || session !== lifecycle.current) return false;
-      applyBookmarkPatch(recordId, resolvedTarget, previous, prevDefaultRevision);
+      applyBookmarkPatch(recordId, resolvedIds, previous, prevDefaultRevision);
       return true;
     } catch {
       if (active.current && session === lifecycle.current) setWriteError(true);
@@ -669,6 +674,14 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       if (panelActiveRef.current && hiddenDirty.current) void fetchPage(false, false);
     }
   }, [native, fetchPage, applyBookmarkPatch]);
+
+  const setBookmark = useCallback((
+    recordId: string,
+    targetBookmarkId: string | null | ((current: ClipboardRecord | undefined) => string | null),
+  ) => setBookmarks(recordId, (current) => {
+    const next = typeof targetBookmarkId === 'function' ? targetBookmarkId(current) : targetBookmarkId;
+    return next ? [next] : [];
+  }), [setBookmarks]);
 
   const update = useCallback(async (
     recordId: string,
@@ -869,9 +882,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       }
     }
 
+    const activeBookmarkId = scope === 'favorites' ? filters.current.bookmarkId : null;
     for (const [key, cached] of pages.current) {
-      const isFavoritesCache = keyHasBookmark(key);
-      if (scope === 'favorites' && !isFavoritesCache) continue;
+      if (scope === 'favorites') {
+        const colon = key.indexOf(':');
+        const keyBookmarkId = colon >= 0 ? key.slice(colon + 1) : '';
+        if (!keyBookmarkId || keyBookmarkId !== (activeBookmarkId ?? '')) continue;
+      }
       if (invalidPages.current.has(key)) continue;
       const res = applyLocalReorder(cached.records, scope, recordId, beforeId, afterId);
       if (res.applied) {
@@ -892,7 +909,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       return false;
     }
     try {
-      await invoke('clipboard_record_reorder', { scope, recordId, beforeId, afterId });
+      await invoke('clipboard_record_reorder', {
+        scope,
+        recordId,
+        beforeId,
+        afterId,
+        ...(activeBookmarkId ? { bookmarkId: activeBookmarkId } : {}),
+      });
       if (!active.current || session !== lifecycle.current) return false;
       if ((scope === 'favorites' && latest.current.bands) || (touchedTail && latest.current.hasMore)) {
         const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
@@ -1049,5 +1072,5 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     pages.current.clear(); invalidPages.current.clear();
     void fetchPage(false, false);
   }
-  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), jumpToOffset, thaw, forgetWindow, refresh };
+  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, setBookmarks, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), jumpToOffset, thaw, forgetWindow, refresh };
 }

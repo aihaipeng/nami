@@ -81,6 +81,7 @@
 .clipboard-panel .history-row-select { display: flex; align-items: center; gap: 6px; }
 .clipboard-panel .history-row-select > * { pointer-events: none; }
 .clipboard-panel .history-row-select > :first-child { flex: 1 1 0; min-width: 0; width: auto; }
+.clipboard-row-bookmarks { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; pointer-events: none; }
 .clipboard-row-bookmark { display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 22px; flex: 0 0 13px; color: var(--row-bookmark-color, var(--record-favorite-color)); pointer-events: none; }
 .clipboard-row-bookmark > .history-symbol { width: 13px; height: 13px; }
 .clipboard-record-body { position: relative; display: block; min-width: 0; }
@@ -196,6 +197,7 @@
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .bookmark-swatch-button[data-hovered=true]:not(:disabled) { transform: scale(1.08); background: var(--swatch-color); }
 .bookmark-swatch-button:active:not(:disabled) { transform: scale(.96); background: var(--swatch-color); }
 .bookmark-swatch-button[aria-checked=true] { box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px var(--swatch-color); }
+.bookmark-swatch-button[data-occupied=true] { opacity: .24; cursor: not-allowed; }
 .bookmark-swatch-button:focus-visible { outline: none; }
 :where(:root:not([data-focus-modality=pointer])) .bookmark-swatch-button:focus-visible { box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--foreground) / .65); }
 .bookmark-swatch-check { width: 13px; height: 13px; stroke-width: 2.5; color: var(--swatch-check, #fff); pointer-events: none; }
@@ -205,6 +207,8 @@
 .bookmark-delete-actions button { white-space: nowrap; flex-shrink: 0; }
 .bookmark-picker-dialog { width: min(268px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-picker-dialog { width: min(268px, 100%); }
+.bookmark-picker-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bookmark-picker-count { font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: hsl(var(--muted-foreground)); }
 .bookmark-picker-list { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; margin-inline: -8px; max-height: min(240px, 45vh); overflow-y: auto; scrollbar-width: none; }
 .bookmark-picker-list[data-scrollable=true] { padding-block: 4px; -webkit-mask-image: linear-gradient(to bottom, transparent, black 6px, black calc(100% - 6px), transparent); mask-image: linear-gradient(to bottom, transparent, black 6px, black calc(100% - 6px), transparent); }
 .bookmark-picker-list::-webkit-scrollbar { display: none; }
@@ -215,6 +219,7 @@
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .bookmark-picker-option:not([data-active=true]):hover:not(:disabled) { background: transparent; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .bookmark-picker-option:not([data-active=true])[data-hovered=true]:not(:disabled) { background: transparent; }
 .bookmark-picker-option[data-active=true] { background: var(--row-target-bg); }
+.bookmark-picker-option[data-limit-disabled=true] { opacity: .42; cursor: not-allowed; }
 .bookmark-picker-option:active:not(:disabled) { background: hsl(var(--selection) / .18); }
 .bookmark-picker-remove-icon { color: hsl(var(--muted-foreground)); }
 .bookmark-picker-option[data-active=true] .bookmark-picker-remove-icon { color: hsl(var(--foreground)); }

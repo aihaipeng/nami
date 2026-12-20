@@ -60,7 +60,6 @@ export function RecordToolbar({
   dismissSignal = 0,
   filterToggleSignal = 0,
   filterSuspended = false,
-  filterFocusTarget = null,
 }: Pick<ViewProps, 't' | 'snapshot' | 'command'> & {
   query: string; onQuery: (value: string) => void;
   search: RefObject<HTMLInputElement | null>; onDetailsToggle?: () => void;
@@ -73,7 +72,6 @@ export function RecordToolbar({
   dismissSignal?: number;
   filterToggleSignal?: number;
   filterSuspended?: boolean;
-  filterFocusTarget?: { id: HistoryFilterId; seq: number } | null;
 }) {
   const state = snapshot.window;
   const detailSide = state.clipboardDetailSide ?? 'right';
@@ -94,8 +92,6 @@ export function RecordToolbar({
   const openedFromTriggerKeyboardRef = useRef(false);
   const pointerTriggerPressRef = useRef(false);
   const lastToggleSignalRef = useRef(filterToggleSignal);
-  const lastFocusTargetSeqRef = useRef(filterFocusTarget?.seq ?? 0);
-  const pendingFocusOptionRef = useRef<FilterOptionId | null>(null);
   const prevBookmarkIdsRef = useRef<readonly string[] | null>(null);
   const wasSuspendedRef = useRef(filterSuspended);
   const filterListboxId = useId();
@@ -161,15 +157,9 @@ export function RecordToolbar({
   useEffect(() => {
     if (!filterOpen) {
       filterPointer.current = null;
-      pendingFocusOptionRef.current = null;
       setFilterActiveId(activeFilterId);
     }
   }, [filterOpen, activeFilterId]);
-
-  if (filterFocusTarget && filterFocusTarget.seq !== lastFocusTargetSeqRef.current) {
-    lastFocusTargetSeqRef.current = filterFocusTarget.seq;
-    if (filterOpen) pendingFocusOptionRef.current = filterFocusTarget.id;
-  }
 
   useLayoutEffect(() => {
     const wasSuspended = wasSuspendedRef.current;
@@ -188,13 +178,6 @@ export function RecordToolbar({
       setFilterActiveId(id);
       filterList.current?.querySelector<HTMLButtonElement>(`button[data-filter-option="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
     };
-
-    const pendingTarget = pendingFocusOptionRef.current;
-    if (pendingTarget && orderedOptionIds.includes(pendingTarget)) {
-      pendingFocusOptionRef.current = null;
-      focusOption(pendingTarget);
-      return;
-    }
 
     if (!orderedOptionIds.includes(filterActiveId)) {
       let nextId: FilterOptionId = orderedOptionIds[orderedOptionIds.length - 1] ?? 'all';
@@ -217,7 +200,7 @@ export function RecordToolbar({
       suppressHover();
       focusOption(filterActiveId);
     }
-  }, [filterOpen, filterSuspended, filterActiveId, bookmarkGroups, canAddBookmark, filterFocusTarget]);
+  }, [filterOpen, filterSuspended, filterActiveId, bookmarkGroups, canAddBookmark]);
 
   function restoreFilterFocus() {
     const prev = previousFocusRef.current;
@@ -234,7 +217,8 @@ export function RecordToolbar({
 
   function activateOption(id: FilterOptionId) {
     if (id === 'add-bookmark') {
-      setFilterActiveId('add-bookmark');
+      clearFilterOrigin();
+      setFilterOpen(false);
       onCreateBookmark?.();
       return;
     }

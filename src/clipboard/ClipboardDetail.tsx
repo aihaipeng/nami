@@ -16,7 +16,7 @@ import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
 import { ClipboardEditor } from './ClipboardEditor';
 import { CLIPBOARD_FILE_STATUS_EVENT, dispatchLocalClipboardFeedback, dispatchLocalClipboardFileStatus, resolveCopyFeedbackKind, resolvePasteFeedbackKind, resolveUpdatedPinState, type ClipboardFeedbackKind, type ClipboardFileStatusDetail } from './clipboardFeedback';
-import { bookmarkColorVar } from '../shared/bookmarks';
+import { bookmarkColorVar, MAX_RECORD_BOOKMARKS, resolveRecordBookmarkIds, type BookmarkGroup } from '../shared/bookmarks';
 import { ImagePreview, isSingleImage, isSvgFilePath, type FileEntry } from './ClipboardMedia';
 const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslate })));
 const LazyClipboardMarkdownPreview = lazy(() => import('./ClipboardMarkdownPreview').then((module) => ({ default: module.ClipboardMarkdownPreview })));
@@ -149,9 +149,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [openTargetKind, setOpenTargetKind] = useState<TextOpenTargetKind | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pickingBookmark, setPickingBookmark] = useState(false);
-  const [creatingBookmark, setCreatingBookmark] = useState(false);
+  const [creatingBookmark, setCreatingBookmark] = useState<{ draftBookmarkIds: string[] } | null>(null);
   const [editing, setEditing] = useState<{ id: string } | null>(null);
-  const inlineModalOpen = Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete || pickingBookmark || creatingBookmark;
+  const inlineModalOpen = Boolean(snapshot.window.recordsEditorOpen) || editing !== null || confirmDelete || pickingBookmark || creatingBookmark !== null;
   useEffect(() => {
     if (!inlineModalOpen) return;
     suppressHover();
@@ -404,7 +404,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
     filesPageRequestRef.current += 1; loadingMoreFilesRef.current = false;
     imageOcrRequestRef.current += 1;
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewError(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
+    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(null); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewError(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
     list.current?.scrollTo(0, 0);
     const clearPaletteTimer = () => {
       if (paletteTimerRef.current !== null) {
@@ -977,7 +977,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const revision = operation.current;
     const targetRecordId = current.id;
     const wasPinned = current.isPinned;
-    const wasFavorite = Boolean(current.bookmarkId);
+    const wasFavorite = resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0;
     if (process) { processing.current = true; setBusy(true); }
     try {
       if (process) await invoke('clipboard_record_process', { recordId: targetRecordId, action: type });
@@ -1015,17 +1015,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }
   function requestDelete() {
     if (!current || loading || processing.current) return;
-    const bookmarkMarked = Boolean(current.bookmarkId && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId));
+    const bookmarkMarked = resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0;
     if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, current.isPinned, bookmarkMarked)) setConfirmDelete(true);
     else void action('delete');
   }
-  async function setRecordBookmark(targetBookmarkId: string | null): Promise<boolean> {
+  async function setRecordBookmarks(targetBookmarkIds: string[], skipGroupFilter = false): Promise<boolean> {
     if (!current || loading) return false;
     const revision = operation.current;
     const targetRecordId = current.id;
+    const normalizedIds = resolveRecordBookmarkIds(
+      { bookmarkIds: targetBookmarkIds },
+      skipGroupFilter ? undefined : snapshot.bookmarkGroups,
+    );
     try {
-      await invoke('clipboard_record_update', { recordId: targetRecordId, action: 'bookmark', bookmarkId: targetBookmarkId });
-      emitPortableFeedback(targetBookmarkId ? 'bookmarked' : 'unbookmarked');
+      await invoke('clipboard_record_update', { recordId: targetRecordId, action: 'bookmark', bookmarkIds: normalizedIds });
+      emitPortableFeedback(normalizedIds.length > 0 ? 'bookmarked' : 'unbookmarked');
       return operation.current === revision;
     } catch {
       if (operation.current === revision) emitPortableFeedback('actionFailed');
@@ -1038,19 +1042,19 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (groups.length === 0) {
       setConfirmDelete(false);
       setPickingBookmark(false);
-      setCreatingBookmark(true);
+      setCreatingBookmark({ draftBookmarkIds: [] });
       return false;
     }
     if (groups.length === 1) {
       const only = groups[0];
-      return setRecordBookmark(current.bookmarkId === only.id ? null : only.id);
+      return setRecordBookmarks(resolveRecordBookmarkIds(current, groups).includes(only.id) ? [] : [only.id]);
     }
     setConfirmDelete(false);
-    setCreatingBookmark(false);
+    setCreatingBookmark(null);
     setPickingBookmark(true);
     return false;
   }
-  const localModalOpen = editing !== null || confirmDelete || pickingBookmark || creatingBookmark;
+  const localModalOpen = editing !== null || confirmDelete || pickingBookmark || creatingBookmark !== null;
   const detailActionBlocked = localModalOpen || Boolean(snapshot.window.recordsEditorOpen);
   const scrollDetail = useEffectEvent((direction: 'pageUp' | 'pageDown') => {
     const scroller = panel.current?.querySelector<HTMLElement>('.history-list');
@@ -1769,12 +1773,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     {imageQrEnabled && current.kind === 'image' && <ClipboardImageQrBar codes={qrCodes} canCopy={canCopyDerived} canOpen={native && snapshot.capabilities.clipboardOpenTarget} onCopy={copyDerivedText} onOpenUrl={openQrUrl} resetKey={current.id} t={t} />}
     {displayedFiles.length > 0 && renderFilesCard()}
   </> : null;
-  const shownBookmarkGroup = shown?.bookmarkId
-    ? snapshot.bookmarkGroups.find((group) => group.id === shown.bookmarkId) ?? null
-    : null;
-  const shownBookmarkColor = shownBookmarkGroup ? bookmarkColorVar(shownBookmarkGroup.color) : undefined;
-  const shownBookmarked = shownBookmarkGroup !== null;
-  const externalInertDimmed = Boolean(snapshot.window.recordsEditorOpen) && editing === null && !confirmDelete && !pickingBookmark && !creatingBookmark;
+  const shownBookmarkGroups = shown
+    ? resolveRecordBookmarkIds(shown, snapshot.bookmarkGroups)
+      .map((bid) => snapshot.bookmarkGroups.find((group) => group.id === bid))
+      .filter((group): group is BookmarkGroup => group !== undefined)
+    : [];
+  const shownBookmarkColors = shownBookmarkGroups.map((group) => group.color);
+  const shownBookmarkColor = shownBookmarkColors.length === 1 ? bookmarkColorVar(shownBookmarkColors[0]) : undefined;
+  const shownBookmarked = shownBookmarkGroups.length > 0;
+  const shownBookmarkDescription = shownBookmarkGroups.length > 0
+    ? t('bookmarkAssignedLabel').replace('{names}', shownBookmarkGroups.map((group) => group.name).join(language === 'zh-CN' ? '、' : ', '))
+    : undefined;
+  const externalInertDimmed = Boolean(snapshot.window.recordsEditorOpen) && editing === null && !confirmDelete && !pickingBookmark && creatingBookmark === null;
   let detailActionRecordId = shown?.id ?? '';
   if (shown && activeDetailView !== 'default') {
     detailActionRecordId = `${shown.id}:${activeDetailView}`;
@@ -1892,13 +1902,13 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading || imageOcrLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
-        {shown && <RecordActions detailMode recordId={detailActionRecordId} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
+        {shown && <RecordActions detailMode recordId={detailActionRecordId} allowMarkedDelete t={t} native={native && current !== null && !loading} favorite={shownBookmarked} pinned={shown.isPinned} noted={Boolean(shown.title)} bookmarkColor={shownBookmarkColor} bookmarkColors={shownBookmarkColors} bookmarkDescription={shownBookmarkDescription} bookmarkOpensDialog={snapshot.bookmarkGroups.length !== 1} deleteLabel={t('deleteClipboard')}
           onOpenTarget={openTargetAction}
           onCopy={showToolbarCopy ? handleToolbarCopy : undefined}
           onPaste={showToolbarPaste ? handleToolbarPaste : undefined}
           translateActive={false}
           onTranslate={showToolbarTranslate ? () => action('translate') : undefined}
-          onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(false); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } if (type === 'favorite') return triggerBookmark(); return action(type); }} busy={busy} retainDelete />}
+          onNote={() => { if (current && !snapshot.window.recordsEditorOpen && editing === null) { setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(null); setEditing({ id: current.id }); } }} onUpdate={(type) => { if (type === 'delete') { requestDelete(); return false; } if (type === 'favorite') return triggerBookmark(); return action(type); }} busy={busy} retainDelete />}
       </header>
       <HistoryList
         scrollOnly
@@ -1969,8 +1979,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     {editing && (() => {
       const editingBookmarkMarked = Boolean(
         current?.id === editing.id
-        && current.bookmarkId
-        && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId),
+        && resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0,
       );
       const editingConfirmDelete = current?.id === editing.id
         ? shouldConfirmRecordDelete(
@@ -2031,35 +2040,39 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         onReturnFocus={(deleted) => { if (!deleted) returnFocusAction.current = 'note'; }}
       />;
     })()}
-    {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, { isPinned: current.isPinned, isFavorite: Boolean(current.bookmarkId && snapshot.bookmarkGroups.some((group) => group.id === current.bookmarkId)) })} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
+    {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, { isPinned: current.isPinned, isFavorite: resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0 })} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     {creatingBookmark && current && <BookmarkGroupDialog
       mode="create"
       groups={snapshot.bookmarkGroups}
       native={native}
       portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined}
       t={t}
-      onCancel={() => { returnFocusAction.current = 'favorite'; setCreatingBookmark(false); }}
+      onCancel={() => { returnFocusAction.current = 'favorite'; setCreatingBookmark(null); }}
       onSaved={(saved) => {
+        const baseIds = creatingBookmark.draftBookmarkIds;
+        const nextIds = baseIds.length < MAX_RECORD_BOOKMARKS && !baseIds.includes(saved.id)
+          ? [...baseIds, saved.id]
+          : baseIds;
         returnFocusAction.current = 'favorite';
-        setCreatingBookmark(false);
-        void setRecordBookmark(saved.id);
+        setCreatingBookmark(null);
+        void setRecordBookmarks(nextIds, true);
       }}
     />}
     {pickingBookmark && current && <BookmarkPickerDialog
       groups={snapshot.bookmarkGroups}
-      currentBookmarkId={current.bookmarkId ?? null}
+      currentBookmarkIds={resolveRecordBookmarkIds(current, snapshot.bookmarkGroups)}
       native={native}
       portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined}
       t={t}
       onCancel={() => { returnFocusAction.current = 'favorite'; setPickingBookmark(false); }}
-      onSelect={(nextBookmarkId) => {
+      onConfirm={(nextBookmarkIds) => {
         returnFocusAction.current = 'favorite';
         setPickingBookmark(false);
-        void setRecordBookmark(nextBookmarkId);
+        void setRecordBookmarks(nextBookmarkIds);
       }}
-      onCreateGroup={() => {
+      onCreateGroup={(draftBookmarkIds) => {
         setPickingBookmark(false);
-        setCreatingBookmark(true);
+        setCreatingBookmark({ draftBookmarkIds });
       }}
     />}
   </section>;

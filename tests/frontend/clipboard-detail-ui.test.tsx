@@ -76,9 +76,11 @@ beforeEach(() => {
         record.bookmarkId = record.isFavorite ? (bridge.snapshot.bookmarkGroups[0]?.id ?? null) : null;
       }
       if (action === 'bookmark') {
-        const nextBookmarkId = (args as { bookmarkId?: string | null }).bookmarkId ?? null;
-        record.bookmarkId = nextBookmarkId;
-        record.isFavorite = nextBookmarkId !== null;
+        const { bookmarkId, bookmarkIds } = args as { bookmarkId?: string | null; bookmarkIds?: string[] };
+        const nextIds = bookmarkIds ?? (bookmarkId ? [bookmarkId] : []);
+        (record as { bookmarkIds?: string[] }).bookmarkIds = [...nextIds];
+        record.bookmarkId = nextIds.at(-1) ?? null;
+        record.isFavorite = nextIds.length > 0;
       }
       if (action === 'pin') record.isPinned = !record.isPinned;
       if (action === 'delete') records = records.filter((record) => record.id !== id);
@@ -2157,7 +2159,7 @@ it('keeps clipboard shortcuts working after clicking inside the detail pane whil
   const updatesBefore = calls('clipboard_record_update').length;
   expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
-  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' });
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkIds: ['bm-1'] });
 
   // Enter pastes the current record when detail surface (not an explicitly focused button) has focus.
   const usesBefore = calls('clipboard_record_use').length;
@@ -2265,7 +2267,7 @@ it('forwards detail shortcuts and macOS Command-T through clipboard_key_forward 
   const updatesBefore = calls('clipboard_record_update').length;
   expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
-  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' });
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkIds: ['bm-1'] });
 
   expect(fireEvent.keyDown(detail, { key: 't', code: 'KeyT', metaKey: true })).toBe(false);
   expect(calls('clipboard_key_forward').at(-1)?.[1]).toEqual({
@@ -2295,7 +2297,7 @@ it('keeps locked detail shortcuts bound to the displayed record and opens detail
   const updatesBefore = calls('clipboard_record_update').length;
   expect(fireEvent.keyDown(detail, { key: 'd', code: 'KeyD', metaKey: true })).toBe(false);
   await waitFor(() => expect(calls('clipboard_record_update').length).toBe(updatesBefore + 1));
-  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' });
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkIds: ['bm-1'] });
 
   // ⌘N in Detail opens the Note editor scoped inside .clipboard-detail-slot (not the left list).
   expect(fireEvent.keyDown(detail, { key: 'n', code: 'KeyN', metaKey: true })).toBe(false);
@@ -4778,7 +4780,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
     fireEvent.click(within(createDialog).getByRole('button', { name: /Create/i }));
   });
   await waitFor(() => expect(calls('bookmark_group_create')).toHaveLength(1));
-  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-1' }));
+  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkIds: ['bm-1'] }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Tag' })).toBeNull());
   await waitFor(() => {
     const activeAfterCreate = within(pane()).getByRole('button', { name: 'Tag', pressed: true });
@@ -4786,7 +4788,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
     expect(activeAfterCreate.style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-crimson)');
   });
 
-  // Add a second bookmark group via live bookmark_groups_changed event: detail button opens scoped BookmarkPickerDialog and syncs color.
+  // Add a second bookmark group via live bookmark_groups_changed event: detail button opens scoped BookmarkPickerDialog and syncs gradient color.
   await emit('bookmark_groups_changed', [
     { id: 'bm-1', name: 'Work', color: 'crimson', position: 0, createdAt: 1 },
     { id: 'bm-2', name: 'Read', color: 'azure', position: 1, createdAt: 2 },
@@ -4796,7 +4798,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   expect(bookmarkBtn.getAttribute('aria-pressed')).toBeNull();
   expect(bookmarkBtn.classList.contains('record-favorite')).toBe(true);
   fireEvent.click(bookmarkBtn);
-  const picker = await screen.findByRole('dialog', { name: 'Choose Tag' });
+  const picker = await screen.findByRole('dialog', { name: 'Choose Tags' });
   expect(picker.closest('.clipboard-detail-slot')).toBeTruthy();
   expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
   const initialActive = picker.querySelectorAll('.bookmark-picker-option[data-active="true"]');
@@ -4805,14 +4807,16 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   expect(picker.querySelector('[data-bookmark-action="remove"]')).toBeTruthy();
 
   fireEvent.keyDown(picker, { key: 'ArrowDown', code: 'ArrowDown' });
+  fireEvent.keyDown(picker, { key: ' ', code: 'Space' });
   fireEvent.keyDown(picker, { key: 'Enter', code: 'Enter' });
-  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-2' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose Tag' })).toBeNull());
+  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkIds: ['bm-1', 'bm-2'] }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose Tags' })).toBeNull());
   await waitFor(() => {
     const activeBtn = within(pane()).getByRole('button', { name: 'Tag' });
     expect(activeBtn.getAttribute('aria-haspopup')).toBe('dialog');
     expect(activeBtn.classList.contains('record-favorite')).toBe(true);
-    expect(activeBtn.style.getPropertyValue('--action-bookmark-color')).toBe('var(--bookmark-color-azure)');
+    expect(activeBtn.querySelector('svg.bookmark-gradient-icon')).toBeTruthy();
+    expect(activeBtn.getAttribute('aria-description')).toBe('Tags: Work, Read');
   });
 });
 
