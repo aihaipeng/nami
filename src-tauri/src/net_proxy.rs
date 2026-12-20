@@ -22,6 +22,7 @@ enum ProxyCandidate {
     Invalid,
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn format_static_proxy_candidate(scheme: &str, host: &str, port: i64) -> ProxyCandidate {
     let trimmed = host.trim();
     if trimmed.contains('@') {

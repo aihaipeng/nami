@@ -7,7 +7,7 @@ import {
   validateThemeFile,
   type ThemeFile,
 } from './src/themes/schema.ts';
-import { namiThemesPlugin } from './src/themes/vitePlugin.mjs';
+import { namiThemesPlugin } from './src/themes/vitePlugin.ts';
 
 export default defineConfig({
   plugins: [
@@ -41,6 +41,26 @@ export default defineConfig({
       { test: { name: 'dfx-reliability', include: ['tests/frontend/native-bridge-ui.test.tsx', 'tests/frontend/translation-reliability.test.tsx'] } },
       { test: { name: 'dfx-security', include: ['tests/frontend/translation-security.test.tsx', 'src/shared/input.test.ts'] } },
       { test: { name: 'dfx-compatibility', include: ['tests/frontend/platform-history-ui.test.tsx', 'src/shared/locale.test.ts'] } },
+      {
+        test: {
+          name: 'tooling',
+          environment: 'node',
+          include: [
+            'tests/tools/repo-invariants.test.ts',
+            'tests/tools/record-divider.test.ts',
+            'tests/tools/startup.test.ts',
+            'tests/tools/test-catalog.test.ts',
+            'tests/tools/dev.test.ts',
+            'tests/tools/git-hooks.test.ts',
+            'tests/tools/local-app.test.ts',
+            'tests/tools/benchmark-disk.test.ts',
+            'tests/tools/resource-benchmark.test.ts',
+            'tests/tools/native-ui-unit.test.ts',
+            'tests/tools/portable-ui-unit.test.ts',
+            'tests/native/deep-scroll-probe.test.ts',
+          ],
+        },
+      },
     ],
   },
 });
