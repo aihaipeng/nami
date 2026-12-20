@@ -74,7 +74,17 @@ impl Drop for TempStagingDirGuard {
     }
 }
 
-pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String> {
+#[cfg(unix)]
+fn is_non_posix_chmod_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::Unsupported
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::InvalidInput
+    )
+}
+
+fn create_temp_file(path: &Path, require_strict_mode: bool) -> Result<std::fs::File, String> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -88,16 +98,25 @@ pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String>
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if file
-            .set_permissions(std::fs::Permissions::from_mode(0o600))
-            .is_err()
-        {
-            drop(file);
-            let _ = std::fs::remove_file(path);
-            return Err("backup_export_failed".into());
+        if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+            if require_strict_mode || !is_non_posix_chmod_error(&error) {
+                drop(file);
+                let _ = std::fs::remove_file(path);
+                return Err("backup_export_failed".into());
+            }
         }
     }
+    #[cfg(not(unix))]
+    let _ = require_strict_mode;
     Ok(file)
+}
+
+pub fn create_restricted_temp_file(path: &Path) -> Result<std::fs::File, String> {
+    create_temp_file(path, true)
+}
+
+fn create_publish_temp_file(path: &Path) -> Result<std::fs::File, String> {
+    create_temp_file(path, false)
 }
 
 pub fn is_encrypted_backup(path: &Path) -> Result<bool, String> {
@@ -195,7 +214,7 @@ pub fn publish_backup_snapshot(
     } else {
         let size = export_file_size(staging)?;
         let src = std::fs::File::open(staging).map_err(|_| "backup_export_failed")?;
-        let mut dst = create_restricted_temp_file(&path)?;
+        let mut dst = create_publish_temp_file(&path)?;
         let temp = TempFileGuard(path);
         let copied =
             std::io::copy(&mut src.take(size + 1), &mut dst).map_err(|_| "backup_export_failed")?;
@@ -267,7 +286,7 @@ fn encrypt_backup_file_with_params(
     header[60..72].copy_from_slice(&base_nonce);
 
     let mut src = std::fs::File::open(source).map_err(|_| "backup_export_failed")?;
-    let mut dst = create_restricted_temp_file(destination)?;
+    let mut dst = create_publish_temp_file(destination)?;
 
     let write_result = (|| -> Result<u64, String> {
         dst.write_all(&header).map_err(|_| "backup_export_failed")?;
@@ -3147,6 +3166,44 @@ mod tests {
         assert!(inspect_backup(&special_path).is_ok());
 
         drop(src);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_temp_file_enforces_mode_and_classifies_non_posix_chmod_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for kind in [
+            std::io::ErrorKind::Unsupported,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::InvalidInput,
+        ] {
+            assert!(is_non_posix_chmod_error(&std::io::Error::from(kind)));
+        }
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(!is_non_posix_chmod_error(&std::io::Error::from(kind)));
+        }
+
+        let root = std::env::temp_dir().join(format!("nami-publish-tmp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("backup.tmp");
+        let file = create_publish_temp_file(&target).unwrap();
+        drop(file);
+        let mode = std::fs::symlink_metadata(&target)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            create_publish_temp_file(&target).unwrap_err(),
+            "backup_export_failed"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

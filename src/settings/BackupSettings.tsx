@@ -49,6 +49,10 @@ function errorKey(error: unknown, fallback: 'backupExportFailed' | 'backupImport
   if (code === 'backup_token_expired') return 'backupTokenExpired';
   if (code === 'backup_inside_data_dir') return 'backupInsideDataDir';
   if (code === 'backup_changed') return 'backupChanged';
+  if (code === 'clipboard_image_missing') return 'backupImageMissing';
+  if (code === 'storage_corrupt') return 'backupStorageCorrupt';
+  if (code === 'storage_busy') return 'backupStorageBusy';
+  if (code === 'storage_unavailable') return 'backupStorageUnavailable';
   return fallback;
 }
 
