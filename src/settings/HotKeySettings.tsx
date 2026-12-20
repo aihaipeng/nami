@@ -1,7 +1,10 @@
+import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import { translationShortcutEnabled } from '../shared/contracts';
 import { formatShortcutErrorList, shortcutTitles } from '../shared/shortcuts';
 import { SettingsWarningBanner } from './SettingsField';
+import { useSettingsToast } from './SettingsToast';
 import {
   ShortcutCapture,
   ShortcutRow,
@@ -30,12 +33,33 @@ export function GlobalShortcutsSection({
   native,
 }: Pick<ViewProps, 't' | 'snapshot' | 'native'>) {
   const recorder = useGlobalShortcutRecorder({ snapshot, native, t });
+  const toast = useSettingsToast();
+  const [enablingShortcuts, setEnablingShortcuts] = useState(false);
   const preferences = snapshot.translationPreferences;
   const canUseSelection = snapshot.capabilities.selection;
   const canUseScreenshotTranslation = snapshot.capabilities.screenshotTranslation;
   const { macos, canRecordClipboard } = recorder;
+  const shortcutsDisabled = snapshot.shortcutsDisabled;
 
-  const hasShortcutErrors = snapshot.shortcutErrors.length > 0;
+  useEffect(() => {
+    if (shortcutsDisabled && recorder.recording) {
+      recorder.setRecording(null);
+    }
+  }, [shortcutsDisabled, recorder]);
+
+  async function enableShortcuts() {
+    if (!native || enablingShortcuts) return;
+    setEnablingShortcuts(true);
+    try {
+      await invoke('shortcuts_disabled_set', { disabled: false });
+    } catch {
+      toast.error(t('shortcutsDisabledSaveFailed'));
+    } finally {
+      setEnablingShortcuts(false);
+    }
+  }
+
+  const hasShortcutErrors = !shortcutsDisabled && snapshot.shortcutErrors.length > 0;
   const shortcutErrorMessage = formatShortcutErrorMessage(
     snapshot.shortcutErrors,
     snapshot.showInMenuBar,
@@ -51,11 +75,12 @@ export function GlobalShortcutsSection({
         ? undefined
         : t('platformUnavailable');
     const active = translationShortcutEnabled(preferences, action);
-    const dimmed = !unavailable && !active;
+    const inactive = !unavailable && !active;
+    const dimmed = inactive || (!unavailable && shortcutsDisabled);
     return <div className="settings-search-row" key={action} data-setting-key={`shortcuts.${action}`}>
       <ShortcutRow
         title={title}
-        subtitle={dimmed ? t('shortcutDisabledInTranslation') : undefined}
+        subtitle={inactive ? t('shortcutDisabledInTranslation') : undefined}
         label={t('shortcutActionAriaLabel').replace('{action}', title)}
         binding={preferences.shortcuts[action]}
         macos={macos}
@@ -75,6 +100,20 @@ export function GlobalShortcutsSection({
       <h2 id="global-shortcuts-heading">{t('shortcutsPage')}</h2>
     </div>
 
+    {shortcutsDisabled && <SettingsWarningBanner
+      role="status"
+      standalone
+      message={t('shortcutsDisabledBanner')}
+      action={<button
+        type="button"
+        className="settings-action"
+        disabled={enablingShortcuts}
+        onClick={() => void enableShortcuts()}
+      >
+        {t('shortcutsEnableAction')}
+      </button>}
+    />}
+
     {hasShortcutErrors && <SettingsWarningBanner role="alert" message={shortcutErrorMessage} standalone />}
 
     <div className="settings-group hotkey-group" role="group" aria-labelledby="global-shortcuts-heading">
@@ -83,6 +122,7 @@ export function GlobalShortcutsSection({
           title={t('clipboardOpenHistory')}
           label={t('shortcutActionAriaLabel').replace('{action}', t('clipboardOpenHistory'))}
           unavailable={canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable')}
+          dimmed={canRecordClipboard && shortcutsDisabled}
           binding={snapshot.clipboardBinding}
           macos={macos}
           recording={recorder.recording?.domain === 'clipboard'}

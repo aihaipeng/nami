@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { bridge, calls, emit, mount } from './harness';
+import { bridge, calls, emit, flushFrames, mount } from './harness';
 
 const STYLES_CSS = readFileSync('src/styles.css', 'utf8');
 const SETTINGS_CSS = readFileSync('src/settings/settings.css', 'utf8');
@@ -840,14 +840,18 @@ describe('Settings', () => {
     expect(within(retentionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('omits Restore Defaults buttons across all settings pages except Ignore Pasteboard Types', async () => {
+  it('omits Restore Defaults buttons across all settings pages except Opacity and Ignore Pasteboard Types', async () => {
     await mount('settings');
 
     const content = () => document.querySelector<HTMLElement>('.settings-content')!;
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
 
+    // Appearance keeps only the Opacity Restore Default button (disabled at default 72%).
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
-    expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
+    const opacityReset = within(content()).getAllByRole<HTMLButtonElement>('button', { name: /Restore Default/i });
+    expect(opacityReset).toHaveLength(1);
+    expect(opacityReset[0].textContent).toBe('Restore Default');
+    expect(opacityReset[0].disabled).toBe(true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
@@ -870,12 +874,14 @@ describe('Settings', () => {
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
   });
 
-  it('defaults interface language to English without Follow system and toggles Show in Menu Bar under General', async () => {
+  it('defaults interface language to English without Follow system and toggles Show in Menu Bar under Appearance', async () => {
     const view = await mount('settings');
     const startupSection = screen.getByRole('region', { name: 'Startup & Language' });
 
     const languageTrigger = within(startupSection).getByRole('button', { name: /Interface Language/ });
     expect(languageTrigger.textContent).toContain('English');
+    expect(within(startupSection).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(startupSection).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
     fireEvent.click(languageTrigger);
     const languageOptions = screen.getAllByRole('option').map((option) => option.textContent);
     expect(languageOptions).toEqual(['English', '简体中文']);
@@ -883,19 +889,35 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('option', { name: '简体中文' }));
     await waitFor(() => expect(calls('locale_set').at(-1)?.[1]).toEqual({ locale: 'zh-CN' }));
 
-    const menuBarToggle = within(startupSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in Menu Bar' });
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const menuBarSection = screen.getByRole('region', { name: 'Menu Bar' });
+    const menuBarToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in Menu Bar' });
+    const recentCopyToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Recent Copy in Menu Bar' });
     expect(menuBarToggle.checked).toBe(true);
+    expect(recentCopyToggle.checked).toBe(false);
+    expect(recentCopyToggle.disabled).toBe(false);
+
+    fireEvent.click(recentCopyToggle);
+    await waitFor(() => expect(recentCopyToggle.checked).toBe(true));
+    expect(calls('show_recent_copy_in_menu_bar_set').at(-1)?.[1]).toEqual({ enabled: true });
+
     fireEvent.click(menuBarToggle);
     await waitFor(() => expect(menuBarToggle.checked).toBe(false));
     expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: false });
+    expect(recentCopyToggle.disabled).toBe(true);
+    expect(recentCopyToggle.checked).toBe(true);
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(within(startupSection).queryByRole('alert')).toBeNull();
+    expect(within(menuBarSection).queryByRole('alert')).toBeNull();
 
     await emit('locale_changed', 'zh-CN');
-    const zhToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示' });
+    const zhMenuBarSection = screen.getByRole('region', { name: '菜单栏' });
+    const zhToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示' });
+    const zhRecentToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示最近拷贝' });
     expect(zhToggle.checked).toBe(false);
+    expect(zhRecentToggle.disabled).toBe(true);
     fireEvent.click(zhToggle);
     await waitFor(() => expect(zhToggle.checked).toBe(true));
+    expect(zhRecentToggle.disabled).toBe(false);
     expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: true });
     await emit('locale_changed', 'en');
 
@@ -903,26 +925,37 @@ describe('Settings', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => (
       name === 'show_in_menu_bar_set' ? Promise.reject(new Error('tray_visibility_failed')) : baseInvoke(name, args)
     ));
-    fireEvent.click(within(startupSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
+    fireEvent.click(within(menuBarSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
     const menuBarAlert = await screen.findByRole('alert');
     expect(menuBarAlert.classList.contains('settings-toast')).toBe(true);
-    expect(within(startupSection).queryByRole('alert')).toBeNull();
+    expect(within(menuBarSection).queryByRole('alert')).toBeNull();
+    bridge.invoke.mockImplementation(baseInvoke);
+
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'show_recent_copy_in_menu_bar_set' ? Promise.reject(new Error('tray_title_failed')) : baseInvoke(name, args)
+    ));
+    fireEvent.click(within(menuBarSection).getByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' }));
+    await waitFor(() => expect(screen.getAllByRole('alert').some((el) => el.textContent?.includes('Couldn’t update Show Recent Copy in Menu Bar'))).toBe(true));
     bridge.invoke.mockImplementation(baseInvoke);
     view.unmount();
 
     bridge.snapshot.capabilities.menuBarToggle = false;
     const viewUnsupported = await mount('settings');
-    const unsupportedStartup = screen.getByRole('region', { name: 'Startup & Language' });
-    expect(within(unsupportedStartup).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
-    expect(within(unsupportedStartup).getByText('Not available on this platform yet')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const unsupportedMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
+    expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
+    expect(within(unsupportedMenuBar).getAllByText('Not available on this platform yet')).toHaveLength(2);
     viewUnsupported.unmount();
 
     bridge.snapshot.capabilities.menuBarToggle = true;
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    const storageErrStartup = screen.getByRole('region', { name: 'Startup & Language' });
-    expect(within(storageErrStartup).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
-    expect(within(storageErrStartup).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const storageErrMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
+    expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
+    expect(within(storageErrMenuBar).getAllByText('Storage unavailable')).toHaveLength(2);
   });
 
   it('isolates settings window theme scope, shows shortcut warning on General tab, tracks window focus, and handles Escape close vs dirty input', async () => {
@@ -976,11 +1009,10 @@ describe('Settings', () => {
     vi.useFakeTimers();
     try {
       const launchToggle = screen.getByRole('checkbox', { name: 'Launch at Login' });
-      const menuToggle = screen.getByRole('checkbox', { name: 'Show in Menu Bar' });
 
       fireEvent.click(launchToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-      fireEvent.click(menuToggle);
+      fireEvent.click(launchToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       fireEvent.click(launchToggle);
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
@@ -1131,6 +1163,16 @@ describe('Settings', () => {
       const tabbar = document.querySelector<HTMLElement>('.settings-tabbar')!;
       expect(getComputedStyle(tabbar).display).toBe('grid');
       expect(getComputedStyle(tabbar).paddingTop).toBe('4px');
+      expect(getComputedStyle(tabbar).paddingLeft).toBe('12px');
+      expect(getComputedStyle(tabbar).paddingRight).toBe('12px');
+      const tabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn')!;
+      expect(getComputedStyle(tabBtn).paddingLeft).toBe('2px');
+      expect(getComputedStyle(tabBtn).paddingRight).toBe('2px');
+      const totalProbe = document.createElement('span');
+      totalProbe.className = 'storage-usage-total';
+      document.querySelector('.settings-shell')!.appendChild(totalProbe);
+      expect(getComputedStyle(totalProbe).whiteSpace).toBe('nowrap');
+      totalProbe.remove();
 
       const checkbox = document.querySelector<HTMLInputElement>('.settings-checkbox')!;
       expect(getComputedStyle(checkbox).width).toBe('34px');
@@ -1331,6 +1373,134 @@ describe('Settings', () => {
       expect(getComputedStyle(optionCheck).height).toBe('16px');
 
       view.unmount();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('shows disabled shortcuts banner with dimmed rows and one-click restore under Global Shortcuts', async () => {
+    bridge.snapshot.shortcutsDisabled = true;
+    await mount('settings');
+
+    const shortcutsSection = screen.getByRole('region', { name: 'Shortcuts' });
+    expect(within(shortcutsSection).getByRole('status').textContent).toContain('All shortcuts are disabled');
+
+    const clipboardRow = shortcutsSection.querySelector('[data-setting-key="shortcuts.globalClipboard"] .settings-field')!;
+    expect(clipboardRow.getAttribute('data-dimmed')).toBe('true');
+
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+      name === 'shortcuts_disabled_set' ? Promise.reject(new Error('shortcuts_failed')) : baseInvoke(name, args)
+    ));
+    const enableBtn = within(shortcutsSection).getByRole('button', { name: 'Enable Shortcuts' });
+    fireEvent.click(enableBtn);
+    await waitFor(() => expect(screen.getAllByRole('alert').some((el) => el.textContent?.includes('Couldn’t update shortcuts state'))).toBe(true));
+
+    bridge.invoke.mockImplementation(baseInvoke);
+    fireEvent.click(enableBtn);
+    await waitFor(() => expect(calls('shortcuts_disabled_set').at(-1)?.[1]).toEqual({ disabled: false }));
+    await waitFor(() => expect(within(shortcutsSection).queryByRole('status')).toBeNull());
+    expect(clipboardRow.getAttribute('data-dimmed')).toBeNull();
+  });
+
+  it('previews, commits, and resets Opacity slider under Appearance aligned to the Theme grid, and matches real CSS', async () => {
+    const style = document.createElement('style');
+    style.textContent = `${STYLES_CSS}\n${SETTINGS_CSS}`;
+    document.head.appendChild(style);
+    try {
+      const view = await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+      const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Opacity' });
+      const opacityRow = slider.closest<HTMLElement>('[data-setting-key="appearance.windowOpacity"]')!;
+      const opacityField = opacityRow.querySelector<HTMLElement>('.settings-appearance-inline-row')!;
+      expect(opacityRow.querySelector('.settings-help-trigger')).toBeNull();
+      const control = slider.closest<HTMLElement>('.settings-slider-control')!;
+      const valueLabel = control.querySelector<HTMLElement>('.settings-slider-value')!;
+      const resetButton = within(opacityRow).getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
+      expect(slider.value).toBe('72');
+      expect(slider.getAttribute('aria-valuetext')).toBe('72%');
+      expect(slider.style.getPropertyValue('--slider-ratio')).toBe('0.72');
+      expect(valueLabel.textContent).toBe('72%');
+      expect(resetButton.disabled).toBe(true);
+
+      // Real CSS computed style check for 3-column inline grid alignment with Theme row above.
+      expect(getComputedStyle(opacityField).display).toBe('grid');
+      expect(getComputedStyle(control).display).toBe('flex');
+      expect(getComputedStyle(control).alignItems).toBe('center');
+      expect(getComputedStyle(control).columnGap || getComputedStyle(control).gap).toBe('10px');
+      expect(getComputedStyle(control).width).toBe('188px');
+      expect(getComputedStyle(control).justifySelf).toBe('center');
+      expect(getComputedStyle(slider).width).toBe('144px');
+      expect(getComputedStyle(slider).height).toBe('16px');
+      expect(getComputedStyle(valueLabel).width).toBe('34px');
+      expect(getComputedStyle(valueLabel).textAlign).toBe('right');
+      expect(getComputedStyle(valueLabel).fontSize).toBe('11.5px');
+      expect(getComputedStyle(valueLabel).fontWeight).toBe('500');
+      expect(getComputedStyle(resetButton).justifySelf).toBe('end');
+      expect(getComputedStyle(resetButton).marginInlineEnd).toBe('-8px');
+
+      // Dragging emits lightweight preview without persisting to SQLite and enables Restore Default.
+      fireEvent.input(slider, { target: { value: '45' } });
+      expect(slider.value).toBe('45');
+      expect(slider.getAttribute('aria-valuetext')).toBe('45%');
+      expect(slider.style.getPropertyValue('--slider-ratio')).toBe('0.45');
+      expect(valueLabel.textContent).toBe('45%');
+      expect(resetButton.disabled).toBe(false);
+      await flushFrames();
+      expect(calls('window_opacity_preview').at(-1)?.[1]).toEqual({ opacity: 45 });
+      expect(calls('window_opacity_set')).toHaveLength(0);
+
+      // Releasing (native change event) commits once.
+      await act(async () => {
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await waitFor(() => expect(calls('window_opacity_set').at(-1)?.[1]).toEqual({ opacity: 45 }));
+
+      // Restore Default button resets opacity back to 72% and disables itself.
+      fireEvent.click(resetButton);
+      await waitFor(() => expect(calls('window_opacity_set').at(-1)?.[1]).toEqual({ opacity: 72 }));
+      expect(slider.value).toBe('72');
+      expect(valueLabel.textContent).toBe('72%');
+      expect(resetButton.disabled).toBe(true);
+
+      // External event syncs slider value and label.
+      await emit('window_opacity_changed', 88);
+      expect(slider.value).toBe('88');
+      expect(slider.getAttribute('aria-valuetext')).toBe('88%');
+      expect(valueLabel.textContent).toBe('88%');
+      expect(resetButton.disabled).toBe(false);
+
+      // Failed commit reverts slider, sends rollback preview, and shows toast.
+      const baseInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+        name === 'window_opacity_set' ? Promise.reject(new Error('save_failed')) : baseInvoke(name, args)
+      ));
+      fireEvent.input(slider, { target: { value: '30' } });
+      await act(async () => {
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await waitFor(() => expect(screen.getAllByRole('alert').length).toBeGreaterThan(0));
+      expect(slider.value).toBe('88');
+      expect(valueLabel.textContent).toBe('88%');
+      expect(calls('window_opacity_preview').at(-1)?.[1]).toEqual({ opacity: 88 });
+      bridge.invoke.mockImplementation(baseInvoke);
+
+      // Escape closes settings even when the range slider is focused.
+      slider.focus();
+      fireEvent.keyDown(slider, { key: 'Escape', code: 'Escape' });
+      expect(bridge.close).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      // storageError hides the slider and shows Storage unavailable badge.
+      bridge.snapshot.storageError = 'storage_unavailable';
+      const errView = await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      const themeSection = screen.getByRole('region', { name: 'Theme & Appearance' });
+      expect(within(themeSection).queryByRole('slider', { name: 'Opacity' })).toBeNull();
+      expect(within(themeSection).queryByRole('button', { name: 'Restore Default' })).toBeNull();
+      expect(within(themeSection).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
+      errView.unmount();
     } finally {
       style.remove();
     }

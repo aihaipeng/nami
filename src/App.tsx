@@ -5,7 +5,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { initialSnapshot, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { initialSnapshot, normalizeWindowOpacity, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
 import type { BookmarkGroup } from './shared/bookmarks';
 import { normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/runtimeLanguages';
@@ -37,11 +37,21 @@ function currentTarget(): ViewTarget {
   return value === 'clipboard' || value === 'clipboard-detail' || value === 'settings' ? value : 'translation';
 }
 
+function applyWindowTintAlpha(opacity: number) {
+  document.documentElement.style.setProperty(
+    '--window-tint-alpha',
+    String(Math.max(0.3, normalizeWindowOpacity(opacity) / 100)),
+  );
+}
+
 function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): boolean {
   return current.launchAtLogin === refreshed.launchAtLogin
     && current.showInMenuBar === refreshed.showInMenuBar
+    && current.showRecentCopyInMenuBar === refreshed.showRecentCopyInMenuBar
+    && current.shortcutsDisabled === refreshed.shortcutsDisabled
     && current.appearance === refreshed.appearance
     && current.theme === refreshed.theme
+    && current.windowOpacity === refreshed.windowOpacity
     && current.windowPositionMode === refreshed.windowPositionMode
     && current.accessibility === refreshed.accessibility
     && current.screenRecording === refreshed.screenRecording
@@ -78,6 +88,7 @@ export default function App() {
     let latestLocale: Locale | undefined;
     let latestAppearance: AppearanceMode | undefined;
     let latestTheme: ThemeId | undefined;
+    let latestWindowOpacity: number | undefined;
     let latestWindowPositionMode: WindowPositionMode | undefined;
     let latestEngine: AppSnapshot['translationEngine'] | undefined;
     let latestPreferences: TranslationPreferences | undefined;
@@ -88,6 +99,8 @@ export default function App() {
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
     let latestShowInMenuBar: boolean | undefined;
+    let latestShowRecentCopyInMenuBar: boolean | undefined;
+    let latestShortcutsDisabled: boolean | undefined;
     async function connect() {
       const viewChunk = preloadTarget(currentTarget());
       viewChunk.catch(() => undefined);
@@ -122,6 +135,8 @@ export default function App() {
         () => listen<boolean>('clipboard_capture_changed', ({ payload }) => { latestCapture = payload; if (!disposed) setSnapshot((current) => ({ ...current, clipboardCaptureEnabled: payload })); }),
         () => listen<boolean>('launch_at_login_changed', ({ payload }) => { latestLaunchAtLogin = payload; if (!disposed) setSnapshot((current) => ({ ...current, launchAtLogin: payload })); }),
         () => listen<boolean>('show_in_menu_bar_changed', ({ payload }) => { latestShowInMenuBar = payload; if (!disposed) setSnapshot((current) => ({ ...current, showInMenuBar: payload })); }),
+        () => listen<boolean>('show_recent_copy_in_menu_bar_changed', ({ payload }) => { latestShowRecentCopyInMenuBar = payload; if (!disposed) setSnapshot((current) => ({ ...current, showRecentCopyInMenuBar: payload })); }),
+        () => listen<boolean>('shortcuts_disabled_changed', ({ payload }) => { latestShortcutsDisabled = payload; if (!disposed) setSnapshot((current) => ({ ...current, shortcutsDisabled: payload })); }),
         () => listen<AppSnapshot['clipboardRecordingTypes']>('clipboard_recording_types_changed', ({ payload }) => {
           latestRecordingTypes = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, clipboardRecordingTypes: payload }));
@@ -156,6 +171,11 @@ export default function App() {
           latestTheme = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, theme: payload }));
         }),
+        () => listen<number>('window_opacity_changed', ({ payload }) => {
+          const normalized = normalizeWindowOpacity(payload);
+          latestWindowOpacity = normalized;
+          if (!disposed) setSnapshot((current) => ({ ...current, windowOpacity: normalized }));
+        }),
         () => listen<WindowPositionMode>('window_position_mode_changed', ({ payload }) => {
           latestWindowPositionMode = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, windowPositionMode: payload }));
@@ -181,12 +201,14 @@ export default function App() {
         if (!disposed) {
           const resolvedAppearance = latestAppearance ?? data.appearance;
           const resolvedTheme = latestTheme ?? data.theme;
+          const resolvedWindowOpacity = normalizeWindowOpacity(latestWindowOpacity ?? data.windowOpacity);
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
           document.documentElement.dataset.appearance = resolvedAppearance ?? 'system';
           document.documentElement.dataset.theme = normalizeThemeId(resolvedTheme);
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, appearance: resolvedAppearance, theme: resolvedTheme, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          applyWindowTintAlpha(resolvedWindowOpacity);
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, appearance: resolvedAppearance, theme: resolvedTheme, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -224,6 +246,10 @@ export default function App() {
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = normalizeThemeId(snapshot.theme);
   }, [snapshot.theme]);
+
+  useLayoutEffect(() => {
+    applyWindowTintAlpha(snapshot.windowOpacity);
+  }, [snapshot.windowOpacity]);
 
   const command = useCallback(async (name: string, args?: Record<string, unknown>) => {
     setError(false);
@@ -267,6 +293,7 @@ export default function App() {
       if (name === 'locale_set') setSnapshot((value) => ({ ...value, locale: args?.locale as Locale }));
       if (name === 'appearance_set') setSnapshot((value) => ({ ...value, appearance: args?.mode as AppearanceMode }));
       if (name === 'theme_set') setSnapshot((value) => ({ ...value, theme: normalizeThemeId(args?.theme as string | undefined) }));
+      if (name === 'window_opacity_preview' || name === 'window_opacity_set') setSnapshot((value) => ({ ...value, windowOpacity: normalizeWindowOpacity(args?.opacity) }));
       if (name === 'window_position_mode_set') setSnapshot((value) => ({ ...value, windowPositionMode: args?.mode as WindowPositionMode }));
       if (name === 'translation_preferences_set') setSnapshot((value) => {
         const current = value.translationPreferences;
@@ -313,7 +340,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch (err) {
       if (targetRef.current === 'settings') throw err;
@@ -332,6 +359,7 @@ export default function App() {
       event.stopPropagation();
       return;
     }
+    if (snapshot.shortcutsDisabled) return;
     const preferences = snapshot.translationPreferences;
     if (!translationShortcutEnabled(preferences, 'openSettings') || event.defaultPrevented || event.isComposing || event.keyCode === 229 || editsText(event)
       || !matchesBinding(preferences.shortcuts.openSettings, event)) return;

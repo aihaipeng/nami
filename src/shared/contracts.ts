@@ -9,6 +9,16 @@ import type { ThemeId } from '../themes/schema';
 export type { ThemeId, DeleteConfirmPolicy, SmartViewsOptions, SmartViewsPatch };
 export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
+export const DEFAULT_WINDOW_OPACITY = 72;
+export const MIN_WINDOW_OPACITY = 0;
+export const MAX_WINDOW_OPACITY = 100;
+
+export function normalizeWindowOpacity(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_WINDOW_OPACITY;
+  }
+  return Math.min(MAX_WINDOW_OPACITY, Math.max(MIN_WINDOW_OPACITY, Math.round(value)));
+}
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
 export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
@@ -183,9 +193,11 @@ export interface AppSnapshot {
   locale: Locale;
   appearance: AppearanceMode;
   theme: ThemeId;
+  windowOpacity: number;
   windowPositionMode: WindowPositionMode;
   launchAtLogin: boolean;
   showInMenuBar: boolean;
+  showRecentCopyInMenuBar: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
   appleLanguages?: CatalogLanguage[];
@@ -201,6 +213,7 @@ export interface AppSnapshot {
   screenRecording: boolean;
   fullDiskAccess: boolean;
   shortcutErrors: string[];
+  shortcutsDisabled: boolean;
   window: WindowState;
 }
 
@@ -226,9 +239,12 @@ export const initialSnapshot: AppSnapshot = {
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
+  windowOpacity: DEFAULT_WINDOW_OPACITY,
   windowPositionMode: 'mouse',
   launchAtLogin: true,
   showInMenuBar: true,
+  showRecentCopyInMenuBar: false,
+  shortcutsDisabled: false,
   translationEngine: 'edge',
   translationPreferences: {
     engine: 'edge',

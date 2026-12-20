@@ -145,7 +145,7 @@ function isEditableFocused(target: EventTarget | null): boolean {
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   if (target instanceof HTMLInputElement) {
-    return target.type !== 'checkbox' && target.type !== 'radio' && target.type !== 'button' && target.type !== 'submit';
+    return target.type !== 'checkbox' && target.type !== 'radio' && target.type !== 'range' && target.type !== 'button' && target.type !== 'submit';
   }
   return false;
 }
@@ -181,7 +181,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const [windowFocused, setWindowFocused] = useState(() => (typeof document === 'undefined' ? true : document.hasFocus()));
   const [openLanguage, setOpenLanguage] = useState(false);
   const [savingLaunch, setSavingLaunch] = useState(false);
-  const [savingMenuBar, setSavingMenuBar] = useState(false);
   const [openingGithub, setOpeningGithub] = useState(false);
   const [openingEmail, setOpeningEmail] = useState(false);
   const [storageRefreshSignal, setStorageRefreshSignal] = useState(0);
@@ -404,14 +403,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     finally { setSavingLaunch(false); }
   }
 
-  async function saveShowInMenuBar(visible: boolean) {
-    if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
-    setSavingMenuBar(true);
-    try { await invoke('show_in_menu_bar_set', { visible }); }
-    catch { toast.error(t('showInMenuBarFailed')); }
-    finally { setSavingMenuBar(false); }
-  }
-
   async function openGithub() {
     if (openingGithub) return;
     if (!native) {
@@ -438,26 +429,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     finally { setOpeningEmail(false); }
   }
 
-  function renderShowInMenuBarControl() {
-    if (!native || !snapshot.capabilities.menuBarToggle) {
-      return <span className="settings-badge">{t('platformUnavailable')}</span>;
-    }
-    if (snapshot.storageError) {
-      return <span className="settings-badge">{t('storageUnavailable')}</span>;
-    }
-    return <input
-      id="show-in-menu-bar"
-      type="checkbox"
-      className="settings-checkbox"
-      checked={snapshot.showInMenuBar}
-      aria-disabled={savingMenuBar || undefined}
-      onChange={(event) => void saveShowInMenuBar(event.target.checked)}
-    />;
-  }
-
   const pageTitle = t(settingsPageTitleKey(page));
   const shortcutWarningText = t(snapshot.showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
-  const showInMenuBarInteractive = native && snapshot.capabilities.menuBarToggle && !snapshot.storageError;
   const showTitlebar = snapshot.capabilities.nativeChrome || snapshot.capabilities.platform === 'macos';
 
   return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'}>
@@ -523,14 +496,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                   {native && snapshot.capabilities.launchAtLogin
                     ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
                     : <span className="settings-badge">{t('platformUnavailable')}</span>}
-                </SettingsField>
-              </div>
-              <div className="settings-search-row" data-setting-key="general.showInMenuBar">
-                <SettingsField
-                  htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
-                  label={t('showInMenuBar')}
-                >
-                  {renderShowInMenuBarControl()}
                 </SettingsField>
               </div>
               <div className="settings-search-row" data-setting-key="general.locale">

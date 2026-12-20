@@ -131,6 +131,16 @@ beforeEach(() => {
       deliver('show_in_menu_bar_changed', bridge.snapshot.showInMenuBar);
       return bridge.snapshot.showInMenuBar;
     }
+    if (name === 'show_recent_copy_in_menu_bar_set') {
+      bridge.snapshot.showRecentCopyInMenuBar = Boolean((args as { enabled: boolean }).enabled);
+      deliver('show_recent_copy_in_menu_bar_changed', bridge.snapshot.showRecentCopyInMenuBar);
+      return bridge.snapshot.showRecentCopyInMenuBar;
+    }
+    if (name === 'shortcuts_disabled_set') {
+      bridge.snapshot.shortcutsDisabled = Boolean((args as { disabled: boolean }).disabled);
+      deliver('shortcuts_disabled_changed', bridge.snapshot.shortcutsDisabled);
+      return bridge.snapshot.shortcutsDisabled;
+    }
     if (name === 'appearance_set') {
       const mode = (args as { mode: typeof bridge.snapshot.appearance }).mode;
       bridge.snapshot.appearance = mode;
@@ -141,6 +151,15 @@ beforeEach(() => {
       const theme = (args as { theme: typeof bridge.snapshot.theme }).theme;
       bridge.snapshot.theme = theme;
       deliver('theme_changed', theme);
+      return;
+    }
+    if (name === 'window_opacity_preview') {
+      return undefined;
+    }
+    if (name === 'window_opacity_set') {
+      const opacity = Number((args as { opacity: number }).opacity);
+      bridge.snapshot.windowOpacity = opacity;
+      deliver('window_opacity_changed', opacity);
       return;
     }
     if (name === 'window_position_mode_set') {
@@ -263,6 +282,7 @@ beforeEach(() => {
     if (name === 'window_start_drag') return undefined;
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_ready') return undefined;
+    if (name === 'clipboard_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;
     if (name === 'proxy_detect_system') return null;
     if (name === 'translation_preferences_set') {

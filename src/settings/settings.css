@@ -79,6 +79,11 @@ html:root[data-window="settings"][data-theme] {
   --s-switch-knob: #ffffff;
   --s-switch-knob-on: #ffffff;
   --s-switch-unfocused-on: rgb(0 0 0 / 28%);
+  --s-slider-track: rgb(0 0 0 / 12%);
+  --s-slider-fill: rgb(0 122 255 / 78%);
+  --s-slider-thumb-bg: #ffffff;
+  --s-slider-thumb-border: rgb(0 0 0 / 16%);
+  --s-slider-thumb-shadow: 0 0.5px 1px rgb(0 0 0 / 14%), 0 1.5px 3.5px rgb(0 0 0 / 14%);
   --s-sv-check-border: rgb(0 0 0 / 22%);
   --s-sv-check-border-hover: rgb(0 0 0 / 40%);
   --s-sv-check-border-checked: rgb(0 0 0 / 28%);
@@ -204,6 +209,11 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   --s-switch-knob: #f5f5f7;
   --s-switch-knob-on: #f5f5f7;
   --s-switch-unfocused-on: #52555e;
+  --s-slider-track: rgb(255 255 255 / 14%);
+  --s-slider-fill: rgb(76 162 255 / 72%);
+  --s-slider-thumb-bg: #f4f4f6;
+  --s-slider-thumb-border: rgb(255 255 255 / 22%);
+  --s-slider-thumb-shadow: 0 1px 3px rgb(0 0 0 / 48%), inset 0 0.5px 0 rgb(255 255 255 / 65%);
   --s-sv-check-border: rgb(255 255 255 / 22%);
   --s-sv-check-border-hover: rgb(255 255 255 / 42%);
   --s-sv-check-border-checked: rgb(255 255 255 / 28%);
@@ -326,6 +336,11 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
     --s-switch-knob: #f5f5f7;
     --s-switch-knob-on: #f5f5f7;
     --s-switch-unfocused-on: #52555e;
+  --s-slider-track: rgb(255 255 255 / 14%);
+  --s-slider-fill: rgb(76 162 255 / 72%);
+  --s-slider-thumb-bg: #f4f4f6;
+  --s-slider-thumb-border: rgb(255 255 255 / 22%);
+  --s-slider-thumb-shadow: 0 1px 3px rgb(0 0 0 / 48%), inset 0 0.5px 0 rgb(255 255 255 / 65%);
     --s-sv-check-border: rgb(255 255 255 / 22%);
     --s-sv-check-border-hover: rgb(255 255 255 / 42%);
     --s-sv-check-border-checked: rgb(255 255 255 / 28%);
@@ -410,7 +425,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 4px;
-  padding: 4px 18px 8px;
+  padding: 4px 12px 8px;
   background: var(--s-page-bg);
   user-select: none;
   -webkit-user-select: none;
@@ -423,7 +438,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 7px 4px 6px;
+  padding: 7px 2px 6px;
   border: 0;
   border-radius: 10px;
   background: transparent;
@@ -1083,6 +1098,14 @@ html:root[data-window="settings"] *:focus-visible {
   box-shadow: 0 0 0 2px var(--s-card-opaque), 0 0 0 3.5px var(--s-accent);
 }
 
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-slider:not(:disabled):focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 2px var(--s-card-opaque), 0 0 0 3.5px var(--s-accent);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-slider:not(:disabled):focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 2px var(--s-card-opaque), 0 0 0 3.5px var(--s-accent);
+}
+
 :where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-sv-check:not(:disabled):not([aria-disabled=true]):focus-visible {
   border-color: var(--s-accent);
   box-shadow: 0 0 0 2px var(--s-accent-bg);
@@ -1332,13 +1355,19 @@ html:root[data-window="settings"] *:focus-visible {
   justify-self: start;
 }
 
-.settings-appearance-inline-row > .appearance-theme-dots {
+.settings-appearance-inline-row > .appearance-theme-dots,
+.settings-appearance-inline-row > .settings-slider-control {
   justify-self: center;
 }
 
 .settings-appearance-inline-row > .settings-dropdown,
+.settings-appearance-inline-row > .settings-action,
 .settings-appearance-inline-row > .settings-badge {
   justify-self: end;
+}
+
+.settings-shell .settings-appearance-inline-row > .settings-action {
+  margin-inline-end: -8px;
 }
 
 .appearance-theme-dots {
@@ -1369,6 +1398,98 @@ html:root[data-window="settings"] *:focus-visible {
 
 :where(:root:not([data-focus-modality=pointer])) .appearance-theme-dot:focus-visible {
   box-shadow: inset 0 0 0 1px var(--s-swatch-border), 0 0 0 2px var(--s-card-bg), 0 0 0 3.5px var(--s-accent);
+}
+
+/* Opacity Slider */
+.settings-slider-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 188px;
+  flex: none;
+}
+
+.settings-slider {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 144px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+}
+
+.settings-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--s-slider-fill) 0%,
+    var(--s-slider-fill) calc(8px + (100% - 16px) * var(--slider-ratio, 0.72)),
+    var(--s-slider-track) calc(8px + (100% - 16px) * var(--slider-ratio, 0.72)),
+    var(--s-slider-track) 100%
+  );
+}
+
+.settings-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 999px;
+  background: var(--s-slider-thumb-bg);
+  border: 0.5px solid var(--s-slider-thumb-border);
+  box-shadow: var(--s-slider-thumb-shadow);
+}
+
+.settings-slider:not(:disabled):active::-webkit-slider-thumb {
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 0.5px 0 rgb(255 255 255 / 80%);
+}
+
+.settings-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--s-slider-track);
+}
+
+.settings-slider::-moz-range-progress {
+  height: 3px;
+  border-radius: 999px;
+  background: var(--s-slider-fill);
+}
+
+.settings-slider::-moz-range-thumb {
+  width: 16px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--s-slider-thumb-bg);
+  border: 0.5px solid var(--s-slider-thumb-border);
+  box-shadow: var(--s-slider-thumb-shadow);
+}
+
+.settings-slider:not(:disabled):active::-moz-range-thumb {
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 0.5px 0 rgb(255 255 255 / 80%);
+}
+
+.settings-slider:disabled {
+  cursor: default;
+  opacity: .4;
+}
+
+.settings-slider-value {
+  width: 34px;
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--s-text-secondary);
+  flex: none;
 }
 
 /* Smart Views Inline Accordion Sub-Card */
@@ -1884,6 +2005,7 @@ html[data-appearance="dark"] .settings-segmented-btn[aria-selected="true"] {
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .storage-usage-dot {
@@ -2237,6 +2359,10 @@ html[data-appearance="dark"] .settings-segmented-btn[aria-selected="true"] {
 .settings-shell[data-window-focused=false] .settings-checkbox:checked {
   border-color: var(--s-switch-unfocused-on);
   background: var(--s-switch-unfocused-on);
+}
+
+.settings-shell[data-window-focused=false] .settings-slider {
+  --s-slider-fill: var(--s-switch-unfocused-on);
 }
 
 .settings-shell[data-window-focused=false] .settings-action:not(.settings-about-icon-btn) {
