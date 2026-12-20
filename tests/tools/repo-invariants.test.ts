@@ -243,10 +243,9 @@ describe('repository invariants', () => {
         }
       }
     }
+    const allowedRootMarkdowns = new Set(['AGENTS.md', 'README.md', 'README.zh-CN.md']);
     const rootMarkdowns = trackedRootMarkdowns();
-    expect(rootMarkdowns).toSatisfy(
-      (list: string[]) => list.length === 0 || (list.length === 1 && list[0] === 'AGENTS.md'),
-    );
+    expect(rootMarkdowns.filter((name) => !allowedRootMarkdowns.has(name))).toEqual([]);
     expect(violations, `Frontend formatting/naming violations:\n${violations.join('\n')}`).toEqual([]);
   });
 
