@@ -539,7 +539,7 @@ async fn text(
     if !background_epoch_active(app, expected_epoch) {
         return Err("cancelled".into());
     }
-    let (record, directory_paths, persisted) = clipboard_runtime::database(app, move |db| {
+    let (record, directory_paths, persisted) = clipboard_runtime::database_read(app, move |db| {
         let record = db.clipboard_record(&id)?;
         let directory_paths = if record.kind == "files" {
             db.clipboard_directory_paths(&id)?
@@ -581,7 +581,8 @@ async fn text(
             if is_ocr_image {
                 let id = record_for_ocr.id.clone();
                 if let Some(text) =
-                    clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&id)).await?
+                    clipboard_runtime::database_read(app, move |db| db.clipboard_ocr_text(&id))
+                        .await?
                 {
                     return Ok(text);
                 }
@@ -641,7 +642,7 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     if !platform::capabilities().image_ocr {
         return Err("platform_unavailable".into());
     }
-    let (record, directory_paths, persisted) = clipboard_runtime::database(app, move |db| {
+    let (record, directory_paths, persisted) = clipboard_runtime::database_read(app, move |db| {
         let record = db.clipboard_record(&id)?;
         let directory_paths = if record.kind == "files" {
             db.clipboard_directory_paths(&id)?
@@ -662,7 +663,7 @@ pub(crate) async fn extract_for_detail(app: &AppHandle, id: String) -> Result<St
     let (explicit_guard, vision_turn) = acquire_vision_work(&state, false).await;
     let record_id = record.id.clone();
     if let Some(text) =
-        clipboard_runtime::database(app, move |db| db.clipboard_ocr_text(&record_id)).await?
+        clipboard_runtime::database_read(app, move |db| db.clipboard_ocr_text(&record_id)).await?
     {
         return Ok(text);
     }

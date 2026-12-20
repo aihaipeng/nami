@@ -1295,7 +1295,7 @@ pub async fn clipboard_record_use(
                 false,
             ));
         }
-        let version = match platform::write_clipboard(&payload) {
+        let version = match platform::write_clipboard_preverified(&payload) {
             Ok(version) => version,
             Err((code, version)) => {
                 return Err((
@@ -1494,7 +1494,7 @@ async fn clipboard_record_copy_inner(
                 platform::clipboard_version(),
             ));
         }
-        let version = match platform::write_clipboard(&payload) {
+        let version = match platform::write_clipboard_preverified(&payload) {
             Ok(version) => version,
             Err((code, version)) => {
                 return Err(OperationResult::failed(
@@ -1923,6 +1923,9 @@ pub async fn translation_preferences_set(
         window_position_mode,
         result_order,
     };
+    if window.label() != "settings" && patch.has_settings_only_fields() {
+        return Err("forbidden".into());
+    }
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let mut preferences = nami::lock_or_recover(&state.translation_preferences).clone();

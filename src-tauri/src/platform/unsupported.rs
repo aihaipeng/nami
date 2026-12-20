@@ -213,6 +213,12 @@ pub fn write_clipboard(_: &super::ClipboardPayload) -> Result<i64, (&'static str
     Err((UNAVAILABLE, None))
 }
 
+pub fn write_clipboard_preverified(
+    _: &super::ClipboardPayload,
+) -> Result<i64, (&'static str, Option<i64>)> {
+    Err((UNAVAILABLE, None))
+}
+
 pub fn prepare_image_paste(payload: super::ClipboardPayload) -> super::ClipboardPayload {
     payload
 }

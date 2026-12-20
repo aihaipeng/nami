@@ -50,6 +50,7 @@ pub(crate) struct SchemaFlags {
 pub struct HistoryDatabase {
     connection: Connection,
     clipboard_total_records: usize,
+    read_only_total_cache: Cell<Option<(i64, usize)>>,
     schema_flags: Cell<Option<SchemaFlags>>,
     blob_root: Option<PathBuf>,
     read_only: bool,
@@ -524,6 +525,7 @@ impl HistoryDatabase {
         Ok(Self {
             connection,
             clipboard_total_records,
+            read_only_total_cache: Cell::new(None),
             schema_flags: Cell::new(None),
             blob_root,
             read_only: false,
@@ -556,6 +558,7 @@ impl HistoryDatabase {
         Ok(Self {
             connection,
             clipboard_total_records: 0,
+            read_only_total_cache: Cell::new(None),
             schema_flags: Cell::new(None),
             blob_root: resolve_blob_root_for_db(path),
             read_only: true,
