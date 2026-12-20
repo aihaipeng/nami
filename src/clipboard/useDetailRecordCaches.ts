@@ -166,7 +166,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
       deleteSmartTabCacheEntry(key);
     }
     const value = compute();
-    const bytes = estimateSmartTabValueBytes(value);
+    const bytes = estimateSmartTabValueBytes(value) + rawText.length * 2;
     if (bytes <= MAX_SMART_TAB_CACHE_BYTES) {
       cache.set(key, { recordId, tabKey, rawText, value, bytes });
       smartTabCacheBytesRef.current += bytes;

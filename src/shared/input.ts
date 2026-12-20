@@ -1,7 +1,19 @@
 export function inputWithinLimits(text: string): boolean {
   if (text.length > 100_000) return false;
-  const lines = text.split(/\r\n|\n|\r/);
-  return lines.length <= 2_000;
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch === 13) {
+      if (text.charCodeAt(i + 1) === 10) i += 1;
+      lines += 1;
+    } else if (ch === 10) {
+      lines += 1;
+    } else {
+      continue;
+    }
+    if (lines > 2_000) return false;
+  }
+  return true;
 }
 
 export const clipboardSamples = [

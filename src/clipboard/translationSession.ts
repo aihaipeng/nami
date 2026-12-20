@@ -37,6 +37,7 @@ export type { PartialTranslation };
 export type ClipboardTranslationContext = { recordId: string; text: string; error: string | null };
 
 function resolveClipboardTableTranslation(text: string): TableTranslationInput | undefined {
+  if (!text.includes('\t')) return undefined;
   const { smart } = analyzeDetailText(text);
   if (smart?.kind !== 'table') return undefined;
   const parsed = parseTableData(text, smart.format);

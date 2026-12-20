@@ -765,12 +765,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++operation.current; }; }, []);
   useEffect(() => { clearTranslateHoverLock(false); cancelHoverPreview(); cancelHoverSelect(); cancelRepeatSelect(); closeMenu(); clearNoteReveal(); middlePressId.current = null; }, [query, bookmarkId, kindFilter, clearTranslateHoverLock, cancelHoverPreview, cancelHoverSelect, cancelRepeatSelect, closeMenu, clearNoteReveal]);
   useEffect(() => {
+    if (!menuOpen) return;
     const dismiss = (event: Event) => {
       if (!(event.target instanceof Element && event.target.closest('.record-context-menu-keys'))) closeMenu();
     };
     window.addEventListener('scroll', dismiss, true);
     return () => window.removeEventListener('scroll', dismiss, true);
-  }, [closeMenu]);
+  }, [menuOpen, closeMenu]);
   const prevRecordsSession = useRef(snapshot.window.recordsSession);
   useLayoutEffect(() => {
     const sessionChanged = prevRecordsSession.current !== snapshot.window.recordsSession;
@@ -2058,6 +2059,17 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const canClearHistory = native && !snapshot.storageError && !clipboard.writeError && !isUnfilteredEmpty;
   const showErrorRetry = !clipboard.searchError || clipboard.searchError === 'timeout';
   const panelStyle = useMemo(() => ({ '--clipboard-image-height': `${imageHeight}px` } as CSSProperties), [imageHeight]);
+  const ordinaryTabStopId = pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId;
+  const virtualItems = useMemo(() => ({
+    items: ordinary,
+    allItems: allUnpinned,
+    itemKey: clipboardRecordKey,
+    renderItem: renderRow,
+    estimateItemHeight: estimateClipboardItemHeight,
+    tabStopId: ordinaryTabStopId,
+    resetKey: String(imageHeight),
+  }), [ordinary, allUnpinned, renderRow, ordinaryTabStopId, imageHeight]);
+
   return <div className="clipboard-panel-host">
     <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
     <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
@@ -2102,15 +2114,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       activeDragId={reorder.activeDragId}
       onVirtualWindowSync={reorder.syncVirtualWindow}
       virtualRange={virtualRange}
-      virtualItems={{
-        items: ordinary,
-        allItems: allUnpinned,
-        itemKey: clipboardRecordKey,
-        renderItem: renderRow,
-        estimateItemHeight: estimateClipboardItemHeight,
-        tabStopId: pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId,
-        resetKey: String(imageHeight),
-      }}
+      virtualItems={virtualItems}
       onNearEnd={loadNearEnd}
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty">
