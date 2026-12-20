@@ -1331,6 +1331,13 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
     connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_order ON clipboard_records(kind,is_pinned DESC,created_at DESC,sequence DESC);
         CREATE INDEX IF NOT EXISTS clipboard_kind_favorites ON clipboard_records(kind,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);
         CREATE INDEX IF NOT EXISTS clipboard_retention_date ON clipboard_records(is_favorite,is_pinned,date,sequence);").map_err(storage_error)?;
+    if has_column(connection, "clipboard_records", "title")? {
+        connection
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS clipboard_nonempty_titles ON clipboard_records(sequence) WHERE title != '';",
+            )
+            .map_err(storage_error)?;
+    }
     if has_column(connection, "clipboard_records", "text_subtype")? {
         connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_order ON clipboard_records(kind,text_subtype,is_pinned DESC,created_at DESC,sequence DESC);
             CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites ON clipboard_records(kind,text_subtype,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)?;
@@ -2325,8 +2332,25 @@ impl HistoryDatabase {
                 .map_err(storage_error)
                 .map(|count| count as usize)
         };
-        let total_records = if needle.is_empty() && unfiltered && !self.read_only {
-            self.clipboard_total_records
+        let total_records = if needle.is_empty() && unfiltered {
+            if !self.read_only {
+                self.clipboard_total_records
+            } else {
+                let data_version: i64 = self
+                    .connection
+                    .pragma_query_value(None, "data_version", |row| row.get(0))
+                    .map_err(storage_error)?;
+                match self.read_only_total_cache.get() {
+                    Some((cached_version, cached_total)) if cached_version == data_version => {
+                        cached_total
+                    }
+                    _ => {
+                        let count = count_rows(pin, unfiltered)?;
+                        self.read_only_total_cache.set(Some((data_version, count)));
+                        count
+                    }
+                }
+            }
         } else {
             count_rows(pin, unfiltered)?
         };
@@ -7210,7 +7234,7 @@ mod tests {
         db.clipboard_update("edit", "favorite").unwrap();
         db.connection
             .execute_batch(
-                "DROP TABLE clipboard_text_formatting; DROP TABLE clipboard_ocr_search; DROP TABLE clipboard_ocr; DROP TABLE clipboard_title_search; DROP TABLE clipboard_titles; DROP TABLE clipboard_file_representations; DROP INDEX clipboard_image_resources; ALTER TABLE clipboard_records DROP COLUMN title; PRAGMA user_version=3;",
+                "DROP TABLE clipboard_text_formatting; DROP TABLE clipboard_ocr_search; DROP TABLE clipboard_ocr; DROP TABLE clipboard_title_search; DROP TABLE clipboard_titles; DROP TABLE clipboard_file_representations; DROP INDEX clipboard_image_resources; DROP INDEX clipboard_nonempty_titles; ALTER TABLE clipboard_records DROP COLUMN title; PRAGMA user_version=3;",
             )
             .unwrap();
         drop(db);

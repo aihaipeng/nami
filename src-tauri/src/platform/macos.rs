@@ -3406,11 +3406,26 @@ struct CachedAppPresentation {
     bundle_id: Option<String>,
     name: Option<String>,
     icon_png: Option<Vec<u8>>,
+    icon_data_url: Option<String>,
 }
 
 impl CachedAppPresentation {
+    fn from_png(
+        bundle_id: Option<String>,
+        name: Option<String>,
+        icon_png: Option<Vec<u8>>,
+    ) -> Self {
+        let icon_data_url = icon_png.as_deref().map(png_bytes_data_url);
+        Self {
+            bundle_id,
+            name,
+            icon_png,
+            icon_data_url,
+        }
+    }
+
     fn icon_data_url(&self) -> Option<String> {
-        self.icon_png.as_deref().map(png_bytes_data_url)
+        self.icon_data_url.clone()
     }
 }
 
@@ -3435,12 +3450,13 @@ impl AppIconCache {
     }
 
     fn insert(&mut self, key: String, entry: CachedAppPresentation) {
-        let ttl = if entry.icon_png.is_some() {
+        let ttl = if entry.icon_data_url.is_some() {
             APP_ICON_POSITIVE_TTL
         } else {
             APP_ICON_NEGATIVE_TTL
         };
-        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len);
+        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len)
+            + entry.icon_data_url.as_ref().map_or(0, String::len);
         self.entries.insert(key, entry, bytes, Some(ttl));
     }
 
@@ -3543,13 +3559,13 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
                 icon.as_deref()
                     .and_then(|icon| render_icon_png(icon, APP_ICON_SIZE))
             });
-        CachedAppPresentation {
-            bundle_id: canonical_id.or_else(|| Some(bundle_id.to_owned())),
+        CachedAppPresentation::from_png(
+            canonical_id.or_else(|| Some(bundle_id.to_owned())),
             name,
             icon_png,
-        }
+        )
     });
-    let found = entry.name.is_some() || entry.icon_png.is_some();
+    let found = entry.name.is_some() || entry.icon_data_url.is_some();
     nami::lock_or_recover(app_icon_cache()).insert(cache_key, entry.clone());
     found.then_some(entry)
 }
@@ -3700,11 +3716,11 @@ fn resolve_snapshot_app_info(
                 if let Some(key) = cache_key {
                     nami::lock_or_recover(app_icon_cache()).insert(
                         key,
-                        CachedAppPresentation {
-                            bundle_id: bundle_id.clone(),
-                            name: Some(name.clone()),
+                        CachedAppPresentation::from_png(
+                            bundle_id.clone(),
+                            Some(name.clone()),
                             icon_png,
-                        },
+                        ),
                     );
                 }
                 data_url

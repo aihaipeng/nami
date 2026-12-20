@@ -1132,20 +1132,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         )
                     };
                     let mut capture = capture;
-                    let capture_ignored =
-                        !apply_capture_size_limits(&mut capture.payload, capture_limits)
-                            || payload_ignored_by_text_rules(&capture.payload, |text| {
-                                crate::clipboard_preferences::matches_text_filter(
-                                    ignore_secrets,
-                                    &ignore_regexps,
-                                    text,
-                                )
-                            });
-                    if capture_ignored {
-                        acknowledge(&state.clipboard_version, baseline, capture.version);
-                        retry_state.reset();
-                        continue;
-                    }
+                    let captured_version = capture.version;
                     let root = match image_root(&app) {
                         Ok(root) => root,
                         Err(error) => {
@@ -1156,13 +1143,24 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         }
                     };
                     let blobs_dir = blob_root(&app).ok();
-                    let captured_version = capture.version;
                     let types = *nami::lock_or_recover(&state.clipboard_recording_types);
                     let worker = app.clone();
                     let auto_index = platform::capabilities().image_ocr
                         && nami::lock_or_recover(&state.clipboard_options).auto_image_ocr;
                     let index_epoch = state.image_index_epoch.load(Ordering::SeqCst);
                     let result = tauri::async_runtime::spawn_blocking(move || {
+                        let capture_ignored =
+                            !apply_capture_size_limits(&mut capture.payload, capture_limits)
+                                || payload_ignored_by_text_rules(&capture.payload, |text| {
+                                    crate::clipboard_preferences::matches_text_filter(
+                                        ignore_secrets,
+                                        &ignore_regexps,
+                                        text,
+                                    )
+                                });
+                        if capture_ignored {
+                            return Ok::<Option<(bool, Option<String>)>, String>(None);
+                        }
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
                         let mut index_job = Ok(None);
@@ -1214,16 +1212,21 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         if had_image {
                             platform::release_allocator_memory();
                         }
-                        index_job.map(|job| (saved, job))
+                        index_job.map(|job| Some((saved, job)))
                     })
                     .await
                     .map_err(|_| "storage_worker".to_owned())
                     .and_then(|result| result);
-                    if matches!(result, Ok((true, _))) {
+                    if matches!(result, Ok(None)) {
+                        acknowledge(&state.clipboard_version, baseline, captured_version);
+                        retry_state.reset();
+                        continue;
+                    }
+                    if matches!(result, Ok(Some((true, _)))) {
                         crate::clipboard_preferences::enforce_history_live_capture_locked(&app)
                             .await;
                     }
-                    if let Ok((_, Some(id))) = &result {
+                    if let Ok(Some((_, Some(id)))) = &result {
                         enqueue_image_index_job(
                             &state.image_index_jobs,
                             &index_tx,
@@ -1233,7 +1236,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     }
                     drop(_write);
                     match result {
-                        Ok((saved, _)) => {
+                        Ok(Some((saved, _))) => {
                             // A slow save already spent the polling interval. Check the latest
                             // version next, without queueing missed ticks or overlapping captures.
                             delay = interval.saturating_sub(now.elapsed());
@@ -1243,6 +1246,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                 let _ = changed(&app);
                             }
                         }
+                        Ok(None) => unreachable!("ignored captures continue above"),
                         Err(error) => {
                             if !retryable(&error) {
                                 acknowledge(&state.clipboard_version, baseline, captured_version);

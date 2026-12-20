@@ -1476,6 +1476,14 @@ unsafe fn write(
     board: *mut AnyObject,
     payload: &ClipboardPayload,
 ) -> Result<i64, (&'static str, Option<i64>)> {
+    write_with_verification(board, payload, true)
+}
+
+unsafe fn write_with_verification(
+    board: *mut AnyObject,
+    payload: &ClipboardPayload,
+    verify_paths: bool,
+) -> Result<i64, (&'static str, Option<i64>)> {
     let initial = version(board);
     let png = browser_png(payload).map_err(|error| (error, None))?;
     if let Some(png) = png {
@@ -1539,15 +1547,20 @@ unsafe fn write(
                     return Err("invalid_argument");
                 }
                 for (index, path) in paths.iter().enumerate() {
-                    let filesystem_path = std::path::Path::new(path);
-                    let availability = probe_local_path_availability(filesystem_path);
-                    let exists = availability.is_accessible();
-                    if !exists && !image.is_some_and(|(_, _, fallback)| fallback) {
-                        return Err(match availability {
-                            LocalPathAvailability::AccessDenied => "clipboard_file_denied",
-                            _ => "clipboard_file_missing",
-                        });
-                    }
+                    let exists = if verify_paths {
+                        let filesystem_path = std::path::Path::new(path);
+                        let availability = probe_local_path_availability(filesystem_path);
+                        let ok = availability.is_accessible();
+                        if !ok && !image.is_some_and(|(_, _, fallback)| fallback) {
+                            return Err(match availability {
+                                LocalPathAvailability::AccessDenied => "clipboard_file_denied",
+                                _ => "clipboard_file_missing",
+                            });
+                        }
+                        ok
+                    } else {
+                        true
+                    };
                     let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
                     if exists && !image.is_some_and(|(_, _, fallback)| fallback) {
                         let path = NSString::from_str(path);
@@ -1587,6 +1600,15 @@ pub fn write_clipboard(payload: &ClipboardPayload) -> Result<i64, (&'static str,
     unsafe {
         let board = super::macos::runtime_pasteboard();
         write(board, payload)
+    }
+}
+
+pub fn write_clipboard_preverified(
+    payload: &ClipboardPayload,
+) -> Result<i64, (&'static str, Option<i64>)> {
+    unsafe {
+        let board = super::macos::runtime_pasteboard();
+        write_with_verification(board, payload, false)
     }
 }
 
