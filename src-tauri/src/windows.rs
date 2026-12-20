@@ -9,10 +9,13 @@ use crate::{
     },
     platform, AppState,
 };
+use block2::RcBlock;
 use objc2::{rc::Retained, runtime::AnyObject, DefinedClass, MainThreadOnly};
+use objc2_app_kit::{NSEvent, NSEventMask};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::{
     cell::{Cell, RefCell},
+    ptr::NonNull,
     sync::atomic::Ordering,
 };
 use tauri::{
@@ -487,6 +490,14 @@ objc2::define_class!(
     }
 );
 
+fn should_lock_motion_cursor(animating: bool, detail_side: ClipboardDetailSide) -> bool {
+    animating && detail_side == ClipboardDetailSide::Left
+}
+
+fn should_swallow_motion_cursor_event(event_window_ptr: usize, target_window_ptr: usize) -> bool {
+    target_window_ptr != 0 && event_window_ptr == target_window_ptr
+}
+
 #[derive(Default)]
 struct StageState {
     mode: Cell<u32>,
@@ -505,6 +516,8 @@ struct StageState {
     clipboard_view: Cell<usize>,
     divider_view: Cell<usize>,
     motion_link: RefCell<Option<Retained<AnyObject>>>,
+    motion_cursor: RefCell<Option<Retained<AnyObject>>>,
+    motion_event_monitor: RefCell<Option<Retained<AnyObject>>>,
     app: RefCell<Option<AppHandle>>,
     tracking_area: RefCell<Option<Retained<AnyObject>>>,
 }
@@ -671,12 +684,28 @@ objc2::define_class!(
         fn cursors(&self) {
             unsafe {
                 let state = self.ivars();
+                if let Some(cursor) = state.motion_cursor.borrow().as_ref() {
+                    let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
+                    let _: () = objc2::msg_send![self, addCursorRect: bounds, cursor: &**cursor];
+                    return;
+                }
                 if !state.clipboard_visible.get() || !state.right_visible.get() { return; }
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
                 let seam = state.geometry().seam(bounds.size.width);
                 let area = objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(seam-6.0,native_resize::EDGE),objc2_foundation::NSSize::new(12.0,(bounds.size.height-2.0*native_resize::EDGE).max(0.0)));
                 let cursor: *mut AnyObject = objc2::msg_send![objc2::class!(NSCursor), resizeLeftRightCursor];
                 let _: () = objc2::msg_send![self, addCursorRect: area, cursor: cursor];
+            }
+        }
+
+        #[unsafe(method(cursorUpdate:))]
+        fn cursor_update(&self, event: *mut AnyObject) {
+            unsafe {
+                if let Some(cursor) = self.ivars().motion_cursor.borrow().as_ref() {
+                    let _: () = objc2::msg_send![&**cursor, set];
+                    return;
+                }
+                let _: () = objc2::msg_send![super(self), cursorUpdate: event];
             }
         }
 
@@ -720,7 +749,63 @@ objc2::define_class!(
 );
 
 impl TranslationStage {
-    fn stop_motion(&self) {
+    fn sync_motion_cursor(&self, lock: bool) {
+        let state = self.ivars();
+        if !lock {
+            let monitor = state.motion_event_monitor.borrow_mut().take();
+            let had_monitor = monitor.is_some();
+            if let Some(monitor) = monitor {
+                unsafe { NSEvent::removeMonitor(&monitor) };
+            }
+            let had_cursor = state.motion_cursor.borrow_mut().take().is_some();
+            if had_monitor || had_cursor {
+                unsafe {
+                    let window: *mut AnyObject = objc2::msg_send![self, window];
+                    if !window.is_null() {
+                        let _: () = objc2::msg_send![window, invalidateCursorRectsForView: self];
+                    }
+                }
+            }
+            return;
+        }
+        if state.motion_cursor.borrow().is_some() && state.motion_event_monitor.borrow().is_some() {
+            return;
+        }
+        unsafe {
+            let window: *mut AnyObject = objc2::msg_send![self, window];
+            if window.is_null() {
+                return;
+            }
+            if state.motion_cursor.borrow().is_none() {
+                let cursor: Option<Retained<AnyObject>> =
+                    objc2::msg_send![objc2::class!(NSCursor), currentCursor];
+                let Some(cursor) = cursor else {
+                    return;
+                };
+                *state.motion_cursor.borrow_mut() = Some(cursor);
+            }
+            if state.motion_event_monitor.borrow().is_none() {
+                let target_window_ptr = window as usize;
+                let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+                    let event_window: *mut AnyObject = objc2::msg_send![event.as_ptr(), window];
+                    if should_swallow_motion_cursor_event(event_window as usize, target_window_ptr)
+                    {
+                        std::ptr::null_mut()
+                    } else {
+                        event.as_ptr()
+                    }
+                });
+                let mask = NSEventMask::MouseEntered
+                    | NSEventMask::MouseExited
+                    | NSEventMask::CursorUpdate;
+                let monitor = NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &handler);
+                *state.motion_event_monitor.borrow_mut() = monitor;
+            }
+            let _: () = objc2::msg_send![window, invalidateCursorRectsForView: self];
+        }
+    }
+
+    fn invalidate_motion_link(&self) {
         if let Some(link) = self.ivars().motion_link.borrow_mut().take() {
             unsafe {
                 let _: () = objc2::msg_send![&*link, invalidate];
@@ -728,18 +813,31 @@ impl TranslationStage {
         }
     }
 
+    fn stop_motion(&self) {
+        self.sync_motion_cursor(false);
+        self.invalidate_motion_link();
+    }
+
     fn set_motion_link(&self, link: Retained<AnyObject>) {
-        self.stop_motion();
+        self.invalidate_motion_link();
         *self.ivars().motion_link.borrow_mut() = Some(link);
     }
 
     fn clear_motion_link(&self, pointer: *mut AnyObject) {
-        let mut slot = self.ivars().motion_link.borrow_mut();
-        if slot
-            .as_ref()
-            .is_some_and(|current| std::ptr::eq(Retained::as_ptr(current), pointer))
-        {
-            slot.take();
+        let cleared = {
+            let mut slot = self.ivars().motion_link.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|current| std::ptr::eq(Retained::as_ptr(current), pointer))
+            {
+                slot.take();
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.sync_motion_cursor(false);
         }
     }
 
@@ -835,6 +933,7 @@ impl TranslationStage {
         state.detail_side.set(geometry.detail_side);
         state.resize_pane.set(geometry.resize_pane);
         state.animating.set(animating);
+        self.sync_motion_cursor(should_lock_motion_cursor(animating, geometry.detail_side));
         state
             .geometry_version
             .set(state.geometry_version.get().wrapping_add(1));
@@ -6061,5 +6160,21 @@ mod stage_layout_tests {
         assert!(!state.clipboard_ready.load(Ordering::SeqCst));
         assert!(!state.clipboard_pending_show.load(Ordering::SeqCst));
         assert!(state.clipboard_show_generation.load(Ordering::SeqCst) > gen2);
+    }
+
+    #[test]
+    fn motion_cursor_lock_and_event_filter_only_target_left_detail_animation() {
+        assert!(should_lock_motion_cursor(true, ClipboardDetailSide::Left));
+        assert!(!should_lock_motion_cursor(false, ClipboardDetailSide::Left));
+        assert!(!should_lock_motion_cursor(true, ClipboardDetailSide::Right));
+        assert!(!should_lock_motion_cursor(
+            false,
+            ClipboardDetailSide::Right
+        ));
+
+        assert!(should_swallow_motion_cursor_event(0x1234, 0x1234));
+        assert!(!should_swallow_motion_cursor_event(0x1234, 0x5678));
+        assert!(!should_swallow_motion_cursor_event(0, 0));
+        assert!(!should_swallow_motion_cursor_event(0, 0x1234));
     }
 }
