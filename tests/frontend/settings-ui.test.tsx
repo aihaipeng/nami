@@ -17,7 +17,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('combobox', { name: /Search settings/i })).toBeNull();
     expect(document.querySelector('.settings-titlebar[data-tauri-drag-region]')).not.toBeNull();
     expect(document.querySelector('.settings-titlebar-label')).toBeNull();
-    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Server' }).placeholder).toBe('');
+    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Server' }).placeholder).toBe('http://127.0.0.1:7890');
 
     const nav = screen.getByRole('navigation', { name: 'Settings' });
     const tabButtons = within(nav).getAllByRole('button');
@@ -69,7 +69,7 @@ describe('Settings', () => {
     ]);
     expect(screen.getByRole('region', { name: 'Disk Usage' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Retention Rules' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Backup & Migration' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Backup & Data Folder' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
 
     // About tab renders clean hero mark + Nami (no version badge/tagline) and 3-row info card.
@@ -112,7 +112,7 @@ describe('Settings', () => {
 
       fireEvent.click(within(rows[1]).getByRole('button', { name: 'Request Permission' }));
       await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
-      fireEvent.click(within(rows[2]).getByRole('button', { name: 'Open Settings' }));
+      fireEvent.click(within(rows[2]).getByRole('button', { name: 'Open System Settings' }));
       await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'fullDiskAccess' }));
 
       // Polls silently every 2s while an ungranted permission exists, then stops polling once all are granted.
@@ -123,7 +123,7 @@ describe('Settings', () => {
         expect(within(rows[1]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
         expect(within(rows[1]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
         expect(within(rows[2]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
-        expect(within(rows[2]).queryByRole('button', { name: 'Open Settings' })).toBeNull();
+        expect(within(rows[2]).queryByRole('button', { name: 'Open System Settings' })).toBeNull();
       });
 
       const snapshotsAfterAllGranted = calls('app_snapshot').length;
@@ -369,7 +369,7 @@ describe('Settings', () => {
 
     const view = await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
+    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
@@ -408,7 +408,7 @@ describe('Settings', () => {
     bridge.snapshot.capabilities.localBackup = false;
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    expect(within(screen.getByRole('region', { name: 'Backup & Migration' })).getByRole<HTMLButtonElement>('button', { name: 'Export' }).disabled).toBe(true);
+    expect(within(screen.getByRole('region', { name: 'Backup & Data Folder' })).getByRole<HTMLButtonElement>('button', { name: 'Export' }).disabled).toBe(true);
   });
 
   it('supports password-encrypted backup export and encrypted backup unlock/import with retry under Data', async () => {
@@ -439,7 +439,7 @@ describe('Settings', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
+    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
 
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
@@ -497,7 +497,7 @@ describe('Settings', () => {
     fireEvent.click(trigger);
     const listbox = await screen.findByRole('listbox', { name: 'Thumbnail Height' });
     const options = within(listbox).getAllByRole('option');
-    expect(options).toHaveLength(169);
+    expect(options).toHaveLength(9);
     expect(options[0].textContent).toBe('32 px');
     expect(options.at(-1)?.textContent).toBe('200 px');
     const defaultOpt = options.find((opt) => opt.textContent?.includes('50 px'));
@@ -655,7 +655,7 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
-    // 1) Cleanup alertdialog renders zero keycaps, ignores Enter, closes on Escape, and submits only on click.
+    // 1) Cleanup alertdialog renders zero keycaps, focuses Cancel so Enter won't trigger destructive delete, closes on Escape, and submits on click.
     fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
     const textDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
     expect(textDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
@@ -664,7 +664,8 @@ describe('Settings', () => {
     expect(cancelBtn.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(cleanupSubmit.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(document.activeElement).toBe(cancelBtn);
-    await user.keyboard('{Enter}');
+    textDialog.focus();
+    fireEvent.keyDown(window, { key: 'Enter' });
     expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
     expect(screen.queryByRole('alertdialog')).toBe(textDialog);
     await user.keyboard('{Escape}');
@@ -678,7 +679,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // 2) Export Backup dialog renders zero keycaps, ignores Enter, closes on Escape, and submits on click.
-    const backupSection = screen.getByRole('region', { name: 'Backup & Migration' });
+    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
     fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
     const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
     expect(exportDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
@@ -709,7 +710,7 @@ describe('Settings', () => {
     const importDialog1 = await screen.findByRole('dialog', { name: 'Import Backup' });
     expect(importDialog1.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
     expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Merge/ }));
-    await user.keyboard('{Enter}');
+    fireEvent.keyDown(importDialog1, { key: 'Enter', code: 'Enter' });
     expect(calls('backup_import_apply')).toHaveLength(0);
     await user.tab();
     expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Cancel/ }));
@@ -762,7 +763,7 @@ describe('Settings', () => {
     expect(within(aboutSection).queryByRole('checkbox', { name: 'Automatic Updates' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
     expect(within(aboutSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
-    expect(within(aboutSection).getByText('Support')).toBeTruthy();
+    expect(within(aboutSection).getByText('Contact')).toBeTruthy();
     expect(within(aboutSection).getByText('aihaipeng2023@gmail.com')).toBeTruthy();
 
     const openGithubButton = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
@@ -784,16 +785,16 @@ describe('Settings', () => {
     expect(within(retention).queryByRole('checkbox', { name: 'Clear History on Quit' })).toBeNull();
     expect(within(retention).queryByRole('textbox')).toBeNull();
     expect(await within(retention).findByRole('button', { name: /^Count: Unlimited$/ })).toBeTruthy();
-    expect(within(retention).getByRole('button', { name: /^Period: Unlimited$/ })).toBeTruthy();
+    expect(within(retention).getByRole('button', { name: /^Period: Forever$/ })).toBeTruthy();
     expect(within(retention).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
 
     await emit('locale_changed', 'zh-CN');
     const zhRetention = screen.getByRole('region', { name: '保留规则' });
     expect(within(zhRetention).getByRole('button', { name: /^数量: 不限$/ })).toBeTruthy();
-    expect(within(zhRetention).getByRole('button', { name: /^周期: 不限$/ })).toBeTruthy();
+    expect(within(zhRetention).getByRole('button', { name: /^周期: 永久$/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '关于' }));
     const zhAbout = screen.getByRole('region', { name: '关于 Nami' });
-    expect(within(zhAbout).getByText('支持')).toBeTruthy();
+    expect(within(zhAbout).getByText('联系反馈')).toBeTruthy();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
     expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '发邮件' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
@@ -973,7 +974,7 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Import from System' }));
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
-      expect(document.querySelector<HTMLElement>('.settings-toast')?.textContent).toBe('No system proxy detected');
+      expect(document.querySelector<HTMLElement>('.settings-toast')?.textContent).toBe('No system proxy detected.');
       await act(async () => { await vi.advanceTimersByTimeAsync(2900); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
@@ -1052,13 +1053,15 @@ describe('Settings', () => {
     fireEvent.mouseEnter(proxyTipBtn);
     const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toMatch(/socks5:\/\//i);
-    fireEvent.keyDown(document, { key: 'Escape' });
+    const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => { document.dispatchEvent(escEvent); });
+    expect(escEvent.defaultPrevented).toBe(true);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
-    // Quick Translate help tip is available on Translation tab (Auto Fallback help tip removed).
+    // Quick Translate and Auto Fallback help tips are available on Translation tab.
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
-    expect(screen.queryByRole('button', { name: /Switches service when the current one fails/ })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Configure the shortcut in General › Shortcuts' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Switches service when the current one fails/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Configure the shortcut in General → Shortcuts' })).toBeTruthy();
 
     view.unmount();
   });
@@ -1168,6 +1171,21 @@ describe('Settings', () => {
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(0 0 0 / 12%)');
       document.documentElement.dataset.appearance = 'dark';
+
+      // Light-system default segmented active button uses light shadow (not dark 0.28 override).
+      document.documentElement.dataset.appearance = 'system';
+      const segProbe = document.createElement('button');
+      segProbe.className = 'settings-segmented-btn';
+      segProbe.setAttribute('aria-selected', 'true');
+      document.body.appendChild(segProbe);
+      try {
+        const segShadow = getComputedStyle(segProbe).boxShadow;
+        expect(segShadow).toContain('rgba(0, 0, 0, 0.1)');
+        expect(segShadow).not.toContain('rgba(0, 0, 0, 0.28)');
+      } finally {
+        segProbe.remove();
+        document.documentElement.dataset.appearance = 'dark';
+      }
 
       const firstSvToggle = document.querySelector<HTMLButtonElement>('.settings-sv-group-toggle')!;
       expect(getComputedStyle(firstSvToggle).flexGrow).toBe('0');

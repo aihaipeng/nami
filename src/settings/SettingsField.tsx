@@ -43,7 +43,11 @@ export function SettingsHelpTip({ text }: { text: string }) {
     if (!open) return;
     const close = () => setOpen(false);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+      }
     };
     window.addEventListener('scroll', close, true);
     window.addEventListener('resize', close);
@@ -69,7 +73,7 @@ export function SettingsHelpTip({ text }: { text: string }) {
       ref={triggerRef}
       type="button"
       className="settings-help-trigger"
-      aria-label={text}
+      aria-label={open ? undefined : text}
       aria-describedby={open ? tooltipId : undefined}
       onMouseEnter={show}
       onMouseLeave={hide}

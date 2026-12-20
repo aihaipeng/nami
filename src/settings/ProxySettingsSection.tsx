@@ -184,29 +184,34 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
     return await run;
   }
 
-  async function saveRaw(rawOverride?: string) {
+  async function saveRaw(rawOverride?: string): Promise<boolean> {
     clearAutoSave();
-    if (storageUnavailable) return;
+    if (storageUnavailable) return true;
     const targetUrl = (rawOverride ?? displayedValue).trim();
     if (targetUrl.includes('@')) {
       setCredentialsError(true);
       toast.error(t('proxyManualCredentialsUnsupported'));
-      return;
+      return false;
     }
-    if (targetUrl === savedUrlRef.current) return;
-    await runQueued({ url: targetUrl });
+    if (targetUrl === savedUrlRef.current) return true;
+    return await runQueued({ url: targetUrl });
   }
 
   const latestSaveRef = useRef(saveRaw);
   latestSaveRef.current = saveRaw;
-  const flushRef = useRef<() => 'ok' | Promise<'ok'>>(() => 'ok');
+  const flushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
   flushRef.current = () => {
     const trimmed = displayedValue.trim();
-    if (draft !== null && !trimmed.includes('@') && trimmed !== savedUrlRef.current) {
-      return saveRaw(displayedValue).then(() => 'ok');
+    if (trimmed.includes('@')) {
+      setCredentialsError(true);
+      toast.error(t('proxyManualCredentialsUnsupported'));
+      return 'blocked';
+    }
+    if (draft !== null && trimmed !== savedUrlRef.current) {
+      return saveRaw(displayedValue).then((ok) => (ok ? 'ok' : 'blocked'));
     }
     if (inFlight.current) {
-      return inFlight.current.then(() => 'ok');
+      return inFlight.current.then((ok) => (ok ? 'ok' : 'blocked'));
     }
     return 'ok';
   };
@@ -344,7 +349,7 @@ export function ProxySettingsSection({ t, preferences, native, command, storageU
             type="text"
             className="settings-text-input settings-proxy-address-input"
             value={displayedValue}
-            placeholder=""
+            placeholder="http://127.0.0.1:7890"
             disabled={storageUnavailable}
             spellCheck={false}
             autoComplete="off"

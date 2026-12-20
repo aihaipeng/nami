@@ -7,16 +7,17 @@ import {
   AlertTriangle,
   Ban,
   ClipboardList,
+  Hash,
   Info,
   Languages,
   Mail,
   Palette,
   Send,
   Settings as SettingsIcon,
-  Tag,
 } from 'lucide-react';
 import type { ViewProps } from '../App';
 import type { Locale } from '../shared/contracts';
+import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
@@ -134,6 +135,7 @@ function isBlockingOverlayOpen(): boolean {
   return Boolean(
     document.querySelector('dialog[open]')
     || document.querySelector('.floating-panel')
+    || document.querySelector('.settings-help-tooltip[data-visible="true"]')
     || document.querySelector('[data-recording]'),
   );
 }
@@ -607,7 +609,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               <div className="settings-search-row" data-setting-key="general.version">
                 <div className="settings-field settings-about-row">
                   <span className="settings-about-lead">
-                    <Tag aria-hidden="true" />
+                    <Hash aria-hidden="true" />
                     <span className="settings-field-content">{t('settingsVersionLabel')}</span>
                   </span>
                   <span className="settings-about-value">{appVersion}</span>
@@ -659,5 +661,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     </section>
 
     <SettingsToastHost />
+    <ActionTooltipHost />
   </div></ClipboardOptionsCacheContext.Provider></StorageTaskContext.Provider></SettingsModalBeamContext.Provider>;
 }

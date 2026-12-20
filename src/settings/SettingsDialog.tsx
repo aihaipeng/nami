@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, type KeyboardEventHandler, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { ActivityBeam, type ActivityTracker } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { focusDialogInitial, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { focusDialogInitial, handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import { suppressHover } from '../shared/windowMoveGuard';
 
 const settingsDialogOutsideSwallower = createOutsideInteractionSwallower();
@@ -38,8 +38,10 @@ export function SettingsDialog({
   const suppressBeam = useContext(SettingsModalBeamContext);
   const closeRef = useRef(onClose);
   const loadingRef = useRef(loading);
+  const destructiveRef = useRef(destructive);
   closeRef.current = onClose;
   loadingRef.current = loading;
+  destructiveRef.current = destructive;
   useEffect(() => {
     if (!loading || !suppressBeam) return;
     suppressBeam(1);
@@ -56,10 +58,20 @@ export function SettingsDialog({
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!loadingRef.current) closeRef.current(); })) return;
+      if (handleDialogActionArrows(event, element, '.settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])')) return;
       if (isPlainDialogKey(event, 'Enter')) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLInputElement && activeEl.form && element.contains(activeEl.form)) {
+          return;
+        }
+        if (activeEl instanceof HTMLButtonElement && element.contains(activeEl) && !activeEl.disabled && activeEl.getAttribute('aria-disabled') !== 'true') {
+          return;
+        }
+        if (destructiveRef.current || !(activeEl instanceof HTMLElement) || activeEl === element) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
       }
     };
     window.addEventListener('keydown', onWindowCapture, true);

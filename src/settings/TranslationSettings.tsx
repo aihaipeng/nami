@@ -97,6 +97,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
           <SettingsField
             htmlFor={unavailableLabel ? undefined : 'translation-auto-fallback'}
             label={t('translationAutoFallback')}
+            help={t(appleSelected && appleAvailable ? 'translationAutoFallbackAppleSubtitle' : 'translationAutoFallbackSubtitle')}
           >
             {unavailableLabel ? (
               <span className="settings-badge">{unavailableLabel}</span>
@@ -139,6 +140,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
         <SettingsChoice
           settingKey="translation.secondaryLanguage"
           label={t('settingsSecondary')}
+          help={t('translationSecondaryHelp')}
           value={preferences.secondaryLanguage}
           open={open === 'secondary'}
           onOpenChange={(value) => setOpen(value ? 'secondary' : null)}
@@ -197,6 +199,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                 id="translation-autofill-selected-text"
                 type="checkbox"
                 className="settings-checkbox"
+                disabled={!quickTranslateEnabled}
                 aria-disabled={savingToggle === 'autofill' || undefined}
                 checked={autofillSelectedText}
                 onChange={(event) => void saveToggle('autofill', { autofillSelectedText: event.target.checked })}
@@ -260,6 +263,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
                 side="bottom"
                 align="end"
                 searchable={false}
+                disabled={popupDimmed}
                 settings
               />
             )}

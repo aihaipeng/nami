@@ -5,10 +5,10 @@ import type { ViewProps } from '../App';
 import type { AppearanceMode, Locale, ThemeId } from '../shared/contracts';
 import {
   DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
-  MAX_CLIPBOARD_IMAGE_HEIGHT,
-  MIN_CLIPBOARD_IMAGE_HEIGHT,
   normalizeClipboardImageHeight,
 } from '../shared/clipboardShortcuts';
+
+const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
 import { useClipboardOptions } from './ClipboardOptions';
@@ -49,6 +49,8 @@ function ThemeDotPicker({ activeTheme, locale, label, onSelect }: {
         data-theme-id={preset.id}
         aria-checked={selected}
         aria-label={name}
+        data-tooltip={name}
+        data-tooltip-side="top"
         tabIndex={selected ? 0 : -1}
         style={{ background: preset.swatchGradient }}
         onClick={() => onSelect(preset.id)}
@@ -92,15 +94,11 @@ export function AppearanceSettings({
 
   const heightItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
-    const list: { code: string; name: string; hint?: string }[] = [];
-    for (let px = MIN_CLIPBOARD_IMAGE_HEIGHT; px <= MAX_CLIPBOARD_IMAGE_HEIGHT; px += 1) {
-      list.push({
-        code: String(px),
-        name: `${px} px`,
-        ...(px === DEFAULT_CLIPBOARD_IMAGE_HEIGHT ? { hint: defaultTag } : {}),
-      });
-    }
-    return list;
+    return IMAGE_HEIGHT_PRESETS.map((px) => ({
+      code: String(px),
+      name: `${px} px`,
+      ...(px === DEFAULT_CLIPBOARD_IMAGE_HEIGHT ? { hint: defaultTag } : {}),
+    }));
   }, [t]);
 
   async function selectImageHeight(code: string) {
@@ -151,7 +149,7 @@ export function AppearanceSettings({
 
     <section aria-labelledby="settings-appearance-heading">
       <div className="settings-section-heading">
-        <h2 id="settings-appearance-heading">{t('appearance')}</h2>
+        <h2 id="settings-appearance-heading">{t('settingsThemeAppearanceHeading')}</h2>
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="general.appearance">
@@ -205,6 +203,7 @@ export function AppearanceSettings({
               <SearchableDropdown
                 id="clipboard-image-height"
                 value={String(localHeight)}
+                valueLabel={heightItems.some((item) => item.code === String(localHeight)) ? undefined : `${localHeight} px`}
                 onChange={(value) => void selectImageHeight(value)}
                 label={t('clipboardImageHeight')}
                 items={heightItems}
@@ -228,6 +227,7 @@ export function AppearanceSettings({
           <SettingsField
             htmlFor={canManage && optionsState.options ? `${id}-show-invisible` : undefined}
             label={t('clipboardShowInvisibleCharacters')}
+            help={t('clipboardShowInvisibleCharactersSubtitle')}
           >
             {canManage && optionsState.options ? (
               <input

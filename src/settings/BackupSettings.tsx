@@ -290,11 +290,11 @@ export function BackupSettings({
     <section aria-labelledby="settings-backup">
       <div className="settings-section-heading">
         <h2 id="settings-backup">{t('backupAndFoldersHeading')}</h2>
-        {!available && !locationsAvailable && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
+        {(!available || !locationsAvailable) && <span className="settings-badge">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</span>}
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="storage.backup">
-          <SettingsField label={t('backupLocalLabel')} dimmed={!available}>
+          <SettingsField label={t('backupLocalLabel')} help={t('backupLocalDescription')} dimmed={!available}>
             <div className="settings-field-actions settings-backup-actions">
               <button type="button" className="settings-action" disabled={!available || heavyBusy} aria-disabled={heavyBusy || undefined} onClick={() => {
                 if (!available || storageTasks.hasHeavyTask()) return;
@@ -343,7 +343,7 @@ export function BackupSettings({
         loading={busy === 'export'}
         loadingLabel={t('working')}
       >
-        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); }}>
+        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); if (busy !== 'export') void handleExportSubmit(); }}>
           <label className="settings-backup-field" htmlFor={`${id}-export-password`}>
             <span>{t('backupPasswordLabel')}</span>
             <input
@@ -382,7 +382,7 @@ export function BackupSettings({
             <button type="button" data-dialog-action="cancel" className="settings-action" aria-disabled={busy === 'export' || undefined} onClick={closeExportDialog}>
               {t('clipboardCancel')}
             </button>
-            <button type="button" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'export' || undefined} onClick={() => void handleExportSubmit()}>
+            <button type="submit" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'export' || undefined}>
               {busy === 'export' ? t('backupExporting') : t('backupExportConfirm')}
             </button>
           </div>
@@ -398,7 +398,7 @@ export function BackupSettings({
         loading={busy === 'unlock'}
         loadingLabel={t('working')}
       >
-        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); }}>
+        <form className="settings-backup-form" onSubmit={(event) => { event.preventDefault(); if (busy !== 'unlock') void handleImportUnlock(); }}>
           <label className="settings-backup-field" htmlFor={`${id}-unlock-password`}>
             <span>{t('backupPasswordLabel')}</span>
             <input
@@ -419,7 +419,7 @@ export function BackupSettings({
             <button type="button" data-dialog-action="cancel" className="settings-action" aria-disabled={busy === 'unlock' || undefined} onClick={closeImportDialog}>
               {t('clipboardCancel')}
             </button>
-            <button type="button" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'unlock' || undefined} onClick={() => void handleImportUnlock()}>
+            <button type="submit" data-dialog-action="confirm" className="settings-action" aria-disabled={busy === 'unlock' || undefined}>
               {busy === 'unlock' ? t('backupUnlocking') : t('backupUnlock')}
             </button>
           </div>
