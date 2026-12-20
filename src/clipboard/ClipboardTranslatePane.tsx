@@ -332,7 +332,9 @@ export function ClipboardDetailTranslate({
         <button key="secondary" type="button" role="tab" data-tab="secondary" aria-selected={currentTab === 'secondary'} tabIndex={currentTab === 'secondary' ? 0 : -1} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
         <button key="source" type="button" role="tab" data-tab="source" aria-selected={currentTab === 'source'} tabIndex={currentTab === 'source' ? 0 : -1} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
       </div>
-      <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
+      <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false" onMouseDown={(event) => {
+        if ((event.target as HTMLElement).closest('button')) event.preventDefault();
+      }}>
         <span className="history-action" data-action="translate">
           <button type="button"
             className="icon-button"
@@ -377,7 +379,6 @@ export function ClipboardDetailTranslate({
             align="end"
             disabled={dropdownsDisabled}
             swallowOutside
-            showTooltip={false}
             open={popup === 'language'}
             onOpenChange={(open) => setPopup(open ? 'language' : null)}
           />
@@ -393,7 +394,7 @@ export function ClipboardDetailTranslate({
             items={engineItems}
             t={t}
             searchable={false}
-            menuWidth={216}
+            menuWidth={220}
             triggerTitle={t('switchTranslationService')}
             iconTrigger={serviceMeta.icon
               ? <ServiceMark icon={serviceMeta.icon} monochrome={'monochrome' in serviceMeta} className="clipboard-translate-service-icon" />
@@ -402,7 +403,6 @@ export function ClipboardDetailTranslate({
             align="end"
             disabled={dropdownsDisabled}
             swallowOutside
-            showTooltip={false}
             open={popup === 'engine'}
             onOpenChange={(open) => setPopup(open ? 'engine' : null)}
           />
