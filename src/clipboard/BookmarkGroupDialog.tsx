@@ -18,7 +18,7 @@ import {
   type BookmarkGroup,
 } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { handleDialogActionArrows, handleDialogEscape, isPlainDialogKey, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 import { suppressHover } from '../shared/windowMoveGuard';
 
@@ -102,6 +102,7 @@ export function BookmarkGroupDialog({
       if (event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!savingRef.current) cancelRef.current(); })) return;
+      if (handleDialogActionArrows(event, element, '.bookmark-dialog-actions button:not(:disabled)')) return;
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();

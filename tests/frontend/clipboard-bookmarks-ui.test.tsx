@@ -273,11 +273,14 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
     expect(document.activeElement).toBe(document.querySelector('.history-filter-popover [data-filter-option="bookmark:bm-empty"]'));
 
-    // 3. Delete group with 0 records via Backspace directly from the still-open menu (ArrowLeft is ignored) -> stays open and focuses neighbor FullTag!
+    // 3. Delete group with 0 records via Backspace -> opens BookmarkDeleteDialog confirmation; confirming keeps menu open and focuses neighbor FullTag.
     const deleteCallsBeforeLeft = calls('bookmark_group_delete').length;
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft', code: 'ArrowLeft' });
     expect(calls('bookmark_group_delete')).toHaveLength(deleteCallsBeforeLeft);
     fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace' });
+    const emptyConfirm = await screen.findByRole('alertdialog', { name: 'Delete Tag?' });
+    expect(emptyConfirm.textContent).toContain('no records');
+    fireEvent.click(within(emptyConfirm).getByRole('button', { name: /Delete/i }));
     await waitFor(() => expect(calls('bookmark_group_delete').at(-1)?.[1]).toEqual({ id: 'bm-empty', deleteRecords: false }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByRole('listbox', { name: 'Filter records' })).toBeTruthy();
@@ -344,7 +347,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
 
     rowButton('rec-1').focus();
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
-    const picker = await screen.findByRole('dialog', { name: 'Manage Tags' });
+    const picker = await screen.findByRole('dialog', { name: 'Choose Tag' });
     expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
     const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     expect(clipboardCss).toMatch(/\.history-items:has\(>\s*\.history-empty\)\s*\{\s*position:\s*static;\s*\}/);
@@ -369,7 +372,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
 
     // Reopen dialog: ArrowDown moves single highlight to Read (button stays Confirm ↵), ↵ assigns brown and auto-closes.
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
-    const picker2 = await screen.findByRole('dialog', { name: 'Manage Tags' });
+    const picker2 = await screen.findByRole('dialog', { name: 'Choose Tag' });
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
     const activeAfterDown = picker2.querySelectorAll('.bookmark-picker-option[data-active="true"]');
     expect(activeAfterDown).toHaveLength(1);
@@ -379,16 +382,18 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(row('rec-1').style.getPropertyValue('--row-bookmark-color')).toBe('var(--bookmark-color-brown)'));
 
-    // Reopen dialog on rec-1 (now brown / Read) in zh-CN: title is 标签管理, trailing option is 移出标签, context menu is 标签.
+    // Reopen dialog on rec-1 (now brown / Read) in zh-CN: title is 选择标签, trailing option is 移出标签, context menu is 标签.
     await emit('locale_changed', 'zh-CN');
     fireEvent.contextMenu(row('rec-1'));
     expect(screen.getByRole('menuitem', { name: '标签' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape', code: 'Escape' });
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
-    const picker3 = await screen.findByRole('dialog', { name: '标签管理' });
+    const picker3 = await screen.findByRole('dialog', { name: '选择标签' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-2');
     expect(within(picker3).getByRole('button', { name: '确定' })).toBeTruthy();
     expect(within(picker3).getByRole('option', { name: '移出标签' })).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
+    expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('create');
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('remove');
     const zhRemoveBtn = within(picker3).getByRole('button', { name: '确定' });
@@ -400,7 +405,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
 
     // Reopen dialog on now-unassigned rec-1: focuses first tag (bm-1), Remove Tag option is hidden, Esc cancels.
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
-    const picker4 = await screen.findByRole('dialog', { name: 'Manage Tags' });
+    const picker4 = await screen.findByRole('dialog', { name: 'Choose Tag' });
     expect((picker4.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkId).toBe('bm-1');
     expect(picker4.querySelector('[data-bookmark-action="remove"]')).toBeNull();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
@@ -527,6 +532,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     const queriesBeforeDelete = calls('clipboard_query').length;
     const bmRow = document.querySelector<HTMLElement>('.history-filter-popover [data-bookmark-row="bm-1"]')!;
     fireEvent.click(bmRow.querySelector<HTMLButtonElement>('[data-bookmark-inline-action="delete"]')!);
+    const confirmDel = await screen.findByRole('alertdialog', { name: 'Delete Tag?' });
+    fireEvent.click(within(confirmDel).getByRole('button', { name: /Delete/i }));
     await waitFor(() => expect(calls('bookmark_group_delete')).toHaveLength(1));
     await waitFor(() => expect(filterTrigger().dataset.filter).toBe('all'));
     // Wait a tick and verify at most 2 queries (never 3 redundant round-trips).
@@ -623,7 +630,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     // Picker confirm keeps fixed Confirm label across all options while turning red on Remove Tag.
     rowButton('rec-1').focus();
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
-    const picker = await screen.findByRole('dialog', { name: 'Manage Tags' });
+    const picker = await screen.findByRole('dialog', { name: 'Choose Tag' });
     expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'End', code: 'End' });
     expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
