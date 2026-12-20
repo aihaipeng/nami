@@ -202,7 +202,7 @@ describe('unified records workspace', () => {
       expect(element).toBeTruthy(); return element!;
     });
     fireEvent.contextMenu(row);
-    const favorite = screen.getByRole('menuitem', { name: 'Tag' });
+    const favorite = screen.getByRole('menuitem', { name: 'Remove tag' });
     expect(favorite.querySelector('[data-symbol="bookmark.fill"]')).toBeTruthy();
     expect(favorite.classList.contains('record-favorite')).toBe(true);
     expect(screen.getByRole('menuitem', { name: 'Note' }).classList.contains('record-noted')).toBe(false);
@@ -1254,9 +1254,9 @@ describe('unified records workspace', () => {
     await waitFor(() => expect(document.activeElement).toBe(panel().querySelector('[data-record-id="clip-0"] .history-row-select')));
     expect(list.scrollTop).toBe(0);
 
-    // Switching to an uncached category (Images) must immediately preview filtered totalRecords (2), not flash 220.
+    // Switching to an uncached category (Images) hides stale totalRecords ('—') while loading, then displays 2 records.
     selectFilter('image');
-    await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
+    await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('—'));
     await act(async () => { holdImagesQuery?.(); });
     await waitFor(() => expect(panel().querySelector('.history-record-count')?.textContent).toBe('2 records'));
   });

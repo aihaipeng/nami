@@ -33,8 +33,8 @@ export function recordMenuItems(
   }));
 }
 
-export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onReturnFocus, onAction }: {
-  x: number; y: number; items: readonly RecordMenuItem[]; mac: boolean; label?: string;
+export function RecordMenu({ x, y, items, mac, label = 'Actions', width, onClose, onReturnFocus, onAction }: {
+  x: number; y: number; items: readonly RecordMenuItem[]; mac: boolean; label?: string; width?: number;
   onClose: () => void; onReturnFocus: (action?: string) => void; onAction: (action: string, pointer?: { x: number; y: number }) => void;
 }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -58,7 +58,7 @@ export function RecordMenu({ x, y, items, mac, label = 'Actions', onClose, onRet
   }, []);
   return <>
     <span ref={anchor} className="record-menu-anchor" style={{ left: x, top: y }} />
-    <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={showKeys ? 220 : 176} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
+    <FloatingPanel anchor={anchor} onRestoreFocus={() => onReturnFocus()} onClose={onClose} label={label} role="menu" width={width ?? (showKeys ? 220 : 176)} side="bottom" swallowOutside className={`record-context-menu clipboard-context-menu${showKeys ? ' record-context-menu-keys' : ''}`}>
       <div onKeyDown={(event) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Dead') return;
         const item = items.find((item) => !item.disabled && item.shortcut && matchesBinding(item.shortcut.binding, event));

@@ -78,7 +78,7 @@ export function restoreDialogFocus(trigger: Element | null) {
 export function handleDialogActionArrows(
   event: KeyboardEvent,
   container: HTMLElement,
-  selector = '.clipboard-delete-confirm-actions button:not(:disabled), .settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])',
+  selector = '.clipboard-delete-confirm-actions button:not(:disabled), .clipboard-editor-actions button:not(:disabled), .settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])',
   allowVertical = false,
 ): boolean {
   if (event.isComposing || event.keyCode === 229) return false;

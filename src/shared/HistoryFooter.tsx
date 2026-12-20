@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
-import { clipboardClearHistoryBinding, clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
+import { clipboardClearHistoryBinding, clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, isClipboardCopyBindingTaken, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
 import { translationShortcutEnabled } from './contracts';
 import { ariaKeyShortcuts, editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
@@ -515,7 +515,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const pasteEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.autoPaste
     ? [{ key: 'activate', label: t('clipboardMenuPaste'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
     : [];
-  const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite
+  const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite && !isClipboardCopyBindingTaken(clipboardPanelShortcuts(snapshot), snapshot)
     ? [{ key: 'copy-selection', label: t('copy'), chords: [[primaryModSymbol, 'C']] }]
     : [];
   const windowGroupItems: ShortcutEntry[] = [
@@ -538,7 +538,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       else button.current?.focus();
     }
   }}>
-    <span className="history-record-count">{recordCountText}</span>
+    <span className="history-record-count">{totalPending ? '—' : recordCountText}</span>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
     {clipboard && (bookmarkGroup || kind) && <span
       className="history-footer-bookmark"
@@ -600,12 +600,12 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
               : []),
           ],
         },
-        ...(clipboard && snapshot.bookmarkGroups.length > 0 && localShortcuts.some(({ action }) => action === 'favorite') ? [{
+        ...(clipboard && snapshot.bookmarkGroups.length > 0 ? [{
           id: 'bookmarks',
           title: t('hotkeyGroupBookmarks'),
           items: [
-            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [keyLabels({ code: 'Backspace', modifiers: [] })] },
             { key: 'bookmark-menu-edit', label: t('hotkeyGroupEditBookmark'), chords: [['→']] },
+            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [keyLabels({ code: 'Backspace', modifiers: [] })] },
           ],
         }] : []),
         {
