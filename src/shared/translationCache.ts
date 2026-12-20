@@ -46,6 +46,18 @@ function utf16Bytes(value: string | null | undefined): number {
   return value ? value.length * 2 : 0;
 }
 
+function textFingerprint(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ ch;
+  }
+  return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 function variantCacheKey(
   engine: Engine,
   source: string,
@@ -53,7 +65,7 @@ function variantCacheKey(
   text: string,
   scope?: string,
 ): string {
-  return JSON.stringify([scope ?? '', engine, source, target, TRANSLATION_STRATEGY_VERSION, text]);
+  return JSON.stringify([scope ?? '', engine, source, target, TRANSLATION_STRATEGY_VERSION, textFingerprint(text)]);
 }
 
 function concreteSourceLanguage(requestedSource: string, resolvedSource: string): string | null {

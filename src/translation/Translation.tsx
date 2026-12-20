@@ -118,11 +118,17 @@ const CONTEXT_MENU_LABEL_KEYS: Record<TextResultItem, { paste: MessageKey; copy:
 const ROW_DBLCLICK_SUPPRESS_MS = 600;
 const SHORTCUTS_CLOSE_MS = 120;
 const SOURCE_DRAG_MOVE_THRESHOLD = 3;
+const SOURCE_DRAG_MEASURE_MAX_CHARS = 4_000;
 const AUTO_TRANSLATE_DELAY_MS = 450;
 let sourceMeasure: CanvasRenderingContext2D | null | undefined;
 
 function sourcePrefixWidth(font: string, prefix: string) {
-  sourceMeasure ??= document.createElement('canvas').getContext('2d');
+  if (sourceMeasure === undefined) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    sourceMeasure = canvas.getContext('2d');
+  }
   if (!sourceMeasure) return prefix.length;
   sourceMeasure.font = font;
   return sourceMeasure.measureText(prefix).width;
@@ -609,7 +615,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (capabilities.selection || capabilities.screenshotTranslation) {
       void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
     }
-    return () => { disposed = true; void remove.then((unlisten) => unlisten()); };
+    return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native, capabilities.selection, capabilities.screenshotTranslation]);
 
   useEffect(() => {
@@ -620,7 +626,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         receiveScreenshotOcr.current(payload);
       }
     });
-    return () => { disposed = true; void remove.then((unlisten) => unlisten()); };
+    return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native]);
 
   const previousGlobalEngine = useRef(snapshot.translationEngine);
@@ -669,7 +675,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     const remove = listen<TranslationPreferences>('translation_preferences_changed', ({ payload }) => {
       if (!disposed) applyPreferences.current(payload);
     });
-    return () => { disposed = true; void remove.then((unlisten) => unlisten()); };
+    return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
   }, [native]);
 
   useEffect(() => {
@@ -737,22 +743,26 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   function stepSourceDrag() {
     const field = input.current;
     const drag = sourceDrag.current;
-    if (!drag.active || !field) return;
+    drag.frame = 0;
+    if (!drag.active || !field || field.value.length > SOURCE_DRAG_MEASURE_MAX_CHARS) return;
     const rect = field.getBoundingClientRect();
-    if (!drag.taken && drag.moved && sourceDragDelta(drag.pointer, rect.left, rect.right) !== 0) {
+    const delta = sourceDragDelta(drag.pointer, rect.left, rect.right);
+    if (!drag.taken && (!drag.moved || delta === 0)) return;
+    if (!drag.taken) {
       drag.taken = true;
       drag.anchor = field.selectionDirection === 'backward' ? field.selectionEnd : field.selectionStart;
     }
-    if (drag.taken) {
-      const font = drag.font ?? '';
-      const paddingLeft = drag.paddingLeft ?? 0;
-      dragSourceSelection(field, {
-        pointerX: drag.pointer, left: rect.left, right: rect.right,
-        paddingLeft,
-        anchor: drag.anchor, width: (prefix) => sourcePrefixWidth(font, prefix),
-      });
+    if (delta === 0) return;
+    const font = drag.font ?? '';
+    const paddingLeft = drag.paddingLeft ?? 0;
+    dragSourceSelection(field, {
+      pointerX: drag.pointer, left: rect.left, right: rect.right,
+      paddingLeft,
+      anchor: drag.anchor, width: (prefix) => sourcePrefixWidth(font, prefix),
+    });
+    if (drag.active) {
+      drag.frame = requestAnimationFrame(stepSourceDrag);
     }
-    drag.frame = requestAnimationFrame(stepSourceDrag);
   }
 
   function beginSourceDrag(event: PointerEvent<HTMLTextAreaElement>) {
@@ -764,7 +774,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     drag.paddingLeft = Number.parseFloat(style.paddingLeft) || 0;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     cancelAnimationFrame(drag.frame);
-    drag.frame = requestAnimationFrame(stepSourceDrag);
+    drag.frame = 0;
   }
 
   function moveSourceDrag(event: PointerEvent<HTMLTextAreaElement>) {
@@ -774,8 +784,21 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     if (!drag.moved && Math.abs(event.clientX - drag.startPointer) >= SOURCE_DRAG_MOVE_THRESHOLD) {
       drag.moved = true;
     }
+    if (drag.moved && !drag.frame && event.currentTarget.value.length <= SOURCE_DRAG_MEASURE_MAX_CHARS) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      if (sourceDragDelta(event.clientX, rect.left, rect.right) !== 0) {
+        drag.frame = requestAnimationFrame(stepSourceDrag);
+      }
+    }
     if (drag.taken) event.preventDefault();
   }
+
+  useEffect(() => () => {
+    cancelAnimationFrame(sourceDrag.current.frame);
+    sourceDrag.current.frame = 0;
+  }, []);
+
+  const displayedSource = useMemo(() => displaySource(draft), [draft]);
 
   function stopSourceDrag(field?: HTMLTextAreaElement, pointerId?: number) {
     const drag = sourceDrag.current;
@@ -2469,7 +2492,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               wrap="off"
               spellCheck={false}
               data-tauri-drag-region="false"
-              value={displaySource(draft)}
+              value={displayedSource}
               onFocus={() => setInputFocused(true)}
               onChange={(event) => {
                 setContextMenu(null);

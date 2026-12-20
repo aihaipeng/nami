@@ -37,6 +37,24 @@ function currentTarget(): ViewTarget {
   return value === 'clipboard' || value === 'clipboard-detail' || value === 'settings' ? value : 'translation';
 }
 
+function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): boolean {
+  return current.launchAtLogin === refreshed.launchAtLogin
+    && current.showInMenuBar === refreshed.showInMenuBar
+    && current.appearance === refreshed.appearance
+    && current.theme === refreshed.theme
+    && current.windowPositionMode === refreshed.windowPositionMode
+    && current.accessibility === refreshed.accessibility
+    && current.screenRecording === refreshed.screenRecording
+    && current.fullDiskAccess === refreshed.fullDiskAccess
+    && current.locale === refreshed.locale
+    && current.translationEngine === refreshed.translationEngine
+    && current.storageError === refreshed.storageError
+    && current.clipboardCaptureEnabled === refreshed.clipboardCaptureEnabled
+    && JSON.stringify(current.capabilities) === JSON.stringify(refreshed.capabilities)
+    && JSON.stringify(current.shortcutErrors) === JSON.stringify(refreshed.shortcutErrors)
+    && JSON.stringify(current.translationPreferences) === JSON.stringify(refreshed.translationPreferences);
+}
+
 export default function App() {
   const [target, setTarget] = useState<ViewTarget>(currentTarget);
   const targetRef = useRef(target);
@@ -295,7 +313,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => ({ ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, appearance: refreshed.appearance, theme: refreshed.theme, windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch (err) {
       if (targetRef.current === 'settings') throw err;

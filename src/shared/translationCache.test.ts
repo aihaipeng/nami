@@ -66,4 +66,19 @@ describe('TranslationVariantCache', () => {
     expect(cache.size).toBe(0);
     expect(cache.bytes).toBe(0);
   });
+
+  it('uses compact fingerprint keys so large drafts fit under 256 KB and alias auto -> concrete source', () => {
+    const cache = new TranslationVariantCache();
+    const sourceText = 'a'.repeat(70_000);
+    const translated = '译'.repeat(20_000);
+    cache.set('auto', 'zh-CN', sourceText, {
+      translatedText: translated,
+      actualEngine: 'edge',
+      resolvedSource: 'en',
+      detections: [],
+    });
+    expect(cache.bytes).toBeLessThanOrEqual(TRANSLATION_VARIANT_CACHE_MAX_BYTES);
+    expect(cache.get('edge', 'auto', 'zh-CN', sourceText)?.translatedText).toBe(translated);
+    expect(cache.get('edge', 'en', 'zh-CN', sourceText)?.translatedText).toBe(translated);
+  });
 });

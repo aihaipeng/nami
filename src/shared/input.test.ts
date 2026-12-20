@@ -15,5 +15,11 @@ describe('translation input limits', () => {
   it('handles CRLF as one line boundary and includes the trailing blank line', () => {
     expect(inputWithinLimits('a\r\n'.repeat(1_999))).toBe(true);
     expect(inputWithinLimits('a\r\n'.repeat(2_000))).toBe(false);
+    expect(inputWithinLimits('a\r'.repeat(1_999))).toBe(true);
+    expect(inputWithinLimits('a\r'.repeat(2_000))).toBe(false);
+    expect(inputWithinLimits('a\n'.repeat(1_999))).toBe(true);
+    expect(inputWithinLimits('a\n'.repeat(2_000))).toBe(false);
+    expect(inputWithinLimits('a'.repeat(100_000))).toBe(true);
+    expect(inputWithinLimits('a'.repeat(100_001))).toBe(false);
   });
 });
