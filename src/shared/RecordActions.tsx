@@ -1,6 +1,5 @@
-// Adapted from EcoPaste ClipboardQuickActions; modified for Nami. See licenses/EcoPaste.txt.
 import type { ViewProps } from '../App';
-import { useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CircleCheck, ClipboardPaste, Send, Undo2 } from 'lucide-react';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { OpenExternalIcon } from './OpenExternalIcon';
@@ -114,8 +113,8 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
     const style = action.id === 'favorite' && favorite && bookmarkColor
       ? ({ '--action-bookmark-color': bookmarkColor } as CSSProperties)
       : undefined;
-    return <ActionButton className={className} style={style} aria-label={action.label} aria-description={description}
-      tabIndex={tabIndex} aria-pressed={'pressed' in action ? action.pressed : undefined} aria-haspopup={'haspopup' in action ? action.haspopup : undefined} disabled={!native || ('disabled' in action && action.disabled)} onClick={action.onClick}>{done ? <CircleCheck className="copy-success" aria-hidden="true" /> : 'customIcon' in action ? action.customIcon : <HistoryIcon name={action.icon} />}</ActionButton>;
+    return <button className={className} style={style} aria-label={action.label} aria-description={description}
+      tabIndex={tabIndex} aria-pressed={'pressed' in action ? action.pressed : undefined} aria-haspopup={'haspopup' in action ? action.haspopup : undefined} disabled={!native || ('disabled' in action && action.disabled)} onClick={action.onClick}>{done ? <CircleCheck className="copy-success" aria-hidden="true" /> : 'customIcon' in action ? action.customIcon : <HistoryIcon name={action.icon} />}</button>;
   };
   const trailingButtons = trailingActions.map((action) => <span key={'key' in action ? action.key : action.id} className="history-action" data-action={action.id}>{renderButton(action)}</span>);
   return <div className="history-row-actions" role="group" aria-label={t('actions')} data-tauri-drag-region="false" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => {
@@ -137,7 +136,7 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
       data-animated={deletePresence === 'visible' && deleteEntered ? 'true' : undefined}
       data-exiting={deletePresence === 'exiting' ? 'true' : undefined}
       aria-hidden={deletePresence === 'exiting' || undefined}>
-      <ActionButton
+      <button
         className="icon-button history-delete"
         aria-label={deleteLabel}
         tabIndex={deletePresence === 'exiting' ? -1 : tabIndex}
@@ -146,7 +145,7 @@ export function RecordActions({ t, favorite, pinned, noted = false, native, dele
         inert={deletePresence === 'exiting' || undefined}
         onClick={deletePresence === 'exiting' ? undefined : () => { void onUpdate('delete'); }}>
         <HistoryIcon name="trash" />
-      </ActionButton>
+      </button>
     </span>}
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </div>;
@@ -167,8 +166,4 @@ function AnimatedDetailAction({
     data-animated={reduceMotion ? undefined : 'true'}>
     {children}
   </span>;
-}
-
-function ActionButton(props: ComponentProps<'button'>) {
-  return <button {...props} />;
 }
