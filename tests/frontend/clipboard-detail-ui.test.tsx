@@ -2752,9 +2752,10 @@ it('uses Send icon and Send Email label for email targets and isolates detail ch
   expect(within(pane()).queryByRole('button', { name: 'Open Email' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Open target' })).toBeNull();
   expect(within(pane()).queryByRole('button', { name: 'Translate' })).toBeNull();
+  const stylesCss = readFileSync('src/styles.css', 'utf8');
   const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
   expect(clipboardCss).toMatch(/\.clipboard-detail\.history-panel\s*\{[^}]*user-select:\s*none/);
-  expect(clipboardCss).toMatch(/\.clipboard-detail-text\s*\{[^}]*user-select:\s*text/);
+  expect(stylesCss).toMatch(/\.clipboard-detail-text\s*\{[^}]*user-select:\s*text/);
 });
 
 it('displays full local Copied timestamp row at the bottom of detail metadata across kinds and locales', async () => {
@@ -3000,7 +3001,7 @@ it('displays all 6 record types in detail Type metadata in English and zh-CN and
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'link', text: 'https://example.test', characterCount: 20, date: sampleDate };
   render(<ClipboardDetail snapshot={zhSnapshot} native t={translator('zh-CN')} command={async () => {}} activity={vi.fn()} />);
   const zhPane = screen.getByRole('region', { name: '剪贴板预览' });
-  await waitFor(() => expect(typeValue(zhPane)).toBe('文本 · 网址'));
+  await waitFor(() => expect(typeValue(zhPane)).toBe('文本 · 链接'));
 
   records[1] = { ...first(), id: 'first', kind: 'text', textSubtype: 'email', text: 'team@example.test', characterCount: 17, date: sampleDate };
   await emit('clipboard_changed', 9);
@@ -4795,7 +4796,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   expect(bookmarkBtn.getAttribute('aria-pressed')).toBeNull();
   expect(bookmarkBtn.classList.contains('record-favorite')).toBe(true);
   fireEvent.click(bookmarkBtn);
-  const picker = await screen.findByRole('dialog', { name: 'Manage Tags' });
+  const picker = await screen.findByRole('dialog', { name: 'Choose Tag' });
   expect(picker.closest('.clipboard-detail-slot')).toBeTruthy();
   expect(picker.querySelector('.bookmark-dialog-title [data-symbol="bookmark"]')).toBeTruthy();
   const initialActive = picker.querySelectorAll('.bookmark-picker-option[data-active="true"]');
@@ -4806,7 +4807,7 @@ it('opens scoped Add bookmark dialog when 0 groups exist and opens scoped Bookma
   fireEvent.keyDown(picker, { key: 'ArrowDown', code: 'ArrowDown' });
   fireEvent.keyDown(picker, { key: 'Enter', code: 'Enter' });
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'bookmark', bookmarkId: 'bm-2' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Manage Tags' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose Tag' })).toBeNull());
   await waitFor(() => {
     const activeBtn = within(pane()).getByRole('button', { name: 'Tag' });
     expect(activeBtn.getAttribute('aria-haspopup')).toBe('dialog');
@@ -5426,7 +5427,7 @@ it('follows active Tab strictly regardless of left/right focus across OCR, File 
   await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('second'));
   fireEvent.keyDown(secondRowBtn, { key: 'Tab', code: 'Tab' });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('const x = 1;'));
-  expect(within(pane()).getByText('Showing first 64 KB · Copy or paste uses full file')).toBeTruthy();
+  expect(within(pane()).getByText('Showing first 64 KB · Copy or paste uses full file content')).toBeTruthy();
 
   fireEvent.keyDown(secondRowBtn, { key: 'c', code: 'KeyC', metaKey: true });
   await waitFor(() => expect(calls('clipboard_file_text_copy').at(-1)?.[1]).toEqual({ recordId: 'second' }));
@@ -5703,7 +5704,7 @@ it('renders ID timestamp cards and CIDR subnet cards with row-level copy while k
   first().text = 'ObjectId("507f1f77bcf86cd799439011")';
   await emit('clipboard_changed', 4);
   expect(await within(pane()).findByText('ObjectId')).toBeTruthy();
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy Hex' }));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Copy HEX' }));
   await waitFor(() => expect(calls('clipboard_text_copy').at(-1)?.[1]).toEqual({ text: '507f1f77bcf86cd799439011' }));
 
   // 5) CIDR card: shows subnet rows and copies Network & Host Range.

@@ -2,10 +2,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check } from 'lucide-react';
-import { bookmarkColorVar, type BookmarkGroup } from '../shared/bookmarks';
+import { Check, Plus } from 'lucide-react';
+import { bookmarkColorVar, MAX_BOOKMARK_GROUPS, type BookmarkGroup } from '../shared/bookmarks';
 import { createOutsideInteractionSwallower } from '../shared/FloatingPanel';
-import { handleDialogEscape, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
+import { handleDialogActionArrows, handleDialogEscape, restoreDialogFocus, trapDialogTab } from '../shared/dialogFocus';
 import type { Translate } from '../shared/i18n';
 import { suppressHover } from '../shared/windowMoveGuard';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -20,6 +20,7 @@ export function BookmarkPickerDialog({
   t,
   onCancel,
   onSelect,
+  onCreateGroup,
 }: {
   groups: readonly BookmarkGroup[];
   currentBookmarkId: string | null;
@@ -28,9 +29,13 @@ export function BookmarkPickerDialog({
   t: Translate;
   onCancel: () => void;
   onSelect: (bookmarkId: string | null) => void;
+  onCreateGroup?: () => void;
 }) {
   const hasRemoveOption = currentBookmarkId !== null;
-  const optionCount = groups.length + (hasRemoveOption ? 1 : 0);
+  const hasCreateOption = Boolean(onCreateGroup && groups.length < MAX_BOOKMARK_GROUPS);
+  const optionCount = groups.length + (hasCreateOption ? 1 : 0) + (hasRemoveOption ? 1 : 0);
+  const createOptionIndex = groups.length;
+  const removeOptionIndex = groups.length + (hasCreateOption ? 1 : 0);
   const [activeIndex, setActiveIndex] = useState(() => {
     if (groups.length === 0) return -1;
     if (currentBookmarkId) {
@@ -46,17 +51,27 @@ export function BookmarkPickerDialog({
   const titleId = useId();
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const cancelRef = useRef(onCancel);
-  const selectRef = useRef(onSelect);
   cancelRef.current = onCancel;
-  selectRef.current = onSelect;
-  const groupsRef = useRef(groups);
-  groupsRef.current = groups;
   const activeIndexRef = useRef(activeIndex);
   activeIndexRef.current = activeIndex;
-  const currentIdRef = useRef(currentBookmarkId);
-  currentIdRef.current = currentBookmarkId;
   const optionCountRef = useRef(optionCount);
   optionCountRef.current = optionCount;
+  const confirmIndex = (index: number) => {
+    if (hasCreateOption && index === createOptionIndex) {
+      onCreateGroup?.();
+      return;
+    }
+    if (hasRemoveOption && index === removeOptionIndex) {
+      onSelect(null);
+      return;
+    }
+    const chosen = index >= 0 && index < groups.length ? groups[index] : undefined;
+    if (!chosen) return;
+    if (chosen.id === currentBookmarkId) onCancel();
+    else onSelect(chosen.id);
+  };
+  const confirmRef = useRef(confirmIndex);
+  confirmRef.current = confirmIndex;
   const scoped = Boolean(portalTarget);
 
   useEffect(() => {
@@ -101,24 +116,14 @@ export function BookmarkPickerDialog({
     if (initialOption) initialOption.focus({ preventScroll: true });
     else element.focus({ preventScroll: true });
 
-    const confirmActive = () => {
-      const list = groupsRef.current;
-      const cur = activeIndexRef.current;
-      if (cur === list.length && currentIdRef.current !== null) {
-        selectRef.current(null);
-        return;
-      }
-      const chosen = cur >= 0 && cur < list.length ? list[cur] : undefined;
-      if (!chosen) return;
-      if (chosen.id === currentIdRef.current) cancelRef.current();
-      else selectRef.current(chosen.id);
-    };
+    const confirmActive = () => confirmRef.current(activeIndexRef.current);
 
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       const total = optionCountRef.current;
       const modified = event.metaKey || event.ctrlKey || event.altKey || event.shiftKey;
       if (handleDialogEscape(event, () => cancelRef.current())) return;
+      if (handleDialogActionArrows(event, element, '.bookmark-picker-actions button:not(:disabled)')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         if (modified || total === 0) return;
         event.preventDefault();
@@ -168,17 +173,9 @@ export function BookmarkPickerDialog({
   }
 
   function handleConfirm() {
-    if (activeIndex === groups.length && hasRemoveOption) {
-      onSelect(null);
-      return;
-    }
-    const chosen = activeIndex >= 0 && activeIndex < groups.length ? groups[activeIndex] : undefined;
-    if (!chosen) return;
-    if (chosen.id === currentBookmarkId) onCancel();
-    else onSelect(chosen.id);
+    confirmIndex(activeIndex);
   }
 
-  const removeOptionIndex = groups.length;
   const hasActiveOption = activeIndex >= 0 && activeIndex < optionCount;
   const isRemoveActive = hasRemoveOption && activeIndex === removeOptionIndex;
 
@@ -229,37 +226,63 @@ export function BookmarkPickerDialog({
           {assigned && <Check className="bookmark-picker-check" aria-hidden="true" />}
         </button>;
       })}
-      {hasRemoveOption && <>
-        <span className="record-menu-divider bookmark-picker-divider" role="separator" />
-        <button
-          type="button"
-          role="option"
-          aria-selected={false}
-          data-active={activeIndex === removeOptionIndex || undefined}
-          data-bookmark-action="remove"
-          className="bookmark-picker-option bookmark-picker-remove-option"
-          onPointerMove={(event) => {
-            if (document.documentElement.dataset.windowMoving === 'true') return;
-            if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
-            pointer.current = { x: event.clientX, y: event.clientY };
-            activeIndexRef.current = removeOptionIndex;
-            if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
-            if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
-          }}
-          onFocus={() => {
-            activeIndexRef.current = removeOptionIndex;
-            if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
-          }}
-          onClick={() => onSelect(null)}
-        >
-          <span className="bookmark-picker-option-label">
-            <span className="bookmark-picker-option-icon bookmark-picker-remove-icon">
-              <HistoryIcon name="bookmark.slash" />
-            </span>
-            <span className="bookmark-picker-option-name">{t('bookmarkPickerRemoveOption')}</span>
+      {(hasCreateOption || hasRemoveOption) && <span className="record-menu-divider bookmark-picker-divider" role="separator" />}
+      {hasCreateOption && <button
+        type="button"
+        role="option"
+        aria-selected={false}
+        data-active={activeIndex === createOptionIndex || undefined}
+        data-bookmark-action="create"
+        className="bookmark-picker-option"
+        onPointerMove={(event) => {
+          if (document.documentElement.dataset.windowMoving === 'true') return;
+          if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+          pointer.current = { x: event.clientX, y: event.clientY };
+          activeIndexRef.current = createOptionIndex;
+          if (activeIndex !== createOptionIndex) setActiveIndex(createOptionIndex);
+          if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+        }}
+        onFocus={() => {
+          activeIndexRef.current = createOptionIndex;
+          if (activeIndex !== createOptionIndex) setActiveIndex(createOptionIndex);
+        }}
+        onClick={() => onCreateGroup?.()}
+      >
+        <span className="bookmark-picker-option-label">
+          <span className="bookmark-picker-option-icon bookmark-picker-remove-icon">
+            <Plus aria-hidden="true" />
           </span>
-        </button>
-      </>}
+          <span className="bookmark-picker-option-name">{t('addBookmark')}</span>
+        </span>
+      </button>}
+      {hasRemoveOption && <button
+        type="button"
+        role="option"
+        aria-selected={false}
+        data-active={activeIndex === removeOptionIndex || undefined}
+        data-bookmark-action="remove"
+        className="bookmark-picker-option bookmark-picker-remove-option"
+        onPointerMove={(event) => {
+          if (document.documentElement.dataset.windowMoving === 'true') return;
+          if (pointer.current && pointer.current.x === event.clientX && pointer.current.y === event.clientY) return;
+          pointer.current = { x: event.clientX, y: event.clientY };
+          activeIndexRef.current = removeOptionIndex;
+          if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
+          if (document.activeElement !== event.currentTarget) event.currentTarget.focus({ preventScroll: true });
+        }}
+        onFocus={() => {
+          activeIndexRef.current = removeOptionIndex;
+          if (activeIndex !== removeOptionIndex) setActiveIndex(removeOptionIndex);
+        }}
+        onClick={() => onSelect(null)}
+      >
+        <span className="bookmark-picker-option-label">
+          <span className="bookmark-picker-option-icon bookmark-picker-remove-icon">
+            <HistoryIcon name="bookmark.slash" />
+          </span>
+          <span className="bookmark-picker-option-name">{t('bookmarkPickerRemoveOption')}</span>
+        </span>
+      </button>}
     </div>
     <div className="clipboard-delete-confirm-actions bookmark-picker-actions">
       <button type="button" data-picker-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>

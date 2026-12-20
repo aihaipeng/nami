@@ -14,6 +14,20 @@ import type { ClipboardRecord } from './useClipboard';
 type Action = 'paste' | 'pastePlain' | 'pastePaths' | 'copy' | 'translate' | 'openTarget' | 'favorite' | 'pin' | 'note' | 'delete';
 type Item = RecordMenuItem & { action: Action };
 
+function isMultiFileRecord(record: ClipboardRecord): boolean {
+  if (record.kind !== 'files') return false;
+  const trimmed = record.text.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed.length > 1;
+    } catch {
+      // Fall through to line count for plain newline-separated paths.
+    }
+  }
+  return trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0).length > 1;
+}
+
 export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, canPaste, canCopy = snapshot.capabilities.clipboardWrite && !snapshot.storageError, canTranslate, translateDisabled = false, canOpenTarget, t, deleteBusy = false, bookmarkGroups = snapshot.bookmarkGroups, onClose, onReturnFocus, onAction }: {
   record: ClipboardRecord; snapshot: AppSnapshot; x: number; y: number; openTargetKind?: TextOpenTargetKind | null; canPaste: boolean; canCopy?: boolean; canTranslate: boolean; translateDisabled?: boolean; canOpenTarget: boolean; t: Translate; deleteBusy?: boolean; bookmarkGroups?: readonly BookmarkGroup[];
   onReturnFocus: (action?: Action) => void; onClose: () => void; onAction: (action: Action, pointer?: { x: number; y: number }) => void;
@@ -32,7 +46,7 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
     ? <span className="clipboard-menu-bookmark-icon" style={{ color: bookmarkColorVar(assignedGroup.color) } as CSSProperties}><HistoryIcon name="bookmark.fill" /></span>
     : <HistoryIcon name="bookmark" />;
   const marks: Item[] = [
-    { action: 'favorite', label: t('bookmarkMenuManage'), icon: bookmarkIcon, active: Boolean(assignedGroup) },
+    { action: 'favorite', label: bookmarkGroups.length === 1 && assignedGroup ? t('unfavorite') : t('bookmarkMenuManage'), icon: bookmarkIcon, active: Boolean(assignedGroup) },
     { action: 'pin', label: record.isPinned ? t('clipboardMenuUnpin') : t('clipboardMenuPin'), icon: <HistoryIcon name={record.isPinned ? 'pin.fill' : 'pin'} /> },
     { action: 'note', label: t('recordNote'), icon: <HistoryIcon name="note" />, active: Boolean(record.title) },
   ];
@@ -55,17 +69,18 @@ export function ClipboardMenu({ record, snapshot, x, y, openTargetKind = null, c
       : <OpenExternalIcon />,
     disabled: !canOpenTarget,
   } : null;
+  const pastePathsLabel = isMultiFileRecord(record) ? t('clipboardPastePathsPlural') : t('clipboardPastePaths');
   const groups: Item[][] = record.kind === 'image' ? [
     [
       paste,
-      ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }] : []),
+      ...(record.hasFilePaths ? [{ action: 'pastePaths' as const, label: pastePathsLabel, icon: pasteIcon, disabled: !canPaste }] : []),
       copy,
     ],
     ...(record.hasFilePaths ? [[fileOpenItem]] : []),
     marks,
     remove,
   ] : record.kind === 'files' ? [
-    [paste, { action: 'pastePaths', label: t('clipboardPastePaths'), icon: pasteIcon, disabled: !canPaste }, copy],
+    [paste, { action: 'pastePaths', label: pastePathsLabel, icon: pasteIcon, disabled: !canPaste }, copy],
     [fileOpenItem],
     marks, remove,
   ] : [

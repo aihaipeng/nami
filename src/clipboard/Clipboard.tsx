@@ -491,7 +491,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [pinned, ordinary, clipboard.page.homeSlotIds]);
   const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
   const bookmarkModalOpen = groupDialog !== null || deleteGroupDialog !== null || pickerTarget !== null;
-  const editorBlocked = editing !== null || bookmarkModalOpen || clearDialog !== null || Boolean(snapshot.window.recordsEditorOpen);
+  const editorBlocked = editing !== null || bookmarkModalOpen || clearDialog !== null || pendingDelete !== null || Boolean(snapshot.window.recordsEditorOpen);
   const menuGate = useRef({ active: false, blocked: false });
   menuGate.current.active = active;
   menuGate.current.blocked = editorBlocked || pendingDelete !== null;
@@ -1184,13 +1184,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     try {
       const count = await invoke<number>('bookmark_group_record_count', { id: group.id });
       if (!mounted.current || operation.current !== op) return;
-      if (count <= 0) {
-        await invoke('bookmark_group_delete', { id: group.id, deleteRecords: false });
-        if (!mounted.current || operation.current !== op) return;
-        if (bookmarkId === group.id) applyCategoryFilter(null, null, { focusFirst: false, scrollToFirst: true });
-        return;
-      }
-      setDeleteGroupDialog({ group, count, busy: false, error: null });
+      setDeleteGroupDialog({ group, count: Math.max(0, count), busy: false, error: null });
     } catch {
       showFeedback('actionFailed', epoch);
     } finally {
@@ -1212,6 +1206,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (!mounted.current || operation.current !== op) return;
       editorReturn.current = keyboardId ? { kind: 'row', id: keyboardId } : { kind: 'search' };
       setDeleteGroupDialog(null);
+      showFeedback('deleted', feedbackEpoch.current);
       if (bookmarkId === group.id) applyCategoryFilter(null, null, { focusFirst: false, scrollToFirst: true });
     } catch {
       if (mounted.current && operation.current === op) {
@@ -2245,6 +2240,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         setPickerTarget(null);
         editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id };
         void applyRecordBookmark(pending.record.id, nextBookmarkId);
+      }}
+      onCreateGroup={() => {
+        const pending = pickerTarget;
+        setPickerTarget(null);
+        setGroupDialog({ mode: 'create', assignRecordId: pending.record.id, returnToSearch: pending.returnToSearch });
       }}
     />}
   </section>

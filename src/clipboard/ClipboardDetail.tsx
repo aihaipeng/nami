@@ -1914,7 +1914,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           imageOcrLoading
             ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrLoading')}</div>
             : imageOcrError
-              ? <div className="history-empty clipboard-ocr-status" role="alert"><span>{t(imageOcrErrorKey)}</span>{imageOcrErrorKind === 'failed' && <button type="button" onClick={() => { requestImageOcr(current.id, current.kind); }}>{t('retry')}</button>}</div>
+              ? <div className="history-empty clipboard-ocr-status clipboard-detail-error" role="alert"><span>{t(imageOcrErrorKey)}</span>{imageOcrErrorKind === 'failed' && <button type="button" onClick={() => { requestImageOcr(current.id, current.kind); }}>{t('retry')}</button>}</div>
               : imageOcrEmpty
                 ? <div className="history-empty clipboard-ocr-status" role="status">{t('clipboardImageOcrEmpty')}</div>
                 : null
@@ -1953,10 +1953,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                     {t(FILE_TEXT_PREVIEW_ERROR_KEYS[activeFileTextPreviewError])}
                   </div>
                   : renderFilesCard()}
-        </div> : failed ? <div className="history-empty" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
+        </div> : failed ? <div className="history-empty clipboard-detail-error" role="alert">{t(failed === 'unavailable' ? 'clipboardDetailUnavailable' : 'clipboardDetailLoadError')}{failed === 'retry' && <button type="button" onClick={() => { if (subFailed.current) setSubAttempt((value) => value + 1); setAttempt((value) => value + 1); }}>{t('retry')}</button>}</div> : null}
       </HistoryList>
       {current ? <footer className="clipboard-detail-metadata">
-        <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? 'Nami'} sourceApp={current.sourceApp} decorativeIcon /></div>
+        <div><span>{t('clipboardDetailApplication')}</span><RecordHeading date={current.date} label={current.sourceApp?.name ?? t('clipboardUnknownApp')} sourceApp={current.sourceApp} decorativeIcon /></div>
         {detailTypeLabel !== null && <div data-meta="type"><span>{t('clipboardDetailType')}</span><span>{detailTypeLabel}</span></div>}
         {current.kind === 'text' || showingImageText
           ? <div data-meta="characters"><span>{t('clipboardDetailCharacters')}</span><span>{(current.kind === 'text' ? (derivedTextCharacterCount ?? current.characterCount ?? countUnicodeScalars(current.text)) : ocrCharacterCount)?.toLocaleString('en')}</span></div>
@@ -2056,6 +2056,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         returnFocusAction.current = 'favorite';
         setPickingBookmark(false);
         void setRecordBookmark(nextBookmarkId);
+      }}
+      onCreateGroup={() => {
+        setPickingBookmark(false);
+        setCreatingBookmark(true);
       }}
     />}
   </section>;

@@ -368,13 +368,21 @@ describe('Unified popup card CSS and interaction invariants', () => {
     expect(sBtnStyle.borderRadius).toBe('8px');
     expect(sBtnStyle.fontSize).toBe('12px');
 
-    // SettingsDialog does not move focus on ArrowRight or confirm on Enter; only Escape closes.
+    // ArrowLeft/ArrowRight switches focus between action buttons, and Enter activates a focused button.
     settingsCancelBtn.focus();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(settingsConfirmBtn);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(settingsCancelBtn);
-    settingsConfirmBtn.focus();
+    settingsDialog.focus();
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onConfirmSettings).toHaveBeenCalledTimes(0);
+    settingsConfirmBtn.focus();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    // Note: jsdom does not synthesize click from keydown Enter on buttons; verify defaultPrevented is false so native activation runs.
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    settingsConfirmBtn.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
 
     // Clicking outside SettingsDialog backdrop dismisses it.
     settingsDialog.getBoundingClientRect = () => ({
