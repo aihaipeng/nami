@@ -10078,10 +10078,10 @@ fn run_clipboard_kind_text(app: &AppHandle) -> DomCase {
                 &format!(
                     r#"
 const p=document.querySelector('.clipboard-panel'),t=p.querySelector('.history-toolbar'),f=p.querySelector('.history-footer'),trigger=t.querySelector('.history-filter-trigger'),pin=t.querySelector('.history-pin'),search=t.querySelector('.history-search');
-const box=e=>{{const r=e.getBoundingClientRect();return {{left:r.left,right:r.right,width:r.width,height:r.height}};}};
+const box=e=>{{const r=e.getBoundingClientRect();return {{left:r.left,right:r.right,width:r.width,height:r.height,centerY:r.y+r.height/2}};}};
 const icon=trigger.querySelector('.history-symbol, .history-filter-svg');
 const hasTooltips=!!p.querySelector('[data-tooltip]');
-return {{ready:Math.abs(p.getBoundingClientRect().width-{width})<.1,width:p.getBoundingClientRect().width,search:box(search),trigger:box(trigger),pin:box(pin),count:box(f.querySelector('.history-record-count')),keyboard:box(f.querySelector('.history-shortcuts')),footerHasFilters:!!f.querySelector('.history-filters'),triggerText:trigger.textContent,hasChevron:!!trigger.querySelector('.history-filter-chevron'),hasTooltips,triggerIcon:icon?box(icon):null,triggerSymbol:icon?.dataset?.symbol??null,triggerBg:getComputedStyle(trigger).backgroundColor,filter:trigger.dataset.filter}};
+return {{ready:Math.abs(p.getBoundingClientRect().width-{width})<.1,width:p.getBoundingClientRect().width,wordmark:box(t.querySelector('.history-wordmark')),search:box(search),trigger:box(trigger),pin:box(pin),count:box(f.querySelector('.history-record-count')),keyboard:box(f.querySelector('.history-shortcuts')),footerHasFilters:!!f.querySelector('.history-filters'),triggerText:trigger.textContent,hasChevron:!!trigger.querySelector('.history-filter-chevron'),hasTooltips,triggerIcon:icon?box(icon):null,triggerSymbol:icon?.dataset?.symbol??null,triggerBg:getComputedStyle(trigger).backgroundColor,filter:trigger.dataset.filter}};
 "#
                 ),
             )?;
@@ -10104,6 +10104,18 @@ return {{ready:Math.abs(p.getBoundingClientRect().width-{width})<.1,width:p.getB
             }
             if sample["triggerIcon"]["width"] != 14 || sample["triggerIcon"]["height"] != 14 {
                 return Err(format!("toolbar filter icon sizing: {sample}"));
+            }
+            let mark = &sample["wordmark"];
+            let search = &sample["search"];
+            if mark["width"] != 48
+                || mark["height"] != 20
+                || search["height"] != 28
+                || mark["centerY"] != search["centerY"]
+                || mark["right"].as_f64().unwrap() >= search["left"].as_f64().unwrap()
+            {
+                return Err(format!(
+                    "Flow wordmark alignment invalid at {width}: {sample}"
+                ));
             }
             samples.push(sample);
         }
