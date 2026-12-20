@@ -45,6 +45,10 @@ function checkIconExport(): void {
       assert(icons.length === expectedCount, `Expected ${expectedCount} ${mode} icons, got ${icons.length}`);
       for (const name of icons) {
         const data = fs.readFileSync(path.join(tmpDir, name));
+        if (name === 'reference-nami.png') {
+          assert(data.equals(trayRef), 'History fallback must use the menu N');
+          assert(data.equals(fs.readFileSync(path.join(ROOT, 'src/assets/history', name))), 'History fallback is stale');
+        }
         if (mode === 'tray') {
           assert(data.equals(trayRef), 'Exported tray icon does not match src-tauri/icons/tray-icon.png');
         }
@@ -62,36 +66,37 @@ function checkIconExport(): void {
 }
 
 function checkNamiArtwork(): void {
-  const sources = [
-    path.join(ROOT, 'src-tauri/icons/app-icon.svg'),
-    path.join(ROOT, 'src/assets/history/reference/nami-flowing-outlined.svg'),
-    path.join(ROOT, 'src/assets/history/reference/nami-wordmark.svg'),
-  ];
-  const pathLists: string[][] = [];
-  for (const source of sources) {
-    const svg = fs.readFileSync(source, 'utf8');
-    assert(!/<text[\s>]/i.test(svg), `${source} must not contain <text>`);
-    assert(!svg.includes('font-'), `${source} must not reference font-*`);
-    const groupMatch = /<g\b[^>]*fill="([^"]+)"[^>]*>([\s\S]*?)<\/g>/.exec(svg);
-    assert(groupMatch !== null, `${source} missing <g fill=...>`);
-    assert(groupMatch[1].toLowerCase() === '#ffffff', `${source} <g> fill must be #ffffff`);
-    const pathTags = [...groupMatch[2].matchAll(/<path\b([^>]*)\/?>/g)].map((m) => m[1]);
-    assert(pathTags.length === 5, `${source} expected 5 outline paths, got ${pathTags.length}`);
-    const strokeMatch = /stroke="([^"]+)"/.exec(pathTags[1]);
-    assert(strokeMatch !== null && strokeMatch[1].toLowerCase() === '#ffffff', `${source} second path stroke must be #ffffff`);
-    const dValues = pathTags.map((attrs) => {
-      const m = /\bd="([^"]+)"/.exec(attrs);
-      assert(m !== null, `${source} path missing d attribute`);
-      return m[1];
+  function artwork(file: string, count: number) {
+    const svg = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    assert(!/<text[\s>]|font-/i.test(svg), `${file} must not depend on fonts`);
+    const paths = [...svg.matchAll(/<path\b([^>]*)>/g)].map(([, attrs]) => {
+      const d = /\bd="([^"]+)"/.exec(attrs)?.[1];
+      assert(d, `${file} path missing d attribute`);
+      return { d, attrs };
     });
-    pathLists.push(dValues);
+    assert(paths.length === count, `${file} expected ${count} outline paths, got ${paths.length}`);
+    return { svg, paths };
   }
+
+  const reference = 'src/assets/history/reference';
+  const app = artwork('src-tauri/icons/app-icon.svg', 2);
+  const menu = artwork(`${reference}/nami-menu-mark.svg`, 1);
+  const wordmark = artwork(`${reference}/nami-wordmark.svg`, 4);
+  const toolbar = artwork(`${reference}/toolbar-nami-wordmark.svg`, 4);
+  assert(app.paths[0].attrs.includes('fill="#141414"'), 'App icon must have the dark Flow background');
+  assert(app.paths[1].attrs.includes('fill="#FFFFFF"'), 'App N must be white');
+  assert(menu.paths[0].attrs.includes('fill="#FFFFFF"'), 'Menu N must be a white template');
+  for (const mark of [wordmark, toolbar]) {
+    assert(mark.svg.includes('viewBox="-10 -10 320 120"'), 'Flow wordmark proportions changed');
+    assert(mark.svg.includes('fill="#FFFFFF"'), 'Flow wordmark must be a white mask');
+  }
+  assert(toolbar.svg.includes('fill-opacity="0.81"'), 'Toolbar wordmark opacity changed');
+  assert(toolbar.paths[0].d !== wordmark.paths[0].d, 'Toolbar must use the lighter N outline');
   assert(
-    JSON.stringify(pathLists[0]) === JSON.stringify(pathLists[1])
-      && JSON.stringify(pathLists[1]) === JSON.stringify(pathLists[2]),
-    'Artwork outline paths drifted across SVG files',
+    app.paths[1].d === menu.paths[0].d && menu.paths[0].d === wordmark.paths[0].d,
+    'Flow N outline drifted between app icon, menu template, and brand wordmark',
   );
-  console.log('PASS nami artwork SVGs are white outlines without runtime fonts');
+  console.log('PASS Nami artwork shares the Flow N without runtime fonts');
 }
 
 function checkResourceSampler(): void {

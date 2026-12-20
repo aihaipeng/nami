@@ -142,7 +142,7 @@ mod macos {
                     ("reference-list", "list", false),
                     ("reference-refresh", "refresh-cw", false),
                     ("reference-languages", "languages", false),
-                    ("reference-nami", "nami-flowing-outlined", false),
+                    ("reference-nami", "nami-menu-mark", false),
                     ("reference-copy", "copy", false),
                     ("reference-trash", "trash", false),
                     ("reference-search", "search", false),
@@ -180,8 +180,8 @@ mod macos {
         #[test]
         fn tray_uses_the_approved_n_without_background_or_fonts() {
             let svg = tray_svg();
-            assert_eq!(svg.matches("<path").count(), 2);
-            assert!(svg.contains("viewBox=\"420 165 570 440\""));
+            assert_eq!(svg.matches("<path").count(), 1);
+            assert!(svg.contains("viewBox=\"0 0 480 480\""));
             assert!(!svg.contains("<text"));
             assert!(!svg.contains("<rect"));
             assert!(!svg.contains("font-"));
@@ -206,7 +206,7 @@ mod macos {
             let top = visible.iter().map(|point| point.1).min().unwrap();
             let bottom = visible.iter().map(|point| point.1).max().unwrap();
             assert!(left > 0 && right < 47 && top > 0 && bottom < 47);
-            assert!(right - left < 46 && bottom - top < 36);
+            assert!(right - left < 46 && bottom - top < 46);
         }
 
         #[test]
