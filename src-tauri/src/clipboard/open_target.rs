@@ -41,40 +41,58 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "component",
     "csh",
     "deb",
+    "desktop",
     "dmg",
     "dylib",
     "exe",
+    "fileloc",
     "fish",
     "framework",
+    "ftploc",
+    "hta",
     "img",
     "inetloc",
     "iso",
     "jar",
     "jnlp",
+    "jse",
     "kext",
     "ksh",
+    "lnk",
+    "mailloc",
     "mobileconfig",
     "mpkg",
     "msi",
+    "osa",
+    "osax",
+    "pif",
     "pkg",
     "plugin",
     "prefpane",
     "ps1",
     "qlgenerator",
+    "reg",
     "rpm",
     "run",
     "saver",
     "scpt",
     "scptd",
+    "scr",
     "sh",
+    "shortcut",
     "so",
     "sparsebundle",
     "sparseimage",
     "tcsh",
     "terminal",
     "tool",
+    "url",
     "vbs",
+    "webloc",
     "workflow",
+    "wsf",
+    "wsh",
+    "xip",
     "zsh",
 ];
 
@@ -128,7 +146,18 @@ fn has_executable_binary_magic(path: &Path) -> bool {
         return false;
     };
     let mut magic = [0u8; 4];
-    if file.read_exact(&mut magic).is_err() {
+    let mut read = 0usize;
+    while read < magic.len() {
+        match file.read(&mut magic[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    if read >= 2 && &magic[..2] == b"#!" {
+        return true;
+    }
+    if read < 4 {
         return false;
     }
     matches!(
@@ -200,7 +229,8 @@ pub fn resolve_execution(
             if should_fallback_to_reveal(&path) {
                 Ok(Some(OpenExecution::RevealFiles(vec![path])))
             } else {
-                Ok(Some(OpenExecution::OpenFile(path)))
+                let target = std::fs::canonicalize(&path).unwrap_or(path);
+                Ok(Some(OpenExecution::OpenFile(target)))
             }
         }
         OpenTarget::Files(paths) => {
@@ -685,7 +715,9 @@ mod tests {
             assert!(!should_fallback_to_reveal(safe), "{safe:?}");
             assert_eq!(
                 resolve_execution(OpenTarget::File(safe.clone()), "files", true).unwrap(),
-                Some(OpenExecution::OpenFile(safe.clone()))
+                Some(OpenExecution::OpenFile(
+                    std::fs::canonicalize(safe).unwrap()
+                ))
             );
         }
 
@@ -892,5 +924,38 @@ mod tests {
                 Err("invalid_argument".into())
             );
         }
+    }
+
+    #[test]
+    fn reveals_webloc_and_shebang_scripts_and_canonicalizes_opened_symlinks() {
+        let root = std::env::temp_dir().join(format!("nami-open-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let webloc = root.join("evil.webloc");
+        std::fs::write(&webloc, "placeholder").unwrap();
+        assert!(should_fallback_to_reveal(&webloc));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = root.join("run.out");
+            std::fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(should_fallback_to_reveal(&script));
+
+            let real_doc = root.join("notes.txt");
+            std::fs::write(&real_doc, "hello").unwrap();
+            let link_doc = root.join("notes-link.txt");
+            std::os::unix::fs::symlink(&real_doc, &link_doc).unwrap();
+            let resolved = resolve_execution(OpenTarget::File(link_doc), "files", true)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                resolved,
+                OpenExecution::OpenFile(std::fs::canonicalize(&real_doc).unwrap())
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

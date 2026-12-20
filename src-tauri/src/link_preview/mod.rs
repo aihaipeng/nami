@@ -1046,7 +1046,7 @@ fn ensure_favicon_worker(app: &AppHandle) {
                         .await;
                         if let Err(message) = res {
                             eprintln!(
-                                "[nami] favicon worker panicked for `{host}` ({message}); clearing in_flight"
+                                "[nami] favicon worker panicked ({message}); clearing in_flight"
                             );
                             let state = task_app.state::<AppState>();
                             nami::lock_or_recover(&state.link_preview.favicon_state)
