@@ -109,6 +109,16 @@ export function BookmarkPickerDialog({
   confirmRef.current = confirmIndex;
   const scoped = Boolean(portalTarget);
 
+  const clearActiveOption = (blurListFocus = false) => {
+    if (activeIndexRef.current !== -1) {
+      activeIndexRef.current = -1;
+      setActiveIndex(-1);
+    }
+    if (blurListFocus && listRef.current?.contains(document.activeElement)) {
+      (scoped ? scopedBox.current : dialog.current)?.focus({ preventScroll: true });
+    }
+  };
+
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -194,7 +204,7 @@ export function BookmarkPickerDialog({
           event.stopPropagation();
           if (event.repeat) return;
           if (activeEl.dataset.pickerAction === 'cancel') cancelRef.current();
-          else confirmRef.current(activeIndexRef.current);
+          else commitSelectionRef.current(selectedIdsRef.current);
           return;
         }
         event.preventDefault();
@@ -219,10 +229,9 @@ export function BookmarkPickerDialog({
   }
 
   function handleConfirm() {
-    confirmIndex(activeIndex);
+    commitSelection(selectedIds);
   }
 
-  const isRemoveActive = hasRemoveOption && activeIndex === removeOptionIndex;
   const limitReached = selectedIds.length >= MAX_RECORD_BOOKMARKS;
   const removeLabel = selectedIds.length > 1 || initialIds.length > 1
     ? t('bookmarkPickerRemoveAllOption')
@@ -240,7 +249,18 @@ export function BookmarkPickerDialog({
         {selectedIds.length}/{MAX_RECORD_BOOKMARKS}
       </span>
     </div>
-    <div ref={listRef} className="bookmark-picker-list" role="listbox" aria-multiselectable="true" aria-labelledby={titleId} data-scrollable={scrollable || undefined}>
+    <div
+      ref={listRef}
+      className="bookmark-picker-list"
+      role="listbox"
+      aria-multiselectable="true"
+      aria-labelledby={titleId}
+      data-scrollable={scrollable || undefined}
+      onPointerLeave={() => {
+        pointer.current = null;
+        clearActiveOption(true);
+      }}
+    >
       {groups.map((group, index) => {
         const assigned = selectedIds.includes(group.id);
         const limitDisabled = !assigned && limitReached;
@@ -339,15 +359,15 @@ export function BookmarkPickerDialog({
       </button>}
     </div>
     <div className="clipboard-delete-confirm-actions bookmark-picker-actions">
-      <button type="button" data-picker-action="cancel" aria-keyshortcuts="Escape" onClick={onCancel}>
+      <button type="button" data-picker-action="cancel" aria-keyshortcuts="Escape" onFocus={() => clearActiveOption(false)} onClick={onCancel}>
         {t('clipboardCancel')}
         <span className="keycaps" aria-hidden="true"><kbd>Esc</kbd></span>
       </button>
       <button
         type="button"
         data-picker-action="confirm"
-        className={isRemoveActive ? 'clipboard-delete-confirm-action' : undefined}
         aria-keyshortcuts="Enter"
+        onFocus={() => clearActiveOption(false)}
         onClick={handleConfirm}
       >
         {t('bookmarkPickerConfirm')}
