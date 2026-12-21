@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 // @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
 import { readFileSync } from 'node:fs';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
@@ -183,6 +183,127 @@ describe('BookmarkPickerDialog multi-select flow', () => {
     expect(removeBtn.textContent).toContain('Clear All Tags');
     fireEvent.click(removeBtn);
     expect(onConfirm).toHaveBeenCalledWith([]);
+  });
+
+  it('commits selected tags when pointer passes over Clear All Tags and leaves the list', () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const onCreateGroup = vi.fn();
+    render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkIds={['g1', 'g2']}
+        portalTarget={document.body}
+        t={t}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+        onCreateGroup={onCreateGroup}
+      />,
+    );
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-bookmark-id="g3"]')!);
+    expect(document.querySelector('.bookmark-picker-count')?.textContent).toBe('3/3');
+
+    const removeBtn = document.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!;
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-picker-action="confirm"]')!;
+    fireEvent.pointerMove(removeBtn, { clientX: 40, clientY: 160 });
+    expect(confirmBtn.classList.contains('clipboard-delete-confirm-action')).toBe(false);
+
+    fireEvent.pointerLeave(document.querySelector('.bookmark-picker-list')!);
+    expect(removeBtn.dataset.active).not.toBe('true');
+
+    fireEvent.click(confirmBtn);
+    expect(onConfirm).toHaveBeenCalledWith(['g1', 'g2', 'g3']);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onCreateGroup).not.toHaveBeenCalled();
+  });
+
+  it('always commits selected tags from Confirm even if Create is active and commits on pointer-leave + Enter', () => {
+    const onConfirmCreate = vi.fn();
+    const onCreateGroup = vi.fn();
+    const first = render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkIds={[]}
+        portalTarget={document.body}
+        t={t}
+        onCancel={vi.fn()}
+        onConfirm={onConfirmCreate}
+        onCreateGroup={onCreateGroup}
+      />,
+    );
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-bookmark-id="g1"]')!);
+    fireEvent.pointerMove(document.querySelector<HTMLButtonElement>('[data-bookmark-action="create"]')!, { clientX: 40, clientY: 140 });
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-picker-action="confirm"]')!);
+    expect(onCreateGroup).not.toHaveBeenCalled();
+    expect(onConfirmCreate).toHaveBeenCalledWith(['g1']);
+
+    first.unmount();
+
+    const onConfirmEnter = vi.fn();
+    render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkIds={['g1', 'g2']}
+        portalTarget={document.body}
+        t={t}
+        onCancel={vi.fn()}
+        onConfirm={onConfirmEnter}
+        onCreateGroup={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-bookmark-id="g3"]')!);
+    fireEvent.pointerMove(document.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!, { clientX: 40, clientY: 160 });
+    fireEvent.pointerLeave(document.querySelector('.bookmark-picker-list')!);
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onConfirmEnter).toHaveBeenCalledWith(['g1', 'g2', 'g3']);
+  });
+
+  it('clears active row when focusing footer buttons while preserving keyboard instant clear', () => {
+    const onConfirmFooter = vi.fn();
+    const first = render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkIds={['g1', 'g2']}
+        portalTarget={document.body}
+        t={t}
+        onCancel={vi.fn()}
+        onConfirm={onConfirmFooter}
+        onCreateGroup={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-bookmark-id="g3"]')!);
+    const removeBtn = document.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!;
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-picker-action="confirm"]')!;
+    fireEvent.pointerMove(removeBtn, { clientX: 40, clientY: 160 });
+    expect(removeBtn.dataset.active).toBe('true');
+
+    act(() => { confirmBtn.focus(); });
+    expect(removeBtn.dataset.active).not.toBe('true');
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onConfirmFooter).toHaveBeenCalledWith(['g1', 'g2', 'g3']);
+
+    first.unmount();
+
+    const onConfirmClear = vi.fn();
+    render(
+      <BookmarkPickerDialog
+        groups={groups}
+        currentBookmarkIds={['g1', 'g2']}
+        portalTarget={document.body}
+        t={t}
+        onCancel={vi.fn()}
+        onConfirm={onConfirmClear}
+        onCreateGroup={vi.fn()}
+      />,
+    );
+
+    act(() => { document.querySelector<HTMLButtonElement>('[data-bookmark-action="remove"]')!.focus(); });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onConfirmClear).toHaveBeenCalledWith([]);
   });
 
   it('matches real CSS layout properties for multi-tag picker and row container', () => {

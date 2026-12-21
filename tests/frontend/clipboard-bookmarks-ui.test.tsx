@@ -420,7 +420,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     fireEvent.keyDown(window, { key: 'ArrowDown', code: 'ArrowDown' });
     expect((picker3.querySelector('.bookmark-picker-option[data-active="true"]') as HTMLElement).dataset.bookmarkAction).toBe('remove');
     const zhRemoveBtn = within(picker3).getByRole('button', { name: '确定' });
-    expect(zhRemoveBtn.classList.contains('clipboard-delete-confirm-action')).toBe(true);
+    expect(zhRemoveBtn.classList.contains('clipboard-delete-confirm-action')).toBe(false);
     fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(row('rec-1').getAttribute('data-bookmarked')).toBeNull());
@@ -650,7 +650,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     await mount('clipboard');
     await waitFor(() => expect(row('rec-1')).toBeTruthy());
 
-    // Picker confirm keeps fixed Confirm label across all options while turning red on Remove Tag.
+    // Picker confirm keeps fixed Confirm label across all options and stays neutral when Remove Tag is active.
     rowButton('rec-1').focus();
     fireEvent.keyDown(rowButton('rec-1'), { key: 'd', code: 'KeyD', metaKey: true });
     const picker = await screen.findByRole('dialog', { name: 'Choose Tags' });
@@ -659,7 +659,7 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(within(picker).getByRole('button', { name: 'Confirm' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' });
     const removeConfirmBtn = within(picker).getByRole('button', { name: 'Confirm' });
-    expect(removeConfirmBtn.classList.contains('clipboard-delete-confirm-action')).toBe(true);
+    expect(removeConfirmBtn.classList.contains('clipboard-delete-confirm-action')).toBe(false);
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
