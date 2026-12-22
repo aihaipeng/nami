@@ -897,8 +897,8 @@ mod tests {
         assert!(defaults.quick_translate_enabled);
         assert!(defaults.autofill_selected_text);
         assert_eq!(
-            defaults.shortcuts.open_translation.as_ref().unwrap().code,
-            "F1"
+            defaults.shortcuts.open_translation,
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         let mut stored = defaults;
         stored.engine = "google".into();
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(prefs.screenshot_translate_enabled);
         assert_eq!(
             prefs.global_binding(ScreenshotTranslation),
-            Some(&KeyBinding::new("F2", &[]))
+            Some(&KeyBinding::new("KeyA", &["alt"]))
         );
         prefs
             .set_shortcut_enabled("screenshotTranslation", false)

@@ -18,15 +18,15 @@ export interface KeyBinding {
 
 export type TranslationShortcuts = Record<ShortcutAction, KeyBinding | null>;
 
-export const defaultClipboardBinding: KeyBinding = { code: 'Backquote', modifiers: ['control'] };
+export const defaultClipboardBinding: KeyBinding = { code: 'KeyC', modifiers: ['alt'] };
 
 const modifierOrder: ShortcutModifier[] = ['control', 'alt', 'shift', 'meta'];
 
 export function defaultTranslationShortcuts(primary: 'meta' | 'control'): TranslationShortcuts {
   const key = (code: string, ...extra: ShortcutModifier[]): KeyBinding => ({ code, modifiers: normalizeModifiers([primary, ...extra]) });
   return {
-    openTranslation: { code: 'F1', modifiers: [] },
-    screenshotTranslation: { code: 'F2', modifiers: [] },
+    openTranslation: { code: 'KeyT', modifiers: ['alt'] },
+    screenshotTranslation: { code: 'KeyA', modifiers: ['alt'] },
     pin: key('KeyP', 'alt'),
     showShortcuts: key('KeyK'),
     focusSearch: key('KeyF'),

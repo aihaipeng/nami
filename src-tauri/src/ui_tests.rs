@@ -3233,7 +3233,7 @@ const enabled=[...group.querySelectorAll('input[type=checkbox]')].every(input=>i
 const records=document.querySelector('[role=group][aria-labelledby=record-shortcuts-heading]');
 const kept=[...records.querySelectorAll('.settings-recorder')].some(button=>button.textContent==='⌥G'&&!button.closest('.settings-shortcut-row').querySelector('input').checked);
 const preview=records.querySelector('[aria-label="Preview shortcut"]');
-return {ready:enabled&&kept&&preview?.textContent==='⌥F6'&&!preview.closest('.settings-shortcut-row').querySelector('input').checked&&bindings.join()===['⌃`','⌘T','⌘T'].join(),bindings,kept};
+return {ready:enabled&&kept&&preview?.textContent==='⌥F6'&&!preview.closest('.settings-shortcut-row').querySelector('input').checked&&bindings.join()===['⌥C','⌘T','⌘T'].join(),bindings,kept};
 "#,
         )?);
         {
@@ -3245,7 +3245,7 @@ return {ready:enabled&&kept&&preview?.textContent==='⌥F6'&&!preview.closest('.
                 != Some("true")
                 || database
                     .preference("clipboard_shortcut")?
-                    .is_none_or(|stored| !stored.contains("Backquote"))
+                    .is_none_or(|stored| !stored.contains("KeyC"))
                 || database
                     .preference("clipboard_record_shortcuts")?
                     .is_none_or(|stored| !stored.contains("KeyM") || !stored.contains("KeyG"))
@@ -3389,8 +3389,8 @@ window.__groupRestore=null;
   if(t.shortcuts.focusSearch.code!=='KeyU'||t.selectionEnabled)throw Error('record action restore changed another section');
   if(document.querySelector('#translation-shortcuts-heading'))throw Error('retired translation shortcuts section still rendered');
   document.querySelector('#global-shortcuts-heading').parentElement.querySelector('button').click();
-  p=await waitRestored(snapshot=>snapshot.translationPreferences.selectionEnabled&&snapshot.translationPreferences.shortcuts.openTranslation?.code==='F1');t=p.translationPreferences;
-  if(t.shortcuts.focusSearch.code!=='KeyU'||!t.selectionEnabled||t.shortcuts.openTranslation?.code!=='F1'||t.disabledShortcuts.includes('openTranslation')||p.clipboardBinding?.code!=='Backquote'||!p.clipboardShortcutEnabled)throw Error('global restore changed another section or missed a global default');
+  p=await waitRestored(snapshot=>snapshot.translationPreferences.selectionEnabled&&snapshot.translationPreferences.shortcuts.openTranslation?.code==='KeyT');t=p.translationPreferences;
+  if(t.shortcuts.focusSearch.code!=='KeyU'||!t.selectionEnabled||t.shortcuts.openTranslation?.code!=='KeyT'||t.disabledShortcuts.includes('openTranslation')||p.clipboardBinding?.code!=='KeyC'||!p.clipboardShortcutEnabled)throw Error('global restore changed another section or missed a global default');
   window.__groupRestore={done:true};
 })().catch(error=>window.__groupRestore={done:true,error:String(error)});
 return true;

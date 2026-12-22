@@ -300,13 +300,13 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ engine: 'google' });
   });
 
-  it('shows unified Quick Translate shortcut in General Shortcuts with default F1, supports direct click-to-rerecord and clear focus restoration, and rejects conflicts', async () => {
+  it('shows unified Quick Translate shortcut in General Shortcuts with default ⌥ T, supports direct click-to-rerecord and clear focus restoration, and rejects conflicts', async () => {
     const user = userEvent.setup(); await mount('settings');
     const group = within(screen.getByRole('group', { name: 'Shortcuts' }));
     // No checkboxes in Shortcuts; bound shortcut button starts recording directly.
     expect(group.queryAllByRole('checkbox')).toHaveLength(0);
-    const boundTrigger = group.getByRole('button', { name: 'Quick Translate shortcut: F1' });
-    expect(boundTrigger.textContent).toBe('F1');
+    const boundTrigger = group.getByRole('button', { name: 'Quick Translate shortcut: ⌥ T' });
+    expect(boundTrigger.textContent).toBe('⌥ T');
 
     // Direct click on bound keycaps enters recording mode without deleting first, and rejects conflicts cleanly.
     await user.click(boundTrigger);
@@ -314,7 +314,7 @@ describe('translation engine settings', () => {
     fireEvent.keyDown(window, { key: 't', code: 'KeyT', metaKey: true });
     const conflict = await screen.findByRole('alert');
     expect(conflict.textContent).toContain('already assigned');
-    expect(group.getByRole('button', { name: 'Quick Translate shortcut: F1' })).toBeTruthy();
+    expect(group.getByRole('button', { name: 'Quick Translate shortcut: ⌥ T' })).toBeTruthy();
 
     // Clearing the shortcut moves focus onto the newly shown Add Shortcut recorder button.
     await user.click(group.getByRole('button', { name: 'Clear Quick Translate shortcut' }));
@@ -708,7 +708,7 @@ describe('translation engine settings', () => {
     await waitFor(() => expect(calls('translation_shortcut_set').at(-1)?.[1]).toEqual({ action: 'openTranslation', binding: { code: 'KeyJ', modifiers: ['meta'] } }));
     await user.click(globalGroup.getByRole('button', { name: 'Clear Quick Translate shortcut' }));
     fireEvent.click(await globalGroup.findByRole('button', { name: 'Quick Translate shortcut' }));
-    fireEvent.keyDown(window, { key: '`', code: 'Backquote', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'c', code: 'KeyC', altKey: true });
     expect((await screen.findByRole('alert')).textContent).toContain('Already assigned to Open Clipboard History.');
   });
 

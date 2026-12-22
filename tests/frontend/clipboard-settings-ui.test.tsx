@@ -89,9 +89,9 @@ describe('clipboard recording settings', () => {
     expect(prefs.screenshotTranslateEnabled).toBe(false);
   });
 
-  it('shows the default Control and backquote shortcut under General', async () => {
+  it('shows the default Option and C shortcut under General', async () => {
     await mount('settings');
-    expect(screen.getByLabelText('Open Clipboard History shortcut: ⌃ `').textContent).toBe('⌃ `');
+    expect(screen.getByLabelText('Open Clipboard History shortcut: ⌥ C').textContent).toBe('⌥ C');
   });
 
   it('uses text-only headings and plain action labels in clipboard, ignore, and storage settings', async () => {
@@ -119,7 +119,7 @@ describe('clipboard recording settings', () => {
     expect(allRowTitles(globalEl)).toEqual([
       'Open Clipboard History', 'Quick Translate', 'Screenshot Translate',
     ]);
-    expect(Array.from(globalEl.querySelectorAll('.settings-shortcut-row .settings-shortcut-keys'), (el) => el.textContent)).toEqual(['⌃ `', 'F1', 'F2']);
+    expect(Array.from(globalEl.querySelectorAll('.settings-shortcut-row .settings-shortcut-keys'), (el) => el.textContent)).toEqual(['⌥ C', '⌥ T', '⌥ A']);
     expect(globalGroup.getAllByRole('button', { name: /^Clear .* shortcut$/ })).toHaveLength(3);
 
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
@@ -337,7 +337,7 @@ describe('clipboard recording settings', () => {
     await mount('settings');
     const shortcuts = screen.getByRole('region', { name: 'Shortcuts' });
     expect(within(shortcuts).queryByRole('button', { name: 'Restore Default Shortcuts' })).toBeNull();
-    expect(screen.getByLabelText('Open Clipboard History shortcut: ⌃ `').textContent).toBe('⌃ `');
+    expect(screen.getByLabelText('Open Clipboard History shortcut: ⌥ C').textContent).toBe('⌥ C');
     fireEvent.click(screen.getByRole('button', { name: 'Clear Open Clipboard History shortcut' }));
     const control = () => screen.getByRole('button', { name: 'Open Clipboard History shortcut' });
     await waitFor(() => expect(control().textContent).toBe('Add Shortcut'));
@@ -345,7 +345,7 @@ describe('clipboard recording settings', () => {
 
     fireEvent.click(control());
     expect(within(control()).getByText('Press shortcut')).toBeTruthy();
-    fireEvent.keyDown(window, { key: 'F1', code: 'F1' });
+    fireEvent.keyDown(window, { key: 't', code: 'KeyT', altKey: true });
     const conflict = await screen.findByRole('alert');
     expect(conflict.textContent).toContain('Already assigned to Quick Translate.');
     expect(control().textContent).toBe('Add Shortcut');
