@@ -234,7 +234,7 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Record': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Preview View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Records': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌃ `', 'Paste as Plain Text / Path': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Record': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Preview View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Records': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌥ C', 'Paste as Plain Text / Path': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
@@ -272,7 +272,7 @@ describe('clipboard type filters', () => {
     expect(entries()).not.toHaveProperty('Copy Primary Translation');
 
     view.rerender(<HistoryFooter {...props} />);
-    expect(entries()).toMatchObject({ 'Open Selection': '↵', 'Switch Record': '↑ ↓', 'Quick Translate': 'F1', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ 'Open Selection': '↵', 'Switch Record': '↑ ↓', 'Quick Translate': '⌥ T', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Switch Type or Bookmark');
     expect(entries()).not.toHaveProperty('Open Clipboard History');
     expect(entries()).not.toHaveProperty('Extract Text');

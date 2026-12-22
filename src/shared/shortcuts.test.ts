@@ -2,16 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { initialSnapshot } from './contracts';
 import { clipboardGlobalBindings, clipboardPanelShortcuts, quickPasteDigitSlot } from './clipboardShortcuts';
 import { translator } from './i18n';
-import { defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
+import { defaultClipboardBinding, defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
 
 describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
 
   it('keeps the current translation bindings as defaults', () => {
-    expect(shortcuts.openTranslation).toEqual({ code: 'F1', modifiers: [] });
-    expect(defaultTranslationShortcuts('control').openTranslation).toEqual({ code: 'F1', modifiers: [] });
-    expect(shortcuts.screenshotTranslation).toEqual({ code: 'F2', modifiers: [] });
-    expect(defaultTranslationShortcuts('control').screenshotTranslation).toEqual({ code: 'F2', modifiers: [] });
+    expect(defaultClipboardBinding).toEqual({ code: 'KeyC', modifiers: ['alt'] });
+    expect(shortcuts.openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
+    expect(defaultTranslationShortcuts('control').openTranslation).toEqual({ code: 'KeyT', modifiers: ['alt'] });
+    expect(shortcuts.screenshotTranslation).toEqual({ code: 'KeyA', modifiers: ['alt'] });
+    expect(defaultTranslationShortcuts('control').screenshotTranslation).toEqual({ code: 'KeyA', modifiers: ['alt'] });
     expect(shortcuts.showShortcuts).toEqual({ code: 'KeyK', modifiers: ['meta'] });
     expect(shortcuts.focusSearch).toEqual({ code: 'KeyF', modifiers: ['meta'] });
     expect(shortcuts.pin).toEqual({ code: 'KeyP', modifiers: ['alt', 'meta'] });
@@ -33,7 +34,7 @@ describe('translation shortcuts', () => {
     expect(matchesBinding(shortcuts.pin, { key: 'p', code: 'KeyP', metaKey: true, ctrlKey: false, altKey: true, shiftKey: false })).toBe(true);
     expect(shortcutError('pin', { code: 'KeyW', modifiers: ['meta'] }, shortcuts)).toBeNull();
     expect(shortcutError('pin', { code: 'KeyZ', modifiers: ['meta', 'shift'] }, shortcuts)).toBeNull();
-    expect(shortcutError('focusSearch', { code: 'Backquote', modifiers: ['control'] }, shortcuts)).toBe('shortcut_clipboard');
+    expect(shortcutError('focusSearch', { code: 'KeyC', modifiers: ['alt'] }, shortcuts)).toBe('shortcut_clipboard');
     expect(shortcutError('openTranslation', { code: 'KeyC', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_reserved_fixed');
     expect(shortcutError('pin', { code: 'KeyF', modifiers: ['meta'] }, shortcuts)).toBe('shortcut_conflict:focusSearch');
     expect(shortcutError('pin', { code: 'KeyP', modifiers: ['shift'] }, shortcuts)).toBeNull();
@@ -51,7 +52,7 @@ describe('translation shortcuts', () => {
     const disabledSnapshot = {
       ...initialSnapshot,
       clipboardShortcutEnabled: true,
-      clipboardBinding: { code: 'Backquote', modifiers: ['control'] as ['control'] },
+      clipboardBinding: { code: 'KeyC', modifiers: ['alt'] as ['alt'] },
       shortcutsDisabled: true,
     };
     expect(clipboardGlobalBindings(disabledSnapshot)).toEqual([]);

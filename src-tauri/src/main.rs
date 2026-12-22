@@ -1485,10 +1485,10 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn clipboard_history_uses_control_backquote() {
+    fn clipboard_history_uses_alt_c() {
         let clipboard = binding_shortcut(&shortcuts::clipboard_binding()).unwrap();
-        assert_eq!(clipboard.key, Code::Backquote);
-        assert_eq!(clipboard.mods, Modifiers::CONTROL);
+        assert_eq!(clipboard.key, Code::KeyC);
+        assert_eq!(clipboard.mods, Modifiers::ALT);
         let selection = binding_shortcut(&KeyBinding::new("KeyT", &["meta"])).unwrap();
         assert_eq!(selection, Shortcut::new(Some(Modifiers::SUPER), Code::KeyT));
     }

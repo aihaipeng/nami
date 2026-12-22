@@ -591,6 +591,18 @@ mod tests {
             Some("Control+Backquote")
         );
         assert_eq!(
+            binding_accelerator(&KeyBinding::new("KeyC", &["alt"])).as_deref(),
+            Some("Alt+KeyC")
+        );
+        assert_eq!(
+            binding_accelerator(&KeyBinding::new("KeyT", &["alt"])).as_deref(),
+            Some("Alt+KeyT")
+        );
+        assert_eq!(
+            binding_accelerator(&KeyBinding::new("KeyA", &["alt"])).as_deref(),
+            Some("Alt+KeyA")
+        );
+        assert_eq!(
             binding_accelerator(&KeyBinding::new("KeyT", &["meta"])).as_deref(),
             Some("Super+KeyT")
         );

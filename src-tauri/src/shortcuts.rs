@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const CLIPBOARD_SHORTCUT_CODE: &str = "Backquote";
+pub const CLIPBOARD_SHORTCUT_CODE: &str = "KeyC";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,8 +109,8 @@ impl TranslationShortcuts {
             [primary, "alt"]
         };
         Self {
-            open_translation: Some(KeyBinding::new("F1", &[])),
-            screenshot_translation: Some(KeyBinding::new("F2", &[])),
+            open_translation: Some(KeyBinding::new("KeyT", &["alt"])),
+            screenshot_translation: Some(KeyBinding::new("KeyA", &["alt"])),
             pin: Some(KeyBinding::new("KeyP", &pin_modifiers)),
             show_shortcuts: Some(KeyBinding::new("KeyK", &[primary])),
             focus_search: Some(KeyBinding::new("KeyF", &[primary])),
@@ -417,7 +417,7 @@ pub fn upgrade_legacy_translate_defaults(
         "control"
     };
     let legacy_open = KeyBinding::new("KeyT", &[primary]);
-    let next_open = KeyBinding::new("F1", &[]);
+    let next_open = KeyBinding::new("KeyT", &["alt"]);
     let next_record = KeyBinding::new("KeyT", &[primary]);
     let legacy_shifted_record = if primary == "meta" {
         KeyBinding::new("KeyT", &["shift", "meta"])
@@ -566,7 +566,7 @@ pub fn reconcile_fixed_shortcut_collisions(
 }
 
 pub fn clipboard_binding() -> KeyBinding {
-    KeyBinding::new(CLIPBOARD_SHORTCUT_CODE, &["control"])
+    KeyBinding::new(CLIPBOARD_SHORTCUT_CODE, &["alt"])
 }
 
 pub fn normalize_binding(binding: KeyBinding) -> Result<KeyBinding, String> {
@@ -869,7 +869,7 @@ mod tests {
         } else {
             "control"
         };
-        let quick_key = KeyBinding::new("F1", &[]);
+        let quick_key = KeyBinding::new("KeyT", &["alt"]);
         let record_key = KeyBinding::new("KeyT", &[primary]);
         let launch = TranslationShortcuts::defaults(primary);
         let records = ClipboardRecordShortcuts::default();
@@ -894,10 +894,10 @@ mod tests {
             "control"
         };
         let legacy_open = KeyBinding::new("KeyT", &[primary]);
-        let next_open = KeyBinding::new("F1", &[]);
+        let next_open = KeyBinding::new("KeyT", &["alt"]);
         let next_record = KeyBinding::new("KeyT", &[primary]);
 
-        // Legacy Quick Translate default (⌘T on macOS) migrates to F1 while clipboard translate stays ⌘T.
+        // Legacy Quick Translate default (⌘T on macOS) migrates to ⌥T while clipboard translate stays ⌘T.
         let mut translation = TranslationShortcuts::defaults(primary);
         translation.open_translation = Some(legacy_open.clone());
         let mut records = ClipboardRecordShortcuts::default();
@@ -993,18 +993,21 @@ mod tests {
     #[test]
     fn defaults_follow_the_platform_modifier_and_keep_current_bindings() {
         let shortcuts = TranslationShortcuts::defaults("meta");
-        assert_eq!(shortcuts.open_translation, Some(KeyBinding::new("F1", &[])));
+        assert_eq!(
+            shortcuts.open_translation,
+            Some(KeyBinding::new("KeyT", &["alt"]))
+        );
         assert_eq!(
             TranslationShortcuts::defaults("control").open_translation,
-            Some(KeyBinding::new("F1", &[]))
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
             shortcuts.screenshot_translation,
-            Some(KeyBinding::new("F2", &[]))
+            Some(KeyBinding::new("KeyA", &["alt"]))
         );
         assert_eq!(
             TranslationShortcuts::defaults("control").screenshot_translation,
-            Some(KeyBinding::new("F2", &[]))
+            Some(KeyBinding::new("KeyA", &["alt"]))
         );
         assert_eq!(
             shortcuts.focus_search,
@@ -1089,7 +1092,7 @@ mod tests {
         assert_eq!(clipboard, Some(clipboard_binding()));
         assert_eq!(
             translation.open_translation,
-            Some(KeyBinding::new("F1", &[]))
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
             records.translate.binding,
@@ -1125,7 +1128,7 @@ mod tests {
         let translations = TranslationShortcuts::defaults("meta");
         let new_clipboard = KeyBinding::new("KeyJ", &["control"]);
         assert_eq!(
-            validate_clipboard_binding(KeyBinding::new("F1", &[]), &translations),
+            validate_clipboard_binding(KeyBinding::new("KeyT", &["alt"]), &translations),
             Err("shortcut_conflict:openTranslation".into())
         );
         assert_eq!(
@@ -1227,7 +1230,7 @@ mod tests {
             assign_shortcut(
                 &shortcuts,
                 ShortcutAction::OpenTranslation,
-                Some(KeyBinding::new("Backquote", &["control"])),
+                Some(KeyBinding::new("KeyC", &["alt"])),
                 Some(&clipboard_binding())
             )
             .unwrap_err(),
@@ -1294,7 +1297,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             only_global.open_translation,
-            Some(KeyBinding::new("F1", &[]))
+            Some(KeyBinding::new("KeyT", &["alt"]))
         );
         assert_eq!(
             only_global.focus_search,
@@ -1364,9 +1367,9 @@ mod tests {
         let defaults = TranslationShortcuts::defaults("meta");
         assert_eq!(
             defaults.screenshot_translation,
-            Some(KeyBinding::new("F2", &[]))
+            Some(KeyBinding::new("KeyA", &["alt"]))
         );
-        // Conflicts with Quick Translate default (F1) are rejected.
+        // Conflicts with Quick Translate default (⌥T) are rejected.
         assert!(assign_shortcut(
             &defaults,
             ShortcutAction::ScreenshotTranslation,
@@ -1398,10 +1401,10 @@ mod tests {
             restored.screenshot_translation,
             defaults.screenshot_translation
         );
-        // Upgrading stored JSON without screenshotTranslation fills F2 when free,
-        // or clears it if openTranslation already occupies F2.
+        // Upgrading stored JSON without screenshotTranslation fills ⌥A when free,
+        // or clears it if openTranslation already occupies ⌥A.
         let legacy_free = serde_json::json!({
-            "openTranslation": { "code": "F1", "modifiers": [] },
+            "openTranslation": { "code": "KeyT", "modifiers": ["alt"] },
             "pin": { "code": "KeyP", "modifiers": ["meta"] }
         })
         .to_string();
@@ -1411,10 +1414,10 @@ mod tests {
         );
         assert_eq!(
             upgraded_free.screenshot_translation,
-            Some(KeyBinding::new("F2", &[]))
+            Some(KeyBinding::new("KeyA", &["alt"]))
         );
         let legacy_taken = serde_json::json!({
-            "openTranslation": { "code": "F2", "modifiers": [] },
+            "openTranslation": { "code": "KeyA", "modifiers": ["alt"] },
             "pin": { "code": "KeyP", "modifiers": ["meta"] }
         })
         .to_string();
