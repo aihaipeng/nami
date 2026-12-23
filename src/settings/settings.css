@@ -1159,7 +1159,7 @@ html:root[data-window="settings"] *:focus-visible {
   color: var(--s-text-tertiary);
 }
 
-:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-perm-action, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-rule-value-btn, .storage-usage-delete):not(:disabled):not([aria-disabled=true]):focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-perm-action, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-toolbar-action-btn, .storage-usage-delete):not(:disabled):not([aria-disabled=true]):focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .settings-dialog .settings-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: var(--s-control-bg-active);
 }
@@ -1427,7 +1427,8 @@ html:root[data-window="settings"] *:focus-visible {
   gap: 8px;
 }
 
-.theme-gallery-actions {
+.theme-gallery-actions,
+.settings-toolbar-actions {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -1438,7 +1439,8 @@ html:root[data-window="settings"] *:focus-visible {
   flex: none;
 }
 
-.theme-gallery-action-btn {
+.theme-gallery-action-btn,
+.settings-toolbar-action-btn {
   appearance: none;
   width: 24px;
   height: 100%;
@@ -1452,24 +1454,28 @@ html:root[data-window="settings"] *:focus-visible {
   cursor: pointer;
 }
 
-.theme-gallery-action-btn + .theme-gallery-action-btn {
+.theme-gallery-action-btn + .theme-gallery-action-btn,
+.settings-toolbar-action-btn + .settings-toolbar-action-btn {
   border-left: 1px solid var(--s-control-border);
 }
 
-.theme-gallery-action-btn[data-hovered="true"]:not(:disabled) {
+.theme-gallery-action-btn[data-hovered="true"]:not(:disabled, [aria-disabled="true"]),
+.settings-toolbar-action-btn[data-hovered="true"]:not(:disabled, [aria-disabled="true"]) {
   background: var(--s-control-bg-hover);
 }
 
-.theme-gallery-action-btn:active:not(:disabled) {
+.theme-gallery-action-btn:active:not(:disabled, [aria-disabled="true"]),
+.settings-toolbar-action-btn:active:not(:disabled, [aria-disabled="true"]) {
   background: var(--s-control-bg-active);
 }
 
-.theme-gallery-action-btn:disabled {
+.theme-gallery-action-btn:is(:disabled, [aria-disabled="true"]),
+.settings-toolbar-action-btn:is(:disabled, [aria-disabled="true"]) {
   opacity: 0.35;
   cursor: default;
 }
 
-:where(:root:not([data-focus-modality=pointer])) .theme-gallery-action-btn:focus-visible:not(:disabled) {
+:where(:root:not([data-focus-modality=pointer])) :is(.theme-gallery-action-btn, .settings-toolbar-action-btn):focus-visible:not(:disabled, [aria-disabled="true"]) {
   background: var(--s-control-bg-active);
 }
 
@@ -2331,34 +2337,30 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-ignore-card {
-  padding: 0 0 2px;
+  padding: 0;
 }
 
 .settings-ignore-card > .clipboard-ignore-row {
   padding-inline: var(--settings-group-inset);
 }
 
-.settings-ignore-card :is(.clipboard-ignore-add, .settings-rule-submit, .settings-rule-remove) {
-  margin-inline-end: -4px;
-}
-
-.settings-rule-composer {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px var(--settings-group-inset);
-  position: relative;
-}
-
-.settings-rule-composer::before,
 .settings-rule-row::before,
-.settings-rule-empty::before {
+.settings-rule-empty::before,
+.settings-rule-footer::before {
   content: '';
   position: absolute;
   top: 0;
   inset-inline: var(--settings-group-inset);
   height: 1px;
   background: var(--s-divider);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.settings-rule-row[data-selected="true"]::before,
+.settings-rule-row[data-selected="true"] + .settings-rule-row::before,
+.settings-rule-list:has(> .settings-rule-row:last-child[data-selected="true"]) + .settings-rule-footer::before {
+  opacity: 0;
 }
 
 .settings-shell .settings-rule-input,
@@ -2381,27 +2383,86 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-rule-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 36px;
-  padding: 6px var(--settings-group-inset);
   position: relative;
+  display: flex;
+  align-items: stretch;
+  min-height: 36px;
+  padding: 0;
 }
 
-.settings-rule-value-btn {
-  flex: 0 1 auto;
-  max-width: 100%;
-  min-width: 0;
-  display: inline-flex;
+.settings-rule-row.settings-rule-row-editing {
   align-items: center;
-  padding: 0;
+  padding: 5px var(--settings-group-inset);
+}
+
+.settings-rule-row-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px var(--settings-group-inset);
   border: 0;
   background: transparent;
-  color: inherit;
-  cursor: text;
+  color: var(--s-text-primary);
+  font: inherit;
   text-align: start;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.settings-shell .settings-rule-row-btn[data-hovered="true"]:not([data-selected="true"]):not(:disabled, [aria-disabled="true"]) {
+  background: var(--s-selection-5);
+}
+
+.settings-shell .settings-rule-row-btn:not([data-selected="true"]):not(:disabled, [aria-disabled="true"]):active {
+  background: var(--s-selection-10);
+}
+
+.settings-shell .settings-rule-row-btn[data-selected="true"],
+.settings-shell .settings-rule-row-btn[data-selected="true"][data-hovered="true"]:not(:disabled),
+.settings-shell .settings-rule-row-btn[data-selected="true"]:not(:disabled):active {
+  background: var(--s-accent);
+  color: #ffffff;
+}
+
+.settings-shell .settings-rule-row-btn[data-selected="true"] :is(.settings-rule-code, .settings-rule-app-name, .clipboard-icon-fallback) {
+  color: #ffffff;
+}
+
+.settings-shell .settings-rule-row-btn[data-selected="true"] .settings-rule-app-bundle {
+  color: rgb(255 255 255 / 76%);
+}
+
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"],
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"][data-hovered="true"]:not(:disabled),
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"]:not(:disabled):active {
+  background: var(--s-selection-10);
+  color: var(--s-text-primary);
+}
+
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"] :is(.settings-rule-code, .settings-rule-app-name) {
+  color: var(--s-text-primary);
+}
+
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"] .clipboard-icon-fallback {
+  color: var(--s-text-secondary);
+}
+
+.settings-shell[data-window-focused="false"] .settings-rule-row-btn[data-selected="true"] .settings-rule-app-bundle {
+  color: var(--s-text-tertiary);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-rule-row-btn:not([data-selected="true"]):not(:disabled, [aria-disabled="true"]):focus-visible {
+  background: var(--s-selection-10);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-rule-row-btn[data-selected="true"]:not(:disabled, [aria-disabled="true"]):focus-visible {
+  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 45%);
 }
 
 .settings-rule-code {
@@ -2418,14 +2479,6 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   flex: 1;
   display: flex;
   min-width: 0;
-}
-
-.settings-rule-app-info {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .settings-rule-app-name {
@@ -2446,21 +2499,25 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   color: var(--s-text-tertiary);
 }
 
-.settings-shell .settings-rule-remove {
-  color: var(--s-text-tertiary);
-}
-
-.settings-shell .settings-rule-remove[data-hovered="true"]:not(:disabled, [aria-disabled=true]) {
-  background: var(--s-red-bg);
-  color: var(--s-red);
-}
-
 .settings-rule-empty {
   position: relative;
   padding: 18px var(--settings-group-inset);
   text-align: center;
   font-size: 12px;
   color: var(--s-text-tertiary);
+}
+
+.settings-rule-footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 36px;
+  padding: 6px var(--settings-group-inset);
+}
+
+.settings-shell .settings-rule-reset {
+  margin-inline-end: -8px;
 }
 
 .clipboard-picker {
@@ -2483,19 +2540,6 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 
 .clipboard-icon-fallback {
   color: var(--s-text-secondary);
-}
-
-.clipboard-rule-edit-trigger {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  cursor: text;
-  text-align: start;
 }
 
 /* ==========================================================================
