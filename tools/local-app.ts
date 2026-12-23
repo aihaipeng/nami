@@ -19,6 +19,8 @@ export interface RunResult {
 
 export interface LocalAppDeps {
   readonly root?: string;
+  readonly product?: string;
+  readonly installed?: string;
   readonly platform?: NodeJS.Platform;
   readonly run?: (command: string, args: readonly string[], options?: { cwd?: string; capture?: boolean }) => RunResult;
   readonly spawnRaw?: (
@@ -207,9 +209,9 @@ export function build(fingerprint: string, deps: LocalAppDeps = {}): void {
   verify(PRODUCT, fingerprint, exec);
 }
 
-export function running(exec = run): number[] {
+export function running(exec = run, installed = INSTALLED): number[] {
   const result = exec('ps', ['-axo', 'pid=,comm='], { capture: true });
-  const executable = path.join(INSTALLED, 'Contents/MacOS/nami');
+  const executable = path.join(installed, 'Contents/MacOS/nami');
   const pids: number[] = [];
   for (const line of result.stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -222,51 +224,55 @@ export function running(exec = run): number[] {
 }
 
 export function install(fingerprint: string, deps: LocalAppDeps = {}): void {
+  const product = deps.product ?? PRODUCT;
+  const installed = deps.installed ?? INSTALLED;
   const exec = deps.run ?? run;
   const spawnRaw = deps.spawnRaw ?? defaultSpawnRaw;
   const sleepMs = deps.sleepMs ?? defaultSleepMs;
   const kill = deps.kill ?? ((pid: number, signal?: NodeJS.Signals | number) => process.kill(pid, signal));
   const log = deps.log ?? ((msg: string) => console.log(msg));
 
-  verify(PRODUCT, fingerprint, exec);
-  if (fs.existsSync(INSTALLED)) {
-    if (readPlistBundleId(path.join(INSTALLED, 'Contents/Info.plist'), exec) !== BUNDLE_ID) {
+  verify(product, fingerprint, exec);
+  if (fs.existsSync(installed)) {
+    if (readPlistBundleId(path.join(installed, 'Contents/Info.plist'), exec) !== BUNDLE_ID) {
       throw new Error('The installed path belongs to a different app; replacement stopped');
     }
-    const old = requirement(INSTALLED, exec);
+    const old = requirement(installed, exec);
     if (!old.includes('cdhash')) {
-      exec('codesign', ['--verify', '--strict', '-R', `=${old}`, PRODUCT]);
+      exec('codesign', ['--verify', '--strict', '-R', `=${old}`, product]);
     }
   }
-  if (running(exec).length > 0) {
+  if (running(exec, installed).length > 0) {
     exec('osascript', ['-e', 'tell application id "dev.local.nami" to quit']);
     for (let i = 0; i < 30; i++) {
-      if (running(exec).length === 0) break;
+      if (running(exec, installed).length === 0) break;
       sleepMs(100);
     }
-    for (const pid of running(exec)) {
+    for (const pid of running(exec, installed)) {
       kill(pid, 'SIGTERM');
     }
     for (let i = 0; i < 30; i++) {
-      if (running(exec).length === 0) break;
+      if (running(exec, installed).length === 0) break;
       sleepMs(100);
     }
-    if (running(exec).length > 0) {
+    if (running(exec, installed).length > 0) {
       throw new Error('Nami did not exit; installation stopped');
     }
   }
-  exec('ditto', [PRODUCT, INSTALLED]);
-  verify(INSTALLED, fingerprint, exec);
-  for (const app of [PRODUCT, INSTALLED]) {
+  exec('ditto', [product, installed]);
+  const now = new Date();
+  fs.utimesSync(installed, now, now);
+  verify(installed, fingerprint, exec);
+  for (const app of [product, installed]) {
     const executable = path.join(app, 'Contents/MacOS/nami');
     const digest = createHash('sha256').update(fs.readFileSync(executable)).digest('hex');
     log(`${digest} ${executable}`);
   }
   const registry = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
   // A build-only bundle may already be absent from LaunchServices.
-  spawnRaw(registry, ['-u', PRODUCT]);
-  exec(registry, ['-f', INSTALLED]);
-  exec('open', [INSTALLED]);
+  spawnRaw(registry, ['-u', product]);
+  exec(registry, ['-f', installed]);
+  exec('open', [installed]);
 }
 
 export class CliExit extends Error {

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUNDLE_ID,
   CliExit,
+  install,
   INSTALLED,
   main,
   PRODUCT,
@@ -142,5 +143,62 @@ describe('tools/local-app.ts', () => {
     expect(BUNDLE_ID).toBe('dev.local.nami');
     expect(path.basename(PRODUCT)).toBe('Nami.app');
     expect(path.basename(INSTALLED)).toBe('Nami.app');
+  });
+
+  it('install updates bundle top-level mtime after ditto and before lsregister -f', () => {
+    withTempDir((tmpDir) => {
+      const fingerprint = 'A'.repeat(40);
+      const expectedReq = `identifier "${BUNDLE_ID}" and certificate root = H"${fingerprint.toLowerCase()}"`;
+      const product = path.join(tmpDir, 'build/Nami.app');
+      const installed = path.join(tmpDir, 'Applications/Nami.app');
+      for (const app of [product, installed]) {
+        fs.mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
+        fs.writeFileSync(path.join(app, 'Contents/MacOS/nami'), 'bin', 'utf8');
+      }
+      const staleDate = new Date('2020-01-01T00:00:00Z');
+      fs.utimesSync(installed, staleDate, staleDate);
+      const staleMs = fs.statSync(installed).mtimeMs;
+
+      const order: string[] = [];
+      let mtimeAtRegister = 0;
+      install(fingerprint, {
+        product,
+        installed,
+        run: (command, args) => {
+          if (command === '/usr/bin/plutil') {
+            return { status: 0, stdout: JSON.stringify({ CFBundleIdentifier: BUNDLE_ID }), stderr: '' };
+          }
+          if (command === 'codesign') {
+            if (args[0] === '-d') {
+              return { status: 0, stdout: `designated => ${expectedReq}\n`, stderr: '' };
+            }
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          if (command === 'ps') {
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          if (command === 'ditto') {
+            order.push('ditto');
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          if (command.endsWith('/lsregister') && args[0] === '-f') {
+            order.push('lsregister -f');
+            mtimeAtRegister = fs.statSync(installed).mtimeMs;
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          if (command === 'open') {
+            order.push('open');
+            return { status: 0, stdout: '', stderr: '' };
+          }
+          throw new Error(`Unexpected command: ${command} ${args.join(' ')}`);
+        },
+        spawnRaw: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+        log: () => {},
+      });
+
+      expect(order).toEqual(['ditto', 'lsregister -f', 'open']);
+      expect(mtimeAtRegister).toBeGreaterThan(staleMs);
+      expect(fs.statSync(installed).mtimeMs).toBeGreaterThan(staleMs);
+    });
   });
 });
