@@ -707,6 +707,16 @@ mod cache {
         fn CFRelease(value: *const c_void);
     }
 
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        fn IOSurfaceSetPurgeable(buffer: *const c_void, new_state: u32, old_state: *mut u32)
+            -> i32;
+    }
+
+    const IO_SURFACE_PURGEABLE_NON_VOLATILE: u32 = 0;
+    const IO_SURFACE_PURGEABLE_VOLATILE: u32 = 1;
+    const IO_SURFACE_PURGEABLE_EMPTY: u32 = 2;
+
     pub(crate) struct OwnedWallpaperSurface(*const c_void);
 
     // Immutable once populated; shared zero-copy across CoreAnimation layers / WindowServer.
@@ -739,6 +749,7 @@ mod cache {
     struct ActiveWallpaperCache {
         path: Option<PathBuf>,
         surface: Option<OwnedWallpaperSurface>,
+        volatile: bool,
     }
 
     static ACTIVE_WALLPAPER_CACHE: OnceLock<Mutex<ActiveWallpaperCache>> = OnceLock::new();
@@ -748,6 +759,7 @@ mod cache {
             Mutex::new(ActiveWallpaperCache {
                 path: None,
                 surface: None,
+                volatile: false,
             })
         })
     }
@@ -757,6 +769,7 @@ mod cache {
         if guard.path != path {
             guard.path = path;
             guard.surface = None;
+            guard.volatile = false;
         }
     }
 
@@ -774,6 +787,7 @@ mod cache {
         let mut guard = nami::lock_or_recover(slot());
         if guard.path.as_deref() == Some(path) {
             guard.surface = decoded;
+            guard.volatile = false;
         }
         drop(guard);
         crate::platform::release_allocator_memory();
@@ -781,9 +795,27 @@ mod cache {
 
     pub(crate) fn active_wallpaper_surface() -> Option<OwnedWallpaperSurface> {
         let path = {
-            let guard = nami::lock_or_recover(slot());
+            let mut guard = nami::lock_or_recover(slot());
             if let Some(surface) = guard.surface.as_ref() {
-                return Some(surface.retain());
+                if guard.volatile {
+                    let mut old_state = 0u32;
+                    let status = unsafe {
+                        IOSurfaceSetPurgeable(
+                            surface.as_ptr(),
+                            IO_SURFACE_PURGEABLE_NON_VOLATILE,
+                            &mut old_state,
+                        )
+                    };
+                    if status == 0 && old_state != IO_SURFACE_PURGEABLE_EMPTY {
+                        let retained = surface.retain();
+                        guard.volatile = false;
+                        return Some(retained);
+                    }
+                    guard.surface = None;
+                    guard.volatile = false;
+                } else {
+                    return Some(surface.retain());
+                }
             }
             guard.path.clone()?
         };
@@ -799,21 +831,47 @@ mod cache {
         }
         let retained = decoded.retain();
         guard.surface = Some(decoded);
-        drop(guard);
-        crate::platform::release_allocator_memory();
+        guard.volatile = false;
         Some(retained)
     }
 
+    pub(crate) fn mark_cached_surface_volatile() {
+        let mut guard = nami::lock_or_recover(slot());
+        if guard.volatile {
+            return;
+        }
+        let Some(surface) = guard.surface.as_ref() else {
+            return;
+        };
+        let mut old_state = 0u32;
+        let status = unsafe {
+            IOSurfaceSetPurgeable(
+                surface.as_ptr(),
+                IO_SURFACE_PURGEABLE_VOLATILE,
+                &mut old_state,
+            )
+        };
+        if status == 0 && old_state != IO_SURFACE_PURGEABLE_EMPTY {
+            guard.volatile = true;
+        } else {
+            guard.surface = None;
+            guard.volatile = false;
+        }
+    }
+
     pub(crate) fn release_cached_surface() {
-        nami::lock_or_recover(slot()).surface = None;
+        let mut guard = nami::lock_or_recover(slot());
+        guard.surface = None;
+        guard.volatile = false;
+        drop(guard);
         crate::platform::release_allocator_memory();
     }
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub(crate) use cache::{
-    active_wallpaper_surface, has_active_wallpaper_path, preload_active_wallpaper_surface,
-    release_cached_surface, set_active_wallpaper_path,
+    active_wallpaper_surface, has_active_wallpaper_path, mark_cached_surface_volatile,
+    preload_active_wallpaper_surface, release_cached_surface, set_active_wallpaper_path,
 };
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
@@ -825,6 +883,10 @@ pub(crate) fn set_active_wallpaper_path(_path: Option<PathBuf>) {}
 pub(crate) fn has_active_wallpaper_path() -> bool {
     false
 }
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[allow(dead_code)]
+pub(crate) fn mark_cached_surface_volatile() {}
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 #[allow(dead_code)]

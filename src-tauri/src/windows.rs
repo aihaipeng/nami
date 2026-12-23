@@ -143,6 +143,75 @@ fn palette_ink_rgb(dark: bool) -> (f64, f64, f64) {
     (r, g, b)
 }
 
+const VIBRANCY_BLUR_VIEW_TAG: isize = 91_376_254;
+const VIBRANCY_GLASS_VIEW_TAG: isize = 96_945_937;
+
+fn should_hide_backdrop_vibrancy(
+    wallpaper_visible: bool,
+    opacity: u8,
+    reduce_transparency: bool,
+) -> bool {
+    wallpaper_visible
+        || reduce_transparency
+        || nami::theme::normalize_window_opacity(opacity) == nami::theme::MAX_WINDOW_OPACITY
+}
+
+unsafe fn sync_backdrop_vibrancy_occlusion(content: *mut AnyObject) {
+    if content.is_null() {
+        return;
+    }
+    let subviews: *mut AnyObject = objc2::msg_send![content, subviews];
+    if subviews.is_null() {
+        return;
+    }
+    let count: usize = objc2::msg_send![subviews, count];
+    let wallpaper_cls = <WallpaperSurface as objc2::ClassType>::class();
+    let mut wallpaper_visible = false;
+    let mut blur_view: *mut AnyObject = std::ptr::null_mut();
+    let mut glass_view: *mut AnyObject = std::ptr::null_mut();
+    // Both vibrancy views and WallpaperSurface are direct subviews of contentView;
+    // scanning directly avoids descending into WKWebView's subview tree via viewWithTag:.
+    for idx in 0..count {
+        let view: *mut AnyObject = objc2::msg_send![subviews, objectAtIndex: idx];
+        if view.is_null() {
+            continue;
+        }
+        let is_wallpaper: bool = objc2::msg_send![view, isKindOfClass: wallpaper_cls];
+        if is_wallpaper {
+            let wallpaper = &*view.cast::<WallpaperSurface>();
+            let hidden: bool = objc2::msg_send![wallpaper, isHidden];
+            if !hidden && wallpaper.ivars().surface_loaded.get() {
+                wallpaper_visible = true;
+            }
+            continue;
+        }
+        let tag: isize = objc2::msg_send![view, tag];
+        if tag == VIBRANCY_BLUR_VIEW_TAG {
+            blur_view = view;
+        } else if tag == VIBRANCY_GLASS_VIEW_TAG {
+            glass_view = view;
+        }
+    }
+    if blur_view.is_null() && glass_view.is_null() {
+        return;
+    }
+    let workspace: *mut AnyObject = objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+    let reduced: bool = objc2::msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
+    let should_hide = should_hide_backdrop_vibrancy(
+        wallpaper_visible,
+        nami::theme::active_window_opacity(),
+        reduced,
+    );
+    for view in [blur_view, glass_view] {
+        if !view.is_null() {
+            let currently_hidden: bool = objc2::msg_send![view, isHidden];
+            if currently_hidden != should_hide {
+                let _: () = objc2::msg_send![view, setHidden: should_hide];
+            }
+        }
+    }
+}
+
 fn translation_surface_gradient_rgba_for_opacity(
     dark: bool,
     reduced: bool,
@@ -735,19 +804,32 @@ impl WallpaperSurface {
         };
         unsafe {
             let surface = crate::wallpaper::active_wallpaper_surface();
+            let root_layer: *mut AnyObject = objc2::msg_send![self, layer];
             without_ca_actions(|| {
                 if let Some(surface) = surface {
                     let _: () = objc2::msg_send![self, setHidden: false];
                     let _: () = objc2::msg_send![&*image_layer, setContents: surface.as_ptr().cast::<AnyObject>()];
+                    let _: () = objc2::msg_send![&*image_layer, setOpaque: true];
+                    if !root_layer.is_null() {
+                        let _: () = objc2::msg_send![root_layer, setOpaque: true];
+                    }
                     self.ivars().surface_loaded.set(true);
                     self.layout_image_layer();
                 } else {
                     let _: () =
                         objc2::msg_send![&*image_layer, setContents: std::ptr::null::<AnyObject>()];
+                    let _: () = objc2::msg_send![&*image_layer, setOpaque: false];
+                    if !root_layer.is_null() {
+                        let _: () = objc2::msg_send![root_layer, setOpaque: false];
+                    }
                     let _: () = objc2::msg_send![self, setHidden: true];
                     self.ivars().surface_loaded.set(false);
                 }
             });
+            let content: *mut AnyObject = objc2::msg_send![self, superview];
+            if !content.is_null() {
+                sync_backdrop_vibrancy_occlusion(content);
+            }
         }
     }
 
@@ -756,11 +838,20 @@ impl WallpaperSurface {
             return;
         };
         unsafe {
+            let root_layer: *mut AnyObject = objc2::msg_send![self, layer];
             without_ca_actions(|| {
                 let _: () =
                     objc2::msg_send![&*image_layer, setContents: std::ptr::null::<AnyObject>()];
+                let _: () = objc2::msg_send![&*image_layer, setOpaque: false];
+                if !root_layer.is_null() {
+                    let _: () = objc2::msg_send![root_layer, setOpaque: false];
+                }
                 self.ivars().surface_loaded.set(false);
             });
+            let content: *mut AnyObject = objc2::msg_send![self, superview];
+            if !content.is_null() {
+                sync_backdrop_vibrancy_occlusion(content);
+            }
         }
     }
 
@@ -825,6 +916,12 @@ objc2::define_class!(
         #[unsafe(method(accessibilityChanged:))]
         fn accessibility_changed(&self, _: *mut objc2::runtime::AnyObject) {
             self.refresh_layer();
+            unsafe {
+                let content: *mut AnyObject = objc2::msg_send![self, superview];
+                if !content.is_null() {
+                    sync_backdrop_vibrancy_occlusion(content);
+                }
+            }
         }
 
         #[unsafe(method(hitTest:))]
@@ -2053,30 +2150,48 @@ unsafe fn configure_low_memory_webview_preferences(config: &objc2_web_kit::WKWeb
     if objc2::msg_send![prefs_cls, respondsToSelector: objc2::sel!(_features)]
         && objc2::msg_send![prefs, respondsToSelector: objc2::sel!(_setEnabled:forFeature:)]
     {
-        let features: *mut AnyObject = objc2::msg_send![prefs_cls, _features];
-        if !features.is_null() {
-            let count: usize = objc2::msg_send![features, count];
-            for idx in 0..count {
-                let feature: *mut AnyObject = objc2::msg_send![features, objectAtIndex: idx];
-                if feature.is_null() {
-                    continue;
-                }
-                let key_obj: *mut AnyObject = objc2::msg_send![feature, key];
-                if key_obj.is_null() {
-                    continue;
-                }
-                let utf8: *const std::ffi::c_char = objc2::msg_send![key_obj, UTF8String];
-                if utf8.is_null() {
-                    continue;
-                }
-                if let Ok(key) = std::ffi::CStr::from_ptr(utf8).to_str() {
-                    if DISABLED_WEBKIT_FEATURES.contains(&key) {
-                        let _: () =
-                            objc2::msg_send![prefs, _setEnabled: false, forFeature: feature];
+        thread_local! {
+            static CACHED_DISABLED_FEATURES: RefCell<Option<Vec<Retained<AnyObject>>>> =
+                const { RefCell::new(None) };
+        }
+        CACHED_DISABLED_FEATURES.with(|cell| {
+            let mut cached = cell.borrow_mut();
+            if cached.is_none() {
+                let features: *mut AnyObject = objc2::msg_send![prefs_cls, _features];
+                if !features.is_null() {
+                    let count: usize = objc2::msg_send![features, count];
+                    let mut found = Vec::new();
+                    for idx in 0..count {
+                        let feature: *mut AnyObject =
+                            objc2::msg_send![features, objectAtIndex: idx];
+                        if feature.is_null() {
+                            continue;
+                        }
+                        let key_obj: *mut AnyObject = objc2::msg_send![feature, key];
+                        if key_obj.is_null() {
+                            continue;
+                        }
+                        let utf8: *const std::ffi::c_char = objc2::msg_send![key_obj, UTF8String];
+                        if utf8.is_null() {
+                            continue;
+                        }
+                        if let Ok(key) = std::ffi::CStr::from_ptr(utf8).to_str() {
+                            if DISABLED_WEBKIT_FEATURES.contains(&key) {
+                                if let Some(retained) = Retained::retain(feature) {
+                                    found.push(retained);
+                                }
+                            }
+                        }
                     }
+                    *cached = Some(found);
                 }
             }
-        }
+            if let Some(matched) = cached.as_ref() {
+                for feature in matched {
+                    let _: () = objc2::msg_send![prefs, _setEnabled: false, forFeature: &**feature];
+                }
+            }
+        });
     }
 }
 
@@ -2224,6 +2339,15 @@ fn teardown_wkwebview_before_destroy(
             }
         }
         let _: () = objc2::msg_send![wk, stopLoading];
+        if objc2::msg_send![wk, respondsToSelector: objc2::sel!(setNavigationDelegate:)] {
+            let _: () = objc2::msg_send![
+                wk,
+                setNavigationDelegate: std::ptr::null::<AnyObject>()
+            ];
+        }
+        if objc2::msg_send![wk, respondsToSelector: objc2::sel!(setUIDelegate:)] {
+            let _: () = objc2::msg_send![wk, setUIDelegate: std::ptr::null::<AnyObject>()];
+        }
         let close_sel = objc2::sel!(_close);
         let supports_close: bool = objc2::msg_send![wk, respondsToSelector: close_sel];
         if supports_close {
@@ -2306,7 +2430,14 @@ fn trim_warm_idle_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
     crate::link_preview::clear_http_clients();
     platform::trim_icon_caches_idle();
-    crate::wallpaper::release_cached_surface();
+    // Only mark the cached IOSurface volatile once layers have dropped their contents
+    // (10s warm idle). If called from display sleep while a pinned window is visible,
+    // drop our cache ref instead so a live CALayer is never marked purgeable.
+    if !nami::lock_or_recover(&state.windows).any_visible() {
+        crate::wallpaper::mark_cached_surface_volatile();
+    } else {
+        crate::wallpaper::release_cached_surface();
+    }
     crate::clipboard_text::prune_expired_image_text_cache();
     state.link_preview.prune_expired_memory_status();
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
@@ -2934,6 +3065,7 @@ fn install_standalone_translation_surface(window: &Window) -> Result<(), String>
         .ok_or("window_geometry")?;
     view.with_webview(move |webview| unsafe {
         let view = webview.inner().cast::<AnyObject>();
+        platform::tune_webview_instance(view);
         let _: () = objc2::msg_send![view, setAutoresizingMask: 0usize];
         let stage = &*(stage_pointer as *const StandaloneTranslationStage);
         stage.ivars().translation_view.set(view as usize);
@@ -3257,6 +3389,7 @@ unsafe fn refresh_translation_surfaces(ns_window: *mut AnyObject) {
             surface.refresh_layer();
         }
     }
+    sync_backdrop_vibrancy_occlusion(content);
 }
 
 pub fn sync_window_opacity(app: &AppHandle) {
@@ -3559,11 +3692,8 @@ fn create_on_main(
                     .settings_wk_view
                     .store(wk as usize, Ordering::SeqCst);
                 install_settings_drop_host(&track_app, &track_window, wk);
+                platform::tune_webview_instance(wk);
                 let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
-                if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
-                {
-                    let _: () = objc2::msg_send![wk, _setCanUseCredentialStorage: false];
-                }
                 let no: Retained<AnyObject> =
                     objc2::msg_send![objc2::class!(NSNumber), numberWithBool: false];
                 let _: () = objc2::msg_send![
@@ -3596,9 +3726,6 @@ fn create_on_main(
             let wk = webview.inner().cast::<objc2::runtime::AnyObject>();
             // Internal WebViews use the controls' CSS focus indicators, not viewport outlines.
             let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
-            if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)] {
-                let _: () = objc2::msg_send![wk, _setCanUseCredentialStorage: false];
-            }
         })
         .map_err(|_| "window_create")?;
     }
@@ -7086,6 +7213,20 @@ mod stage_layout_tests {
         let (dark_top_opaque, dark_bottom_opaque) = translation_surface_gradient_rgba(true, true);
         assert_eq!(dark_top_opaque[3], 1.0);
         assert_eq!(dark_bottom_opaque[3], 1.0);
+    }
+
+    #[test]
+    fn should_hide_backdrop_vibrancy_only_when_fully_occluded() {
+        assert!(!should_hide_backdrop_vibrancy(false, 0, false));
+        assert!(!should_hide_backdrop_vibrancy(false, 72, false));
+        assert!(!should_hide_backdrop_vibrancy(false, 99, false));
+        assert!(should_hide_backdrop_vibrancy(false, 100, false));
+        assert!(should_hide_backdrop_vibrancy(false, 150, false));
+        assert!(should_hide_backdrop_vibrancy(false, 0, true));
+        assert!(should_hide_backdrop_vibrancy(false, 72, true));
+        assert!(should_hide_backdrop_vibrancy(true, 0, false));
+        assert!(should_hide_backdrop_vibrancy(true, 45, false));
+        assert!(should_hide_backdrop_vibrancy(true, 72, true));
     }
 
     #[test]
