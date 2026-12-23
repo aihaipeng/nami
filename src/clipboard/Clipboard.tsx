@@ -30,7 +30,7 @@ import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, clearDetailLinkPreviewCache, resetFaviconSessionCache } from './linkPreview';
 import { clearDetailPaletteCache } from './useDetailRecordCaches';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
-import { ClipboardClearDialog, type ClipboardClearPreview, type ClipboardClearScope } from './ClipboardClearDialog';
+import { ClipboardClearDialog, type ClipboardClearPreview } from './ClipboardClearDialog';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
@@ -1270,11 +1270,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     try {
       const result = await invoke<{ count: number; token: string; categories?: [number, number, number] }>('clipboard_clear_preview');
       if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
-      if (result.count <= 0) {
+      const ordinaryCount = result.categories?.[0] ?? result.count;
+      if (result.count <= 0 || ordinaryCount <= 0) {
         showFeedback('clearEmpty', epoch);
         return;
       }
-      const ordinaryCount = result.categories?.[0] ?? result.count;
       setClearDialog({
         preview: {
           total: result.count,
@@ -1298,10 +1298,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return keyboardId ? { kind: 'row' as const, id: keyboardId } : { kind: 'search' as const };
   }
 
-  async function confirmClearHistory(scope: ClipboardClearScope) {
-    if (!clearDialog || clearRequestBusyRef.current) return;
-    if (scope === 'ordinary' && clearDialog.preview.ordinary <= 0) return;
-    if (scope === 'all' && clearDialog.preview.total <= 0) return;
+  async function confirmClearHistory() {
+    if (!clearDialog || clearRequestBusyRef.current || clearDialog.preview.ordinary <= 0) return;
     clearRequestBusyRef.current = true;
     const seq = clearDialogSeqRef.current;
     const op = operation.current;
@@ -1310,12 +1308,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     const returnTarget = clearDialogReturnTarget(clearDialog.returnToSearch);
     setClearDialog((current) => (current ? { ...current, busy: true } : current));
     try {
-      const result = await invoke<{ removed: number; mediaCleanupFailed?: boolean }>('clipboard_clear_apply', { scope, token });
+      const result = await invoke<{ removed: number; mediaCleanupFailed?: boolean }>('clipboard_clear_apply', { scope: 'ordinary', token });
       if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
       setClearDialog(null);
       editorReturn.current = returnTarget;
       if (result.removed > 0) {
-        showFeedback(scope === 'ordinary' ? 'clearedOrdinary' : 'cleared', epoch);
+        showFeedback('clearedOrdinary', epoch);
       }
     } catch (error) {
       if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
@@ -2263,14 +2261,13 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       preview={clearDialog.preview}
       busy={clearDialog.busy}
       native={native}
-      primaryModifier={primaryModifier}
       t={t}
       onCancel={() => {
         editorReturn.current = clearDialogReturnTarget(clearDialog.returnToSearch);
         ++clearDialogSeqRef.current;
         setClearDialog(null);
       }}
-      onConfirm={(scope) => { void confirmClearHistory(scope); }}
+      onConfirm={() => { void confirmClearHistory(); }}
     />}
     {pickerTarget && <BookmarkPickerDialog
       groups={snapshot.bookmarkGroups}

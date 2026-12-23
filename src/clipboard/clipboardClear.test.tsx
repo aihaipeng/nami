@@ -60,21 +60,25 @@ describe('clipboard clear history shortcut and copy', () => {
     const en = translator('en');
     const zh = translator('zh-CN');
 
-    expect(clearHistoryDescription(en, { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) }))
-      .toBe('No clipboard history to clear');
-    expect(clearHistoryDescription(zh, { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) }))
-      .toBe('当前没有可清除的历史记录');
+    for (const preview of [
+      { total: 0, ordinary: 0, protectedCount: 0, token: 'a'.repeat(64) },
+      { total: 3, ordinary: 0, protectedCount: 3, token: 'a'.repeat(64) },
+    ]) {
+      expect(clearHistoryDescription(en, preview))
+        .toBe('No clipboard history to clear');
+      expect(clearHistoryDescription(zh, preview))
+        .toBe('当前没有可清除的历史记录');
+    }
 
     for (const preview of [
       { total: 1, ordinary: 1, protectedCount: 0, token: 'a'.repeat(64) },
       { total: 5, ordinary: 5, protectedCount: 0, token: 'a'.repeat(64) },
-      { total: 3, ordinary: 0, protectedCount: 3, token: 'a'.repeat(64) },
       { total: 515, ordinary: 460, protectedCount: 55, token: 'a'.repeat(64) },
     ]) {
       expect(clearHistoryDescription(en, preview))
-        .toBe('This cannot be undone. Clear ordinary records (keeping tagged and pinned ones), or clear all.');
+        .toBe('Cleared records cannot be recovered. Pinned and tagged items will be kept.');
       expect(clearHistoryDescription(zh, preview))
-        .toBe('清除后无法恢复。可选择清除普通记录（保留标签与置顶），或清除全部。');
+        .toBe('清除后的记录将无法恢复，保留置顶和标签项。');
     }
   });
 });
@@ -87,13 +91,12 @@ describe('ClipboardClearDialog', () => {
     token: 'f'.repeat(64),
   };
 
-  it('renders transparent uniform actions with keycaps, supports Enter for ordinary and Cmd+Enter for Clear All', () => {
+  it('renders Cancel and Clear actions with keycaps, confirms ordinary cleanup on Enter, and ignores Cmd+Enter', () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     render(
       <ClipboardClearDialog
         preview={mixedPreview}
-        primaryModifier="meta"
         t={translator('zh-CN')}
         onCancel={onCancel}
         onConfirm={onConfirm}
@@ -102,40 +105,38 @@ describe('ClipboardClearDialog', () => {
 
     const dialog = document.querySelector<HTMLElement>('.clipboard-clear-dialog')!;
     const buttons = [...dialog.querySelectorAll<HTMLButtonElement>('.clipboard-delete-confirm-actions button')];
-    expect(buttons.map((button) => button.dataset.clearAction)).toEqual(['cancel', 'all', 'ordinary']);
-    const [cancelButton, allButton, ordinaryButton] = buttons;
+    expect(buttons.map((button) => button.dataset.clearAction)).toEqual(['cancel', 'confirm']);
+    const [cancelButton, confirmButton] = buttons;
 
-    expect(document.activeElement).toBe(ordinaryButton);
-    expect(allButton.hasAttribute('data-initial-focus')).toBe(false);
-    expect(allButton.classList.contains('clipboard-delete-confirm-action')).toBe(true);
-    expect(ordinaryButton.classList.contains('clipboard-dialog-primary')).toBe(false);
+    expect(cancelButton.childNodes[0]?.textContent).toBe('取消');
+    expect(confirmButton.childNodes[0]?.textContent).toBe('清除');
+    expect(document.activeElement).toBe(confirmButton);
+    expect(confirmButton.classList.contains('clipboard-delete-confirm-action')).toBe(true);
+    expect(cancelButton.hasAttribute('data-initial-focus')).toBe(false);
 
     expect([...cancelButton.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['Esc']);
-    expect([...allButton.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['⌘', '↵']);
-    expect([...ordinaryButton.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
-    expect(allButton.getAttribute('aria-keyshortcuts')).toBe('Meta+Enter');
-    expect(ordinaryButton.getAttribute('aria-keyshortcuts')).toBe('Enter');
+    expect([...confirmButton.querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
+    expect(cancelButton.getAttribute('aria-keyshortcuts')).toBe('Escape');
+    expect(confirmButton.getAttribute('aria-keyshortcuts')).toBe('Enter');
 
-    // Plain Enter confirms Keep Bookmarks & Pinned.
+    // Cmd+Enter is no longer bound to a Clear All action.
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Plain Enter confirms clearing ordinary records.
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(onConfirm).toHaveBeenLastCalledWith('ordinary');
 
-    // Cmd+Enter directly confirms Clear All without changing focus.
-    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
-    expect(onConfirm).toHaveBeenCalledTimes(2);
-    expect(onConfirm).toHaveBeenLastCalledWith('all');
-
-    // Navigate explicitly with ArrowLeft to Clear All, then Cancel; Escape dismisses.
-    fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(document.activeElement).toBe(allButton);
+    // ArrowLeft/ArrowRight moves focus between Cancel and Clear; Escape dismisses.
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(document.activeElement).toBe(cancelButton);
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(confirmButton);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('disables Clear Ordinary when ordinary count is zero and focuses Cancel safely', () => {
+  it('disables Clear when ordinary count is zero and focuses Cancel safely', () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     render(
@@ -147,12 +148,12 @@ describe('ClipboardClearDialog', () => {
       />,
     );
 
-    const ordinaryButton = document.querySelector<HTMLButtonElement>('button[data-clear-action="ordinary"]')!;
-    const allButton = document.querySelector<HTMLButtonElement>('button[data-clear-action="all"]')!;
+    const confirmButton = document.querySelector<HTMLButtonElement>('button[data-clear-action="confirm"]')!;
     const cancelButton = document.querySelector<HTMLButtonElement>('button[data-clear-action="cancel"]')!;
 
-    expect(ordinaryButton.disabled).toBe(true);
-    expect(allButton.disabled).toBe(false);
+    expect(cancelButton.childNodes[0]?.textContent).toBe('Cancel');
+    expect(confirmButton.childNodes[0]?.textContent).toBe('Clear');
+    expect(confirmButton.disabled).toBe(true);
     expect(document.activeElement).toBe(cancelButton);
 
     fireEvent.keyDown(window, { key: 'Enter' });
@@ -178,7 +179,7 @@ describe('ClipboardClearDialog', () => {
 
     const title = document.querySelector<HTMLElement>('.clipboard-clear-dialog .bookmark-dialog-title')!;
     const actions = document.querySelector<HTMLElement>('.clipboard-clear-dialog .clipboard-delete-confirm-actions')!;
-    const ordinaryButton = document.querySelector<HTMLButtonElement>('.clipboard-clear-dialog button[data-clear-action="ordinary"]')!;
+    const confirmButton = document.querySelector<HTMLButtonElement>('.clipboard-clear-dialog button[data-clear-action="confirm"]')!;
 
     const titleStyle = window.getComputedStyle(title);
     expect(titleStyle.display).toBe('flex');
@@ -190,18 +191,23 @@ describe('ClipboardClearDialog', () => {
     const actionsStyle = window.getComputedStyle(actions);
     expect(actionsStyle.display).toBe('flex');
     expect(actionsStyle.justifyContent).toBe('flex-end');
-    expect(actionsStyle.flexWrap).toBe('wrap');
-    expect(actionsStyle.columnGap || actionsStyle.gap).toBe('5px');
+    expect(actionsStyle.columnGap || actionsStyle.gap).toBe('6px');
     expect(actionsStyle.marginTop).toBe('12px');
 
     const cancelButton = document.querySelector<HTMLButtonElement>('.clipboard-clear-dialog button[data-clear-action="cancel"]')!;
     const cancelStyle = window.getComputedStyle(cancelButton);
-    const buttonStyle = window.getComputedStyle(ordinaryButton);
+    const buttonStyle = window.getComputedStyle(confirmButton);
     expect(buttonStyle.height).toBe('25px');
+    expect(buttonStyle.paddingLeft).toBe('10px');
+    expect(buttonStyle.paddingRight).toBe('10px');
+    expect(buttonStyle.columnGap || buttonStyle.gap).toBe('6px');
     expect(buttonStyle.whiteSpace).toBe('nowrap');
+    expect(buttonStyle.flexShrink).toBe('0');
     expect(buttonStyle.fontSize).toBe('12px');
     expect(buttonStyle.fontWeight).toBe(cancelStyle.fontWeight);
     expect(buttonStyle.lineHeight).toBe('12px');
+    expect(clipboardCss).not.toContain('.clipboard-clear-actions');
+    expect(clipboardCss).not.toContain('@media (max-width: 364px)');
     expect(clipboardCss).not.toContain('.clipboard-dialog-primary');
     expect(clipboardCss).not.toContain('.bookmark-dialog-primary');
     expect(clipboardCss).not.toContain('box-shadow: 0 0 0 2px hsl(var(--popover)), 0 0 0 3.5px hsl(var(--selection) / .65)');
@@ -515,7 +521,7 @@ describe('Unified popup card CSS and interaction invariants', () => {
     style.textContent = `${rootCss}\n${clipboardCss}`;
     document.head.appendChild(style);
 
-    // 1. ClipboardClearDialog in English uses concise 'Clear Ordinary' and single-row sizing + narrow stack media query.
+    // 1. ClipboardClearDialog in English matches standard ClipboardDeleteConfirm sizing and bottom-right action pair.
     render(
       <ClipboardClearDialog
         preview={{ total: 10, ordinary: 7, protectedCount: 3, token: 'a'.repeat(64) }}
@@ -525,18 +531,17 @@ describe('Unified popup card CSS and interaction invariants', () => {
       />,
     );
     const clearDialog = document.querySelector<HTMLElement>('.clipboard-clear-dialog')!;
-    const ordinaryButton = clearDialog.querySelector<HTMLButtonElement>('button[data-clear-action="ordinary"]')!;
-    expect(ordinaryButton.childNodes[0]?.textContent).toBe('Clear Ordinary');
-    expect(window.getComputedStyle(clearDialog).width).toBe('376px');
-    expect(clipboardCss).toContain('.clipboard-clear-dialog { width: min(376px, calc(100vw - 20px)); }');
-    const clearBtnStyle = window.getComputedStyle(ordinaryButton);
-    expect(clearBtnStyle.paddingLeft).toBe('7px');
-    expect(clearBtnStyle.paddingRight).toBe('7px');
-    expect(clearBtnStyle.columnGap || clearBtnStyle.gap).toBe('4px');
+    const confirmButton = clearDialog.querySelector<HTMLButtonElement>('button[data-clear-action="confirm"]')!;
+    expect(confirmButton.childNodes[0]?.textContent).toBe('Clear');
+    expect(window.getComputedStyle(clearDialog).width).toBe('312px');
+    const clearBtnStyle = window.getComputedStyle(confirmButton);
+    expect(clearBtnStyle.paddingLeft).toBe('10px');
+    expect(clearBtnStyle.paddingRight).toBe('10px');
+    expect(clearBtnStyle.columnGap || clearBtnStyle.gap).toBe('6px');
     expect(clearBtnStyle.whiteSpace).toBe('nowrap');
     expect(clearBtnStyle.flexShrink).toBe('0');
-    expect(clipboardCss).toContain('@media (max-width: 364px)');
-    expect(clipboardCss).toContain('flex-direction: column-reverse');
+    expect(clipboardCss).not.toContain('.clipboard-clear-actions');
+    expect(clipboardCss).not.toContain('@media (max-width: 364px)');
 
     // 2. Shared confirm/editor buttons do not wrap or shrink.
     cleanup();

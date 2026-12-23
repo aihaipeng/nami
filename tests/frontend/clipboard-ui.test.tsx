@@ -8719,10 +8719,11 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
 });
 
 describe('clipboard clear history dialog and shortcut', () => {
-  it('opens the three-choice dialog from toolbar button and Option+Command+Backspace, applies ordinary/all scopes, and reports errors via top feedback toast', async () => {
+  it('opens the confirm dialog from toolbar button and Option+Command+Backspace, applies ordinary scope, and reports errors via top feedback toast', async () => {
     const token1 = '1'.repeat(64);
     const token2 = '2'.repeat(64);
     const token3 = '3'.repeat(64);
+    const token4 = '4'.repeat(64);
     let previewCalls = 0;
     let rejectStaleOnce = true;
 
@@ -8732,12 +8733,12 @@ describe('clipboard clear history dialog and shortcut', () => {
         previewCalls += 1;
         if (previewCalls === 1) return { count: 4, token: token1, categories: [2, 1, 1] };
         if (previewCalls === 2) return { count: 2, token: token2, categories: [0, 1, 1] };
-        if (previewCalls === 3) return { count: 2, token: token3, categories: [0, 1, 1] };
+        if (previewCalls === 3) return { count: 4, token: token3, categories: [2, 1, 1] };
+        if (previewCalls === 4) return { count: 4, token: token4, categories: [2, 1, 1] };
         throw 'preview_failed';
       }
       if (name === 'clipboard_clear_apply') {
-        const payload = args as { scope: string; token: string };
-        if (payload.scope === 'all' && rejectStaleOnce) {
+        if (rejectStaleOnce) {
           rejectStaleOnce = false;
           throw 'clipboard_cleanup_changed';
         }
@@ -8750,40 +8751,42 @@ describe('clipboard clear history dialog and shortcut', () => {
     const clearButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Clear History' });
     expect(clearButton.disabled).toBe(false);
 
-    // 1. Click toolbar clear button -> Clear Ordinary.
+    // 1. Click toolbar clear button -> stale snapshot closes dialog and shows top toast.
     fireEvent.click(clearButton);
     const dialog1 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    expect([...within(dialog1).getByRole('button', { name: 'Clear All' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['⌘', '↵']);
-    expect([...within(dialog1).getByRole('button', { name: 'Clear Ordinary' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
-    fireEvent.click(within(dialog1).getByRole('button', { name: 'Clear Ordinary' }));
+    expect([...within(dialog1).getByRole('button', { name: 'Cancel' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['Esc']);
+    expect([...within(dialog1).getByRole('button', { name: 'Clear' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Clear' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
     expect(calls('clipboard_clear_apply')).toEqual([['clipboard_clear_apply', { scope: 'ordinary', token: token1 }]]);
-    expect(screen.getByText('Ordinary records cleared')).toBeTruthy();
+    expect(screen.getByText('History changed. Try again')).toBeTruthy();
 
-    // 2. Press Option+Command+Backspace from search input -> stale snapshot closes dialog and shows top toast.
+    // 2. Press Option+Command+Backspace when only pinned/tagged items remain -> no dialog, top toast.
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
-    const dialog2 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    expect(within(dialog2).getByRole<HTMLButtonElement>('button', { name: 'Clear Ordinary' }).disabled).toBe(true);
+    await waitFor(() => expect(screen.getByText('No history to clear')).toBeTruthy());
+    expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
 
-    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
-    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
-    expect(screen.getByText('History changed. Try again')).toBeTruthy();
-
-    // 3. Re-trigger shortcut -> Cmd+Enter triggers Clear All with fresh token.
+    // 3. Re-trigger shortcut with clearable ordinary records -> Enter applies ordinary cleanup.
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
     await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    fireEvent.keyDown(window, { key: 'Enter' });
     await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
     await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
-    expect(calls('clipboard_clear_apply').at(-1)).toEqual(['clipboard_clear_apply', { scope: 'all', token: token3 }]);
-    expect(screen.getByText('History cleared')).toBeTruthy();
+    expect(calls('clipboard_clear_apply').at(-1)).toEqual(['clipboard_clear_apply', { scope: 'ordinary', token: token3 }]);
+    expect(screen.getByText('Ordinary records cleared')).toBeTruthy();
 
-    // 4. Preview failure does not open an empty dialog; shows top toast instead.
+    // 4. Fresh dialog -> Cancel dismisses without invoking apply.
+    fireEvent.click(clearButton);
+    const dialog4 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
+    fireEvent.click(within(dialog4).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
+    expect(calls('clipboard_clear_apply')).toHaveLength(2);
+
+    // 5. Preview failure does not open an empty dialog; shows top toast instead.
     fireEvent.click(clearButton);
     await waitFor(() => expect(screen.getByText('Couldn’t clear history')).toBeTruthy());
     expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
