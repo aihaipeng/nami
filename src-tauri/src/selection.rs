@@ -361,6 +361,7 @@ async fn copy_capture(
     target: Option<platform::Target>,
     revision: u64,
     reusable_snapshot: &mut Option<Arc<platform::CopySnapshot>>,
+    open_when_empty: bool,
 ) -> Result<String, &'static str> {
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
@@ -385,6 +386,21 @@ async fn copy_capture(
     .await
     .map_err(|_| "main_thread_unavailable")??;
     let mut restore_guard = RestoreGuard::new(app, Arc::clone(&saved));
+    // Trigger cold translation WebView creation strictly AFTER Cmd+C is posted
+    // so target focus is undisturbed while creating the hidden window in parallel
+    // with wait_for_copy.
+    if open_when_empty && app.get_window("translation").is_none() {
+        let owned = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if selection_is_current(&owned.state::<AppState>(), revision)
+                && owned.get_window("translation").is_none()
+            {
+                if let Err(code) = windows::ensure_translation_window(&owned) {
+                    eprintln!("Nami translation prewarm: {code}");
+                }
+            }
+        });
+    }
     let outcome = async {
         let observed = wait_for_copy(
             app,
@@ -458,6 +474,7 @@ async fn capture_text(
     app: &AppHandle,
     target: Option<platform::Target>,
     revision: u64,
+    open_when_empty: bool,
 ) -> Result<String, &'static str> {
     let mut last_error = "selection_unavailable";
     let mut reusable_snapshot: Option<Arc<platform::CopySnapshot>> = None;
@@ -469,7 +486,15 @@ async fn capture_text(
             Err(code) if should_abort_capture(code) => return Err(code),
             Err(code) => ax_error = Some(code),
         }
-        match copy_capture(app, target, revision, &mut reusable_snapshot).await {
+        match copy_capture(
+            app,
+            target,
+            revision,
+            &mut reusable_snapshot,
+            open_when_empty,
+        )
+        .await
+        {
             Ok(text) => return Ok(text),
             Err(code) if should_abort_capture(code) => return Err(code),
             Err("selection_copy_no_change") => {
@@ -749,7 +774,7 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
         let result = if !platform::accessibility() {
             Err("permission_required")
         } else {
-            capture_text(&app, target, revision).await
+            capture_text(&app, target, revision, open_when_empty).await
         };
         let owned = app.clone();
         let _ = app.run_on_main_thread(move || {

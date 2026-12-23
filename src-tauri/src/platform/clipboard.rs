@@ -1410,17 +1410,19 @@ unsafe fn commit_png(
     board: *mut AnyObject,
     bytes: &[u8],
 ) -> Result<i64, (&'static str, Option<i64>)> {
-    let data: Retained<AnyObject> =
-        msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
-    let owned: isize = msg_send![board, clearContents];
-    let success: bool = msg_send![board, setData: &*data, forType: ns_string!("public.png")];
-    if !success {
-        Err(("clipboard_write", Some(owned as i64)))
-    } else if version(board) != owned as i64 {
-        Err(("clipboard_changed", Some(owned as i64)))
-    } else {
-        Ok(owned as i64)
-    }
+    objc2::rc::autoreleasepool(|_| {
+        let data: Retained<AnyObject> =
+            msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
+        let owned: isize = msg_send![board, clearContents];
+        let success: bool = msg_send![board, setData: &*data, forType: ns_string!("public.png")];
+        if !success {
+            Err(("clipboard_write", Some(owned as i64)))
+        } else if version(board) != owned as i64 {
+            Err(("clipboard_changed", Some(owned as i64)))
+        } else {
+            Ok(owned as i64)
+        }
+    })
 }
 
 fn fallback_paths(paths: &[String], image_len: usize) -> Result<(), &'static str> {
@@ -1484,116 +1486,118 @@ unsafe fn write_with_verification(
     payload: &ClipboardPayload,
     verify_paths: bool,
 ) -> Result<i64, (&'static str, Option<i64>)> {
-    let initial = version(board);
-    let png = browser_png(payload).map_err(|error| (error, None))?;
-    if let Some(png) = png {
-        if version(board) != initial {
-            return Err(("clipboard_changed", None));
+    objc2::rc::autoreleasepool(|_| {
+        let initial = version(board);
+        let png = browser_png(payload).map_err(|error| (error, None))?;
+        if let Some(png) = png {
+            if version(board) != initial {
+                return Err(("clipboard_changed", None));
+            }
+            return commit_png(board, &png);
         }
-        return commit_png(board, &png);
-    }
-    let objects: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
-    let prepared = (|| -> Result<(), &'static str> {
-        match payload {
-            ClipboardPayload::Text(text) | ClipboardPayload::RichText { text, .. } => {
-                if text.len() > LIMIT || text.trim().is_empty() {
-                    return Err("invalid_argument");
-                }
-                let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-                set_bytes(&item, "public.utf8-plain-text", text.as_bytes())?;
-                if let ClipboardPayload::RichText { formatting, .. } = payload {
-                    if !formatting.valid() {
+        let objects: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
+        let prepared = (|| -> Result<(), &'static str> {
+            match payload {
+                ClipboardPayload::Text(text) | ClipboardPayload::RichText { text, .. } => {
+                    if text.len() > LIMIT || text.trim().is_empty() {
                         return Err("invalid_argument");
                     }
-                    for (kind, bytes) in [
-                        ("public.html", &formatting.html),
-                        ("public.rtf", &formatting.rtf),
-                    ] {
-                        if let Some(bytes) = bytes {
-                            set_bytes(&item, kind, bytes)?;
-                        }
-                    }
-                }
-                let _: () = msg_send![&*objects, addObject: &*item];
-            }
-            ClipboardPayload::Image { bytes, extension } => {
-                let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-                set_image(&item, bytes, extension)?;
-                let _: () = msg_send![&*objects, addObject: &*item];
-            }
-            ClipboardPayload::Files(paths) | ClipboardPayload::FilesImage { paths, .. } => {
-                let image = match payload {
-                    ClipboardPayload::FilesImage {
-                        bytes,
-                        extension,
-                        image_fallback,
-                        ..
-                    } => Some((bytes, extension, *image_fallback)),
-                    _ => None,
-                };
-                if paths.is_empty()
-                    || paths.len() > MAX_FILE_COUNT
-                    || image.is_some_and(|(_, _, fallback)| fallback && paths.len() != 1)
-                    || paths.iter().any(|path| {
-                        path.contains('\0') || !std::path::Path::new(path).is_absolute()
-                    })
-                    || paths
-                        .iter()
-                        .map(String::len)
-                        .sum::<usize>()
-                        .checked_add(image.map_or(0, |(bytes, _, _)| bytes.len()))
-                        .is_none_or(|size| size > LIMIT)
-                {
-                    return Err("invalid_argument");
-                }
-                for (index, path) in paths.iter().enumerate() {
-                    let exists = if verify_paths {
-                        let filesystem_path = std::path::Path::new(path);
-                        let availability = probe_local_path_availability(filesystem_path);
-                        let ok = availability.is_accessible();
-                        if !ok && !image.is_some_and(|(_, _, fallback)| fallback) {
-                            return Err(match availability {
-                                LocalPathAvailability::AccessDenied => "clipboard_file_denied",
-                                _ => "clipboard_file_missing",
-                            });
-                        }
-                        ok
-                    } else {
-                        true
-                    };
                     let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-                    if exists && !image.is_some_and(|(_, _, fallback)| fallback) {
-                        let path = NSString::from_str(path);
-                        let url: Retained<AnyObject> =
-                            msg_send![class!(NSURL), fileURLWithPath: &*path];
-                        let value: Retained<NSString> = msg_send![&*url, absoluteString];
-                        set_bytes(&item, "public.file-url", value.to_string().as_bytes())?;
-                    }
-                    if index == 0 {
-                        if let Some((bytes, extension, _)) = image {
-                            set_image(&item, bytes, extension)?;
+                    set_bytes(&item, "public.utf8-plain-text", text.as_bytes())?;
+                    if let ClipboardPayload::RichText { formatting, .. } = payload {
+                        if !formatting.valid() {
+                            return Err("invalid_argument");
+                        }
+                        for (kind, bytes) in [
+                            ("public.html", &formatting.html),
+                            ("public.rtf", &formatting.rtf),
+                        ] {
+                            if let Some(bytes) = bytes {
+                                set_bytes(&item, kind, bytes)?;
+                            }
                         }
                     }
                     let _: () = msg_send![&*objects, addObject: &*item];
                 }
+                ClipboardPayload::Image { bytes, extension } => {
+                    let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                    set_image(&item, bytes, extension)?;
+                    let _: () = msg_send![&*objects, addObject: &*item];
+                }
+                ClipboardPayload::Files(paths) | ClipboardPayload::FilesImage { paths, .. } => {
+                    let image = match payload {
+                        ClipboardPayload::FilesImage {
+                            bytes,
+                            extension,
+                            image_fallback,
+                            ..
+                        } => Some((bytes, extension, *image_fallback)),
+                        _ => None,
+                    };
+                    if paths.is_empty()
+                        || paths.len() > MAX_FILE_COUNT
+                        || image.is_some_and(|(_, _, fallback)| fallback && paths.len() != 1)
+                        || paths.iter().any(|path| {
+                            path.contains('\0') || !std::path::Path::new(path).is_absolute()
+                        })
+                        || paths
+                            .iter()
+                            .map(String::len)
+                            .sum::<usize>()
+                            .checked_add(image.map_or(0, |(bytes, _, _)| bytes.len()))
+                            .is_none_or(|size| size > LIMIT)
+                    {
+                        return Err("invalid_argument");
+                    }
+                    for (index, path) in paths.iter().enumerate() {
+                        let exists = if verify_paths {
+                            let filesystem_path = std::path::Path::new(path);
+                            let availability = probe_local_path_availability(filesystem_path);
+                            let ok = availability.is_accessible();
+                            if !ok && !image.is_some_and(|(_, _, fallback)| fallback) {
+                                return Err(match availability {
+                                    LocalPathAvailability::AccessDenied => "clipboard_file_denied",
+                                    _ => "clipboard_file_missing",
+                                });
+                            }
+                            ok
+                        } else {
+                            true
+                        };
+                        let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+                        if exists && !image.is_some_and(|(_, _, fallback)| fallback) {
+                            let path = NSString::from_str(path);
+                            let url: Retained<AnyObject> =
+                                msg_send![class!(NSURL), fileURLWithPath: &*path];
+                            let value: Retained<NSString> = msg_send![&*url, absoluteString];
+                            set_bytes(&item, "public.file-url", value.to_string().as_bytes())?;
+                        }
+                        if index == 0 {
+                            if let Some((bytes, extension, _)) = image {
+                                set_image(&item, bytes, extension)?;
+                            }
+                        }
+                        let _: () = msg_send![&*objects, addObject: &*item];
+                    }
+                }
             }
+            Ok(())
+        })();
+        prepared.map_err(|error| (error, None))?;
+        if version(board) != initial {
+            return Err(("clipboard_changed", None));
         }
-        Ok(())
-    })();
-    prepared.map_err(|error| (error, None))?;
-    if version(board) != initial {
-        return Err(("clipboard_changed", None));
-    }
-    // Prepare every representation before replacing the user's current clipboard.
-    let owned: isize = msg_send![board, clearContents];
-    let success: bool = msg_send![board, writeObjects: &*objects];
-    if !success {
-        Err(("clipboard_write", Some(owned as i64)))
-    } else if version(board) != owned as i64 {
-        Err(("clipboard_changed", Some(owned as i64)))
-    } else {
-        Ok(owned as i64)
-    }
+        // Prepare every representation before replacing the user's current clipboard.
+        let owned: isize = msg_send![board, clearContents];
+        let success: bool = msg_send![board, writeObjects: &*objects];
+        if !success {
+            Err(("clipboard_write", Some(owned as i64)))
+        } else if version(board) != owned as i64 {
+            Err(("clipboard_changed", Some(owned as i64)))
+        } else {
+            Ok(owned as i64)
+        }
+    })
 }
 
 pub fn write_clipboard(payload: &ClipboardPayload) -> Result<i64, (&'static str, Option<i64>)> {
@@ -1683,6 +1687,7 @@ unsafe extern "C" {
     ) -> *mut std::ffi::c_void;
     fn CGBitmapContextCreateImage(context: *mut std::ffi::c_void) -> *const std::ffi::c_void;
     fn CGContextClearRect(context: *mut std::ffi::c_void, rect: objc2_foundation::NSRect);
+    fn CGContextSetBlendMode(context: *mut std::ffi::c_void, mode: i32);
     fn CGContextSetInterpolationQuality(context: *mut std::ffi::c_void, quality: i32);
     fn CGContextDrawImage(
         context: *mut std::ffi::c_void,
@@ -2714,12 +2719,15 @@ pub fn clipboard_image_enlarge_from_path(
     if path.to_str().is_none() {
         return Err("clipboard_image_invalid");
     }
-    let (w, h) = super::image_dimensions_from_path(path).map_err(|_| "clipboard_image_invalid")?;
-    if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
-        return Err("clipboard_image_limit");
-    }
-    let effective_max_pixels = enlarged_decode_max_pixels(w, h, budget);
     with_image_source_from_path(path, |source| unsafe {
+        if source.is_null() {
+            return Err("clipboard_image_invalid");
+        }
+        let (w, h) = image_source_frame_dimensions(source, 0).ok_or("clipboard_image_invalid")?;
+        if u64::from(w) * u64::from(h) > MAX_DECODED_IMAGE_PIXELS {
+            return Err("clipboard_image_limit");
+        }
+        let effective_max_pixels = enlarged_decode_max_pixels(w, h, budget);
         render_enlarged_from_source(source, effective_max_pixels)
     })
 }
@@ -2876,14 +2884,22 @@ unsafe fn render_cover_rgba_buffer(
         .checked_mul(target_h)
         .and_then(|v| v.checked_mul(4))
         .ok_or("wallpaper_decode_failed")?;
+    // kCGImageAlphaNone (0), kCGImageAlphaNoneSkipLast (5), kCGImageAlphaNoneSkipFirst (6)
+    let is_opaque = matches!(CGImageGetAlphaInfo(src_img.0), 0 | 5 | 6);
     let mut pixels = vec![0u8; byte_len];
-    // Fill with neutral dark matte (#181A1F) so transparent pixels never turn jagged black.
-    for px in pixels.as_chunks_mut::<4>().0 {
-        *px = [0x18, 0x1A, 0x1F, 0xFF];
+    if !is_opaque {
+        // Fill with neutral dark matte (#181A1F) so transparent pixels never turn jagged black.
+        for px in pixels.as_chunks_mut::<4>().0 {
+            *px = [0x18, 0x1A, 0x1F, 0xFF];
+        }
     }
     let space = create_wallpaper_color_space()?;
     let ctx = create_rgba_bitmap_context(&mut pixels, target_w, target_h, space.0)
         .ok_or("wallpaper_decode_failed")?;
+    if is_opaque {
+        // kCGBlendModeCopy = 17: opaque cover draw overwrites every destination pixel without blending.
+        CGContextSetBlendMode(ctx.0.cast_mut(), 17);
+    }
     CGContextSetInterpolationQuality(ctx.0.cast_mut(), 3);
     let (draw_x, draw_y, draw_w, draw_h) =
         compute_cover_draw_rect(src_w as f64, src_h as f64, target_w as f64, target_h as f64);
@@ -3163,7 +3179,6 @@ pub(crate) fn decode_wallpaper_iosurface(
         Ok(surface)
     })
     .ok();
-    release_allocator_memory();
     surface_ptr
 }
 

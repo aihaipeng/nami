@@ -212,37 +212,39 @@ unsafe fn restore(
     if saved.degraded && saved.items.is_empty() {
         return Ok(version(board));
     }
-    // Build and validate every item before clearing anything.
-    let objects: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
-    for (index, formats) in saved.items.iter().enumerate() {
-        let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-        for (kind, bytes) in formats {
-            let kind = NSString::from_str(kind);
-            let data: Retained<AnyObject> =
-                msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
-            let success: bool = msg_send![&*item, setData: &*data, forType: &*kind];
+    objc2::rc::autoreleasepool(|_| {
+        // Build and validate every item before clearing anything.
+        let objects: Retained<AnyObject> = msg_send![class!(NSMutableArray), array];
+        for (index, formats) in saved.items.iter().enumerate() {
+            let item: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
+            for (kind, bytes) in formats {
+                let kind = NSString::from_str(kind);
+                let data: Retained<AnyObject> =
+                    msg_send![class!(NSData), dataWithBytes: bytes.as_ptr(), length: bytes.len()];
+                let success: bool = msg_send![&*item, setData: &*data, forType: &*kind];
+                if !success {
+                    return Err("clipboard_restore_failed");
+                }
+            }
+            if transient && index == 0 && !formats.iter().any(|(kind, _)| kind == TRANSIENT_TYPE) {
+                let marker = NSString::from_str(TRANSIENT_TYPE);
+                let empty: Retained<AnyObject> = msg_send![class!(NSData), data];
+                let success: bool = msg_send![&*item, setData: &*empty, forType: &*marker];
+                if !success {
+                    return Err("clipboard_restore_failed");
+                }
+            }
+            let _: () = msg_send![&*objects, addObject: &*item];
+        }
+        let _: isize = msg_send![board, clearContents];
+        if !saved.items.is_empty() {
+            let success: bool = msg_send![board, writeObjects: &*objects];
             if !success {
                 return Err("clipboard_restore_failed");
             }
         }
-        if transient && index == 0 && !formats.iter().any(|(kind, _)| kind == TRANSIENT_TYPE) {
-            let marker = NSString::from_str(TRANSIENT_TYPE);
-            let empty: Retained<AnyObject> = msg_send![class!(NSData), data];
-            let success: bool = msg_send![&*item, setData: &*empty, forType: &*marker];
-            if !success {
-                return Err("clipboard_restore_failed");
-            }
-        }
-        let _: () = msg_send![&*objects, addObject: &*item];
-    }
-    let _: isize = msg_send![board, clearContents];
-    if !saved.items.is_empty() {
-        let success: bool = msg_send![board, writeObjects: &*objects];
-        if !success {
-            return Err("clipboard_restore_failed");
-        }
-    }
-    Ok(version(board))
+        Ok(version(board))
+    })
 }
 
 unsafe fn read_text(board: *mut AnyObject) -> Option<String> {
@@ -292,7 +294,7 @@ pub fn read_selection_payload_if_changed(
     initial_has_items: bool,
     initial_utf8_fingerprint: Option<(usize, u64)>,
 ) -> Option<SelectionRead> {
-    unsafe {
+    objc2::rc::autoreleasepool(|_| unsafe {
         let board = super::runtime_pasteboard();
         let current_version = version(board);
         if current_version == initial_version {
@@ -308,7 +310,7 @@ pub fn read_selection_payload_if_changed(
             }
         }
         Some(read_selection_payload())
-    }
+    })
 }
 
 unsafe fn finish_on_board(
