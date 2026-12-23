@@ -1,20 +1,14 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 
-export type LocationBusyKind = 'openData';
 export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
-export type BackupBusyKind = 'export' | 'pick' | 'unlock' | 'import-merge' | 'import-replace';
 
 export interface StorageTaskSnapshot {
-  locationBusy: LocationBusyKind | null;
   cleanupBusy: CleanupBusyKind | null;
-  backupBusy: BackupBusyKind | null;
 }
 
 export class StorageTaskStore {
   private snapshot: StorageTaskSnapshot = {
-    locationBusy: null,
     cleanupBusy: null,
-    backupBusy: null,
   };
   private listeners = new Set<() => void>();
 
@@ -32,33 +26,16 @@ export class StorageTaskStore {
     for (const listener of this.listeners) listener();
   }
 
-  setLocationBusy(value: LocationBusyKind | null) {
-    this.update({ locationBusy: value });
-  }
-
   setCleanupBusy(value: CleanupBusyKind | null) {
     this.update({ cleanupBusy: value });
   }
 
-  setBackupBusy(value: BackupBusyKind | null) {
-    this.update({ backupBusy: value });
-  }
-
   hasHeavyTask(): boolean {
-    const { cleanupBusy, backupBusy } = this.snapshot;
-    return cleanupBusy !== null || backupBusy !== null;
+    return this.snapshot.cleanupBusy !== null;
   }
 
   hasBlockingCloseTask(allowMountedPreviewFlush = false): boolean {
-    const { cleanupBusy, backupBusy } = this.snapshot;
-    if (
-      backupBusy === 'export'
-      || backupBusy === 'unlock'
-      || backupBusy === 'import-merge'
-      || backupBusy === 'import-replace'
-    ) {
-      return true;
-    }
+    const { cleanupBusy } = this.snapshot;
     if (cleanupBusy === 'apply' || cleanupBusy === 'preview-manual') return true;
     if (cleanupBusy === 'preview-policy' && !allowMountedPreviewFlush) return true;
     return false;

@@ -2048,7 +2048,6 @@ it('enlarges detail image records and single image files on click without adding
 it('supports click-to-enlarge without Copy or Download actions for SVG and data:image/* previews', async () => {
   bridge.snapshot.capabilities.nativeChrome = true;
   bridge.snapshot.capabilities.clipboardWrite = true;
-  bridge.snapshot.capabilities.localBackup = true;
   const original = bridge.invoke.getMockImplementation()!;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_data_image_enlarge') return null;

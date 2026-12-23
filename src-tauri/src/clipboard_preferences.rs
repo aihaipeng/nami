@@ -2003,15 +2003,105 @@ where
     cleared_cache_bytes
 }
 
+const AUTO_CACHE_DRAG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Lossless background cache maintenance (caller holds `clipboard_writes`).
+/// Preserves hot thumbnails of live records and skips completely when nothing changed.
+pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    // Always expire TTL-bounded L2 in-memory caches on every 30-minute tick even if clipboard
+    // records did not change (e.g. when a floating panel stays pinned open).
+    crate::clipboard_text::prune_expired_image_text_cache();
+    platform::trim_icon_caches_idle();
+    state.link_preview.prune_expired_memory_status();
+    let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
+    let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
+    let link_preview_dirty = crate::link_preview::take_cache_dirty();
+    let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
+    if !dirty && last_rev == current_rev {
+        if link_preview_dirty {
+            let app_for_lp = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                crate::link_preview::prune_caches(&app_for_lp)
+            })
+            .await;
+        }
+        return;
+    }
+
+    let Ok(root) = image_root(app) else {
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+        return;
+    };
+
+    // 1. Retry any pending image deletions first.
+    let _ = retry_image_deletions_detailed_locked(app, root.clone()).await;
+
+    // 2. Remove orphan stored images & external blobs older than 60s and stale thumbnails.
+    let Ok((referenced, referenced_blobs, blob_root)) = database(app, |db| {
+        Ok((
+            db.referenced_clipboard_images()?,
+            db.referenced_clipboard_blobs()?,
+            db.blob_root().map(Path::to_path_buf),
+        ))
+    })
+    .await
+    else {
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+        return;
+    };
+    let referenced_for_orphans = referenced.clone();
+    let root_for_orphans = root.clone();
+    let orphan_paths = tauri::async_runtime::spawn_blocking(move || {
+        let (_img_files, _img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
+            &root_for_orphans,
+            &referenced_for_orphans,
+            std::time::Duration::from_secs(60),
+        );
+        if let Some(blob_dir) = blob_root {
+            let _ = nami::database::unlink_orphan_clipboard_blobs(
+                &blob_dir,
+                &referenced_blobs,
+                std::time::Duration::from_secs(60),
+            );
+        }
+        paths
+    })
+    .await
+    .unwrap_or_default();
+    if !orphan_paths.is_empty() {
+        crate::media::remove_thumbs_for_image_paths(app, &orphan_paths);
+    }
+
+    // 3. Prune unreferenced thumbnails and expired drag exports (>30 min) without touching hot thumbs.
+    let app_for_cache = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::prune_stale_caches(&app_for_cache, &referenced, AUTO_CACHE_DRAG_MAX_AGE)
+    })
+    .await;
+
+    // 4. Reclaim unreferenced source_apps icon rows, truncate WAL, and compact SQLite above debounce floor.
+    let (removed_sources, _) = database(app, |db| {
+        let (sources, _) = db.reclaim_unreferenced_source_apps()?;
+        let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::DEBOUNCED)?;
+        Ok((sources, compacted))
+    })
+    .await
+    .unwrap_or((0, 0));
+    if removed_sources > 0 {
+        crate::media::clear_source_icon_cache();
+    }
+
+    state
+        .cache_cleanup_revision
+        .store(current_rev, Ordering::SeqCst);
+}
+
 pub(crate) fn run_quit_history_cleanup(
     database: &std::sync::Mutex<Option<HistoryDatabase>>,
     image_root: &Path,
     thumb_cache_dir: Option<&Path>,
-    backup_image_gate: &crate::backup_runtime::BackupImageGate,
 ) -> Result<usize, String> {
-    if backup_image_gate.defer_pending_deletion_if_exporting() {
-        return Ok(0);
-    }
     let (removed, removed_files, pending, unreferenced_blobs, blob_root) = {
         let mut guard = nami::lock_or_recover(database);
         let Some(db) = guard.as_mut() else {
@@ -2039,14 +2129,14 @@ pub(crate) fn run_quit_history_cleanup(
             blob_root,
         )
     };
-    if !unreferenced_blobs.is_empty() && !backup_image_gate.defer_orphan_cleanup_if_exporting() {
+    if !unreferenced_blobs.is_empty() {
         if let Some(blob_dir) = blob_root {
             for rel in unreferenced_blobs {
                 let _ = nami::clipboard::remove_blob(&blob_dir, &rel);
             }
         }
     }
-    if !pending.is_empty() && !backup_image_gate.defer_pending_deletion_if_exporting() {
+    if !pending.is_empty() {
         let (complete, _failed) =
             nami::database::unlink_pending_clipboard_images(image_root, pending);
         if !complete.is_empty() {
@@ -2068,14 +2158,8 @@ pub(crate) fn run_quit_history_cleanup(
 }
 
 /// Immediately unlink unreferenced external text/HTML/RTF blobs (caller holds `clipboard_writes`).
-/// Defers safely to background orphan sweep if a backup export/migration is active.
 pub(crate) async fn unlink_blobs_locked(app: &AppHandle, blobs: Vec<String>) {
     if blobs.is_empty() {
-        return;
-    }
-    let state = app.state::<AppState>();
-    if state.backup_image_gate.defer_orphan_cleanup_if_exporting() {
-        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
         return;
     }
     let Ok(Some(blob_root)) = database(app, |db| Ok(db.blob_root().map(Path::to_path_buf))).await
@@ -2091,15 +2175,10 @@ pub(crate) async fn unlink_blobs_locked(app: &AppHandle, blobs: Vec<String>) {
 }
 
 /// Lossless full cache & orphan sweep (caller holds `clipboard_writes`).
-/// Clears all rebuildable caches, stale backup staging files, orphan images/blobs, migrated trash,
+/// Clears all rebuildable caches, orphan images/blobs,
 /// unreferenced source_apps, and compacts SQLite freelist when needed.
 pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
     let mut reclaimed = crate::media::clear_all_app_caches(app).await;
-    let state = app.state::<AppState>();
-    if state.backup_image_gate.defer_orphan_cleanup_if_exporting() {
-        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
-        return reclaimed;
-    }
     if let Ok(root) = image_root(app) {
         if let Ok(retry) = retry_image_deletions_detailed_locked(app, root.clone()).await {
             reclaimed = reclaimed.saturating_add(retry.reclaimed_bytes);
@@ -2253,7 +2332,7 @@ async fn finish_deleted_records_locked(
         removed_links,
         removed_links_overflowed,
     } = batch;
-    // Immediately unlink newly unreferenced external text/HTML/RTF blobs (backup-gate protected).
+    // Immediately unlink newly unreferenced external text/HTML/RTF blobs.
     unlink_blobs_locked(app, unreferenced_blobs).await;
     // The transaction is committed. Notify records even if the filesystem is temporarily inaccessible.
     let cleared_cache_bytes = if clear_cache {
@@ -2326,7 +2405,6 @@ pub(crate) struct ImageDeletionRetry {
     pub(crate) unlinked: usize,
     pub(crate) reclaimed_bytes: u64,
     pub(crate) failed: bool,
-    pub(crate) deferred: bool,
 }
 
 // Keep clipboard_writes held across the reference check and unlink, but not the database mutex.
@@ -2334,18 +2412,6 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
     app: &AppHandle,
     root: PathBuf,
 ) -> Result<ImageDeletionRetry, String> {
-    if app
-        .state::<AppState>()
-        .backup_image_gate
-        .defer_pending_deletion_if_exporting()
-    {
-        return Ok(ImageDeletionRetry {
-            unlinked: 0,
-            reclaimed_bytes: 0,
-            failed: false,
-            deferred: true,
-        });
-    }
     let pending = database(app, |db| db.pending_clipboard_image_deletions()).await?;
     if pending.is_empty() {
         return Ok(ImageDeletionRetry::default());
@@ -2381,7 +2447,6 @@ pub(crate) async fn retry_image_deletions_detailed_locked(
         unlinked,
         reclaimed_bytes,
         failed,
-        deferred: false,
     })
 }
 
@@ -3180,7 +3245,6 @@ mod tests {
         use nami::clipboard::{
             fingerprint, store_image, ClipboardFileRepresentation, ClipboardRecord,
         };
-        use std::sync::Arc;
 
         let root = std::env::temp_dir().join(format!("nami-quit-cleanup-{}", uuid::Uuid::new_v4()));
         let image_root = root.join("images");
@@ -3296,21 +3360,10 @@ mod tests {
         .unwrap();
 
         let db_mutex = std::sync::Mutex::new(Some(db));
-        let gate = Arc::new(crate::backup_runtime::BackupImageGate::default());
 
-        // Active backup export guard skips quit cleanup safely without deleting anything.
-        {
-            let _export = gate.acquire_export().await;
-            let skipped =
-                run_quit_history_cleanup(&db_mutex, &image_root, Some(&thumb_dir), &gate).unwrap();
-            assert_eq!(skipped, 0);
-            assert!(image_root.join(&regular_rel).exists());
-        }
-
-        // Once idle, quit cleanup removes the 3 regular records + orphaned regular image/thumbs,
+        // Quit cleanup removes the 3 regular records + orphaned regular image/thumbs,
         // while preserving pinned & bookmarked records and bookmarked media.
-        let removed =
-            run_quit_history_cleanup(&db_mutex, &image_root, Some(&thumb_dir), &gate).unwrap();
+        let removed = run_quit_history_cleanup(&db_mutex, &image_root, Some(&thumb_dir)).unwrap();
         assert_eq!(removed, 3);
         assert!(!image_root.join(&regular_rel).exists());
         assert!(!reg_thumb.exists());
@@ -3330,70 +3383,6 @@ mod tests {
         }
 
         drop(db_mutex);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn clipboard_options_round_trips_through_backup_replace_and_defaults_for_legacy_backups() {
-        let root = std::env::temp_dir().join(format!("nami-prefs-backup-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let src_images = root.join("src_images");
-        let dst_images = root.join("dst_images");
-        std::fs::create_dir_all(&src_images).unwrap();
-        std::fs::create_dir_all(&dst_images).unwrap();
-
-        let mut src = HistoryDatabase::open(&root.join("src.sqlite3")).unwrap();
-        src.preferences_set_batch(&[
-            ("clipboard_promote_on_paste", "false".into()),
-            ("clipboard_delete_confirm_policy", "never".into()),
-            ("clipboard_keep_search_on_hide", "true".into()),
-            ("clipboard_keep_filter_on_hide", "true".into()),
-            ("clipboard_clear_on_quit", "true".into()),
-            ("clipboard_show_invisible_characters", "true".into()),
-        ])
-        .unwrap();
-        let backup_path = root.join("prefs.namibak");
-        src.export_backup(&src_images, &backup_path).unwrap();
-
-        let mut dst = HistoryDatabase::open(&root.join("dst.sqlite3")).unwrap();
-        dst.import_backup(
-            &backup_path,
-            &dst_images,
-            nami::database::BackupImportMode::Replace,
-        )
-        .unwrap();
-        let restored = ClipboardOptions::load(&dst).unwrap();
-        assert!(restored.promote_on_paste);
-        assert_eq!(restored.delete_confirm_policy, DeleteConfirmPolicy::Never);
-        assert!(restored.keep_search_on_hide);
-        assert!(restored.keep_filter_on_hide);
-        assert!(!restored.clear_on_quit);
-        assert!(restored.show_invisible_characters);
-
-        // Legacy backup without Batch 1 / Batch 2 keys falls back to defaults cleanly.
-        let legacy_src = HistoryDatabase::open(&root.join("legacy.sqlite3")).unwrap();
-        let legacy_path = root.join("legacy.namibak");
-        legacy_src.export_backup(&src_images, &legacy_path).unwrap();
-        dst.import_backup(
-            &legacy_path,
-            &dst_images,
-            nami::database::BackupImportMode::Replace,
-        )
-        .unwrap();
-        let legacy_loaded = ClipboardOptions::load(&dst).unwrap();
-        assert!(legacy_loaded.promote_on_paste);
-        assert_eq!(
-            legacy_loaded.delete_confirm_policy,
-            DeleteConfirmPolicy::Marked
-        );
-        assert!(legacy_loaded.keep_search_on_hide);
-        assert!(legacy_loaded.keep_filter_on_hide);
-        assert!(!legacy_loaded.clear_on_quit);
-        assert!(!legacy_loaded.show_invisible_characters);
-
-        drop(src);
-        drop(legacy_src);
-        drop(dst);
         let _ = std::fs::remove_dir_all(root);
     }
 

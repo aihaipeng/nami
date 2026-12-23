@@ -2766,29 +2766,18 @@ document.querySelector('button[aria-label="Storage"]').click();return true;
             r#"
 const heading=document.querySelector('#clipboard-storage-usage-heading');
 const usageSection=heading?.closest('section');
-const locationSection=document.querySelector('#storage-location-heading')?.closest('section');
 const retentionSection=document.querySelector('#clipboard-storage-heading')?.closest('section');
-const locationIcon=locationSection?.querySelector('.clipboard-icon-button');
 const rows=[...document.querySelectorAll('.storage-usage-row')];
-const locationItems=[...(locationSection?.querySelectorAll('.storage-location-item')??[])];
 const retentionInputs=[...(retentionSection?.querySelectorAll('.settings-history-limit .settings-text-input')??[])];
 const retentionUnits=[...(retentionSection?.querySelectorAll('.settings-history-limit .settings-input-unit')??[])];
-if(!heading||!usageSection||!locationSection||!retentionSection||!locationIcon||rows.length!==4||locationItems.length!==2||retentionInputs.length!==3||retentionUnits.length!==3)return {ready:false};
-if(locationSection.querySelectorAll('.settings-field').length!==2)throw Error('storage location must show only Data Directory and Log Directory');
+if(!heading||!usageSection||!retentionSection||rows.length!==4||retentionInputs.length!==3||retentionUnits.length!==3)return {ready:false};
 if(usageSection.querySelector('.clipboard-icon-button'))throw Error('storage usage must not render a manual refresh button');
-if(locationSection.querySelector('.clipboard-setting-icon')||retentionSection.querySelector('.clipboard-setting-icon'))throw Error('storage location and retention rows must omit left title icons');
-for(const item of locationItems){
-  const title=item.querySelector('.settings-shortcut-name'), detail=item.querySelector('.storage-location-detail'), path=detail?.querySelector('.storage-location-path'), actions=detail?.querySelector('.storage-location-actions');
-  if(!title||!detail||!path||!actions||!path.textContent||path.textContent==='—')return {ready:false};
-  const titleBox=title.getBoundingClientRect(), detailBox=detail.getBoundingClientRect();
-  if(detailBox.top<titleBox.bottom-1)throw Error('storage path and actions must render on a dedicated row below the title');
-}
+if(retentionSection.querySelector('.clipboard-setting-icon'))throw Error('retention rows must omit left title icons');
 const inputLefts=retentionInputs.map(el=>el.getBoundingClientRect().left);
 const inputWidths=retentionInputs.map(el=>el.getBoundingClientRect().width);
 if(Math.max(...inputLefts)-Math.min(...inputLefts)>.5||Math.max(...inputWidths)-Math.min(...inputWidths)>.5)throw Error('retention numeric inputs must align strictly in position and width');
 const unitWidths=retentionUnits.map(el=>el.getBoundingClientRect().width);
 if(Math.max(...unitWidths)-Math.min(...unitWidths)>.5||retentionUnits.some(el=>getComputedStyle(el).textAlign!=='center'))throw Error('retention input units must share equal width and be center-aligned');
-if(getComputedStyle(locationIcon).color!==window.__clipboardMutedIcon)throw Error('storage icon actions must share the muted icon color');
 return {ready:true};
 "#,
         )?;
@@ -3006,8 +2995,6 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   window.clipboardSettingsProbe.stage='storage';
   const storage=await invoke('records_storage_info');
   if(!storage.breakdown||storage.bytes!==storage.breakdown.text.bytes+storage.breakdown.image.bytes+storage.breakdown.files.bytes+(storage.cacheBytes??0))throw Error('storage breakdown does not match total bytes');
-  const loc=await invoke('storage_location_info');
-  if(!loc.dataDir)throw Error('unexpected storage_location_info');
   const policy={limit:100};
   window.clipboardSettingsProbe.stage='preview';
   const preview=await invoke('records_cleanup_preview',{policy});

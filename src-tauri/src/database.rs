@@ -1,4 +1,3 @@
-mod backup;
 mod clipboard;
 mod retention;
 #[cfg(test)]
@@ -6,12 +5,6 @@ mod short_search_shadow;
 #[cfg(test)]
 mod storage_shadow;
 
-pub use backup::{
-    decrypt_backup_file, encrypt_backup_file, finalize_backup_snapshot, inspect_backup,
-    inspect_backup_with_password, is_encrypted_backup, prepare_backup_import,
-    publish_backup_snapshot, BackupImportMode, BackupImportReport, BackupSummary,
-    PreparedBackupImport, TempFileGuard, MAX_BACKUP_PASSWORD_BYTES,
-};
 pub use clipboard::{
     orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,
     unlink_orphan_clipboard_images, unlink_pending_clipboard_images, BookmarkStorageBucket,
@@ -768,23 +761,6 @@ impl HistoryDatabase {
         Ok(flags)
     }
 
-    pub fn vacuum_into(&self, target: &Path) -> Result<(), String> {
-        let target_str = target.to_str().ok_or("storage_path")?;
-        self.connection
-            .execute("VACUUM INTO ?1", [target_str])
-            .map_err(storage_error)?;
-        #[cfg(unix)]
-        let file = std::fs::File::open(target).map_err(|_| "storage_unavailable".to_owned())?;
-        #[cfg(not(unix))]
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(target)
-            .map_err(|_| "storage_unavailable".to_owned())?;
-        file.sync_all()
-            .map_err(|_| "storage_unavailable".to_owned())?;
-        Ok(())
-    }
-
     pub fn quick_check(&self) -> Result<(), String> {
         let mut stmt = self
             .connection
@@ -1428,7 +1404,7 @@ mod tests {
     }
 
     #[test]
-    fn v19_externalizes_large_text_and_formatting_blobs_and_roundtrips_backups() {
+    fn v19_externalizes_large_text_and_formatting_blobs() {
         let fixture = Fixture::new();
         let large_text = format!("BIG_BLOB_HEADER_{}_END", "x".repeat(120 * 1024));
         let large_html = format!("<p>{}</p>", "h".repeat(110 * 1024)).into_bytes();
@@ -1500,43 +1476,6 @@ mod tests {
             let breakdown = db.clipboard_storage_breakdown().unwrap();
             assert!(breakdown.text.bytes >= (large_text.len() + large_html.len()) as u64);
 
-            // Backup export inlines external blobs; import into a fresh DB re-externalizes them.
-            let backup_path = fixture.0.parent().unwrap().join("export.sqlite3");
-            db.vacuum_into(&backup_path).unwrap();
-            let image_root = fixture
-                .0
-                .parent()
-                .unwrap()
-                .join("resources")
-                .join("clipboard-images");
-            finalize_backup_snapshot(&backup_path, &image_root).unwrap();
-
-            let target_fixture = Fixture::new();
-            let mut target_db = HistoryDatabase::open(&target_fixture.0).unwrap();
-            let target_image_root = target_fixture
-                .0
-                .parent()
-                .unwrap()
-                .join("resources")
-                .join("clipboard-images");
-            target_db
-                .import_backup(&backup_path, &target_image_root, BackupImportMode::Replace)
-                .unwrap();
-            assert_eq!(
-                target_db.clipboard_record("large-blob-rec").unwrap().text,
-                large_text
-            );
-            assert_eq!(
-                target_db
-                    .clipboard_text_formatting("large-blob-rec")
-                    .unwrap()
-                    .unwrap()
-                    .html
-                    .as_deref(),
-                Some(large_html.as_slice())
-            );
-            assert_eq!(target_db.referenced_clipboard_blobs().unwrap().len(), 2);
-
             // Deleting record leaves blobs eligible for orphan cleanup.
             db.clipboard_update("large-blob-rec", "delete").unwrap();
             let refs = db.referenced_clipboard_blobs().unwrap();
@@ -1592,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn v20_migrates_partial_indexes_incremental_vacuum_and_slims_backups() {
+    fn v20_migrates_partial_indexes_and_incremental_vacuum() {
         let dir = std::env::temp_dir().join(format!("nami_p5_v20_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("nami.sqlite3");
@@ -1666,39 +1605,6 @@ mod tests {
         assert_eq!(page.total_records, 1);
         assert_eq!(page.records[0].id, "v20-rec");
 
-        // Exported backup strips FTS5 shadow tables yet imports cleanly into a fresh DB.
-        let staging = dir.join("backup.namibak");
-        db.vacuum_into(&staging).unwrap();
-        finalize_backup_snapshot(&staging, &img_root).unwrap();
-        {
-            let bak = Connection::open(&staging).unwrap();
-            let fts_count: i64 = bak
-                .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE name IN ('clipboard_search','clipboard_title_search','clipboard_ocr_search')",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                fts_count, 0,
-                "backup archive must not retain FTS5 shadow tables"
-            );
-        }
-        let target_dir = dir.join("restored");
-        std::fs::create_dir_all(&target_dir).unwrap();
-        let target_img_root = target_dir.join("resources").join("clipboard-images");
-        std::fs::create_dir_all(&target_img_root).unwrap();
-        let mut restored = HistoryDatabase::open(&target_dir.join("nami.sqlite3")).unwrap();
-        let prepared = prepare_backup_import(&staging, None).unwrap();
-        restored
-            .commit_prepared_backup_import(prepared, BackupImportMode::Replace)
-            .unwrap();
-        let restored_page = restored
-            .clipboard_page("v20-needle", false, None, 10)
-            .unwrap();
-        assert_eq!(restored_page.total_records, 1);
-
-        drop(restored);
         drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
