@@ -316,6 +316,9 @@ fn passthrough_result(input: &str, source: &str, targets_len: usize) -> Translat
 }
 
 fn network_error(error: reqwest::Error) -> BatchError {
+    if error.is_connect() {
+        crate::net_proxy::invalidate_system_proxy_cache();
+    }
     BatchError {
         message: if error.is_timeout() {
             TRANSLATION_TIMEOUT.into()
