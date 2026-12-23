@@ -27,8 +27,12 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 20 },
+            { name: 'vendor-shared', test: /node_modules[\\/](lucide-react|@tauri-apps[\\/]api)[\\/]/, minShareCount: 2, priority: 15 },
             { name: 'email-icons', test: /src[\\/]clipboard[\\/]emailIcons\.ts$/, priority: 10 },
+            { name: 'shared-ui', test: /src[\\/]shared[\\/](FloatingPanel|ActionTooltip|SearchableDropdown|dialogFocus|useSegmentedGlide|useActionDone|OpenExternalIcon)\.tsx?$/, minShareCount: 2, priority: 8 },
+            { name: 'settings-shared', test: /src[\\/]settings[\\/](SettingsField|SettingsToast)\.tsx$/, minShareCount: 2, priority: 8 },
           ],
+          minSize: 10000,
         },
       },
     },

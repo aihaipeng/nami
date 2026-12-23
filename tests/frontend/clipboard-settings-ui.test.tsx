@@ -103,9 +103,9 @@ describe('clipboard recording settings', () => {
     expect(await screen.findByRole('button', { name: 'Add App' })).toBeTruthy();
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+    expect(await screen.findByRole('region', { name: 'Disk Usage' })).toBeTruthy();
     expect(screen.getAllByRole('heading').every((heading) => !heading.querySelector('svg'))).toBe(true);
     expect(screen.queryByRole('button', { name: 'Manual Cleanup' })).toBeNull();
-    expect(screen.getByRole('region', { name: 'Disk Usage' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Storage breakdown view/ })).toBeNull();
   });
 
@@ -210,8 +210,8 @@ describe('clipboard recording settings', () => {
     expect(document.querySelectorAll('.settings-shortcut-row .settings-field-subtitle')).toHaveLength(0);
 
     fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));
+    expect(await screen.findByRole('button', { name: /Switches service when the current one fails/ })).toBeTruthy();
     expect(document.querySelector('[data-setting-key="translation.autoFallback"] .settings-field-subtitle')).toBeNull();
-    expect(screen.getByRole('button', { name: /Switches service when the current one fails/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Configure the shortcut in General → Shortcuts' })).toBeTruthy();
     expect(document.querySelector('[data-setting-key="translation.autofillSelectedText"] .settings-field-subtitle')).toBeNull();
   });

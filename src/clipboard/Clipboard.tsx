@@ -1,6 +1,6 @@
 import { clipboardOpenTarget, mayHaveTextOpenTarget, normalizeTextOpenTargetKind, resolveClipboardFileErrorFeedback, TEXT_SUMMARY_MAX_CHARS, type TextOpenTargetKind } from './openTarget';
 import { shouldConsumeRearmedPointer, useRecordPointer, useRecordsOpenFocus } from '../shared/recordFocus';
-import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
@@ -34,14 +34,15 @@ import { ClipboardClearDialog, type ClipboardClearPreview } from './ClipboardCle
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
-import { ClipboardEditor } from './ClipboardEditor';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from './ClipboardFeedbackToast';
 import { CLIPBOARD_FEEDBACK_EVENT, CLIPBOARD_FILE_STATUS_EVENT, dispatchLocalClipboardFileStatus, isClipboardFeedbackKind, resolveCopyFeedbackKind, resolvePasteFeedbackKind, type ClipboardFeedbackKind, type ClipboardFileStatusDetail } from './clipboardFeedback';
 import { ClipboardMenu } from './ClipboardMenu';
 import { bookmarkColorVar, MAX_RECORD_BOOKMARKS, resolveRecordBookmarkIds, type BookmarkColorId, type BookmarkGroup } from '../shared/bookmarks';
 import './clipboard.css';
 
+const LazyClipboardEditor = lazy(() => import('./ClipboardEditor').then((module) => ({ default: module.ClipboardEditor })));
 const clipboardRecordKey = (record: ClipboardRecord) => record.id;
+const EMPTY_BOOKMARK_COLORS: readonly BookmarkColorId[] = Object.freeze([]);
 
 type QuickHintPlacement = 'replace' | 'overlay';
 type NoteRevealState = { mode: 'pointer' | 'keyboard'; id: string } | null;
@@ -163,6 +164,10 @@ const ClipboardRow = memo(function ClipboardRow({
   ].filter(Boolean).join(', ') || undefined;
   const quickHintPlacement = quickHint === undefined ? undefined : resolveQuickHintPlacement(record);
   const keyShortcutModifier = primaryModifier === 'control' ? 'Control' : 'Meta';
+  const handleRowRef = useCallback(
+    (element: HTMLButtonElement | null) => handlersRef.current.onRowRef(record.id, element),
+    [record.id, handlersRef],
+  );
   return <article
     data-record-target={isTarget || undefined}
     data-keyboard-current={keyboardCurrent || undefined}
@@ -188,7 +193,7 @@ const ClipboardRow = memo(function ClipboardRow({
     <button
       type="button"
       tabIndex={tabbable ? 0 : -1}
-      ref={(element) => handlersRef.current.onRowRef(record.id, element)}
+      ref={handleRowRef}
       className="history-row-select"
       draggable={draggable && !reorderable}
       onDragStart={(event) => handlersRef.current.onDragStartRow(event, record.id)}
@@ -461,6 +466,20 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const pinned = useMemo(() => records.filter((record) => record.isPinned), [records]);
   const retainedPins = useMemo(() => clipboard.retainedRecords.filter((record) => record.isPinned), [clipboard.retainedRecords]);
   const ordered = useMemo(() => [...pinned, ...ordinary], [pinned, ordinary]);
+  const bookmarkColorsByRecordId = useMemo(() => {
+    const map = new Map<string, readonly BookmarkColorId[]>();
+    if (snapshot.bookmarkGroups.length === 0) return map;
+    const add = (record: ClipboardRecord) => {
+      if (map.has(record.id)) return;
+      const colors = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups)
+        .map((id) => bookmarkColorById.get(id))
+        .filter((color): color is BookmarkColorId => color !== undefined);
+      if (colors.length > 0) map.set(record.id, colors);
+    };
+    for (const record of records) add(record);
+    for (const record of clipboard.retainedRecords) add(record);
+    return map;
+  }, [records, clipboard.retainedRecords, snapshot.bookmarkGroups, bookmarkColorById]);
   const editingRecord = editing
     ? (ordered.find(({ id }) => id === editing.id) ?? clipboard.retainedRecords.find(({ id }) => id === editing.id) ?? null)
     : null;
@@ -2016,9 +2035,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       : undefined;
     const quickHint = showHintsNow ? quickKey : undefined;
     const reorderable = record.isPinned ? canReorderPinned : (canReorderFavorites && record.isFavorite);
-    const bookmarkColors = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups)
-      .map((id) => bookmarkColorById.get(id))
-      .filter((color): color is BookmarkColorId => color !== undefined);
+    const bookmarkColors = bookmarkColorsByRecordId.get(record.id) ?? EMPTY_BOOKMARK_COLORS;
     const bookmarked = bookmarkColors.length > 0;
     return <ClipboardRow
       key={record.id}
@@ -2066,8 +2083,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     draggableRows,
     canReorderPinned,
     canReorderFavorites,
-    bookmarkColorById,
-    snapshot.bookmarkGroups,
+    bookmarkColorsByRecordId,
     imageHeight,
     linkPreviewEnabled,
     imageFilePreviewEnabled,
@@ -2110,6 +2126,45 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     resetKey: String(imageHeight),
   }), [ordinary, allUnpinned, renderRow, ordinaryTabStopId, imageHeight]);
 
+  const chromeCallbacksRef = useRef({
+    setQuery,
+    toggleDetails,
+    applyCategoryFilter,
+    requestDeleteBookmarkGroup,
+    openClearHistoryDialog,
+  });
+  chromeCallbacksRef.current = {
+    setQuery,
+    toggleDetails,
+    applyCategoryFilter,
+    requestDeleteBookmarkGroup,
+    openClearHistoryDialog,
+  };
+  const handleQueryChange = useCallback((value: string) => {
+    chromeCallbacksRef.current.setQuery(value);
+  }, []);
+  const handleDetailsToggle = useCallback(() => {
+    void chromeCallbacksRef.current.toggleDetails();
+  }, []);
+  const handleFilterChange = useCallback((nextBookmarkId: string | null, nextKind: ClipboardKind | null) => {
+    chromeCallbacksRef.current.applyCategoryFilter(nextBookmarkId, nextKind);
+  }, []);
+  const handleCreateBookmark = useCallback(() => {
+    setGroupDialog({ mode: 'create' });
+  }, []);
+  const handleEditBookmark = useCallback((group: BookmarkGroup) => {
+    setGroupDialog({ mode: 'edit', group });
+  }, []);
+  const handleDeleteBookmark = useCallback((group: BookmarkGroup) => {
+    void chromeCallbacksRef.current.requestDeleteBookmarkGroup(group);
+  }, []);
+  const handleClearHistory = useCallback(() => {
+    void chromeCallbacksRef.current.openClearHistoryDialog(document.activeElement === search.current);
+  }, []);
+  const handleShortcutsOpen = useCallback(() => {
+    setFilterDismiss((value) => value + 1);
+  }, []);
+
   return <div className="clipboard-panel-host">
     <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
     <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
@@ -2120,16 +2175,16 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       snapshot={snapshot}
       command={command}
       query={query}
-      onQuery={setQuery}
+      onQuery={handleQueryChange}
       search={search}
-      onDetailsToggle={() => { void toggleDetails(); }}
+      onDetailsToggle={handleDetailsToggle}
       active={active && !menuOpen && editing === null && pickerTarget === null && !pendingDelete && clearDialog === null}
       bookmarkId={bookmarkId}
       kind={kindFilter}
-      onFilterChange={(nextBookmarkId, nextKind) => { applyCategoryFilter(nextBookmarkId, nextKind); }}
-      onCreateBookmark={() => setGroupDialog({ mode: 'create' })}
-      onEditBookmark={(group) => setGroupDialog({ mode: 'edit', group })}
-      onDeleteBookmark={(group) => { void requestDeleteBookmarkGroup(group); }}
+      onFilterChange={handleFilterChange}
+      onCreateBookmark={handleCreateBookmark}
+      onEditBookmark={handleEditBookmark}
+      onDeleteBookmark={handleDeleteBookmark}
       dismissSignal={filterDismiss}
       filterToggleSignal={filterToggle}
       filterSuspended={groupDialog !== null || deleteGroupDialog !== null}
@@ -2164,7 +2219,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         }}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
-    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onClearHistory={() => { void openClearHistoryDialog(document.activeElement === search.current); }} clearHistoryDisabled={!canClearHistory} onShortcutsOpen={() => { setFilterDismiss((value) => value + 1); }} />
+    <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onClearHistory={handleClearHistory} clearHistoryDisabled={!canClearHistory} onShortcutsOpen={handleShortcutsOpen} />
     {menu && menuRecord && <ClipboardMenu key={`${menuRecord.id}:${menu.seq}`} record={menuRecord} snapshot={snapshot} x={menu.x} y={menu.y} openTargetKind={menu.openTargetKind} canPaste={native && snapshot.capabilities.autoPaste} canCopy={native && !snapshot.storageError && snapshot.capabilities.clipboardWrite} canTranslate={canTranslateRecord(menuRecord)} translateDisabled={processing !== null || !usableShortcut('translate')} canOpenTarget={usableShortcut('openTarget')} t={t} deleteBusy={processing === menuRecord.id} onClose={() => closeMenu()} onReturnFocus={(action) => focusRow(menuRecord.id, action !== 'translate')} onAction={(action, pointer) => {
       closeMenu(pointer);
       if (action === 'paste' || action === 'pastePlain' || action === 'pastePaths') void useRecord(menuRecord.id, action);
@@ -2174,7 +2229,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       else if (action === 'note') setEditing({ id: menuRecord.id });
       else updateRecord(menuRecord, action, rowRefs.current.get(menuRecord.id));
     }} />}
-    {editing && <ClipboardEditor
+    {editing && <Suspense fallback={null}><LazyClipboardEditor
       recordId={editing.id}
       t={t}
       saveRecord={(payload) => clipboard.saveEdit(editing.id, payload)}
@@ -2204,7 +2259,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
           editorReturn.current = { kind: 'row', id: editing.id };
         }
       }}
-    />}
+    /></Suspense>}
     {pendingDelete && <ClipboardDeleteConfirm t={t} native={native} description={markedDeleteDescription(t, { isPinned: pendingDelete.record.isPinned, isFavorite: resolveRecordBookmarkIds(pendingDelete.record, snapshot.bookmarkGroups).length > 0 })} onCancel={() => { const pending = pendingDelete; setPendingDelete(null); editorReturn.current = pending.returnToSearch ? { kind: 'search' } : { kind: 'row', id: pending.record.id }; }} onConfirm={() => { const pending = pendingDelete; setPendingDelete(null); if (pending.returnToSearch) editorReturn.current = { kind: 'search' }; commitDelete(pending.record, pending.source); }} />}
     {groupDialog && <BookmarkGroupDialog
       mode={groupDialog.mode}

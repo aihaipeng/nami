@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { Settings } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
@@ -297,7 +297,7 @@ export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys,
   </div>;
 }
 
-export function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, onClearHistory, clearHistoryDisabled = false, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, onClearHistory, clearHistoryDisabled = false, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; totalPending?: boolean; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
   kind?: ClipboardKind | null; onShortcutsOpen?: () => void; onClearHistory?: () => void; clearHistoryDisabled?: boolean; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
@@ -443,9 +443,9 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
     return () => { window.removeEventListener('blur', dismiss); window.removeEventListener('resize', dismiss); window.removeEventListener('nami:window-moved', dismiss); };
   }, [mounted]);
   const { capabilities, translationPreferences: preferences, window: state } = snapshot;
-  const { localShortcuts, shortcuts, contextualShortcuts } = useMemo(() => {
-    const panelShortcuts = clipboardPanelShortcuts(snapshot);
-    const local = panelShortcuts.filter(({ action, enabled, globalConflict, binding }) =>
+  const { panelShortcuts, localShortcuts, shortcuts, contextualShortcuts } = useMemo(() => {
+    const allPanelShortcuts = clipboardPanelShortcuts(snapshot);
+    const local = allPanelShortcuts.filter(({ action, enabled, globalConflict, binding }) =>
       binding && enabled && !globalConflict
       && (clipboard || sharedRecordActions.some((shared) => shared === action)) && clipboardShortcutAvailable(snapshot, native, action));
     const windowShortcuts = recordWindowActions.flatMap((action) => {
@@ -462,7 +462,7 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
         return binding && translationShortcutEnabled(preferences, action)
           ? [{ label: shortcutTitles[action], binding }] : [];
       });
-    return { localShortcuts: local, shortcuts: windowShortcuts, contextualShortcuts: contextual };
+    return { panelShortcuts: allPanelShortcuts, localShortcuts: local, shortcuts: windowShortcuts, contextualShortcuts: contextual };
   }, [snapshot, native, clipboard, preferences, capabilities.selection]);
   const keyLabels = (binding: Parameters<typeof keycapLabels>[0]) => keycapLabels(binding, capabilities.platform === 'macos', t);
   // Registered once per activation. Holding Command re-renders the panel during the same key dispatch, and a
@@ -511,28 +511,77 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
   const openSettingsAria = !snapshot.shortcutsDisabled && translationShortcutEnabled(preferences, 'openSettings')
     ? ariaKeyShortcuts(preferences.shortcuts.openSettings, resolvedPrimaryModifier)
     : undefined;
-  const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
-    const entry = shortcuts.find((item) => item.action === action);
-    const titleKey = clipboard && action === 'focusSearch' ? 'focusClipboardSearch' : shortcutTitles[action];
-    return entry ? [{ key: action, label: t(titleKey), chords: [keyLabels(entry.binding)] }] : [];
-  };
-  const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
-  const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: [['Esc']] };
-  const navigateEntry: ShortcutEntry = { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] };
-  const pasteEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.autoPaste
-    ? [{ key: 'activate', label: t('clipboardMenuPaste'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
-    : [];
-  const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite && !isClipboardCopyBindingTaken(clipboardPanelShortcuts(snapshot), snapshot)
-    ? [{ key: 'copy-selection', label: t('copy'), chords: [[primaryModSymbol, 'C']] }]
-    : [];
-  const windowGroupItems: ShortcutEntry[] = [
-    ...contextualEntries,
-    hideEntry,
-    ...windowEntry('focusSearch'),
-    navigateEntry,
-    ...windowEntry('pin'),
-    ...windowEntry('openSettings'),
-  ];
+  const popoverData = (() => {
+    if (!mounted) return null;
+    const windowEntry = (action: ShortcutAction): ShortcutEntry[] => {
+      const entry = shortcuts.find((item) => item.action === action);
+      const titleKey = clipboard && action === 'focusSearch' ? 'focusClipboardSearch' : shortcutTitles[action];
+      return entry ? [{ key: action, label: t(titleKey), chords: [keyLabels(entry.binding)] }] : [];
+    };
+    const contextualEntries: ShortcutEntry[] = contextualShortcuts.map(({ label, binding }) => ({ key: label, label: t(label), chords: [keyLabels(binding)] }));
+    const hideEntry: ShortcutEntry = { key: 'hide', label: t('hideWindow'), chords: [['Esc']] };
+    const navigateEntry: ShortcutEntry = { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] };
+    const pasteEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.autoPaste
+      ? [{ key: 'activate', label: t('clipboardMenuPaste'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
+      : [];
+    const copyEntry: ShortcutEntry[] = clipboard && native && !snapshot.storageError && capabilities.clipboardWrite && !isClipboardCopyBindingTaken(panelShortcuts, snapshot)
+      ? [{ key: 'copy-selection', label: t('copy'), chords: [[primaryModSymbol, 'C']] }]
+      : [];
+    const windowGroupItems: ShortcutEntry[] = [
+      ...contextualEntries,
+      hideEntry,
+      ...windowEntry('focusSearch'),
+      navigateEntry,
+      ...windowEntry('pin'),
+      ...windowEntry('openSettings'),
+    ];
+    const showShortcutsEntry = shortcuts.find(({ action }) => action === 'showShortcuts');
+    const headerKeys = showShortcutsEntry ? keyLabels(showShortcutsEntry.binding) : null;
+    const groups = ([
+      {
+        id: 'clipboard',
+        title: t(clipboard ? 'clipboard' : 'hotkeyGroupBrowse'),
+        items: [
+          ...pasteEntry,
+          ...copyEntry,
+          ...(!clipboard
+            ? [{ key: 'activate', label: t('clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
+            : []),
+          ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
+            ? [{ key: 'quick-paste', label: t('clipboardQuickPaste').replace('{count}', '9'), chords: [[primaryModSymbol, '1-9']] }] : []),
+          ...localShortcuts
+            .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
+            .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
+          ...(clipboard ? [
+            { key: 'open-group-menu', label: t('openFilterMenu'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
+            { key: 'switch-detail-view', label: t('switchDetailView'), chords: [['Tab']] },
+            { key: 'switch-category', label: t('switchCategory'), chords: [['←', '→']] },
+          ] : []),
+          ...localShortcuts
+            .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
+            .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
+            .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
+          ...(clipboard && native && !snapshot.storageError
+            ? [{ key: 'clear-history', label: t('clipboardClearHistory'), chords: [keyLabels(clipboardClearHistoryBinding(resolvedPrimaryModifier))] }]
+            : []),
+        ],
+      },
+      ...(clipboard && snapshot.bookmarkGroups.length > 0 ? [{
+        id: 'bookmarks',
+        title: t('hotkeyGroupBookmarks'),
+        items: [
+          { key: 'bookmark-menu-edit', label: t('hotkeyGroupEditBookmark'), chords: [['→']] },
+          { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [keyLabels({ code: 'Backspace', modifiers: [] })] },
+        ],
+      }] : []),
+      {
+        id: 'window',
+        title: t('hotkeyGroupWindowGlobal'),
+        items: windowGroupItems,
+      },
+    ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
+    return { headerKeys, groups };
+  })();
 
   return <footer ref={footer} className="history-footer" onMouseDown={(event) => {
     if ((event.target as HTMLElement).closest('button')) event.preventDefault();
@@ -593,60 +642,15 @@ export function HistoryFooter({ t, snapshot, command, native, active, search, to
       ><Settings aria-hidden="true" /></button>}
     </div>
     {!clipboard && <ActionTooltipHost />}
-    {mounted && <ShortcutsPopover
+    {popoverData && <ShortcutsPopover
       id={shortcutsDialogId}
       panelRef={popover}
       label={t('hotKey')}
       scrollLabel={t('scrollNamedAria').replace('{label}', t('hotKey'))}
       primaryModifier={resolvedPrimaryModifier}
-      headerKeys={(() => {
-        const entry = shortcuts.find(({ action }) => action === 'showShortcuts');
-        return entry ? keyLabels(entry.binding) : null;
-      })()}
+      headerKeys={popoverData.headerKeys}
       closing={closing}
-      groups={([
-        {
-          id: 'clipboard',
-          title: t(clipboard ? 'clipboard' : 'hotkeyGroupBrowse'),
-          items: [
-            ...pasteEntry,
-            ...copyEntry,
-            ...(!clipboard
-              ? [{ key: 'activate', label: t('clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
-              : []),
-            ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
-              ? [{ key: 'quick-paste', label: t('clipboardQuickPaste').replace('{count}', '9'), chords: [[primaryModSymbol, '1-9']] }] : []),
-            ...localShortcuts
-              .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
-              .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
-            ...(clipboard ? [
-              { key: 'open-group-menu', label: t('openFilterMenu'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
-              { key: 'switch-detail-view', label: t('switchDetailView'), chords: [['Tab']] },
-              { key: 'switch-category', label: t('switchCategory'), chords: [['←', '→']] },
-            ] : []),
-            ...localShortcuts
-              .filter(({ action, binding }) => action !== 'preview' && Boolean(binding))
-              .sort((a, b) => orderIndex(RECORD_SHORTCUT_ORDER, a.action) - orderIndex(RECORD_SHORTCUT_ORDER, b.action))
-              .map(({ action, binding }) => ({ key: action, label: t(clipboardShortcutLabels[action]), chords: [keyLabels(binding!)] })),
-            ...(clipboard && native && !snapshot.storageError
-              ? [{ key: 'clear-history', label: t('clipboardClearHistory'), chords: [keyLabels(clipboardClearHistoryBinding(resolvedPrimaryModifier))] }]
-              : []),
-          ],
-        },
-        ...(clipboard && snapshot.bookmarkGroups.length > 0 ? [{
-          id: 'bookmarks',
-          title: t('hotkeyGroupBookmarks'),
-          items: [
-            { key: 'bookmark-menu-edit', label: t('hotkeyGroupEditBookmark'), chords: [['→']] },
-            { key: 'bookmark-menu-delete', label: t('hotkeyGroupDeleteBookmark'), chords: [keyLabels({ code: 'Backspace', modifiers: [] })] },
-          ],
-        }] : []),
-        {
-          id: 'window',
-          title: t('hotkeyGroupWindowGlobal'),
-          items: windowGroupItems,
-        },
-      ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0)}
+      groups={popoverData.groups}
     />}
   </footer>;
-}
+});

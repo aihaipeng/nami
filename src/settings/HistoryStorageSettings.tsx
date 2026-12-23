@@ -7,7 +7,6 @@ import {
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import type { MessageKey, Translate } from '../shared/i18n';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { HistoryIcon } from '../translation/HistoryIcon';
 import { registerSettingsFlush } from './autoSave';
 import { SettingsDialog } from './SettingsDialog';
 import { SettingsField, SettingsHelpTip } from './SettingsField';
@@ -719,7 +718,7 @@ export function HistoryStorageSettings({
     </section>
 
     {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
-      title={cleanupDialog.title} icon={<HistoryIcon name="trash" />} description={cleanupDialog.description}
+      title={cleanupDialog.title} icon={<Trash2 aria-hidden="true" />} description={cleanupDialog.description}
       onClose={close}>
       {cleanup.mode === 'target' && cleanup.preview.protectedCount > 0 && (
         <label className="settings-cleanup-option" htmlFor={`${id}-include-protected`}>
