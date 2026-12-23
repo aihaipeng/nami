@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -21,10 +21,11 @@ import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
+import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { suppressHover } from '../shared/windowMoveGuard';
 import './settings.css';
+import { AboutBrandLogo } from './AboutBrandLogo';
 import { AppearanceSettings } from './AppearanceSettings';
-import { BackupSettings } from './BackupSettings';
 import { ClipboardOptionsCacheContext, type ClipboardOptionsCache } from './ClipboardOptions';
 import { ClipboardTabSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
@@ -113,9 +114,6 @@ function resolveSettingsTarget(candidate?: string): ResolvedSettingsTarget {
   }
   if (candidate === 'storage') {
     return { page: 'data', revealKey: 'storage.usage' };
-  }
-  if (candidate === 'backup' || candidate === 'dataDir') {
-    return { page: 'data', revealKey: 'storage.backup' };
   }
   if (candidate === 'permissions') {
     return { page: 'general', revealKey: 'system.accessibility' };
@@ -430,6 +428,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }
 
   const pageTitle = t(settingsPageTitleKey(page));
+  const activeTabIndex = Math.max(0, TABS.findIndex((tab) => tab.value === page));
+  const tabGlide = useSegmentedGlide(activeTabIndex);
   const shortcutWarningText = t(snapshot.showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
   const showTitlebar = snapshot.capabilities.nativeChrome || snapshot.capabilities.platform === 'macos';
 
@@ -438,7 +438,18 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       <header className="settings-titlebar" data-tauri-drag-region />
     )}
 
-    <nav className="settings-tabbar" aria-label={t('settings')}>
+    <nav
+      className="settings-tabbar"
+      data-sliding="true"
+      aria-label={t('settings')}
+      style={{ '--seg-count': String(TABS.length), '--seg-index': String(activeTabIndex) } as CSSProperties}
+    >
+      <span className="settings-tabbar-thumb" aria-hidden="true">
+        <span
+          key={tabGlide}
+          className={tabGlide > 0 ? 'settings-tabbar-thumb-body is-gliding' : 'settings-tabbar-thumb-body'}
+        />
+      </span>
       {TABS.map(({ value, titleKey, icon: Icon }, index) => {
         const label = t(titleKey);
         const selected = page === value;
@@ -488,16 +499,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               <h2 id="settings-startup-heading">{t('settingsStartupHeading')}</h2>
             </div>
             <div className="settings-group">
-              <div className="settings-search-row" data-setting-key="general.launchAtLogin">
-                <SettingsField
-                  htmlFor={native && snapshot.capabilities.launchAtLogin ? 'launch-at-login' : undefined}
-                  label={t('launchAtLogin')}
-                >
-                  {native && snapshot.capabilities.launchAtLogin
-                    ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
-                    : <span className="settings-badge">{t('platformUnavailable')}</span>}
-                </SettingsField>
-              </div>
               <div className="settings-search-row" data-setting-key="general.locale">
                 <SettingsField label={t('interfaceLanguage')}>
                   {native && snapshot.storageError ? <span className="settings-badge">{t('storageUnavailable')}</span> :
@@ -515,6 +516,16 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                       searchable={false}
                       settings
                     />}
+                </SettingsField>
+              </div>
+              <div className="settings-search-row" data-setting-key="general.launchAtLogin">
+                <SettingsField
+                  htmlFor={native && snapshot.capabilities.launchAtLogin ? 'launch-at-login' : undefined}
+                  label={t('launchAtLogin')}
+                >
+                  {native && snapshot.capabilities.launchAtLogin
+                    ? <input id="launch-at-login" type="checkbox" className="settings-checkbox" checked={snapshot.launchAtLogin} aria-disabled={savingLaunch || undefined} onChange={(event) => void saveLaunchAtLogin(event.target.checked)} />
+                    : <span className="settings-badge">{t('platformUnavailable')}</span>}
                 </SettingsField>
               </div>
             </div>
@@ -550,22 +561,12 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
             activity={activity}
             refreshSignal={storageRefreshSignal}
           />
-
-          <BackupSettings
-            t={t}
-            locale={resolveLanguage(snapshot.locale)}
-            available={native && !snapshot.storageError && snapshot.capabilities.localBackup}
-            storageUnavailable={Boolean(snapshot.storageError)}
-            locationsAvailable={native && snapshot.capabilities.storageLocations}
-            activity={activity}
-            onImported={() => setStorageRefreshSignal((count) => count + 1)}
-          />
         </div>}
 
         {page === 'about' && <div className="settings-sections settings-about-page">
           <div className="settings-about-hero">
-            <div className="settings-about-mark" aria-hidden="true">N</div>
-            <h2 className="settings-about-name">Nami</h2>
+            <AboutBrandLogo className="settings-about-logo" />
+            <h2 className="sr-only">Nami</h2>
           </div>
 
           <section aria-labelledby="settings-about-links-heading">

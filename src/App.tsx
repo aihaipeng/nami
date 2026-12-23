@@ -5,9 +5,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { initialSnapshot, normalizeWindowOpacity, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type ThemeId, type TranslationPreferences, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { DEFAULT_WINDOW_OPACITY, initialSnapshot, normalizeWindowOpacity, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type MenuBarIcon, type ThemeId, type TranslationPreferences, type WallpaperItem, type WallpaperStatePayload, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
 import type { BookmarkGroup } from './shared/bookmarks';
-import { normalizeThemeId } from './themes';
+import { DEFAULT_THEME_ID, normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/runtimeLanguages';
 import { resolveLanguage, translator } from './shared/i18n';
 import { Waves } from 'lucide-react';
@@ -37,21 +37,37 @@ function currentTarget(): ViewTarget {
   return value === 'clipboard' || value === 'clipboard-detail' || value === 'settings' ? value : 'translation';
 }
 
-function applyWindowTintAlpha(opacity: number) {
+function applyWindowTintAlpha(opacity: number, hasWallpaper = false) {
+  const normalized = normalizeWindowOpacity(opacity) / 100;
   document.documentElement.style.setProperty(
     '--window-tint-alpha',
-    String(Math.max(0.3, normalizeWindowOpacity(opacity) / 100)),
+    String(hasWallpaper ? normalized : Math.max(0.3, normalized)),
   );
+}
+
+function effectiveThemeId(theme: ThemeId, activeWallpaperId: string | null | undefined): ThemeId {
+  return activeWallpaperId ? DEFAULT_THEME_ID : normalizeThemeId(theme);
+}
+
+function activeWallpaperImageUrl(
+  wallpapers: readonly WallpaperItem[] | undefined,
+  activeWallpaperId: string | null | undefined,
+): string | null {
+  if (!activeWallpaperId || !wallpapers?.length) return null;
+  return wallpapers.find((item) => item.id === activeWallpaperId)?.imageUrl ?? null;
 }
 
 function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): boolean {
   return current.launchAtLogin === refreshed.launchAtLogin
     && current.showInMenuBar === refreshed.showInMenuBar
+    && current.menuBarIcon === refreshed.menuBarIcon
     && current.showRecentCopyInMenuBar === refreshed.showRecentCopyInMenuBar
     && current.shortcutsDisabled === refreshed.shortcutsDisabled
     && current.appearance === refreshed.appearance
     && current.theme === refreshed.theme
+    && current.activeWallpaperId === refreshed.activeWallpaperId
     && current.windowOpacity === refreshed.windowOpacity
+    && JSON.stringify(current.wallpapers) === JSON.stringify(refreshed.wallpapers)
     && current.windowPositionMode === refreshed.windowPositionMode
     && current.accessibility === refreshed.accessibility
     && current.screenRecording === refreshed.screenRecording
@@ -75,6 +91,7 @@ export default function App() {
   const [connectAttempt, setConnectAttempt] = useState(0);
   const [pending, setPending] = useState(0);
   const [beamSuppressed, setBeamSuppressed] = useState(0);
+  const previewThemeOpacitiesRef = useRef<Record<string, number>>({});
   const t = translator(snapshot.locale);
 
   useEffect(listenForModifierTaps, []);
@@ -88,6 +105,7 @@ export default function App() {
     let latestLocale: Locale | undefined;
     let latestAppearance: AppearanceMode | undefined;
     let latestTheme: ThemeId | undefined;
+    let latestWallpaperState: WallpaperStatePayload | undefined;
     let latestWindowOpacity: number | undefined;
     let latestWindowPositionMode: WindowPositionMode | undefined;
     let latestEngine: AppSnapshot['translationEngine'] | undefined;
@@ -98,7 +116,7 @@ export default function App() {
     let latestBookmarkGroups: BookmarkGroup[] | undefined;
     let latestClipboardBinding: ClipboardBindingChange | undefined;
     let latestLaunchAtLogin: boolean | undefined;
-    let latestShowInMenuBar: boolean | undefined;
+    let latestMenuBarIcon: MenuBarIcon | undefined;
     let latestShowRecentCopyInMenuBar: boolean | undefined;
     let latestShortcutsDisabled: boolean | undefined;
     async function connect() {
@@ -134,7 +152,10 @@ export default function App() {
         }),
         () => listen<boolean>('clipboard_capture_changed', ({ payload }) => { latestCapture = payload; if (!disposed) setSnapshot((current) => ({ ...current, clipboardCaptureEnabled: payload })); }),
         () => listen<boolean>('launch_at_login_changed', ({ payload }) => { latestLaunchAtLogin = payload; if (!disposed) setSnapshot((current) => ({ ...current, launchAtLogin: payload })); }),
-        () => listen<boolean>('show_in_menu_bar_changed', ({ payload }) => { latestShowInMenuBar = payload; if (!disposed) setSnapshot((current) => ({ ...current, showInMenuBar: payload })); }),
+        () => listen<MenuBarIcon>('menu_bar_icon_changed', ({ payload }) => {
+          latestMenuBarIcon = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, menuBarIcon: payload, showInMenuBar: payload !== 'hidden' }));
+        }),
         () => listen<boolean>('show_recent_copy_in_menu_bar_changed', ({ payload }) => { latestShowRecentCopyInMenuBar = payload; if (!disposed) setSnapshot((current) => ({ ...current, showRecentCopyInMenuBar: payload })); }),
         () => listen<boolean>('shortcuts_disabled_changed', ({ payload }) => { latestShortcutsDisabled = payload; if (!disposed) setSnapshot((current) => ({ ...current, shortcutsDisabled: payload })); }),
         () => listen<AppSnapshot['clipboardRecordingTypes']>('clipboard_recording_types_changed', ({ payload }) => {
@@ -171,6 +192,16 @@ export default function App() {
           latestTheme = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, theme: payload }));
         }),
+        () => listen<WallpaperStatePayload>('wallpaper_state_changed', ({ payload }) => {
+          latestWallpaperState = payload;
+          if (!disposed) {
+            setSnapshot((current) => ({
+              ...current,
+              wallpapers: payload.wallpapers ?? [],
+              activeWallpaperId: payload.activeWallpaperId ?? null,
+            }));
+          }
+        }),
         () => listen<number>('window_opacity_changed', ({ payload }) => {
           const normalized = normalizeWindowOpacity(payload);
           latestWindowOpacity = normalized;
@@ -201,14 +232,19 @@ export default function App() {
         if (!disposed) {
           const resolvedAppearance = latestAppearance ?? data.appearance;
           const resolvedTheme = latestTheme ?? data.theme;
+          const resolvedWallpapers = latestWallpaperState?.wallpapers ?? data.wallpapers ?? [];
+          const resolvedActiveWallpaperId = latestWallpaperState
+            ? latestWallpaperState.activeWallpaperId
+            : (data.activeWallpaperId ?? null);
           const resolvedWindowOpacity = normalizeWindowOpacity(latestWindowOpacity ?? data.windowOpacity);
           setRuntimeProviderLanguages('apple', data.appleLanguages);
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
           document.documentElement.dataset.appearance = resolvedAppearance ?? 'system';
-          document.documentElement.dataset.theme = normalizeThemeId(resolvedTheme);
-          applyWindowTintAlpha(resolvedWindowOpacity);
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: latestShowInMenuBar ?? data.showInMenuBar, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, appearance: resolvedAppearance, theme: resolvedTheme, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          document.documentElement.dataset.theme = effectiveThemeId(resolvedTheme, resolvedActiveWallpaperId);
+          applyWindowTintAlpha(resolvedWindowOpacity, Boolean(resolvedActiveWallpaperId));
+          const resolvedMenuBarIcon = latestMenuBarIcon ?? data.menuBarIcon ?? (data.showInMenuBar ? 'default' : 'hidden');
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -244,12 +280,22 @@ export default function App() {
   }, [snapshot.appearance]);
 
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = normalizeThemeId(snapshot.theme);
-  }, [snapshot.theme]);
+    document.documentElement.dataset.theme = effectiveThemeId(snapshot.theme, snapshot.activeWallpaperId);
+  }, [snapshot.theme, snapshot.activeWallpaperId]);
 
   useLayoutEffect(() => {
-    applyWindowTintAlpha(snapshot.windowOpacity);
-  }, [snapshot.windowOpacity]);
+    const wpUrl = (!snapshot.capabilities.nativeMaterial && target !== 'settings')
+      ? activeWallpaperImageUrl(snapshot.wallpapers, snapshot.activeWallpaperId)
+      : null;
+    if (wpUrl) {
+      document.documentElement.dataset.hasWallpaper = 'true';
+      document.documentElement.style.setProperty('--wallpaper-image', `url("${wpUrl.replace(/["\\]/g, '\\$&')}")`);
+    } else {
+      delete document.documentElement.dataset.hasWallpaper;
+      document.documentElement.style.removeProperty('--wallpaper-image');
+    }
+    applyWindowTintAlpha(snapshot.windowOpacity, Boolean(snapshot.activeWallpaperId));
+  }, [snapshot.capabilities.nativeMaterial, snapshot.windowOpacity, snapshot.activeWallpaperId, snapshot.wallpapers, target]);
 
   const command = useCallback(async (name: string, args?: Record<string, unknown>) => {
     setError(false);
@@ -292,8 +338,52 @@ export default function App() {
       if (name === 'records_open_focus_set') setSnapshot((value) => ({ ...value, clipboardControls: { ...value.clipboardControls, recordsOpenFocus: args?.focus as 'search' | 'list' } }));
       if (name === 'locale_set') setSnapshot((value) => ({ ...value, locale: args?.locale as Locale }));
       if (name === 'appearance_set') setSnapshot((value) => ({ ...value, appearance: args?.mode as AppearanceMode }));
-      if (name === 'theme_set') setSnapshot((value) => ({ ...value, theme: normalizeThemeId(args?.theme as string | undefined) }));
-      if (name === 'window_opacity_preview' || name === 'window_opacity_set') setSnapshot((value) => ({ ...value, windowOpacity: normalizeWindowOpacity(args?.opacity) }));
+      if (name === 'theme_set') setSnapshot((value) => {
+        const nextTheme = normalizeThemeId(args?.theme as string | undefined);
+        const nextOpacity = previewThemeOpacitiesRef.current[nextTheme] ?? DEFAULT_WINDOW_OPACITY;
+        return { ...value, theme: nextTheme, activeWallpaperId: null, windowOpacity: nextOpacity };
+      });
+      if (name === 'window_opacity_preview' || name === 'window_opacity_set') setSnapshot((value) => {
+        const nextOpacity = normalizeWindowOpacity(args?.opacity);
+        if (name === 'window_opacity_set') {
+          if (value.activeWallpaperId) {
+            return {
+              ...value,
+              windowOpacity: nextOpacity,
+              wallpapers: value.wallpapers.map((item) => (
+                item.id === value.activeWallpaperId ? { ...item, opacity: nextOpacity } : item
+              )),
+            };
+          }
+          previewThemeOpacitiesRef.current[normalizeThemeId(value.theme)] = nextOpacity;
+        }
+        return { ...value, windowOpacity: nextOpacity };
+      });
+      if (name === 'wallpaper_select') setSnapshot((value) => {
+        const id = String(args?.id ?? '');
+        const found = value.wallpapers.find((item) => item.id === id);
+        if (!found) return value;
+        return { ...value, activeWallpaperId: id, windowOpacity: found.opacity };
+      });
+      if (name === 'wallpaper_delete') setSnapshot((value) => {
+        const id = String(args?.id ?? '');
+        const removedIndex = value.wallpapers.findIndex((item) => item.id === id);
+        if (removedIndex < 0) return value;
+        const nextWallpapers = value.wallpapers.filter((item) => item.id !== id);
+        if (value.activeWallpaperId !== id) return { ...value, wallpapers: nextWallpapers };
+        if (nextWallpapers.length > 0) {
+          const fallbackIndex = Math.min(Math.max(0, removedIndex - 1), nextWallpapers.length - 1);
+          const nextWallpaper = nextWallpapers[fallbackIndex];
+          return { ...value, wallpapers: nextWallpapers, activeWallpaperId: nextWallpaper.id, windowOpacity: nextWallpaper.opacity };
+        }
+        const fallbackOpacity = previewThemeOpacitiesRef.current[DEFAULT_THEME_ID] ?? DEFAULT_WINDOW_OPACITY;
+        return { ...value, wallpapers: nextWallpapers, activeWallpaperId: null, theme: DEFAULT_THEME_ID, windowOpacity: fallbackOpacity };
+      });
+      if (name === 'wallpaper_commit') setSnapshot((value) => {
+        const item = args?.item as WallpaperItem | undefined;
+        if (!item) return value;
+        return { ...value, wallpapers: [...value.wallpapers, item], activeWallpaperId: item.id, windowOpacity: item.opacity };
+      });
       if (name === 'window_position_mode_set') setSnapshot((value) => ({ ...value, windowPositionMode: args?.mode as WindowPositionMode }));
       if (name === 'translation_preferences_set') setSnapshot((value) => {
         const current = value.translationPreferences;
@@ -340,7 +430,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, menuBarIcon: refreshed.menuBarIcon ?? (refreshed.showInMenuBar ? 'default' : 'hidden'), showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, wallpapers: refreshed.wallpapers ?? [], activeWallpaperId: refreshed.activeWallpaperId ?? null, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch (err) {
       if (targetRef.current === 'settings') throw err;

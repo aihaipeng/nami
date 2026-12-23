@@ -205,6 +205,21 @@ pub struct NormalizedPreviewImage {
     pub height: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecodedWallpaperPreview {
+    pub preview_jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DecodedWallpaperPair {
+    pub full_jpeg: Vec<u8>,
+    pub thumb_jpeg: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScreenFrame {
@@ -265,8 +280,6 @@ pub struct Capabilities {
     pub auto_paste: bool,
     pub clipboard_open_target: bool,
     pub clipboard_drag: bool,
-    pub local_backup: bool,
-    pub storage_locations: bool,
     pub launch_at_login: bool,
     pub menu_bar_toggle: bool,
     pub accessibility_permission: bool,
@@ -299,8 +312,6 @@ pub fn capabilities() -> Capabilities {
         auto_paste: native,
         clipboard_open_target: native,
         clipboard_drag: native,
-        local_backup: native,
-        storage_locations: native,
         launch_at_login: native,
         menu_bar_toggle: native,
         accessibility_permission: native,

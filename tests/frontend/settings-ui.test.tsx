@@ -59,22 +59,26 @@ describe('Settings', () => {
       expect(region.querySelector('.settings-group')).not.toBeNull();
     }
 
-    // Storage tab groups Disk Usage (first), Retention Rules, and Backup & Migration.
+    // Storage tab groups Disk Usage (first) and Retention Rules (without Backup & Data Folder).
     fireEvent.click(within(nav).getByRole('button', { name: 'Storage' }));
     const storageHeadings = Array.from(document.querySelectorAll<HTMLElement>('.settings-content section[aria-labelledby]')).map((sec) => sec.getAttribute('aria-labelledby'));
     expect(storageHeadings).toEqual([
       'clipboard-storage-usage-heading',
       'clipboard-storage-heading',
-      'settings-backup',
     ]);
     expect(screen.getByRole('region', { name: 'Disk Usage' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Retention Rules' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Backup & Data Folder' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
 
-    // About tab renders clean hero mark + Nami (no version badge/tagline) and 3-row info card.
+    // About tab renders clean mermaid wordmark logo (no version badge/tagline) and 3-row info card.
     fireEvent.click(within(nav).getByRole('button', { name: 'About' }));
     expect(document.querySelector('.settings-about-hero')).not.toBeNull();
+    const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo');
+    expect(aboutLogo?.tagName.toLowerCase()).toBe('svg');
+    expect(aboutLogo?.getAttribute('viewBox')).toBe('0 0 2280 1040');
+    expect(document.querySelector('.settings-about-mark')).toBeNull();
+    expect(document.querySelector('.settings-about-hero h2.sr-only')?.textContent).toBe('Nami');
     expect(document.querySelector('.settings-about-version')).toBeNull();
     expect(document.querySelector('.settings-about-tagline')).toBeNull();
     expect(screen.getByRole('region', { name: 'About Nami' })).toBeTruthy();
@@ -155,9 +159,6 @@ describe('Settings', () => {
       await emit('settings_page_requested', 'storage');
       expect(await screen.findByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
 
-      await emit('settings_page_requested', 'backup');
-      expect(await screen.findByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
-
       await emit('settings_page_requested', 'smartViews');
       expect(await screen.findByRole('heading', { level: 1, name: 'Appearance' })).toBeTruthy();
       expect(screen.getByRole('region', { name: 'Smart Views' })).toBeTruthy();
@@ -202,13 +203,13 @@ describe('Settings', () => {
 
   it('dismisses a settings picker when its anchor scrolls and returns focus without closing on menu scroll', async () => {
     await mount('settings');
-    const button = screen.getByRole('button', { name: /^Interface Language:/i });
+    const button = screen.getByRole('button', { name: /^Language:/i });
     fireEvent.click(button);
-    const options = screen.getByRole('listbox', { name: 'Interface Language' });
+    const options = screen.getByRole('listbox', { name: 'Language' });
     fireEvent.scroll(options);
     expect(button.getAttribute('aria-expanded')).toBe('true');
     fireEvent.scroll(screen.getByRole('region', { name: 'General' }));
-    expect(screen.queryByRole('listbox', { name: 'Interface Language' })).toBeNull();
+    expect(screen.queryByRole('listbox', { name: 'Language' })).toBeNull();
     expect(button.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(button);
   });
@@ -216,18 +217,18 @@ describe('Settings', () => {
   it('restores persisted locale from snapshot, sends locale_set, and guards on storageError', async () => {
     bridge.snapshot.locale = 'zh-CN';
     const view = await mount('settings');
-    const picker = screen.getByRole('button', { name: /^界面语言:/i });
+    const picker = screen.getByRole('button', { name: /^语言:/i });
     expect(picker.textContent).toContain('简体中文');
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole('option', { name: 'English' }));
     expect(calls('locale_set').at(-1)?.[1]).toEqual({ locale: 'en' });
     await emit('locale_changed', 'en');
-    expect(screen.getByRole('button', { name: /^Interface language:/i }).textContent).toContain('English');
+    expect(screen.getByRole('button', { name: /^Language:/i }).textContent).toContain('English');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
-    expect(screen.queryByRole('button', { name: /^Interface language:/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Language:/i })).toBeNull();
   });
 
   it('places window position in Clipboard Window & Search as first item, persists via window_position_mode_set, and syncs events', async () => {
@@ -262,15 +263,25 @@ describe('Settings', () => {
     const view = await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
 
-    const picker = screen.getByRole('button', { name: /^Appearance:/i });
-    expect(picker.textContent).toContain('Dark');
+    const initialAppearanceGroup = screen.getByRole('radiogroup', { name: 'Appearance' });
+    expect(within(initialAppearanceGroup).getByRole('radio', { name: 'Dark' }).getAttribute('aria-checked')).toBe('true');
     expect(document.documentElement.dataset.appearance).toBe('dark');
     expect(document.documentElement.dataset.theme).toBe('nebula');
 
     const swatches = screen.getByRole('radiogroup', { name: 'Theme' });
     const nebulaSwatch = within(swatches).getByRole('radio', { name: 'Nebula' });
     const lunarSwatch = within(swatches).getByRole('radio', { name: 'Lunar' });
-    expect(within(swatches).getAllByRole('radio')).toHaveLength(6);
+    const swatchRadios = within(swatches).getAllByRole('radio');
+    expect(swatchRadios).toHaveLength(4);
+    expect(swatchRadios.map((el) => el.getAttribute('aria-label'))).toEqual(['Lunar', 'Nebula', 'Sakura', 'Dune']);
+    for (const radio of swatchRadios) {
+      expect(radio.hasAttribute('data-tooltip')).toBe(false);
+      expect(radio.hasAttribute('data-tooltip-side')).toBe(false);
+      expect(radio.hasAttribute('title')).toBe(false);
+      expect(radio.querySelector('.theme-card-check')).toBeNull();
+    }
+    fireEvent.mouseOver(lunarSwatch);
+    expect(screen.queryByRole('tooltip')).toBeNull();
     expect(nebulaSwatch.getAttribute('aria-checked')).toBe('true');
     expect(lunarSwatch.getAttribute('aria-checked')).toBe('false');
 
@@ -324,196 +335,40 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('clipboard_smart_views_set').at(-1)?.[1]).toEqual({ patch: { markdown: false } }));
 
     await emit('locale_changed', 'zh-CN');
-    expect(screen.getByRole('button', { name: /^外观:/i })).toBeTruthy();
+    const zhAppearanceGroup = screen.getByRole('radiogroup', { name: '外观' });
+    expect(within(zhAppearanceGroup).getAllByRole('radio').map((btn) => btn.textContent)).toEqual(['浅色', '深色', '跟随系统']);
     expect(screen.getByRole('radiogroup', { name: '主题' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: '星云' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: '月影' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Nebula' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Lunar' })).toBeTruthy();
     expect(screen.getByRole('region', { name: '智能视图' })).toBeTruthy();
     await emit('locale_changed', 'en');
 
-    fireEvent.click(screen.getByRole('button', { name: /^Appearance:/i }));
-    expect(screen.getByRole('listbox', { name: 'Appearance' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('option', { name: 'Light' }));
+    const appearanceGroup = screen.getByRole('radiogroup', { name: 'Appearance' });
+    const lightRadio = within(appearanceGroup).getByRole('radio', { name: 'Light' });
+    const darkRadio = within(appearanceGroup).getByRole('radio', { name: 'Dark' });
+    const systemRadio = within(appearanceGroup).getByRole('radio', { name: 'System' });
+    expect(darkRadio.getAttribute('aria-checked')).toBe('true');
+    expect(appearanceGroup.style.getPropertyValue('--seg-index')).toBe('1');
+    fireEvent.click(lightRadio);
     expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'light' });
-    await emit('appearance_changed', 'system');
-    expect(screen.getByRole('button', { name: /^Appearance:/i }).textContent).toContain('System');
+    await waitFor(() => expect(lightRadio.getAttribute('aria-checked')).toBe('true'));
+    expect(appearanceGroup.style.getPropertyValue('--seg-index')).toBe('0');
+    fireEvent.keyDown(lightRadio, { key: 'ArrowRight' });
+    expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'dark' });
+    await waitFor(() => expect(darkRadio.getAttribute('aria-checked')).toBe('true'));
+    expect(appearanceGroup.style.getPropertyValue('--seg-index')).toBe('1');
+    fireEvent.keyDown(darkRadio, { key: 'ArrowRight' });
+    expect(calls('appearance_set').at(-1)?.[1]).toEqual({ mode: 'system' });
+    await waitFor(() => expect(systemRadio.getAttribute('aria-checked')).toBe('true'));
+    expect(appearanceGroup.style.getPropertyValue('--seg-index')).toBe('2');
     expect(document.documentElement.dataset.appearance).toBe('system');
     view.unmount();
 
     bridge.snapshot.storageError = 'storage_unavailable';
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
-    expect(screen.queryByRole('button', { name: /^Appearance:/i })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Appearance' })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Theme' })).toBeNull();
-  });
-
-  it('exports backups, previews and applies merge/replace imports, and handles errors and unsupported hosts under Data', async () => {
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'backup_export') {
-        return { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 12, imageCount: 2, fileSize: 4096 };
-      }
-      if (name === 'backup_import_pick') {
-        return {
-          token: 'tok-backup-1',
-          fileName: 'Nami_Backup_2026-11-24.namibak',
-          summary: { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 12, imageCount: 2, fileSize: 4096 },
-        };
-      }
-      if (name === 'backup_import_apply') {
-        const { mode } = args as { token: string; mode: 'merge' | 'replace' };
-        return { mode, importedClipboard: 10, skippedClipboard: 2, restoredImages: 2 };
-      }
-      return baseInvoke(name, args);
-    });
-
-    const view = await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
-    const exportToast = await screen.findByRole('status');
-    expect(exportToast.classList.contains('settings-toast')).toBe(true);
-    expect(exportToast.textContent).toContain('Backup exported');
-    expect(exportToast.textContent).toContain('12 items');
-    expect(exportToast.textContent).toContain('2 images');
-    expect(within(backupSection).queryByRole('status')).toBeNull();
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    expect(dialog.textContent).toContain('Nami_Backup_2026-11-24.namibak');
-    expect(dialog.textContent).toContain('Merge adds missing items, images, and tags');
-    fireEvent.click(within(dialog).getByRole('button', { name: /Merge/ }));
-    expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-backup-1', mode: 'merge' });
-    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete') && node.textContent?.includes('2 duplicates skipped'))).toBe(true));
-
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
-      name === 'backup_import_pick' ? Promise.reject('backup_invalid') : baseInvoke(name, args),
-    );
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const errorToast = await screen.findByRole('alert');
-    expect(errorToast.classList.contains('settings-toast')).toBe(true);
-    expect(errorToast.textContent).toBe('Backup file is invalid or corrupted.');
-    expect(within(backupSection).queryByRole('alert')).toBeNull();
-    await emit('locale_changed', 'zh-CN');
-    expect(screen.getByRole('button', { name: '导出' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '导入' })).toBeTruthy();
-    await emit('locale_changed', 'en');
-    view.unmount();
-
-    bridge.snapshot.capabilities.localBackup = false;
-    await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    expect(within(screen.getByRole('region', { name: 'Backup & Data Folder' })).getByRole<HTMLButtonElement>('button', { name: 'Export' }).disabled).toBe(true);
-  });
-
-  it('shows specific error messages for backup_export storage failures', async () => {
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    const cases: Array<[string, string]> = [
-      ['storage_corrupt', 'Local clipboard data or images failed verification. Couldn’t complete backup.'],
-      ['clipboard_image_missing', 'Some clipboard image files are missing. Couldn’t complete backup.'],
-      ['storage_busy', 'Database is busy. Try again shortly.'],
-      ['storage_unavailable', 'Couldn’t access storage. Check permissions or disk space.'],
-    ];
-
-    await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
-
-    for (const [code, message] of cases) {
-      bridge.invoke.mockImplementation(async (name: string, args?: unknown) =>
-        name === 'backup_export' ? Promise.reject(code) : baseInvoke(name, args),
-      );
-      fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-      const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-      fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
-      await waitFor(() => {
-        expect(screen.getAllByRole('alert').some((node) => node.textContent === message)).toBe(true);
-      });
-      fireEvent.click(within(exportDialog).getByRole('button', { name: 'Cancel' }));
-      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export Backup' })).toBeNull());
-    }
-  });
-
-  it('supports password-encrypted backup export and encrypted backup unlock/import with retry under Data', async () => {
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'backup_export') {
-        return { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 8, imageCount: 1, fileSize: 8192 };
-      }
-      if (name === 'backup_import_pick') {
-        return {
-          token: 'tok-enc-1',
-          fileName: 'Secret_Backup.namibak',
-          encrypted: true,
-          summary: null,
-        };
-      }
-      if (name === 'backup_import_unlock') {
-        const { password } = args as { token: string; password: string };
-        if (password !== 'secret-123') throw 'backup_wrong_password';
-        return { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 8, imageCount: 1, fileSize: 8192 };
-      }
-      if (name === 'backup_import_apply') {
-        const { mode } = args as { token: string; mode: 'merge' | 'replace'; password?: string };
-        return { mode, importedClipboard: 8, skippedClipboard: 0, restoredImages: 1 };
-      }
-      return baseInvoke(name, args);
-    });
-
-    await mount('settings');
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    const passwordField = within(exportDialog).getByLabelText('Backup Password');
-    fireEvent.change(passwordField, { target: { value: 'secret-123' } });
-    const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
-    fireEvent.keyDown(passwordField, { key: 'Enter', code: 'Enter' });
-    expect(calls('backup_export')).toHaveLength(0);
-    fireEvent.change(confirmInput, { target: { value: 'mismatch' } });
-    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
-    expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
-    expect(within(exportDialog).queryByRole('alert')).toBeNull();
-    expect((await screen.findByRole('alert')).textContent).toBe('Passwords do not match.');
-    expect(calls('backup_export')).toHaveLength(0);
-
-    fireEvent.change(confirmInput, { target: { value: 'secret-123' } });
-    expect(confirmInput.getAttribute('aria-invalid')).toBeNull();
-    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
-    expect(calls('backup_export').at(-1)?.[1]).toEqual({ password: 'secret-123' });
-    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Encrypted'))).toBe(true));
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const unlockDialog = await screen.findByRole('dialog', { name: 'Unlock Encrypted Backup' });
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    const unlockInput = within(unlockDialog).getByLabelText('Backup Password');
-    fireEvent.change(unlockInput, { target: { value: 'wrong' } });
-    fireEvent.click(within(unlockDialog).getByRole('button', { name: /Unlock/ }));
-    await waitFor(() => expect(unlockInput.getAttribute('aria-invalid')).toBe('true'));
-    expect(within(unlockDialog).queryByRole('alert')).toBeNull();
-    await waitFor(() => expect(screen.getAllByRole('alert').some((node) => node.textContent === 'Incorrect password or corrupted backup file.')).toBe(true));
-
-    fireEvent.change(unlockInput, { target: { value: 'secret-123' } });
-    expect(unlockInput.getAttribute('aria-invalid')).toBeNull();
-    fireEvent.click(within(unlockDialog).getByRole('button', { name: /Unlock/ }));
-    const confirmDialog = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(confirmDialog.textContent).toContain('Secret_Backup.namibak');
-    expect(confirmDialog.textContent).toContain('Encrypted');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Replace' }));
-    const replaceAlert = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
-    expect(calls('backup_import_apply')).toHaveLength(0);
-    const replaceBtn = within(replaceAlert).getByRole('button', { name: 'Replace Data' });
-    expect(replaceBtn.textContent).toBe('Replace Data');
-    expect(replaceBtn.getAttribute('aria-keyshortcuts')).toBeNull();
-    fireEvent.click(replaceBtn);
-    expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-enc-1', mode: 'replace', password: 'secret-123' });
-    await waitFor(() => expect(screen.getAllByRole('status').some((node) => node.textContent?.includes('Import complete'))).toBe(true));
   });
 
   it('selects clipboard thumbnail height via PopUp menu (32–200 px) with Default hint in menu only', async () => {
@@ -595,7 +450,7 @@ describe('Settings', () => {
     view.unmount();
   });
 
-  it('uses alertdialog for destructive storage cleanup confirmations while backup export/unlock remain dialog (UX-14)', async () => {
+  it('uses alertdialog for destructive storage cleanup confirmations (UX-14)', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_info') {
@@ -626,7 +481,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
-  it('renders backup, cleanup, and alert SettingsDialogs without keycaps, disables Enter submit, and keeps Escape dismiss under Data', async () => {
+  it('renders cleanup alert SettingsDialog without keycaps, disables Enter submit, and keeps Escape dismiss under Data', async () => {
     const user = userEvent.setup();
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
@@ -661,21 +516,6 @@ describe('Settings', () => {
       if (name === 'records_storage_cleanup_apply') {
         return { removed: 2, reclaimedBytes: 2048, mediaCleanupFailed: false };
       }
-      if (name === 'backup_export') {
-        return { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 5, imageCount: 0, fileSize: 1024 };
-      }
-      if (name === 'backup_import_pick') {
-        return {
-          token: 'tok-kb-import',
-          fileName: 'KB_Backup.namibak',
-          encrypted: false,
-          summary: { exportedAt: '2026-11-24T10:00:00Z', clipboardCount: 5, imageCount: 0, fileSize: 1024 },
-        };
-      }
-      if (name === 'backup_import_apply') {
-        const { mode } = args as { token: string; mode: 'merge' | 'replace' };
-        return { mode, importedClipboard: 5, skippedClipboard: 0, restoredImages: 0 };
-      }
       return baseInvoke(name, args);
     });
 
@@ -683,7 +523,7 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
 
-    // 1) Cleanup alertdialog renders zero keycaps, focuses Cancel so Enter won't trigger destructive delete, closes on Escape, and submits on click.
+    // Cleanup alertdialog renders zero keycaps, focuses Cancel so Enter won't trigger destructive delete, closes on Escape, and submits on click.
     fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
     const textDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
     expect(textDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
@@ -705,63 +545,6 @@ describe('Settings', () => {
     fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Clean Up' }));
     await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
-
-    // 2) Export Backup dialog renders zero keycaps, ignores Enter, closes on Escape, and submits on click.
-    const backupSection = screen.getByRole('region', { name: 'Backup & Data Folder' });
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    expect(exportDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-    const passwordInput = within(exportDialog).getByLabelText('Backup Password');
-    expect(document.activeElement).toBe(passwordInput);
-    fireEvent.keyDown(window, { key: 'Enter', code: 'Enter' });
-    expect(calls('backup_export')).toHaveLength(0);
-    fireEvent.change(passwordInput, { target: { value: 'abc' } });
-    const confirmInput = within(exportDialog).getByLabelText('Confirm Password');
-    fireEvent.change(confirmInput, { target: { value: 'xyz' } });
-    fireEvent.click(within(exportDialog).getByRole('button', { name: 'Export' }));
-    expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(within(exportDialog).queryByRole('alert')).toBeNull();
-    expect(document.activeElement).toBe(confirmInput);
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Export' }));
-    const exportDialog2 = await screen.findByRole('dialog', { name: 'Export Backup' });
-    fireEvent.click(within(exportDialog2).getByRole('button', { name: 'Export' }));
-    await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
-    expect(screen.queryByRole('dialog')).toBeNull();
-
-    // 3) Import Backup dialogs render zero keycaps, support Tab + Escape, and refresh disk usage after import.
-    const storageInfoBeforeImport = calls('records_storage_info').length;
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const importDialog1 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    expect(importDialog1.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Merge/ }));
-    fireEvent.keyDown(importDialog1, { key: 'Enter', code: 'Enter' });
-    expect(calls('backup_import_apply')).toHaveLength(0);
-    await user.tab();
-    expect(document.activeElement).toBe(within(importDialog1).getByRole('button', { name: /Cancel/ }));
-    await user.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(calls('backup_import_apply')).toHaveLength(0);
-
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const importDialog2 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    fireEvent.click(within(importDialog2).getByRole('button', { name: 'Replace' }));
-    const replaceConfirm = await screen.findByRole('alertdialog', { name: 'Replace Existing Data?' });
-    expect(replaceConfirm.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-    expect(document.activeElement).toBe(within(replaceConfirm).getByRole('button', { name: /Cancel/ }));
-    fireEvent.click(within(replaceConfirm).getByRole('button', { name: /Replace Data/ }));
-    await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'replace' }));
-    await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(storageInfoBeforeImport));
-
-    const storageInfoBeforeMerge = calls('records_storage_info').length;
-    fireEvent.click(within(backupSection).getByRole('button', { name: 'Import' }));
-    const importDialog3 = await screen.findByRole('dialog', { name: 'Import Backup' });
-    fireEvent.click(within(importDialog3).getByRole('button', { name: /Merge/ }));
-    await waitFor(() => expect(calls('backup_import_apply').at(-1)?.[1]).toEqual({ token: 'tok-kb-import', mode: 'merge' }));
-    await waitFor(() => expect(calls('records_storage_info').length).toBeGreaterThan(storageInfoBeforeMerge));
   });
 
   it('simplifies Storage Retention Rules to Count & Period presets without Clear on Quit, removes Updates, and renders About without button tooltips', async () => {
@@ -769,11 +552,6 @@ describe('Settings', () => {
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_info') return { bytes: 0, limit: 0 };
       if (name === 'records_cleanup_preview') return { count: 0, token: 't'.repeat(64) };
-      if (name === 'storage_location_info') {
-        return {
-          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-        };
-      }
       return baseInvoke(name, args);
     });
     const view = await mount('settings');
@@ -878,7 +656,11 @@ describe('Settings', () => {
     const view = await mount('settings');
     const startupSection = screen.getByRole('region', { name: 'Startup & Language' });
 
-    const languageTrigger = within(startupSection).getByRole('button', { name: /Interface Language/ });
+    expect(Array.from(startupSection.querySelectorAll<HTMLElement>('.settings-search-row')).map((row) => row.dataset.settingKey)).toEqual([
+      'general.locale',
+      'general.launchAtLogin',
+    ]);
+    const languageTrigger = within(startupSection).getByRole('button', { name: /^Language:/ });
     expect(languageTrigger.textContent).toContain('English');
     expect(within(startupSection).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(startupSection).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
@@ -891,19 +673,33 @@ describe('Settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const menuBarSection = screen.getByRole('region', { name: 'Menu Bar' });
-    const menuBarToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in Menu Bar' });
+    const menuBarGroup = within(menuBarSection).getByRole('radiogroup', { name: 'Show in Menu Bar' });
+    const menuBarRadios = within(menuBarGroup).getAllByRole('radio');
+    expect(menuBarRadios.map((el) => el.getAttribute('aria-label'))).toEqual(['Classic N', 'Shell', 'Mermaid Fin', 'Hidden']);
+    expect(menuBarRadios.map((el) => el.textContent)).toEqual(['', '', '', '']);
+    expect(within(menuBarGroup).getByRole('radio', { name: 'Hidden' }).getAttribute('aria-checked')).toBe('true');
     const recentCopyToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Recent Copy in Menu Bar' });
-    expect(menuBarToggle.checked).toBe(true);
+    expect(menuBarSection.querySelector('.settings-help-trigger')).toBeNull();
     expect(recentCopyToggle.checked).toBe(false);
+    expect(recentCopyToggle.disabled).toBe(true);
+
+    const shellRadio = within(menuBarGroup).getByRole('radio', { name: 'Shell' });
+    fireEvent.click(shellRadio);
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'shell' }));
+    expect(shellRadio.getAttribute('aria-checked')).toBe('true');
     expect(recentCopyToggle.disabled).toBe(false);
 
     fireEvent.click(recentCopyToggle);
     await waitFor(() => expect(recentCopyToggle.checked).toBe(true));
     expect(calls('show_recent_copy_in_menu_bar_set').at(-1)?.[1]).toEqual({ enabled: true });
 
-    fireEvent.click(menuBarToggle);
-    await waitFor(() => expect(menuBarToggle.checked).toBe(false));
-    expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: false });
+    fireEvent.keyDown(shellRadio, { key: 'ArrowRight' });
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'fin' }));
+    const finRadio = within(menuBarGroup).getByRole('radio', { name: 'Mermaid Fin' });
+    expect(finRadio.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.keyDown(finRadio, { key: 'ArrowRight' });
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'hidden' }));
     expect(recentCopyToggle.disabled).toBe(true);
     expect(recentCopyToggle.checked).toBe(true);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -911,21 +707,21 @@ describe('Settings', () => {
 
     await emit('locale_changed', 'zh-CN');
     const zhMenuBarSection = screen.getByRole('region', { name: '菜单栏' });
-    const zhToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示' });
+    const zhGroup = within(zhMenuBarSection).getByRole('radiogroup', { name: '在菜单栏显示' });
+    expect(within(zhGroup).getAllByRole('radio').map((el) => el.getAttribute('aria-label'))).toEqual(['经典 N', '贝壳', '美人鱼尾鳍', '不显示']);
     const zhRecentToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示最近拷贝' });
-    expect(zhToggle.checked).toBe(false);
+    expect(zhMenuBarSection.querySelector('.settings-help-trigger')).toBeNull();
     expect(zhRecentToggle.disabled).toBe(true);
-    fireEvent.click(zhToggle);
-    await waitFor(() => expect(zhToggle.checked).toBe(true));
+    fireEvent.click(within(zhGroup).getByRole('radio', { name: '贝壳' }));
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'shell' }));
     expect(zhRecentToggle.disabled).toBe(false);
-    expect(calls('show_in_menu_bar_set').at(-1)?.[1]).toEqual({ visible: true });
     await emit('locale_changed', 'en');
 
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => (
-      name === 'show_in_menu_bar_set' ? Promise.reject(new Error('tray_visibility_failed')) : baseInvoke(name, args)
+      name === 'menu_bar_icon_set' ? Promise.reject(new Error('tray_icon_failed')) : baseInvoke(name, args)
     ));
-    fireEvent.click(within(menuBarSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
+    fireEvent.click(within(menuBarGroup).getByRole('radio', { name: 'Hidden' }));
     const menuBarAlert = await screen.findByRole('alert');
     expect(menuBarAlert.classList.contains('settings-toast')).toBe(true);
     expect(within(menuBarSection).queryByRole('alert')).toBeNull();
@@ -943,7 +739,7 @@ describe('Settings', () => {
     const viewUnsupported = await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const unsupportedMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
-    expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(unsupportedMenuBar).queryByRole('radiogroup', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
     expect(within(unsupportedMenuBar).getAllByText('Not available on this platform yet')).toHaveLength(2);
     viewUnsupported.unmount();
@@ -953,7 +749,7 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const storageErrMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
-    expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(storageErrMenuBar).queryByRole('radiogroup', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
     expect(within(storageErrMenuBar).getAllByText('Storage unavailable')).toHaveLength(2);
   });
@@ -1000,7 +796,7 @@ describe('Settings', () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'launch_at_login_set') return Promise.reject(new Error('launch_failed'));
-      if (name === 'show_in_menu_bar_set') return Promise.reject(new Error('menu_failed'));
+      if (name === 'menu_bar_icon_set') return Promise.reject(new Error('menu_failed'));
       if (name === 'proxy_detect_system') return Promise.resolve(null);
       return baseInvoke(name, args);
     });
@@ -1056,11 +852,13 @@ describe('Settings', () => {
   it('formats shortcut registration error tokens and adapts fallback hint when menu bar icon is hidden', async () => {
     bridge.snapshot.shortcutErrors = ['control+Backquote'];
     bridge.snapshot.showInMenuBar = true;
+    bridge.snapshot.menuBarIcon = 'default';
     const view = await mount('settings');
     expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Open the window from the menu bar.');
     view.unmount();
 
     bridge.snapshot.showInMenuBar = false;
+    bridge.snapshot.menuBarIcon = 'hidden';
     await mount('settings');
     expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Reopen Nami to access Settings.');
   });
@@ -1087,9 +885,9 @@ describe('Settings', () => {
     const view = await mount('settings');
 
     // SearchableDropdown non-searchable listbox supports ArrowDown / ArrowUp and ignores Home / End keys.
-    const langBtn = screen.getByRole('button', { name: 'Interface Language: English' });
+    const langBtn = screen.getByRole('button', { name: 'Language: English' });
     fireEvent.click(langBtn);
-    const listbox = await screen.findByRole('listbox', { name: 'Interface Language' });
+    const listbox = await screen.findByRole('listbox', { name: 'Language' });
     fireEvent.keyDown(listbox, { key: 'End' });
     expect(document.activeElement?.textContent).toBe('English');
     fireEvent.keyDown(listbox, { key: 'ArrowDown' });
@@ -1165,9 +963,18 @@ describe('Settings', () => {
       expect(getComputedStyle(tabbar).paddingTop).toBe('4px');
       expect(getComputedStyle(tabbar).paddingLeft).toBe('12px');
       expect(getComputedStyle(tabbar).paddingRight).toBe('12px');
+      expect(tabbar.getAttribute('data-sliding')).toBe('true');
+      expect(tabbar.style.getPropertyValue('--seg-count')).toBe('7');
+      const tabThumb = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb')!;
+      const tabThumbBody = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb-body')!;
+      expect(getComputedStyle(tabThumb).transition).toContain('0.32s');
+      expect(getComputedStyle(tabThumbBody).backgroundColor).toBe('rgb(50, 50, 54)');
       const tabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn')!;
       expect(getComputedStyle(tabBtn).paddingLeft).toBe('2px');
       expect(getComputedStyle(tabBtn).paddingRight).toBe('2px');
+      const activeTabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn[aria-current="page"]')!;
+      expect(getComputedStyle(activeTabBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(getComputedStyle(activeTabBtn).transitionProperty).not.toMatch(/background/);
       const totalProbe = document.createElement('span');
       totalProbe.className = 'storage-usage-total';
       document.querySelector('.settings-shell')!.appendChild(totalProbe);
@@ -1198,7 +1005,7 @@ describe('Settings', () => {
       expect(getComputedStyle(importBtn).backgroundColor || getComputedStyle(importBtn).background).toBeTruthy();
       delete importBtn.dataset.hovered;
 
-      const langTrigger = screen.getByRole('button', { name: /^Interface Language:/ });
+      const langTrigger = screen.getByRole('button', { name: /^Language:/ });
       expect(getComputedStyle(langTrigger).minHeight).toBe('25px');
       expect(getComputedStyle(langTrigger).marginInlineEnd).toBe('-8px');
       expect(getComputedStyle(langTrigger).backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
@@ -1211,47 +1018,73 @@ describe('Settings', () => {
       // Label/button hitboxes must not stretch across empty middle whitespace or proxy PopUp dropdowns.
       const launchFieldMain = screen.getByText('Launch at Login').closest<HTMLElement>('.settings-field-main')!;
       expect(getComputedStyle(launchFieldMain).alignItems).toBe('flex-start');
-      fireEvent.click(screen.getByText('Interface Language'));
+      fireEvent.click(screen.getByText('Language'));
       expect(screen.queryByRole('listbox')).toBeNull();
       const launchBox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
       expect(launchBox.checked).toBe(true);
       fireEvent.click(screen.getByText('Launch at Login'));
       await waitFor(() => expect(launchBox.checked).toBe(false));
 
-      // Smart Views sub-checkbox sizing and non-stretched group/subrow hitboxes under Appearance.
+      // 4-column Theme gallery, paired +/- buttons, and Opacity row under Appearance.
       fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
-      const appearanceRow = document.querySelector<HTMLElement>('.settings-appearance-inline-row')!;
-      const appearanceRowStyle = getComputedStyle(appearanceRow);
-      expect(appearanceRowStyle.display).toBe('grid');
-      expect(appearanceRowStyle.gridTemplateColumns).toBe('minmax(max-content, 1fr) auto minmax(max-content, 1fr)');
-      expect(appearanceRow.querySelector('.appearance-theme-lead')).toBeNull();
-      expect(appearanceRow.querySelector('.appearance-inline-controls')).toBeNull();
-      expect(appearanceRow.querySelector('.appearance-inline-sep')).toBeNull();
-      const appearanceDots = appearanceRow.querySelector<HTMLElement>('.appearance-theme-dots')!;
-      expect(appearanceDots.parentElement).toBe(appearanceRow);
-      expect(getComputedStyle(appearanceDots).columnGap || getComputedStyle(appearanceDots).gap).toBe('16px');
-      expect(getComputedStyle(appearanceDots).justifySelf).toBe('center');
-      const appearanceDropdown = document.getElementById('interface-appearance') as HTMLButtonElement;
-      expect(appearanceDropdown.parentElement).toBe(appearanceRow);
-      expect(getComputedStyle(appearanceDropdown).justifySelf).toBe('end');
-      expect(getComputedStyle(appearanceDropdown).marginInlineEnd).toBe('-8px');
-      const unselectedDot = appearanceRow.querySelector<HTMLButtonElement>('.appearance-theme-dot[aria-checked="false"]')!;
-      expect(getComputedStyle(unselectedDot).boxShadow).not.toContain('3px');
+      expect(tabbar.style.getPropertyValue('--seg-index')).toBe('1');
+      expect(tabbar.querySelector('.settings-tabbar-thumb-body')?.classList.contains('is-gliding')).toBe(true);
+      const themeRow = document.querySelector<HTMLElement>('[data-setting-key="general.theme"]')!;
+      const galleryGrid = themeRow.querySelector<HTMLElement>('.theme-gallery-grid')!;
+      expect(getComputedStyle(galleryGrid).display).toBe('grid');
+      expect(getComputedStyle(galleryGrid).gridTemplateColumns).toBe('repeat(4, minmax(0px, 1fr))');
+      const galleryActions = themeRow.querySelector<HTMLElement>('.theme-gallery-actions')!;
+      expect(getComputedStyle(galleryActions).display).toBe('flex');
+      const addWallpaperBtn = within(themeRow).getByRole<HTMLButtonElement>('button', { name: 'Add Background Image' });
+      const removeWallpaperBtn = within(themeRow).getByRole<HTMLButtonElement>('button', { name: 'Remove Selected Background' });
+      expect(addWallpaperBtn.disabled).toBe(false);
+      expect(removeWallpaperBtn.disabled).toBe(true);
+      const lunarTitle = galleryGrid.querySelector<HTMLElement>('[data-theme-id="lunar"] .theme-card-art-title')!;
+      expect(lunarTitle.textContent).toBe('Lunar');
+      expect(getComputedStyle(lunarTitle).fontSize).toBe('19px');
+      expect(getComputedStyle(lunarTitle).textAlign).toBe('center');
+      const appearanceSegmented = document.getElementById('interface-appearance') as HTMLDivElement;
+      expect(appearanceSegmented.closest('[data-setting-key="general.appearance"]')).not.toBeNull();
+      expect(getComputedStyle(appearanceSegmented).display).toBe('grid');
+      expect(getComputedStyle(appearanceSegmented).gridTemplateColumns).toBe('repeat(3, minmax(0px, 1fr))');
+      expect(getComputedStyle(appearanceSegmented).backgroundColor).toBe('rgb(24, 24, 26)');
+      const appearanceThumb = appearanceSegmented.querySelector<HTMLElement>('.settings-segmented-thumb')!;
+      const appearanceThumbBody = appearanceSegmented.querySelector<HTMLElement>('.settings-segmented-thumb-body')!;
+      expect(appearanceThumb).not.toBeNull();
+      expect(getComputedStyle(appearanceThumb).transition).toContain('0.32s');
+      expect(getComputedStyle(appearanceThumbBody).boxShadow).toBe('none');
+      const checkedAppearanceBtn = appearanceSegmented.querySelector<HTMLButtonElement>('[aria-checked="true"]')!;
+      expect(getComputedStyle(checkedAppearanceBtn).boxShadow).toBe('none');
+      expect(getComputedStyle(checkedAppearanceBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      const menuBarSegmented = document.getElementById('show-in-menu-bar') as HTMLDivElement;
+      expect(getComputedStyle(menuBarSegmented).display).toBe('grid');
+      expect(getComputedStyle(menuBarSegmented).gridTemplateColumns).toBe('repeat(4, minmax(0px, 1fr))');
+      expect(menuBarSegmented.querySelector('.settings-segmented-thumb-body')).not.toBeNull();
+      const menuBarGlyph = menuBarSegmented.querySelector<SVGElement>('[data-menu-bar-icon="default"] svg.menu-bar-icon-glyph')!;
+      expect(getComputedStyle(menuBarGlyph).width).toBe('15px');
+      expect(getComputedStyle(menuBarGlyph).height).toBe('15px');
+      const menuBarHiddenGlyph = menuBarSegmented.querySelector<SVGElement>('[data-menu-bar-icon="hidden"] svg.menu-bar-icon-glyph-muted')!;
+      expect(getComputedStyle(menuBarHiddenGlyph).width).toBe('14px');
+      expect(getComputedStyle(menuBarHiddenGlyph).height).toBe('14px');
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(255 255 255 / 18%)');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(0 0 0 / 12%)');
+      expect(getComputedStyle(appearanceSegmented).backgroundColor).toBe('rgb(240, 241, 244)');
+      expect(getComputedStyle(appearanceThumbBody).boxShadow).toBe('none');
+      const liveTabThumbBody = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb-body')!;
+      expect(getComputedStyle(liveTabThumbBody).backgroundColor).toBe('rgb(255, 255, 255)');
+      expect(getComputedStyle(appearanceThumbBody).backgroundColor).toBe('rgb(255, 255, 255)');
       document.documentElement.dataset.appearance = 'dark';
+      expect(getComputedStyle(liveTabThumbBody).backgroundColor).toBe(getComputedStyle(appearanceThumbBody).backgroundColor);
 
-      // Light-system default segmented active button uses light shadow (not dark 0.28 override).
+      // Flat segmented active button has no 3D shadow in light mode either.
       document.documentElement.dataset.appearance = 'system';
       const segProbe = document.createElement('button');
       segProbe.className = 'settings-segmented-btn';
       segProbe.setAttribute('aria-selected', 'true');
       document.body.appendChild(segProbe);
       try {
-        const segShadow = getComputedStyle(segProbe).boxShadow;
-        expect(segShadow).toContain('rgba(0, 0, 0, 0.1)');
-        expect(segShadow).not.toContain('rgba(0, 0, 0, 0.28)');
+        expect(getComputedStyle(segProbe).boxShadow).toBe('none');
       } finally {
         segProbe.remove();
         document.documentElement.dataset.appearance = 'dark';
@@ -1302,7 +1135,13 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
       expect(getComputedStyle(ignoreTabs).borderTopWidth).toBe('0px');
+      expect(ignoreTabs.getAttribute('data-sliding')).toBe('true');
+      expect(ignoreTabs.style.getPropertyValue('--seg-count')).toBe('3');
+      expect(ignoreTabs.querySelector('.settings-segmented-thumb')).not.toBeNull();
+      expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')).not.toBeNull();
       fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
+      expect(ignoreTabs.style.getPropertyValue('--seg-index')).toBe('1');
+      expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')?.classList.contains('is-gliding')).toBe(true);
       const editRuleBtn = await screen.findByRole('button', { name: 'Edit com.agilebits.onepassword' });
       expect(getComputedStyle(editRuleBtn).flexGrow).toBe('0');
 
@@ -1316,26 +1155,19 @@ describe('Settings', () => {
       expect(getComputedStyle(usageTooltip).whiteSpace).toBe('pre-line');
       fireEvent.keyDown(document, { key: 'Escape' });
 
-      // About 3-column rows and blue icon button.
+      // About mermaid wordmark logo, 3-column rows, and blue icon button.
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
+      const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo')!;
+      expect(getComputedStyle(aboutLogo).display).toBe('block');
+      expect(getComputedStyle(aboutLogo).width).toBe('184px');
+      expect(getComputedStyle(aboutLogo).color).toBe('rgb(240, 240, 242)');
+      document.documentElement.dataset.appearance = 'light';
+      expect(getComputedStyle(aboutLogo).color).toBe('rgb(22, 23, 26)');
+      document.documentElement.dataset.appearance = 'dark';
       const githubIconBtn = document.querySelector<HTMLButtonElement>('.settings-about-icon-btn')!;
       expect(getComputedStyle(githubIconBtn).color).toBe('rgb(76, 162, 255)');
 
-      // Dialog padding and heading alignment under Storage -> Export Backup (matches nami-ui-standards).
-      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Export' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-      expect(getComputedStyle(dialog).padding).toBe('14px 16px');
-      expect(getComputedStyle(dialog).borderTopWidth).toBe('0px');
-      const heading = dialog.querySelector('h3')!;
-      expect(getComputedStyle(heading).display).toBe('flex');
-      expect(getComputedStyle(heading).alignItems).toBe('center');
-      expect(getComputedStyle(heading).gap).toBe('7px');
-      expect(dialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-      fireEvent.keyDown(window, { key: 'Escape' });
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-
-      // Cleanup option checkbox layout under real CSS when protected items exist.
+      // Cleanup option checkbox & dialog layout under real CSS when protected items exist (matches nami-ui-standards).
       bridge.invoke.mockImplementation((name: string, args?: unknown) => {
         if (name === 'records_storage_info') {
           return Promise.resolve({
@@ -1354,12 +1186,18 @@ describe('Settings', () => {
         }
         return baseInvoke(name, args);
       });
-      fireEvent.click(screen.getByRole('button', { name: 'General' }));
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       const cleanTextBtn = await within(screen.getByRole('region', { name: 'Disk Usage' })).findByRole<HTMLButtonElement>('button', { name: 'Clean Up Text' });
       await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
       fireEvent.click(cleanTextBtn);
       const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+      expect(getComputedStyle(cleanupDialog).padding).toBe('14px 16px');
+      expect(getComputedStyle(cleanupDialog).borderTopWidth).toBe('0px');
+      const heading = cleanupDialog.querySelector('h3')!;
+      expect(getComputedStyle(heading).display).toBe('flex');
+      expect(getComputedStyle(heading).alignItems).toBe('center');
+      expect(getComputedStyle(heading).gap).toBe('7px');
+      expect(cleanupDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
       const optionRow = cleanupDialog.querySelector<HTMLElement>('.settings-cleanup-option')!;
       const optionCheck = cleanupDialog.querySelector<HTMLInputElement>('.settings-cleanup-option input')!;
       expect(optionRow).not.toBeNull();
@@ -1502,6 +1340,299 @@ describe('Settings', () => {
       expect(within(themeSection).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
       errView.unmount();
     } finally {
+      style.remove();
+    }
+  });
+
+  it('imports custom wallpaper via modal, scopes opacity per theme, and falls back to Lunar on delete', async () => {
+    const style = document.createElement('style');
+    style.textContent = `${STYLES_CSS}\n${SETTINGS_CSS}`;
+    document.head.appendChild(style);
+    try {
+      bridge.snapshot.theme = 'lunar';
+      bridge.snapshot.windowOpacity = 72;
+      const view = await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+      // Set Lunar opacity to 80%, then switch to Nebula (stays default 72%).
+      const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Opacity' });
+      fireEvent.input(slider, { target: { value: '80' } });
+      await act(async () => { slider.dispatchEvent(new Event('change', { bubbles: true })); });
+      await waitFor(() => expect(calls('window_opacity_set').at(-1)?.[1]).toEqual({ opacity: 80 }));
+
+      fireEvent.click(screen.getByRole('radio', { name: 'Nebula' }));
+      await waitFor(() => expect(document.documentElement.dataset.theme).toBe('nebula'));
+      await waitFor(() => expect(slider.value).toBe('72'));
+
+      // Open Import Wallpaper Modal via header + button.
+      fireEvent.click(screen.getByRole('button', { name: 'Add Background Image' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Add Background Image' });
+      expect(getComputedStyle(dialog).width).toBe('504px');
+      expect(dialog.textContent).not.toContain('0 / 6');
+      expect(dialog.textContent).not.toContain('1 at a time');
+      expect(dialog.textContent).not.toContain('max 6');
+      expect(dialog.textContent).toContain('Supports PNG, JPG, WebP, HEIC, and AVIF formats; maximum file size 20 MB');
+      expect(dialog.querySelectorAll('kbd').length).toBe(0);
+
+      const emptyArt = dialog.querySelector<SVGElement>('.wallpaper-empty-art')!;
+      expect(emptyArt).not.toBeNull();
+      expect(getComputedStyle(emptyArt).width).toBe('70px');
+      expect(getComputedStyle(emptyArt).height).toBe('54px');
+      const dropPrompt = dialog.querySelector<HTMLElement>('.wallpaper-dropzone-primary')!;
+      expect(getComputedStyle(dropPrompt).fontWeight).toBe('500');
+      expect(getComputedStyle(dropPrompt).fontSize).toBe('13px');
+
+      const cancelBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+      expect(cancelBtn).not.toBeNull();
+      const confirmBtn = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Confirm' });
+      expect(confirmBtn.disabled).toBe(true);
+
+      // Clicking dropzone invokes native wallpaper_pick, opens cropper, and enables Confirm.
+      const dropzone = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Drop an image here, or click to browse' });
+      expect(getComputedStyle(dropzone).minHeight).toBe('180px');
+      fireEvent.click(dropzone);
+      await waitFor(() => expect(calls('wallpaper_pick').length).toBeGreaterThanOrEqual(1));
+      await waitFor(() => expect(confirmBtn.disabled).toBe(false));
+
+      // Verify cropper stage, dashed selection box, 4 corner handles, and no crop toolbar.
+      expect(dialog.querySelector('.wallpaper-crop-stage')).not.toBeNull();
+      expect(dialog.querySelector('.wallpaper-crop-bar')).toBeNull();
+      const selection = within(dialog).getByRole<HTMLElement>('group', { name: 'Wallpaper Crop Selection' });
+      expect(getComputedStyle(selection).borderTopStyle).toBe('dashed');
+      expect(selection.querySelectorAll('.wallpaper-crop-handle').length).toBe(4);
+
+      // Keyboard arrow nudge updates crop and commit carries normalized crop locked to 1120:760.
+      const initialLeft = parseFloat(selection.style.left);
+      selection.focus();
+      fireEvent.keyDown(selection, { key: 'ArrowLeft' });
+      await waitFor(() => expect(parseFloat(selection.style.left)).toBeLessThan(initialLeft));
+
+      // Committing activates wallpaper, switches effective theme to Lunar, and sets opacity to 45%.
+      fireEvent.click(confirmBtn);
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const commitArgs = calls('wallpaper_commit').at(-1)?.[1] as {
+        token: string;
+        crop: { x: number; y: number; width: number; height: number };
+      };
+      expect(commitArgs.token).toBe('wp-token-1');
+      expect((commitArgs.crop.width * 1920) / (commitArgs.crop.height * 1080)).toBeCloseTo(1120 / 760, 5);
+      expect(commitArgs.crop.x).toBeLessThan(initialLeft / 100);
+      await waitFor(() => expect(document.documentElement.dataset.theme).toBe('lunar'));
+      await waitFor(() => expect(slider.value).toBe('45'));
+
+      const removeBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Remove Selected Background' });
+      expect(removeBtn.disabled).toBe(false);
+      expect(document.querySelector('.theme-card-check')).toBeNull();
+
+      // Adjust wallpaper opacity to 30% without affecting built-in Lunar (80%).
+      fireEvent.input(slider, { target: { value: '30' } });
+      await act(async () => { slider.dispatchEvent(new Event('change', { bubbles: true })); });
+      await waitFor(() => expect(calls('window_opacity_set').at(-1)?.[1]).toEqual({ opacity: 30 }));
+
+      // Deleting the final remaining custom wallpaper falls back to Lunar and restores Lunar's saved 80%.
+      fireEvent.click(removeBtn);
+      await waitFor(() => expect(calls('wallpaper_delete').length).toBeGreaterThanOrEqual(1));
+      await waitFor(() => expect(slider.value).toBe('80'));
+      expect(removeBtn.disabled).toBe(true);
+
+      view.unmount();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('tracks native drop session lifecycle and renders unified generic errors inside the dropzone and crop stage', async () => {
+    const style = document.createElement('style');
+    style.textContent = `${STYLES_CSS}\n${SETTINGS_CSS}`;
+    document.head.appendChild(style);
+    try {
+      const view = await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Background Image' }));
+      const dialog = await screen.findByRole('dialog', { name: 'Add Background Image' });
+      await waitFor(() => expect(calls('wallpaper_drop_active_set').at(-1)?.[1]).toEqual({ active: true }));
+
+      // Error in empty state renders inside .wallpaper-dropzone with unified copy and no external error bar.
+      await act(async () => { emit('wallpaper_drop_error', 'wallpaper_too_large'); });
+      const dropzone = dialog.querySelector<HTMLElement>('.wallpaper-dropzone')!;
+      expect(dropzone.dataset.error).toBe('true');
+      expect(dialog.querySelector('.wallpaper-modal-error')).toBeNull();
+      const emptyAlert = within(dropzone).getByRole('alert');
+      expect(emptyAlert.textContent).toBe('Couldn’t import that image. Try again.');
+
+      // Staging via native drop event transitions into cropper and clears the error.
+      await act(async () => {
+        emit('wallpaper_drop_staged', {
+          token: 'wp-drop-1',
+          name: 'photos-promise',
+          width: 880,
+          height: 1168,
+          previewDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        });
+      });
+      const stage = dialog.querySelector<HTMLElement>('.wallpaper-crop-stage')!;
+      expect(stage).not.toBeNull();
+      expect(stage.dataset.error).toBeUndefined();
+      expect(dialog.querySelector('.wallpaper-modal-error')).toBeNull();
+
+      // Subsequent invalid drop while in cropper renders unified error inside .wallpaper-crop-stage.
+      await act(async () => { emit('wallpaper_drop_error', 'wallpaper_unsupported_format'); });
+      expect(stage.dataset.error).toBe('true');
+      const stageAlert = within(stage).getByRole('alert');
+      expect(stageAlert.textContent).toBe('Couldn’t import that image. Try again.');
+      expect(getComputedStyle(stageAlert).pointerEvents).toBe('none');
+
+      // Closing dialog deactivates native drop session.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitFor(() => expect(calls('wallpaper_drop_active_set').at(-1)?.[1]).toEqual({ active: false }));
+
+      view.unmount();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('falls back to the previous custom wallpaper when deleting an active wallpaper while others remain', async () => {
+    const wp1 = {
+      id: 'wp-1',
+      name: 'First',
+      width: 1120,
+      height: 760,
+      opacity: 35,
+      createdAt: 1,
+      thumbUrl: 'nami-media://localhost/wallpaper/wp-1/thumb',
+      imageUrl: 'nami-media://localhost/wallpaper/wp-1/image',
+    };
+    const wp2 = {
+      id: 'wp-2',
+      name: 'Second',
+      width: 1120,
+      height: 760,
+      opacity: 52,
+      createdAt: 2,
+      thumbUrl: 'nami-media://localhost/wallpaper/wp-2/thumb',
+      imageUrl: 'nami-media://localhost/wallpaper/wp-2/image',
+    };
+    const wp3 = {
+      id: 'wp-3',
+      name: 'Third',
+      width: 1120,
+      height: 760,
+      opacity: 68,
+      createdAt: 3,
+      thumbUrl: 'nami-media://localhost/wallpaper/wp-3/thumb',
+      imageUrl: 'nami-media://localhost/wallpaper/wp-3/image',
+    };
+    bridge.snapshot.wallpapers = [wp1, wp2, wp3];
+    bridge.snapshot.activeWallpaperId = wp3.id;
+    bridge.snapshot.windowOpacity = wp3.opacity;
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+    const slider = document.querySelector<HTMLInputElement>('input[type="range"].settings-slider')!;
+    const removeBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Remove Selected Background' });
+    expect(document.querySelector('.theme-card-check')).toBeNull();
+    expect(slider.value).toBe('68');
+
+    // Deleting index 2 falls back to index 1 (wp2, 52%).
+    fireEvent.click(removeBtn);
+    await waitFor(() => expect(calls('wallpaper_delete').at(-1)?.[1]).toEqual({ id: 'wp-3' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Second' }).getAttribute('aria-checked')).toBe('true'));
+    expect(slider.value).toBe('52');
+    expect(removeBtn.disabled).toBe(false);
+
+    // Select index 0 (wp1) and delete it: falls back to remaining wp2 (52%).
+    fireEvent.click(screen.getByRole('radio', { name: 'First' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'First' }).getAttribute('aria-checked')).toBe('true'));
+    expect(slider.value).toBe('35');
+    fireEvent.click(removeBtn);
+    await waitFor(() => expect(calls('wallpaper_delete').at(-1)?.[1]).toEqual({ id: 'wp-1' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Second' }).getAttribute('aria-checked')).toBe('true'));
+    expect(slider.value).toBe('52');
+    expect(removeBtn.disabled).toBe(false);
+
+    // Deleting the final custom wallpaper falls back to Lunar.
+    fireEvent.click(removeBtn);
+    await waitFor(() => expect(calls('wallpaper_delete').at(-1)?.[1]).toEqual({ id: 'wp-2' }));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Lunar' }).getAttribute('aria-checked')).toBe('true'));
+    expect(removeBtn.disabled).toBe(true);
+  });
+
+  it('allows up to 12 custom wallpapers before disabling the add button', async () => {
+    const makeWallpapers = (count: number) => Array.from({ length: count }, (_, idx) => ({
+      id: `wp-${idx + 1}`,
+      name: `Wallpaper ${idx + 1}`,
+      width: 1120,
+      height: 760,
+      opacity: 45,
+      createdAt: idx + 1,
+      thumbUrl: `nami-media://localhost/wallpaper/wp-${idx + 1}/thumb`,
+      imageUrl: `nami-media://localhost/wallpaper/wp-${idx + 1}/image`,
+    }));
+
+    bridge.snapshot.wallpapers = makeWallpapers(11);
+    const view11 = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const addBtn11 = screen.getByRole<HTMLButtonElement>('button', { name: 'Add Background Image' });
+    expect(addBtn11.disabled).toBe(false);
+    view11.unmount();
+
+    bridge.snapshot.wallpapers = makeWallpapers(12);
+    const view12 = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const addBtn12 = screen.getByRole<HTMLButtonElement>('button', { name: 'Add Background Image' });
+    expect(addBtn12.disabled).toBe(true);
+    view12.unmount();
+  });
+
+  it('preserves wallpaper confirm button styles over generic settings-action cascade rules', () => {
+    const style = document.createElement('style');
+    style.textContent = SETTINGS_CSS;
+    document.head.appendChild(style);
+    const shell = document.createElement('div');
+    shell.className = 'settings-shell';
+    const actions = document.createElement('div');
+    actions.className = 'settings-dialog-actions';
+    const confirmBtn = document.createElement('button');
+    confirmBtn.type = 'button';
+    confirmBtn.className = 'settings-action wallpaper-confirm-action';
+    actions.appendChild(confirmBtn);
+    shell.appendChild(actions);
+    document.body.appendChild(shell);
+    const prevWindow = document.documentElement.dataset.window;
+    const prevAppearance = document.documentElement.dataset.appearance;
+    document.documentElement.dataset.window = 'settings';
+    document.documentElement.dataset.appearance = 'dark';
+
+    try {
+      const baseStyle = getComputedStyle(confirmBtn);
+      expect(baseStyle.backgroundColor).toBe('rgb(41, 136, 245)');
+      expect(baseStyle.color).toBe('rgb(255, 255, 255)');
+
+      confirmBtn.setAttribute('data-hovered', 'true');
+      const hoveredStyle = getComputedStyle(confirmBtn);
+      expect(hoveredStyle.backgroundColor).toBe('rgb(41, 136, 245)');
+      expect(hoveredStyle.filter).toContain('brightness(1.06)');
+
+      confirmBtn.removeAttribute('data-hovered');
+      shell.setAttribute('data-window-focused', 'false');
+      const unfocusedStyle = getComputedStyle(confirmBtn);
+      expect(unfocusedStyle.color).toBe('rgb(255, 255, 255)');
+
+      document.documentElement.dataset.appearance = 'light';
+      expect(getComputedStyle(confirmBtn).backgroundColor).toBe('rgb(0, 122, 255)');
+
+      confirmBtn.disabled = true;
+      expect(getComputedStyle(confirmBtn).opacity).toBe('0.55');
+    } finally {
+      if (prevWindow === undefined) delete document.documentElement.dataset.window;
+      else document.documentElement.dataset.window = prevWindow;
+      if (prevAppearance === undefined) delete document.documentElement.dataset.appearance;
+      else document.documentElement.dataset.appearance = prevAppearance;
+      shell.remove();
       style.remove();
     }
   });

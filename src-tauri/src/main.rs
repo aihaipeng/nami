@@ -1,4 +1,3 @@
-mod backup_runtime;
 mod clipboard_detail;
 mod clipboard_preferences;
 mod clipboard_runtime;
@@ -18,8 +17,8 @@ use nami::{
 };
 mod platform;
 mod selection;
-mod storage_location;
 mod tray_menu;
+mod wallpaper;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod windows;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
@@ -278,10 +277,17 @@ pub struct AppState {
     window_position_memory: Mutex<model::WindowPositionMemory>,
     locale: Mutex<String>,
     show_in_menu_bar: AtomicBool,
+    menu_bar_icon: Mutex<model::MenuBarIcon>,
     show_recent_copy_in_menu_bar: AtomicBool,
     tray_title_generation: AtomicU64,
     appearance: Mutex<model::AppearanceMode>,
     theme: Mutex<nami::theme::ThemeId>,
+    theme_opacities: Mutex<std::collections::BTreeMap<String, u8>>,
+    wallpapers: Mutex<Vec<wallpaper::WallpaperItem>>,
+    active_wallpaper_id: Mutex<Option<String>>,
+    staged_wallpaper: Mutex<Option<wallpaper::StagedWallpaper>>,
+    settings_wallpaper_drop_active: AtomicBool,
+    wallpaper_drop_generation: AtomicU64,
     window_opacity: std::sync::atomic::AtomicU8,
     shortcut_errors: Mutex<Vec<String>>,
     target: Mutex<Option<platform::Target>>,
@@ -303,8 +309,6 @@ pub struct AppState {
     selection_origin: Mutex<Option<selection::SelectionOrigin>>,
     translation_screenshot: Mutex<Option<selection::ScreenshotSession>>,
     screenshot_busy: AtomicBool,
-    pending_backup_import: Mutex<Option<backup_runtime::PendingBackupImport>>,
-    backup_image_gate: std::sync::Arc<backup_runtime::BackupImageGate>,
     storage_task_active: AtomicUsize,
     quit_cleanup_done: AtomicBool,
     last_heavy_retention_sweep: Mutex<Option<std::time::Instant>>,
@@ -428,6 +432,11 @@ impl Default for AppState {
         if load_saved_sizes {
             windows.apply_saved_window_sizes(platform::saved_window_sizes());
         }
+        let initial_menu_bar_icon = if platform::capabilities().menu_bar_toggle {
+            model::MenuBarIcon::default()
+        } else {
+            model::MenuBarIcon::Default
+        };
         Self {
             records_dirty: AtomicBool::new(false),
             records_editor_view: Mutex::new(None),
@@ -499,11 +508,18 @@ impl Default for AppState {
             pending_window_anchor: Mutex::new(PendingWindowAnchors::default()),
             window_position_memory: Mutex::new(model::WindowPositionMemory::default()),
             locale: Mutex::new("en".into()),
-            show_in_menu_bar: AtomicBool::new(true),
+            show_in_menu_bar: AtomicBool::new(initial_menu_bar_icon.is_visible()),
+            menu_bar_icon: Mutex::new(initial_menu_bar_icon),
             show_recent_copy_in_menu_bar: AtomicBool::new(false),
             tray_title_generation: AtomicU64::new(0),
             appearance: Mutex::new(model::AppearanceMode::default()),
             theme: Mutex::new(nami::theme::ThemeId::default()),
+            theme_opacities: Mutex::new(std::collections::BTreeMap::new()),
+            wallpapers: Mutex::new(Vec::new()),
+            active_wallpaper_id: Mutex::new(None),
+            staged_wallpaper: Mutex::new(None),
+            settings_wallpaper_drop_active: AtomicBool::new(false),
+            wallpaper_drop_generation: AtomicU64::new(0),
             window_opacity: std::sync::atomic::AtomicU8::new(nami::theme::DEFAULT_WINDOW_OPACITY),
             shortcut_errors: Mutex::new(Vec::new()),
             target: Mutex::new(None),
@@ -527,8 +543,6 @@ impl Default for AppState {
             selection_origin: Mutex::new(None),
             translation_screenshot: Mutex::new(None),
             screenshot_busy: AtomicBool::new(false),
-            pending_backup_import: Mutex::new(None),
-            backup_image_gate: std::sync::Arc::new(backup_runtime::BackupImageGate::default()),
             storage_task_active: AtomicUsize::new(0),
             quit_cleanup_done: AtomicBool::new(false),
             last_heavy_retention_sweep: Mutex::new(None),
@@ -575,8 +589,9 @@ pub(crate) fn parse_ui_locale(stored: Option<&str>) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_show_in_menu_bar(stored: Option<&str>) -> bool {
-    !matches!(stored, Some("false"))
+    model::MenuBarIcon::parse(stored).is_visible()
 }
 
 pub(crate) fn parse_show_recent_copy_in_menu_bar(stored: Option<&str>) -> bool {
@@ -720,7 +735,6 @@ fn perform_quit_cleanup(app: &tauri::AppHandle) {
                     &state.database,
                     &root,
                     thumb_dir.as_deref(),
-                    &state.backup_image_gate,
                 ) {
                     Ok(removed) if removed > 0 => {
                         state
@@ -1001,28 +1015,29 @@ fn main() {
             clipboard_preferences::records_cleanup_apply,
             clipboard_preferences::records_storage_cleanup_preview,
             clipboard_preferences::records_storage_cleanup_apply,
-            storage_location::storage_location_info,
-            storage_location::storage_open_data_dir,
             commands::clipboard_shortcut_set,
             commands::clipboard_image,
             commands::clipboard_files,
             commands::locale_set,
             commands::appearance_set,
             commands::theme_set,
+            commands::wallpaper_pick,
+            commands::wallpaper_stage_path,
+            commands::wallpaper_stage_clear,
+            commands::wallpaper_drop_active_set,
+            commands::wallpaper_commit,
+            commands::wallpaper_select,
+            commands::wallpaper_delete,
             commands::window_opacity_preview,
             commands::window_opacity_set,
             commands::window_position_mode_set,
             commands::launch_at_login_set,
-            commands::show_in_menu_bar_set,
+            commands::menu_bar_icon_set,
             commands::show_recent_copy_in_menu_bar_set,
             commands::shortcuts_disabled_set,
             commands::settings_section_reset,
             commands::settings_open_github,
             commands::settings_open_support_email,
-            backup_runtime::backup_export,
-            backup_runtime::backup_import_pick,
-            backup_runtime::backup_import_unlock,
-            backup_runtime::backup_import_apply,
             commands::permission_request,
         ])
         .setup(|app| {
@@ -1096,15 +1111,15 @@ fn main() {
                 let mut database = database::HistoryDatabase::open(&db_path)?;
                 let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
-                let show_in_menu_bar =
-                    parse_show_in_menu_bar(database.preference("show_in_menu_bar")?.as_deref());
+                let menu_bar_icon =
+                    model::MenuBarIcon::parse(database.preference("show_in_menu_bar")?.as_deref());
                 let show_recent_copy_in_menu_bar = parse_show_recent_copy_in_menu_bar(
                     database
                         .preference("show_recent_copy_in_menu_bar")?
                         .as_deref(),
                 );
                 let initial_recent_copy_title = if platform::capabilities().menu_bar_toggle
-                    && show_in_menu_bar
+                    && menu_bar_icon.is_visible()
                     && show_recent_copy_in_menu_bar
                 {
                     database
@@ -1117,9 +1132,13 @@ fn main() {
                 let appearance =
                     model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
                 let theme = nami::theme::ThemeId::parse(database.preference("theme")?.as_deref());
-                let window_opacity = nami::theme::parse_window_opacity(
+                let theme_opacities = nami::theme::parse_theme_opacities(
+                    database.preference("theme_opacities")?.as_deref(),
                     database.preference("window_opacity")?.as_deref(),
+                    theme,
                 );
+                let stored_active_wallpaper = database.preference("active_wallpaper")?;
+                let window_opacity = nami::theme::opacity_for_builtin(&theme_opacities, theme);
                 let window_position_mode = model::WindowPositionMode::parse(
                     database.preference("window_position_mode")?.as_deref(),
                 );
@@ -1165,11 +1184,13 @@ fn main() {
                     database,
                     read_database,
                     ui_locale,
-                    show_in_menu_bar,
+                    menu_bar_icon,
                     show_recent_copy_in_menu_bar,
                     initial_recent_copy_title,
                     appearance,
                     theme,
+                    theme_opacities,
+                    stored_active_wallpaper,
                     window_opacity,
                     window_position_mode,
                     preferences,
@@ -1188,11 +1209,13 @@ fn main() {
                     mut database,
                     read_database,
                     ui_locale,
-                    show_in_menu_bar,
+                    menu_bar_icon,
                     show_recent_copy_in_menu_bar,
                     initial_recent_copy_title,
                     appearance,
                     theme,
+                    theme_opacities,
+                    stored_active_wallpaper,
                     window_opacity,
                     window_position_mode,
                     preferences,
@@ -1210,20 +1233,55 @@ fn main() {
                     );
                     let state = app.state::<AppState>();
                     *nami::lock_or_recover(&state.locale) = ui_locale;
-                    state.show_in_menu_bar.store(
-                        show_in_menu_bar || !platform::capabilities().menu_bar_toggle,
-                        Ordering::SeqCst,
-                    );
+                    let effective_icon =
+                        if platform::capabilities().menu_bar_toggle || menu_bar_icon.is_visible() {
+                            menu_bar_icon
+                        } else {
+                            model::MenuBarIcon::Default
+                        };
+                    *nami::lock_or_recover(&state.menu_bar_icon) = effective_icon;
+                    state
+                        .show_in_menu_bar
+                        .store(effective_icon.is_visible(), Ordering::SeqCst);
                     state.show_recent_copy_in_menu_bar.store(
                         show_recent_copy_in_menu_bar && platform::capabilities().menu_bar_toggle,
                         Ordering::SeqCst,
                     );
+                    let loaded_wp_dir = wallpaper::wallpaper_dir(app.handle()).ok();
+                    let loaded_wallpapers = loaded_wp_dir
+                        .as_deref()
+                        .map(wallpaper::load_wallpapers)
+                        .unwrap_or_default();
+                    let active_wallpaper_id = wallpaper::reconcile_active_wallpaper(
+                        &loaded_wallpapers,
+                        stored_active_wallpaper.as_deref(),
+                    );
+                    let effective_theme = if active_wallpaper_id.is_some() {
+                        nami::theme::ThemeId::default()
+                    } else {
+                        theme
+                    };
+                    let effective_opacity = active_wallpaper_id
+                        .as_deref()
+                        .and_then(|id| loaded_wallpapers.iter().find(|item| item.id == id))
+                        .map(|item| item.opacity)
+                        .unwrap_or(window_opacity);
+                    let active_wallpaper_path = active_wallpaper_id
+                        .as_deref()
+                        .zip(loaded_wp_dir.as_deref())
+                        .map(|(id, dir)| wallpaper::wallpaper_full_path(dir, id));
                     *nami::lock_or_recover(&state.appearance) = appearance;
                     *nami::lock_or_recover(&state.theme) = theme;
-                    state.window_opacity.store(window_opacity, Ordering::SeqCst);
+                    *nami::lock_or_recover(&state.theme_opacities) = theme_opacities;
+                    *nami::lock_or_recover(&state.wallpapers) = loaded_wallpapers;
+                    *nami::lock_or_recover(&state.active_wallpaper_id) = active_wallpaper_id;
+                    state
+                        .window_opacity
+                        .store(effective_opacity, Ordering::SeqCst);
+                    wallpaper::set_active_wallpaper_path(active_wallpaper_path);
                     platform::apply_app_appearance(appearance);
-                    platform::apply_app_theme(theme);
-                    nami::theme::set_active_window_opacity(window_opacity);
+                    platform::apply_app_theme(effective_theme);
+                    nami::theme::set_active_window_opacity(effective_opacity);
                     *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
                     *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
                     *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
@@ -1276,7 +1334,9 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle().clone();
-                        let _ = tray.app_handle().run_on_main_thread(move || {
+                        // Dispatch on the GCD main queue outside both tao's `HANDLER.callback`
+                        // mutex and tauri's `TrayManager::event_listeners` mutex.
+                        platform::defer_on_main(move || {
                             if let Err(code) = records_runtime::toggle_clipboard_window(&app) {
                                 eprintln!("Nami tray toggle clipboard: {code}");
                             }
@@ -1303,54 +1363,61 @@ fn main() {
                                 eprintln!("Nami clipboard recording: {error}");
                             }
                         });
-                    } else if id == "quick_translate" {
-                        let state = app.state::<AppState>();
-                        let (enabled, autofill) = {
-                            let prefs = nami::lock_or_recover(&state.translation_preferences);
-                            (prefs.quick_translate_enabled, prefs.autofill_selected_text)
-                        };
-                        if enabled {
-                            if autofill && platform::capabilities().selection {
-                                selection::prepare_selected(app);
-                                if let Err(code) = selection::show_selected(app, true) {
-                                    eprintln!("Nami tray quick translate: {code}");
+                    } else {
+                        let app = app.clone();
+                        let id = id.to_owned();
+                        // Dispatch UI/window actions outside tao's `HANDLER.callback` mutex
+                        // and tauri's `MenuManager::global_event_listeners` mutex.
+                        platform::defer_on_main(move || {
+                            if id == "quick_translate" {
+                                let state = app.state::<AppState>();
+                                let (enabled, autofill) = {
+                                    let prefs =
+                                        nami::lock_or_recover(&state.translation_preferences);
+                                    (prefs.quick_translate_enabled, prefs.autofill_selected_text)
+                                };
+                                if enabled {
+                                    if autofill && platform::capabilities().selection {
+                                        selection::prepare_selected(&app);
+                                        if let Err(code) = selection::show_selected(&app, true) {
+                                            eprintln!("Nami tray quick translate: {code}");
+                                        }
+                                    } else if let Err(code) = selection::show_blank(&app) {
+                                        eprintln!("Nami tray quick translate: {code}");
+                                    }
                                 }
-                            } else if let Err(code) = selection::show_blank(app) {
-                                eprintln!("Nami tray quick translate: {code}");
-                            }
-                        }
-                    } else if id == "screenshot_translate" {
-                        let enabled =
-                            nami::lock_or_recover(&app.state::<AppState>().translation_preferences)
+                            } else if id == "screenshot_translate" {
+                                let enabled = nami::lock_or_recover(
+                                    &app.state::<AppState>().translation_preferences,
+                                )
                                 .screenshot_translate_active();
-                        if enabled && platform::capabilities().screenshot_translation {
-                            if let Err(code) = selection::start_screenshot_translate(app) {
-                                eprintln!("Nami tray screenshot translate: {code}");
+                                if enabled && platform::capabilities().screenshot_translation {
+                                    if let Err(code) = selection::start_screenshot_translate(&app) {
+                                        eprintln!("Nami tray screenshot translate: {code}");
+                                    }
+                                }
+                            } else if id == "settings" {
+                                if let Err(code) = records_runtime::open_settings_window(&app) {
+                                    eprintln!("Nami tray settings: {code}");
+                                }
+                            } else if let Err(code) = windows::show(&app, &id) {
+                                eprintln!("Nami tray show {id}: {code}");
                             }
-                        }
-                    } else if id == "settings" {
-                        if let Err(code) = records_runtime::open_settings_window(app) {
-                            eprintln!("Nami tray settings: {code}");
-                        }
-                    } else if let Err(code) = windows::show(app, id) {
-                        eprintln!("Nami tray show {id}: {code}");
+                        });
                     }
                 });
+            let startup_icon = *nami::lock_or_recover(&app.state::<AppState>().menu_bar_icon);
             #[cfg(target_os = "macos")]
             let tray = tray
-                .icon(tauri::include_image!("icons/tray-icon.png"))
+                .icon(tray_menu::icon_image(startup_icon))
                 .icon_as_template(true);
             #[cfg(not(target_os = "macos"))]
             let tray = tray
                 .title("N")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             tray.build(app)?;
-            if !app
-                .state::<AppState>()
-                .show_in_menu_bar
-                .load(Ordering::SeqCst)
-            {
-                if let Err(error) = tray_menu::set_visible(app.handle(), false) {
+            if !startup_icon.is_visible() {
+                if let Err(error) = tray_menu::apply_icon_mode(app.handle(), startup_icon) {
                     eprintln!("Nami tray visibility: {error}");
                 }
             } else if startup_recent_copy_title.is_some() {
@@ -1528,7 +1595,7 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn show_in_menu_bar_persists_across_reopen_and_defaults_true() {
+    fn show_in_menu_bar_persists_across_reopen_and_defaults_false() {
         let directory =
             std::env::temp_dir().join(format!("nami-show-in-menu-bar-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).unwrap();
@@ -1536,10 +1603,14 @@ mod shortcut_tests {
 
         let mut database = database::HistoryDatabase::open(&path).unwrap();
         assert_eq!(database.preference("show_in_menu_bar").unwrap(), None);
-        assert!(parse_show_in_menu_bar(None));
-        assert!(parse_show_in_menu_bar(Some("invalid")));
+        assert!(!parse_show_in_menu_bar(None));
+        assert!(!parse_show_in_menu_bar(Some("invalid")));
         assert!(parse_show_in_menu_bar(Some("true")));
+        assert!(parse_show_in_menu_bar(Some("default")));
+        assert!(parse_show_in_menu_bar(Some("shell")));
+        assert!(parse_show_in_menu_bar(Some("fin")));
         assert!(!parse_show_in_menu_bar(Some("false")));
+        assert!(!parse_show_in_menu_bar(Some("hidden")));
 
         database
             .preference_set("show_in_menu_bar", "false")
@@ -1786,14 +1857,14 @@ mod shortcut_tests {
             nami::theme::ThemeId::parse(database.preference("theme").unwrap().as_deref()),
             nami::theme::ThemeId::default()
         );
-        let fjord = nami::theme::ThemeId::parse_exact("fjord").unwrap();
-        database.preference_set("theme", fjord.as_str()).unwrap();
+        let sakura = nami::theme::ThemeId::parse_exact("sakura").unwrap();
+        database.preference_set("theme", sakura.as_str()).unwrap();
         drop(database);
 
         let database = database::HistoryDatabase::open(&path).unwrap();
         assert_eq!(
             nami::theme::ThemeId::parse(database.preference("theme").unwrap().as_deref()),
-            fjord
+            sakura
         );
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();

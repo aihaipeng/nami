@@ -1,78 +1,119 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Contrast, Moon, Sun } from 'lucide-react';
+import { Contrast, EyeOff, Minus, Moon, Plus, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
 import {
+  DEFAULT_WALLPAPER_OPACITY,
   DEFAULT_WINDOW_OPACITY,
+  MAX_WALLPAPERS,
   MAX_WINDOW_OPACITY,
   MIN_WINDOW_OPACITY,
   normalizeWindowOpacity,
   type AppearanceMode,
-  type Locale,
+  type MenuBarIcon,
   type ThemeId,
+  type WallpaperItem,
 } from '../shared/contracts';
 import {
   DEFAULT_CLIPBOARD_IMAGE_HEIGHT,
   normalizeClipboardImageHeight,
 } from '../shared/clipboardShortcuts';
-
-const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { normalizeThemeId, THEME_PRESETS, themeDisplayName } from '../themes';
+import { useSegmentedGlide } from '../shared/useSegmentedGlide';
+import { normalizeThemeId, THEME_PRESETS } from '../themes';
 import { registerSettingsFlush } from './autoSave';
 import { useClipboardOptions } from './ClipboardOptions';
 import { SettingsField, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { SmartViewsCard } from './SmartViewsSettings';
+import { ThemeCardArt, themeCardInkColor } from './ThemeCardArt';
+import { WallpaperImportDialog } from './WallpaperImportDialog';
 
-function nextThemeSwatchIndex(key: string, index: number, count: number): number | null {
+const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
+
+function MenuBarIconGlyph({ icon }: { icon: MenuBarIcon }) {
+  if (icon === 'hidden') {
+    return <EyeOff className="menu-bar-icon-glyph menu-bar-icon-glyph-muted" aria-hidden="true" />;
+  }
+  if (icon === 'shell') {
+    return (
+      <svg
+        className="menu-bar-icon-glyph"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path
+          strokeWidth={1.55}
+          d="M2.82 12.30 C2.15 11.20 1.94 10.09 2.71 9.24 C3.48 8.38 4.10 7.85 5.30 8.38 C5.16 7.07 5.66 6.19 6.71 5.72 C7.76 5.26 8.67 5.19 9.57 6.16 C9.99 4.91 10.85 4.40 12.00 4.40 C13.15 4.40 14.01 4.91 14.43 6.16 C15.33 5.19 16.24 5.26 17.29 5.72 C18.34 6.19 18.84 7.07 18.70 8.38 C19.90 7.85 20.52 8.38 21.29 9.24 C22.06 10.09 21.85 11.20 21.18 12.30 C20.2 14.3 17.5 16.4 15.1 17.3 C15.5 17.9 15.4 18.6 14.8 18.9 C13.9 19.3 13.0 19.7 12.0 19.7 C11.0 19.7 10.1 19.3 9.2 18.9 C8.6 18.6 8.5 17.9 8.9 17.3 C6.5 16.4 3.8 14.3 2.82 12.30 Z"
+        />
+        <path strokeWidth={0.92} d="M6.09 9.47 L10.62 15.70" />
+        <path strokeWidth={0.92} d="M9.85 7.48 L11.51 15.30" />
+        <path strokeWidth={0.92} d="M14.15 7.48 L12.49 15.30" />
+        <path strokeWidth={0.92} d="M17.91 9.47 L13.38 15.70" />
+      </svg>
+    );
+  }
+  if (icon === 'fin') {
+    return (
+      <svg
+        className="menu-bar-icon-glyph"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.85}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M14.1 2.4 C12.8 5.2 10.4 6.2 7.8 7.8 C4.8 9.6 3.2 13.0 2.8 17.8 C5.2 15.2 7.8 14.8 10.2 13.8 C11.7 13.2 12.5 12.0 13.1 10.6 C13.2 13.0 14.4 15.1 16.4 16.7 C17.8 17.8 18.7 19.3 19.1 21.4 C20.7 18.6 20.9 14.6 19.5 11.4 C18.5 9.1 16.6 7.5 16.1 5.4 C15.8 4.2 16.1 3.2 16.7 2.4" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="menu-bar-icon-glyph" viewBox="-8 2 118 96" fill="currentColor" aria-hidden="true">
+      <path d="M-2 92 C11 78 14 47 20 27 C26 7 49 1 56 23 L71 67 C78 46 74 16 104 8 C91 22 88 53 82 73 C76 93 53 99 46 77 L31 33 C24 54 28 84 -2 92 Z" />
+    </svg>
+  );
+}
+
+function useResolvedDark(appearance: AppearanceMode | undefined): boolean {
+  const [systemDark, setSystemDark] = useState(() => (
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  ));
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    setSystemDark(media.matches);
+    media.addEventListener?.('change', onChange);
+    return () => { media.removeEventListener?.('change', onChange); };
+  }, []);
+
+  if (appearance === 'dark') return true;
+  if (appearance === 'light') return false;
+  return systemDark;
+}
+
+function nextGalleryIndex(key: string, index: number, count: number): number | null {
   switch (key) {
     case 'ArrowRight':
-    case 'ArrowDown':
       return (index + 1) % count;
     case 'ArrowLeft':
-    case 'ArrowUp':
       return (index - 1 + count) % count;
+    case 'ArrowDown':
+      return Math.min(count - 1, index + 4);
+    case 'ArrowUp':
+      return Math.max(0, index - 4);
     default:
       return null;
   }
-}
-
-function ThemeDotPicker({ activeTheme, locale, label, onSelect }: {
-  activeTheme: ThemeId;
-  locale: Locale;
-  label: string;
-  onSelect: (next: ThemeId) => void;
-}) {
-  const dotRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  return <div className="appearance-theme-dots" role="radiogroup" aria-label={label}>
-    {THEME_PRESETS.map((preset, index) => {
-      const selected = preset.id === activeTheme;
-      const name = themeDisplayName(preset, locale);
-      return <button
-        key={preset.id}
-        ref={(node) => { dotRefs.current[index] = node; }}
-        type="button"
-        role="radio"
-        className="appearance-theme-dot"
-        data-theme-id={preset.id}
-        aria-checked={selected}
-        aria-label={name}
-        data-tooltip={name}
-        data-tooltip-side="top"
-        tabIndex={selected ? 0 : -1}
-        style={{ background: preset.swatchGradient }}
-        onClick={() => onSelect(preset.id)}
-        onKeyDown={(event) => {
-          const nextIndex = nextThemeSwatchIndex(event.key, index, THEME_PRESETS.length);
-          if (nextIndex === null) return;
-          event.preventDefault();
-          dotRefs.current[nextIndex]?.focus({ preventScroll: true });
-          onSelect(THEME_PRESETS[nextIndex].id);
-        }}
-      />;
-    })}
-  </div>;
 }
 
 export function AppearanceSettings({
@@ -84,8 +125,10 @@ export function AppearanceSettings({
 }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & Partial<Pick<ViewProps, 'activity'>>) {
   const id = useId();
   const toast = useSettingsToast();
-  const [openAppearance, setOpenAppearance] = useState(false);
+  const isDark = useResolvedDark(snapshot.appearance);
   const [openHeight, setOpenHeight] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [deletingWallpaper, setDeletingWallpaper] = useState(false);
   const [savingHeight, setSavingHeight] = useState(false);
   const [savingInvisible, setSavingInvisible] = useState(false);
   const [savingMenuBar, setSavingMenuBar] = useState(false);
@@ -95,22 +138,29 @@ export function AppearanceSettings({
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const optionsState = useClipboardOptions(canManage, activity);
   const activeTheme = normalizeThemeId(snapshot.theme);
+  const wallpapers = snapshot.wallpapers ?? [];
+  const activeWallpaperId = snapshot.activeWallpaperId ?? null;
+  const activeMenuBarIcon: MenuBarIcon = snapshot.menuBarIcon ?? (snapshot.showInMenuBar ? 'default' : 'hidden');
+  const defaultOpacity = activeWallpaperId ? DEFAULT_WALLPAPER_OPACITY : DEFAULT_WINDOW_OPACITY;
   const savedOpacity = normalizeWindowOpacity(snapshot.windowOpacity);
   const savedOpacityRef = useRef(savedOpacity);
   savedOpacityRef.current = savedOpacity;
   const [localOpacity, setLocalOpacity] = useState(savedOpacity);
   const opacityInputRef = useRef<HTMLInputElement>(null);
+  const appearanceRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const menuBarRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const galleryRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const dirtyOpacityRef = useRef<number | null>(null);
   const previewRafRef = useRef(0);
   const pendingPreviewRef = useRef<number | null>(null);
   const savedImageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const [localHeight, setLocalHeight] = useState(savedImageHeight);
+
   useEffect(() => {
     if (dirtyOpacityRef.current === null) setLocalOpacity(savedOpacity);
   }, [savedOpacity]);
   useEffect(() => { setLocalHeight(savedImageHeight); }, [savedImageHeight]);
   useEffect(() => {
-    setOpenAppearance(false);
     setOpenHeight(false);
   }, [snapshot.locale]);
 
@@ -123,6 +173,11 @@ export function AppearanceSettings({
   }, []);
 
   useEffect(() => cancelPendingPreview, [cancelPendingPreview]);
+
+  const clearPendingOpacity = useCallback(() => {
+    cancelPendingPreview();
+    dirtyOpacityRef.current = null;
+  }, [cancelPendingPreview]);
 
   const previewOpacity = useCallback((next: number) => {
     setLocalOpacity(next);
@@ -180,10 +235,29 @@ export function AppearanceSettings({
     return commitOpacity();
   }), [commitOpacity]);
 
-  async function saveShowInMenuBar(visible: boolean) {
+  const appearanceOptions = useMemo(() => ([
+    { mode: 'light' as const, label: t('appearanceLight'), icon: <Sun aria-hidden="true" /> },
+    { mode: 'dark' as const, label: t('appearanceDark'), icon: <Moon aria-hidden="true" /> },
+    { mode: 'system' as const, label: t('appearanceSystem'), icon: <Contrast aria-hidden="true" /> },
+  ]), [t]);
+
+  const menuBarIconItems = useMemo(() => ([
+    { icon: 'default' as const, label: t('menuBarIconDefault') },
+    { icon: 'shell' as const, label: t('menuBarIconShell') },
+    { icon: 'fin' as const, label: t('menuBarIconFin') },
+    { icon: 'hidden' as const, label: t('menuBarIconHidden') },
+  ]), [t]);
+
+  const appearanceIndex = Math.max(0, appearanceOptions.findIndex((option) => option.mode === (snapshot.appearance ?? 'system')));
+  const menuBarIndex = Math.max(0, menuBarIconItems.findIndex((option) => option.icon === activeMenuBarIcon));
+  const appearanceGlide = useSegmentedGlide(appearanceIndex);
+  const menuBarGlide = useSegmentedGlide(menuBarIndex);
+
+  async function saveMenuBarIcon(icon: MenuBarIcon) {
     if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
+    if (icon === activeMenuBarIcon) return;
     setSavingMenuBar(true);
-    try { await invoke('show_in_menu_bar_set', { visible }); }
+    try { await invoke('menu_bar_icon_set', { icon }); }
     catch { toast.error(t('showInMenuBarFailed')); }
     finally { setSavingMenuBar(false); }
   }
@@ -196,6 +270,21 @@ export function AppearanceSettings({
     finally { setSavingRecentCopyMenuBar(false); }
   }
 
+  function handleRadioArrows(
+    event: { key: string; preventDefault: () => void },
+    index: number,
+    count: number,
+    refs: (HTMLButtonElement | null)[],
+    onSelect: (nextIndex: number) => void,
+  ) {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    event.preventDefault();
+    const step = event.key === 'ArrowRight' ? 1 : -1;
+    const nextIndex = (index + step + count) % count;
+    refs[nextIndex]?.focus({ preventScroll: true });
+    onSelect(nextIndex);
+  }
+
   function renderShowInMenuBarControl() {
     if (!native || !snapshot.capabilities.menuBarToggle) {
       return <span className="settings-badge">{t('platformUnavailable')}</span>;
@@ -203,14 +292,50 @@ export function AppearanceSettings({
     if (snapshot.storageError) {
       return <span className="settings-badge">{t('storageUnavailable')}</span>;
     }
-    return <input
-      id="show-in-menu-bar"
-      type="checkbox"
-      className="settings-checkbox"
-      checked={snapshot.showInMenuBar}
-      aria-disabled={savingMenuBar || undefined}
-      onChange={(event) => void saveShowInMenuBar(event.target.checked)}
-    />;
+    return (
+      <div
+        id="show-in-menu-bar"
+        className="settings-segmented settings-menubar-segmented"
+        data-sliding="true"
+        role="radiogroup"
+        aria-label={t('showInMenuBar')}
+        style={{ '--seg-count': String(menuBarIconItems.length), '--seg-index': String(menuBarIndex) } as CSSProperties}
+      >
+        <span className="settings-segmented-thumb" aria-hidden="true">
+          <span
+            key={menuBarGlide}
+            className={menuBarGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
+          />
+        </span>
+        {menuBarIconItems.map((option, index) => {
+          const selected = activeMenuBarIcon === option.icon;
+          return (
+            <button
+              key={option.icon}
+              ref={(node) => { menuBarRefs.current[index] = node; }}
+              type="button"
+              role="radio"
+              className="settings-segmented-btn"
+              data-menu-bar-icon={option.icon}
+              aria-checked={selected}
+              aria-label={option.label}
+              tabIndex={selected ? 0 : -1}
+              disabled={savingMenuBar}
+              onClick={() => void saveMenuBarIcon(option.icon)}
+              onKeyDown={(event) => handleRadioArrows(
+                event,
+                index,
+                menuBarIconItems.length,
+                menuBarRefs.current,
+                (nextIndex) => { void saveMenuBarIcon(menuBarIconItems[nextIndex].icon); },
+              )}
+            >
+              <MenuBarIconGlyph icon={option.icon} />
+            </button>
+          );
+        })}
+      </div>
+    );
   }
 
   function renderShowRecentCopyInMenuBarControl() {
@@ -275,9 +400,62 @@ export function AppearanceSettings({
     }
   }
 
-  function selectTheme(next: ThemeId) {
-    if (next === activeTheme) return;
+  function selectBuiltinTheme(next: ThemeId) {
+    if (!activeWallpaperId && next === activeTheme) return;
+    clearPendingOpacity();
     void command('theme_set', { theme: next });
+  }
+
+  async function selectWallpaper(wallpaperId: string) {
+    if (activeWallpaperId === wallpaperId) return;
+    clearPendingOpacity();
+    if (!native) {
+      await command('wallpaper_select', { id: wallpaperId });
+      return;
+    }
+    if (snapshot.storageError) return;
+    try {
+      await invoke('wallpaper_select', { id: wallpaperId });
+    } catch {
+      toast.error(t('wallpaperSelectFailed'));
+    }
+  }
+
+  async function deleteSelectedWallpaper() {
+    if (!activeWallpaperId || deletingWallpaper) return;
+    clearPendingOpacity();
+    setDeletingWallpaper(true);
+    try {
+      if (!native) {
+        await command('wallpaper_delete', { id: activeWallpaperId });
+        return;
+      }
+      if (snapshot.storageError) return;
+      await invoke('wallpaper_delete', { id: activeWallpaperId });
+    } catch {
+      toast.error(t('wallpaperDeleteFailed'));
+    } finally {
+      setDeletingWallpaper(false);
+    }
+  }
+
+  const handleWallpaperCommitted = useCallback((_item: WallpaperItem) => {
+    clearPendingOpacity();
+  }, [clearPendingOpacity]);
+
+  const totalCards = THEME_PRESETS.length + wallpapers.length;
+
+  function handleGalleryKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    const nextIndex = nextGalleryIndex(event.key, index, totalCards);
+    if (nextIndex === null) return;
+    event.preventDefault();
+    galleryRefs.current[nextIndex]?.focus({ preventScroll: true });
+    if (nextIndex < THEME_PRESETS.length) {
+      selectBuiltinTheme(THEME_PRESETS[nextIndex].id);
+    } else {
+      const wp = wallpapers[nextIndex - THEME_PRESETS.length];
+      if (wp) void selectWallpaper(wp.id);
+    }
   }
 
   return <div className="settings-sections">
@@ -294,39 +472,136 @@ export function AppearanceSettings({
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="general.appearance">
-          <div className="settings-field settings-appearance-inline-row" data-setting-key="general.theme">
-            <span className="settings-field-content">{t('themePalette')}</span>
-            {native && snapshot.storageError ? (
-              <span aria-hidden="true" />
-            ) : (
-              <ThemeDotPicker
-                activeTheme={activeTheme}
-                locale={snapshot.locale}
-                label={t('themePalette')}
-                onSelect={selectTheme}
-              />
-            )}
+          <SettingsField label={t('appearance')}>
             {native && snapshot.storageError ? (
               <span className="settings-badge">{t('storageUnavailable')}</span>
             ) : (
-              <SearchableDropdown
+              <div
                 id="interface-appearance"
-                value={snapshot.appearance ?? 'system'}
-                onChange={(mode) => void command('appearance_set', { mode: mode as AppearanceMode })}
-                label={t('appearance')}
-                items={[
-                  { code: 'system', name: t('appearanceSystem'), leading: <Contrast aria-hidden="true" /> },
-                  { code: 'light', name: t('appearanceLight'), leading: <Sun aria-hidden="true" /> },
-                  { code: 'dark', name: t('appearanceDark'), leading: <Moon aria-hidden="true" /> },
-                ]}
-                open={openAppearance}
-                onOpenChange={setOpenAppearance}
-                t={t}
-                side="bottom"
-                align="end"
-                searchable={false}
-                settings
-              />
+                className="settings-segmented settings-appearance-segmented"
+                data-sliding="true"
+                role="radiogroup"
+                aria-label={t('appearance')}
+                style={{ '--seg-count': String(appearanceOptions.length), '--seg-index': String(appearanceIndex) } as CSSProperties}
+              >
+                <span className="settings-segmented-thumb" aria-hidden="true">
+                  <span
+                    key={appearanceGlide}
+                    className={appearanceGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
+                  />
+                </span>
+                {appearanceOptions.map((option, index) => {
+                  const selected = (snapshot.appearance ?? 'system') === option.mode;
+                  return (
+                    <button
+                      key={option.mode}
+                      ref={(node) => { appearanceRefs.current[index] = node; }}
+                      type="button"
+                      role="radio"
+                      className="settings-segmented-btn"
+                      data-appearance-mode={option.mode}
+                      aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => void command('appearance_set', { mode: option.mode })}
+                      onKeyDown={(event) => handleRadioArrows(
+                        event,
+                        index,
+                        appearanceOptions.length,
+                        appearanceRefs.current,
+                        (nextIndex) => { void command('appearance_set', { mode: appearanceOptions[nextIndex].mode }); },
+                      )}
+                    >
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </SettingsField>
+        </div>
+
+        <div className="settings-search-row" data-setting-key="general.theme">
+          <div className="settings-theme-gallery-row">
+            <div className="settings-theme-gallery-head">
+              <span className="settings-field-content">{t('themePalette')}</span>
+              {native && snapshot.storageError ? (
+                <span className="settings-badge">{t('storageUnavailable')}</span>
+              ) : (
+                <div className="theme-gallery-actions" role="group" aria-label={t('wallpaperManageLabel')}>
+                  <button
+                    type="button"
+                    className="theme-gallery-action-btn"
+                    aria-label={t('wallpaperAddAction')}
+                    disabled={wallpapers.length >= MAX_WALLPAPERS}
+                    onClick={() => setImportOpen(true)}
+                  >
+                    <Plus size={12} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="theme-gallery-action-btn"
+                    aria-label={t('wallpaperRemoveAction')}
+                    disabled={!activeWallpaperId || deletingWallpaper}
+                    onClick={() => { void deleteSelectedWallpaper(); }}
+                  >
+                    <Minus size={12} strokeWidth={2} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+            {!(native && snapshot.storageError) && (
+              <div className="theme-gallery-grid" role="radiogroup" aria-label={t('themePalette')}>
+                {THEME_PRESETS.map((preset, index) => {
+                  const selected = !activeWallpaperId && preset.id === activeTheme;
+                  return (
+                    <div key={preset.id} className="theme-gallery-cell">
+                      <button
+                        ref={(node) => { galleryRefs.current[index] = node; }}
+                        type="button"
+                        role="radio"
+                        className="theme-gallery-card"
+                        data-theme-id={preset.id}
+                        aria-checked={selected}
+                        aria-label={preset.name.en}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => selectBuiltinTheme(preset.id)}
+                        onKeyDown={(event) => handleGalleryKeyDown(event, index)}
+                      >
+                        <ThemeCardArt id={preset.id} isDark={isDark} />
+                        <span
+                          className="theme-card-art-title"
+                          style={{ color: themeCardInkColor(preset.id, isDark) }}
+                        >
+                          {preset.name.en}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+                {wallpapers.map((wp, wpIndex) => {
+                  const index = THEME_PRESETS.length + wpIndex;
+                  const selected = activeWallpaperId === wp.id;
+                  return (
+                    <div key={wp.id} className="theme-gallery-cell">
+                      <button
+                        ref={(node) => { galleryRefs.current[index] = node; }}
+                        type="button"
+                        role="radio"
+                        className="theme-gallery-card"
+                        data-wallpaper-id={wp.id}
+                        aria-checked={selected}
+                        aria-label={wp.name}
+                        tabIndex={selected ? 0 : -1}
+                        onClick={() => { void selectWallpaper(wp.id); }}
+                        onKeyDown={(event) => handleGalleryKeyDown(event, index)}
+                      >
+                        <img className="theme-card-photo" src={wp.thumbUrl} alt="" decoding="async" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
@@ -365,8 +640,8 @@ export function AppearanceSettings({
               <button
                 type="button"
                 className="settings-action"
-                disabled={localOpacity === DEFAULT_WINDOW_OPACITY}
-                onClick={() => void commitOpacity(DEFAULT_WINDOW_OPACITY)}
+                disabled={localOpacity === defaultOpacity}
+                onClick={() => void commitOpacity(defaultOpacity)}
               >
                 {t('windowOpacityReset')}
               </button>
@@ -382,10 +657,7 @@ export function AppearanceSettings({
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="appearance.showInMenuBar">
-          <SettingsField
-            htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
-            label={t('showInMenuBar')}
-          >
+          <SettingsField label={t('showInMenuBar')}>
             {renderShowInMenuBarControl()}
           </SettingsField>
         </div>
@@ -456,5 +728,15 @@ export function AppearanceSettings({
     </section>
 
     <SmartViewsCard t={t} snapshot={snapshot} native={native} optionsState={optionsState} />
+
+    {importOpen && (
+      <WallpaperImportDialog
+        t={t}
+        native={native}
+        command={command}
+        onClose={() => setImportOpen(false)}
+        onCommitted={handleWallpaperCommitted}
+      />
+    )}
   </div>;
 }
