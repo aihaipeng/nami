@@ -941,7 +941,7 @@ describe('clipboard text processing', () => {
     fireEvent.keyDown(search, { key: 'n', code: 'KeyN', metaKey: true });
     const editor = await screen.findByRole('dialog', { name: 'Note' });
     expect(calls('clipboard_record_detail').at(-1)?.[1]).toEqual({ recordId: 'pinned' });
-    fireEvent.keyDown(within(editor).getByRole('textbox', { name: 'Title' }), { key: 't', code: 'KeyT', metaKey: true });
+    fireEvent.keyDown(await within(editor).findByRole('textbox', { name: 'Title' }), { key: 't', code: 'KeyT', metaKey: true });
     expect(calls('clipboard_record_process')).toHaveLength(0);
   });
 

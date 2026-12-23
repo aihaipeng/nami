@@ -54,6 +54,9 @@ import {
 } from '../shared/contracts';
 import { HistoryIcon } from './HistoryIcon';
 
+const EMPTY_PICKER_ITEMS: readonly { code: string; name: string; hint?: string; searchText?: string }[] = Object.freeze([]);
+const EMPTY_SHORTCUT_GROUPS: readonly ShortcutGroup[] = Object.freeze([]);
+
 type Popup = 'detailLanguage' | 'engine';
 type TextResultItem = 'primary' | 'secondary' | 'source';
 type ResultItem = TranslationResultItem;
@@ -2242,16 +2245,26 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     : activeLanguageSide === 'primary'
       ? primaryAllowFallback
       : secondaryAllowFallback;
-  const activePickerItems = [
-    ...(activeLanguageSide === 'source' ? [autoDetectOption(t)] : []),
-    ...providerLanguagesWithFallback(
-      activePickerEngine,
-      activeLanguageSide === 'source' ? 'source' : 'target',
-      activePickerAllowFallback,
-      capabilities.appleTranslation,
-      t,
-    ),
-  ];
+  const activePickerItems = useMemo(() => {
+    if (popup !== 'detailLanguage') return EMPTY_PICKER_ITEMS;
+    return [
+      ...(activeLanguageSide === 'source' ? [autoDetectOption(t)] : []),
+      ...providerLanguagesWithFallback(
+        activePickerEngine,
+        activeLanguageSide === 'source' ? 'source' : 'target',
+        activePickerAllowFallback,
+        capabilities.appleTranslation,
+        t,
+      ),
+    ];
+  }, [
+    popup,
+    activeLanguageSide,
+    activePickerEngine,
+    activePickerAllowFallback,
+    capabilities.appleTranslation,
+    t,
+  ]);
   const activePickerDescription = activeLanguageSide === 'source' && source === 'auto' && detectedSource
     ? `${t('detectedLanguage')}: ${languageName(detectedSource, t)}`
     : undefined;
@@ -2396,54 +2409,70 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     return [...showShortcutsBinding.modifiers.map((modifier) => modifier[0].toUpperCase() + modifier.slice(1)), ariaKey].join('+');
   })();
 
-  const windowShortcutEntry = (action: ShortcutAction): ShortcutEntry[] => {
-    const binding = shortcutBinding(action);
-    return binding ? [{ key: action, label: t(shortcutTitles[action]), chords: [keyLabels(binding)] }] : [];
-  };
-  const globalEntries: ShortcutEntry[] = globalTranslationActions.flatMap((action) => {
-    if (action === 'openTranslation' && !capabilities.selection) return [];
-    if (action === 'screenshotTranslation' && !capabilities.screenshotTranslation) return [];
-    return windowShortcutEntry(action);
-  });
   const primaryModSymbol = capabilities.primaryModifier === 'meta' ? '⌘' : 'Ctrl';
-  const standaloneShortcutGroups: ShortcutGroup[] = ([
-    {
-      id: 'quick-translate',
-      title: t('quickTranslate'),
-      items: [
-        ...(capabilities.autoPaste && capabilities.clipboardWrite
-          ? [{
-            key: 'paste',
-            label: t('clipboardMenuPaste'),
-            chords: [keyLabels({ code: 'Enter', modifiers: [] })],
-          }] : []),
-        ...(capabilities.clipboardWrite
-          ? [{
-            key: 'copy-selection',
-            label: t('copy'),
-            chords: [[primaryModSymbol, 'C']],
-          }] : []),
-        { key: 'switch-service', label: t('switchTranslationService'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
-        { key: 'switch-language', label: t('switchLanguage'), chords: [keyLabels({ code: 'Tab', modifiers: [] })] },
-        { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, mac ? '⌫' : 'Backspace']] },
-        ...(isScreenshotMode && capabilities.nativeChrome
-          ? [{ key: 'zoom-screenshot', label: t('translationScreenshotZoom'), chords: [['Space']] }]
-          : []),
-      ],
-    },
-    {
-      id: 'window',
-      title: t('hotkeyGroupWindowGlobal'),
-      items: [
-        ...globalEntries,
-        { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
-        ...windowShortcutEntry('focusSearch'),
-        { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] },
-        ...windowShortcutEntry('pin'),
-        ...windowShortcutEntry('openSettings'),
-      ],
-    },
-  ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
+  const standaloneShortcutGroups = useMemo<readonly ShortcutGroup[]>(() => {
+    if (!shortcutsOpen && !shortcutsClosing) return EMPTY_SHORTCUT_GROUPS;
+    const labels = (binding: KeyBinding) => keycapLabels(binding, mac, t);
+    const entry = (action: ShortcutAction): ShortcutEntry[] => {
+      if (snapshot.shortcutsDisabled) return [];
+      const preferences = snapshot.translationPreferences;
+      const binding = translationShortcutEnabled(preferences, action) ? preferences.shortcuts[action] : null;
+      return binding ? [{ key: action, label: t(shortcutTitles[action]), chords: [labels(binding)] }] : [];
+    };
+    const globals: ShortcutEntry[] = globalTranslationActions.flatMap((action) => {
+      if (action === 'openTranslation' && !capabilities.selection) return [];
+      if (action === 'screenshotTranslation' && !capabilities.screenshotTranslation) return [];
+      return entry(action);
+    });
+    return ([
+      {
+        id: 'quick-translate',
+        title: t('quickTranslate'),
+        items: [
+          ...(capabilities.autoPaste && capabilities.clipboardWrite
+            ? [{
+              key: 'paste',
+              label: t('clipboardMenuPaste'),
+              chords: [labels({ code: 'Enter', modifiers: [] })],
+            }] : []),
+          ...(capabilities.clipboardWrite
+            ? [{
+              key: 'copy-selection',
+              label: t('copy'),
+              chords: [[primaryModSymbol, 'C']],
+            }] : []),
+          { key: 'switch-service', label: t('switchTranslationService'), chords: [labels({ code: 'Tab', modifiers: ['shift'] })] },
+          { key: 'switch-language', label: t('switchLanguage'), chords: [labels({ code: 'Tab', modifiers: [] })] },
+          { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, mac ? '⌫' : 'Backspace']] },
+          ...(isScreenshotMode && capabilities.nativeChrome
+            ? [{ key: 'zoom-screenshot', label: t('translationScreenshotZoom'), chords: [['Space']] }]
+            : []),
+        ],
+      },
+      {
+        id: 'window',
+        title: t('hotkeyGroupWindowGlobal'),
+        items: [
+          ...globals,
+          { key: 'hide', label: t('hideWindow'), chords: [['Esc']] },
+          ...entry('focusSearch'),
+          { key: 'navigate', label: t('switchItem'), chords: [['↑', '↓']] },
+          ...entry('pin'),
+          ...entry('openSettings'),
+        ],
+      },
+    ] satisfies ShortcutGroup[]).filter((group) => group.items.length > 0);
+  }, [
+    shortcutsOpen,
+    shortcutsClosing,
+    snapshot.shortcutsDisabled,
+    snapshot.translationPreferences,
+    capabilities,
+    mac,
+    primaryModSymbol,
+    isScreenshotMode,
+    t,
+  ]);
 
   const shortcutsTriggerButton = (
     <button

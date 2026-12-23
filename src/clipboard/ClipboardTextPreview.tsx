@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
-import { Braces, Clock, Code2, Folder, Image, KeyRound, Pipette, Table2, Terminal, Type } from 'lucide-react';
+import { Braces, Clock, Code2, Folder, Image, KeyRound, Mail, Pipette, Table2, Terminal, Type } from 'lucide-react';
 import {
   ApiTextIcon,
   FilePathTextIcon,
@@ -19,7 +19,6 @@ import {
   type RecognizedText,
   type TextRecognitionResult,
 } from './contentRecognition';
-import { resolveEmailIconSpec } from './emailIcons';
 import { MAX_INVISIBLE_MARKERS, tokenizeInvisibleCharacters } from './invisibleCharacters';
 import {
   canonicalFaviconHost,
@@ -44,6 +43,26 @@ import {
 } from './previewText';
 import { TEXT_SUMMARY_MAX_CHARS } from './openTarget';
 import type { ClipboardTextSubtype } from './useClipboard';
+
+type EmailIconsModule = typeof import('./emailIcons');
+let cachedEmailIcons: EmailIconsModule | null = null;
+let emailIconsPromise: Promise<EmailIconsModule> | null = null;
+
+function loadEmailIcons(): Promise<EmailIconsModule> {
+  if (cachedEmailIcons) return Promise.resolve(cachedEmailIcons);
+  if (!emailIconsPromise) {
+    emailIconsPromise = import('./emailIcons')
+      .then((mod) => {
+        cachedEmailIcons = mod;
+        return mod;
+      })
+      .catch((error) => {
+        emailIconsPromise = null;
+        throw error;
+      });
+  }
+  return emailIconsPromise;
+}
 
 // Keep these keys in sync with the Rust link preview query policy.
 const SENSITIVE_QUERY_KEYS = new Set([
@@ -322,24 +341,41 @@ const LinkRowIcon = memo(function LinkRowIcon({
 });
 
 const EmailRowIcon = memo(function EmailRowIcon({ domain }: { domain: string | null }) {
-  const { provider, src } = resolveEmailIconSpec(domain);
+  const [emailIcons, setEmailIcons] = useState<EmailIconsModule | null>(() => cachedEmailIcons);
+
+  useEffect(() => {
+    if (emailIcons) return;
+    let mounted = true;
+    void loadEmailIcons()
+      .then((mod) => {
+        if (mounted) setEmailIcons(mod);
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, [emailIcons]);
+
+  const spec = emailIcons ? emailIcons.resolveEmailIconSpec(domain) : null;
 
   return (
     <span
       className="clipboard-row-icon clipboard-row-icon-email"
       data-icon-kind="email"
-      data-email-provider={provider ?? undefined}
+      data-email-provider={spec?.provider ?? undefined}
       aria-hidden="true"
     >
-      <img
-        src={src}
-        alt=""
-        width={22}
-        height={22}
-        decoding="async"
-        draggable={false}
-        className="clipboard-email-img"
-      />
+      {spec ? (
+        <img
+          src={spec.src}
+          alt=""
+          width={22}
+          height={22}
+          decoding="async"
+          draggable={false}
+          className="clipboard-email-img"
+        />
+      ) : (
+        <Mail className="clipboard-row-icon-svg" />
+      )}
     </span>
   );
 });

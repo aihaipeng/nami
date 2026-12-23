@@ -222,7 +222,7 @@ describe('native view connection and feedback', () => {
     await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1));
 
     fireEvent.click(screen.getByRole('button', { name: /^Translation$/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^Primary Language:/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Primary Language:/ }));
     fireEvent.click(await screen.findByRole('option', { name: 'German' }));
     await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(1));
     expect(calls('app_snapshot')).toHaveLength(snapshotsBefore + 1);

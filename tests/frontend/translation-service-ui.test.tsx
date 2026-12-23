@@ -243,7 +243,7 @@ describe('translation engine settings', () => {
     bridge.snapshot.translationPreferences.primaryLanguage = 'eo';
     const user = userEvent.setup(); await mount('settings');
     await user.click(screen.getByRole('button', { name: /^Translation$/ }));
-    expect(screen.getByRole('button', { name: 'Primary Language: Esperanto' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Primary Language: Esperanto' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Secondary Language: Chinese (Simplified)' }));
     expect(screen.queryByRole('option', { name: 'None' })).toBeNull();
     await user.keyboard('{Escape}');

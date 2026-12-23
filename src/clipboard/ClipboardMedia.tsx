@@ -475,8 +475,8 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
   }, [active, mediaActive, hibernateMs]);
 
   const { element, visible } = useVisible(native && mediaActive, true);
-  const [maxPixels, setMaxPixels] = useState(() => previewPixelLimit(overviewStage, 0, detailScope));
-  const [maxHeight, setMaxHeight] = useState(() => previewHeightLimit(maxDisplayHeight));
+  const [resizeTick, setResizeTick] = useState(0);
+  const maxHeight = previewHeightLimit(maxDisplayHeight);
   const versionKey = cacheBust !== undefined && cacheBust !== null ? String(cacheBust) : '';
   const scopeKey = detailScope ? ':d' : '';
   const cacheKey = versionKey ? `${recordId}:${maxHeight ?? 0}${scopeKey}:${versionKey}` : `${recordId}:${maxHeight ?? 0}${scopeKey}`;
@@ -541,22 +541,14 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
 
   useEffect(() => {
     if (!visible || !mediaActive) return;
-    const apply = () => {
-      const containerWidth = element.current?.clientWidth ?? 0;
-      setMaxPixels(previewPixelLimit(overviewStage, containerWidth, detailScope));
-      setMaxHeight(previewHeightLimit(maxDisplayHeight));
-    };
-    return subscribeViewportResize(apply);
-  }, [visible, mediaActive, maxDisplayHeight, overviewStage, detailScope, element]);
+    return subscribeViewportResize(() => setResizeTick((tick) => tick + 1));
+  }, [visible, mediaActive]);
 
   useEffect(() => {
     if (!native || !mediaActive || !visible) return;
     const containerWidth = element.current?.clientWidth ?? 0;
     const measuredPixels = previewPixelLimit(overviewStage, containerWidth, detailScope);
-    const measuredHeight = previewHeightLimit(maxDisplayHeight);
-    if (measuredPixels !== maxPixels) setMaxPixels(measuredPixels);
-    if (measuredHeight !== maxHeight) setMaxHeight(measuredHeight);
-    const next = mediaImageUrl(recordId, measuredPixels, measuredHeight, cacheBust, detailScope);
+    const next = mediaImageUrl(recordId, measuredPixels, maxHeight, cacheBust, detailScope);
     const commit = () => {
       setFailedKey((current) => (current === cacheKey ? null : current));
       const current = activeStateRef.current;
@@ -577,7 +569,7 @@ export const ImagePreview = memo(function ImagePreview({ recordId, native, activ
     }
     const timer = window.setTimeout(commit, effectiveDelay);
     return () => window.clearTimeout(timer);
-  }, [native, mediaActive, visible, recordId, cacheKey, maxPixels, maxHeight, maxDisplayHeight, overviewStage, cacheBust, detailScope, loadDelayMs, element]);
+  }, [native, mediaActive, visible, recordId, cacheKey, maxHeight, overviewStage, cacheBust, detailScope, loadDelayMs, resizeTick, element]);
 
   useLayoutEffect(() => {
     if (prevCacheKeyRef.current !== cacheKey) {

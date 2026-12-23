@@ -392,6 +392,7 @@ export const ClipboardImageDataPreview = memo(function ClipboardImageDataPreview
     ref={imgRef}
     className="clipboard-smart-image-img"
     src={src}
+    decoding="async"
     draggable={false}
     alt={`${imageData.format} ${t('clipboardImagePreview')}`}
     onLoad={() => {

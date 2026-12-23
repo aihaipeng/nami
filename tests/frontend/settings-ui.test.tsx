@@ -55,7 +55,7 @@ describe('Settings', () => {
       const title = within(region).getByRole('heading', { level: 1 });
       expect(title.textContent).toBe(page);
       expect(title.classList.contains('sr-only')).toBe(true);
-      expect(region.querySelector('.settings-group')).not.toBeNull();
+      await waitFor(() => expect(region.querySelector('.settings-group')).not.toBeNull());
     }
 
     // Storage tab groups Disk Usage (first) and Retention Rules (without Backup & Data Folder).
@@ -73,9 +73,12 @@ describe('Settings', () => {
     // About tab renders clean mermaid wordmark logo (no version badge/tagline) and 3-row info card.
     fireEvent.click(within(nav).getByRole('button', { name: 'About' }));
     expect(document.querySelector('.settings-about-hero')).not.toBeNull();
-    const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo');
-    expect(aboutLogo?.tagName.toLowerCase()).toBe('svg');
-    expect(aboutLogo?.getAttribute('viewBox')).toBe('0 0 2280 1040');
+    const aboutLogo = await waitFor(() => {
+      const el = document.querySelector<SVGElement>('.settings-about-logo');
+      expect(el?.tagName.toLowerCase()).toBe('svg');
+      return el!;
+    });
+    expect(aboutLogo.getAttribute('viewBox')).toBe('0 0 2280 1040');
     expect(document.querySelector('.settings-about-mark')).toBeNull();
     expect(document.querySelector('.settings-about-hero h2.sr-only')?.textContent).toBe('Nami');
     expect(document.querySelector('.settings-about-version')).toBeNull();
@@ -140,7 +143,7 @@ describe('Settings', () => {
       // Legacy routes map seamlessly to the new 7-tab structure.
       await emit('settings_page_requested', 'privacy');
       expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
-      expect(screen.getByRole('tablist', { name: 'Ignore' })).toBeTruthy();
+      expect(await screen.findByRole('tablist', { name: 'Ignore' })).toBeTruthy();
 
       await emit('settings_page_requested', 'ignore');
       expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
@@ -232,7 +235,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('button', { name: /^Window Position:/i })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-    const windowSearch = screen.getByRole('region', { name: 'Window & Search' });
+    const windowSearch = await screen.findByRole('region', { name: 'Window & Search' });
     const rows = Array.from(windowSearch.querySelectorAll<HTMLElement>('.settings-search-row'));
     expect(rows[0]?.dataset.settingKey).toBe('clipboard.windowPosition');
 
@@ -1105,6 +1108,15 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: /^Thumbnail Height: 50 px$/ }));
       const popover = document.querySelector<HTMLElement>('.settings-popover.floating-panel')!;
       expect(getComputedStyle(popover).borderTopWidth).toBe('0px');
+      expect(getComputedStyle(popover).backdropFilter).toBe('none');
+      const translucentPanel = document.createElement('div');
+      translucentPanel.className = 'floating-panel';
+      document.body.appendChild(translucentPanel);
+      try {
+        expect(getComputedStyle(translucentPanel).backdropFilter).toContain('blur(28px)');
+      } finally {
+        translucentPanel.remove();
+      }
       const hintEl = document.querySelector<HTMLElement>('.settings-popover .language-option-hint')!;
       expect(hintEl).not.toBeNull();
       expect(getComputedStyle(hintEl).fontSize).toBe('11px');

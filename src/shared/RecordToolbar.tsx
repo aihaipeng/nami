@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { Check, Mail, Pencil, Pipette, Plus, Type, X } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { translationShortcutEnabled } from './contracts';
@@ -41,7 +41,7 @@ export function FilterCategoryIcon({ id }: { id: 'all' | ClipboardKind }) {
   return <Pipette className="history-filter-svg" aria-hidden="true" />;
 }
 
-export function RecordToolbar({
+export const RecordToolbar = memo(function RecordToolbar({
   t,
   snapshot,
   command,
@@ -483,4 +483,4 @@ export function RecordToolbar({
     <button type="button" className="icon-button history-pin" aria-label={t(state.clipboardPinned ? 'unpin' : 'pin')} aria-pressed={state.clipboardPinned} aria-keyshortcuts={pinWindowAria} onClick={() => void command('window_pin', { region: 'clipboard', pinned: !state.clipboardPinned })}><HistoryIcon name={state.clipboardPinned ? 'pin.fill' : 'pin'} /></button>
     <button type="button" className="icon-button records-details" aria-label={t(state.clipboardDetailVisible ? 'collapseDetails' : 'expandDetails')} aria-expanded={state.clipboardDetailVisible} data-detail-side={detailSide} onClick={onDetailsToggle ?? (() => { void command('records_details_toggle'); })}><HistoryIcon name={detailsChevron} /></button>
   </header>;
-}
+});

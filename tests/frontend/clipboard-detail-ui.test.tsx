@@ -1732,6 +1732,7 @@ it('shows hover tooltip bubbles without native title conflicts for every button 
     files: [{ path: '/tmp/wallpaper.jpg', name: 'wallpaper.jpg', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
     imageIndexStatus: 'unindexed',
   };
+  await emit('clipboard_changed', { revision: 101, id: 'first' });
   await windowState({ clipboardDetailId: 'second' });
   await windowState({ clipboardDetailId: 'first' });
   await waitFor(() => expect(within(pane()).getByRole('button', { name: 'Copy path: wallpaper.jpg' })).toBeTruthy());
@@ -1827,6 +1828,7 @@ it('plays transparent green completion animation on translate, favorite, open li
     kind: 'text',
     text: 'Hello clipboard',
   };
+  await emit('clipboard_changed', { revision: 102, id: 'first' });
   await windowState({ clipboardDetailId: 'second' });
   await windowState({ clipboardDetailId: 'first' });
   const translateBtn = await within(pane()).findByRole('button', { name: 'Translate' });
@@ -1842,6 +1844,7 @@ it('plays transparent green completion animation on translate, favorite, open li
     text: '',
     files: [{ path: '/tmp/shot.png', name: 'shot.png', exists: true, isDir: false, isImage: true, iconDataUrl: null }],
   };
+  await emit('clipboard_changed', { revision: 103, id: 'first' });
   await windowState({ clipboardDetailId: 'second' });
   await windowState({ clipboardDetailId: 'first' });
 
@@ -5463,7 +5466,7 @@ it('follows active Tab strictly regardless of left/right focus across OCR, File 
     text: `data:image/png;base64,${pngBase64}`,
     files: [],
   };
-  await emit('clipboard_changed', 403);
+  await emit('clipboard_changed', { revision: 403, id: 'first' });
   act(() => firstRowBtn.focus());
   await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
   fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });

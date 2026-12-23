@@ -15,13 +15,9 @@ import { suppressHover } from '../shared/windowMoveGuard';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
-import { ClipboardEditor } from './ClipboardEditor';
 import { CLIPBOARD_FILE_STATUS_EVENT, dispatchLocalClipboardFeedback, dispatchLocalClipboardFileStatus, resolveCopyFeedbackKind, resolvePasteFeedbackKind, resolveUpdatedPinState, type ClipboardFeedbackKind, type ClipboardFileStatusDetail } from './clipboardFeedback';
 import { bookmarkColorVar, MAX_RECORD_BOOKMARKS, resolveRecordBookmarkIds, type BookmarkGroup } from '../shared/bookmarks';
 import { ImagePreview, isSingleImage, isSvgFilePath, type FileEntry } from './ClipboardMedia';
-const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslate })));
-const LazyClipboardMarkdownPreview = lazy(() => import('./ClipboardMarkdownPreview').then((module) => ({ default: module.ClipboardMarkdownPreview })));
-import { useClipboardTranslationSession } from './translationSession';
 import {
   ClipboardColorCard,
   ClipboardCronCard,
@@ -76,6 +72,10 @@ import { isEffectiveLinkPreviewEnabled, isResolvedSmartViewEnabled, resolveSmart
 import type { ClipboardResult } from '../shared/contracts';
 import { classifyRecordTextSubtype, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
+
+const LazyClipboardEditor = lazy(() => import('./ClipboardEditor').then((module) => ({ default: module.ClipboardEditor })));
+const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslateHost })));
+const LazyClipboardMarkdownPreview = lazy(() => import('./ClipboardMarkdownPreview').then((module) => ({ default: module.ClipboardMarkdownPreview })));
 
 export type { ClipboardDetailData };
 
@@ -546,15 +546,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (cached) {
       setDetail(cached);
       setLoading(false);
-      if (detailImageLoadDelayRef.current > 0 && rapidSwitchStreakRef.current >= 3) {
-        revalidateTimer = window.setTimeout(() => {
-          revalidateTimer = null;
-          if (!disposed) {
-            void ready.then(() => load(true)).catch(() => {});
-          }
-        }, 100);
+      if (cached.kind === 'files') {
+        if (detailImageLoadDelayRef.current > 0 && rapidSwitchStreakRef.current >= 3) {
+          revalidateTimer = window.setTimeout(() => {
+            revalidateTimer = null;
+            if (!disposed) {
+              void ready.then(() => load(true)).catch(() => {});
+            }
+          }, 100);
+        } else {
+          void ready.then(() => load(true)).catch(() => {});
+        }
       } else {
-        void ready.then(() => load(true)).catch(() => {});
+        void ready.catch(() => {
+          if (!disposed) void load(true);
+        });
       }
     } else {
       setLoading(true);
@@ -1253,22 +1259,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     && snapshot.window.clipboardDetailTranslate
     && id !== null,
   );
-  const translationSession = useClipboardTranslationSession({
-    snapshot,
-    command,
-    native,
-    active,
-    translateActive,
-    recordId: id ?? null,
-    openNamiToTranslate: t('openNamiToTranslate'),
-    clipboardReadError: t('clipboardReadError'),
-    translationFailed: t('translationFailed'),
-  });
-  const translateBusy = Boolean(
-    translateActive
-      && (translationSession.entry?.slots.some((slot) => slot.pending)
-        || translationSession.entry?.retryingSlots.some(Boolean)),
-  );
+  const translateMountedRef = useRef(false);
+  if (translateActive) translateMountedRef.current = true;
+  const invalidateTranslationRef = useRef<((recordId: string, text: string) => void) | null>(null);
+  const [translateBusy, setTranslateBusy] = useState(false);
   const isSingleRasterImageFile = Boolean(
     current?.kind === 'files'
     && current.files.length === 1
@@ -1342,8 +1336,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       && isTranslatableTextKind(recognizedText?.match.kind)
     : showingImageText;
   useEffect(() => {
-    if (current?.kind === 'text') translationSession.invalidateIfTextChanged(current.id, current.text);
-  }, [current?.id, current?.kind, current?.text, translationSession.invalidateIfTextChanged]);
+    if (current?.kind === 'text') invalidateTranslationRef.current?.(current.id, current.text);
+  }, [current?.id, current?.kind, current?.text]);
   useEffect(() => {
     if (translateActive) resetDetailPreviewState();
   }, [translateActive]);
@@ -1932,17 +1926,20 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     event.preventDefault();
     scrollDetail(event.key === 'PageDown' ? 'pageDown' : 'pageUp');
   }}>
-    {translateActive ? <Suspense fallback={null}><LazyClipboardDetailTranslate
+    {translateMountedRef.current && <Suspense fallback={null}><LazyClipboardDetailTranslate
       t={t}
       snapshot={snapshot}
       command={command}
       native={native}
-      active={translateActive}
+      active={active}
+      translateActive={translateActive}
       recordId={id ?? null}
       busy={busy}
-      session={translationSession}
       onExitTranslate={exitDetailMode}
-    /></Suspense> : <>
+      invalidateIfTextChangedRef={invalidateTranslationRef}
+      onTranslateBusyChange={setTranslateBusy}
+    /></Suspense>}
+    {!translateActive && <>
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading || imageOcrLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
@@ -2038,7 +2035,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           isFavorite: editingBookmarkMarked,
         })
         : undefined;
-      return <ClipboardEditor
+      return <Suspense fallback={null}><LazyClipboardEditor
         recordId={editing.id}
         t={t}
         portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined}
@@ -2055,7 +2052,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         onSaved={(saved) => {
           emitPortableFeedback('saved');
           if (saved.kind === 'text') {
-            translationSession.invalidateIfTextChanged(editing.id, saved.text);
+            invalidateTranslationRef.current?.(editing.id, saved.text);
             deleteSmartTabCacheForRecord(editing.id);
             setEditRevision((rev) => rev + 1);
             if (detailRef.current?.id === editing.id && saved.text !== detailRef.current.text) {
@@ -2082,7 +2079,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           });
         }}
         onReturnFocus={(deleted) => { if (!deleted) returnFocusAction.current = 'note'; }}
-      />;
+      /></Suspense>;
     })()}
     {confirmDelete && current && <ClipboardDeleteConfirm t={t} native={native} portalTarget={panel.current?.closest('.clipboard-detail-slot') ?? undefined} description={markedDeleteDescription(t, { isPinned: current.isPinned, isFavorite: resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0 })} onCancel={() => { returnFocusAction.current = 'delete'; setConfirmDelete(false); }} onConfirm={() => { setConfirmDelete(false); void action('delete'); }} />}
     {creatingBookmark && current && <BookmarkGroupDialog

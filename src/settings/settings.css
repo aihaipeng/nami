@@ -2879,6 +2879,8 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   background: var(--s-popover-bg);
   color: var(--s-text-primary);
   box-shadow: var(--s-popover-highlight), var(--s-popover-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .settings-shell .clipboard-confirm-action {

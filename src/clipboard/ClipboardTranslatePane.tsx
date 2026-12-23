@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Undo2 } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -16,7 +16,7 @@ import { useMeasuredSlidingThumb } from '../shared/useSegmentedGlide';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { dispatchLocalClipboardFeedback, type ClipboardFeedbackKind } from './clipboardFeedback';
 import { countUnicodeScalars } from './previewText';
-import type { ClipboardTranslationSession, TranslationTab } from './translationSession';
+import { useClipboardTranslationSession, type ClipboardTranslationSession, type TranslationTab } from './translationSession';
 
 const TRANSLATE_TABS: readonly TranslationTab[] = ['primary', 'secondary', 'source'];
 
@@ -487,4 +487,76 @@ export function ClipboardDetailTranslate({
     </footer>
     <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
   </>;
+}
+
+export function ClipboardDetailTranslateHost({
+  t,
+  snapshot,
+  command,
+  native,
+  active,
+  translateActive,
+  recordId,
+  busy,
+  onExitTranslate,
+  invalidateIfTextChangedRef,
+  onTranslateBusyChange,
+}: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+  active: boolean;
+  translateActive: boolean;
+  recordId: string | null;
+  busy: boolean;
+  onExitTranslate: () => Promise<boolean> | void;
+  invalidateIfTextChangedRef?: MutableRefObject<((recordId: string, text: string) => void) | null>;
+  onTranslateBusyChange?: (busy: boolean) => void;
+}) {
+  const session = useClipboardTranslationSession({
+    snapshot,
+    command,
+    native,
+    active,
+    translateActive,
+    recordId,
+    openNamiToTranslate: t('openNamiToTranslate'),
+    clipboardReadError: t('clipboardReadError'),
+    translationFailed: t('translationFailed'),
+  });
+
+  useEffect(() => {
+    if (!invalidateIfTextChangedRef) return;
+    invalidateIfTextChangedRef.current = session.invalidateIfTextChanged;
+    return () => {
+      invalidateIfTextChangedRef.current = null;
+    };
+  }, [invalidateIfTextChangedRef, session.invalidateIfTextChanged]);
+
+  const translateBusy = Boolean(
+    translateActive
+    && (session.entry?.slots.some((slot) => slot.pending)
+      || session.entry?.retryingSlots.some(Boolean)),
+  );
+
+  useEffect(() => {
+    onTranslateBusyChange?.(translateBusy);
+  }, [onTranslateBusyChange, translateBusy]);
+
+  useEffect(() => () => {
+    onTranslateBusyChange?.(false);
+  }, [onTranslateBusyChange]);
+
+  if (!translateActive) return null;
+
+  return (
+    <ClipboardDetailTranslate
+      t={t}
+      snapshot={snapshot}
+      command={command}
+      native={native}
+      active={translateActive}
+      recordId={recordId}
+      busy={busy}
+      session={session}
+      onExitTranslate={onExitTranslate}
+    />
+  );
 }

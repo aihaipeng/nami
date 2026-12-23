@@ -57,6 +57,35 @@ function activeWallpaperImageUrl(
   return wallpapers.find((item) => item.id === activeWallpaperId)?.imageUrl ?? null;
 }
 
+function sameWindowStateForTarget(target: ViewTarget, current: WindowState, next: WindowState): boolean {
+  if (target === 'settings') return true;
+  if (target === 'translation') {
+    return current.standaloneTranslationVisible === next.standaloneTranslationVisible
+      && current.standaloneFocus === next.standaloneFocus
+      && current.translationPinned === next.translationPinned
+      && current.translationWidth === next.translationWidth
+      && current.translationListWidth === next.translationListWidth
+      && current.translationDetailWidth === next.translationDetailWidth
+      && current.translationResizePane === next.translationResizePane
+      && current.clipboardWidth === next.clipboardWidth;
+  }
+  return current.recordsBrowsing === next.recordsBrowsing
+    && current.recordsEditorOpen === next.recordsEditorOpen
+    && current.clipboardDetailId === next.clipboardDetailId
+    && current.clipboardDetailTranslate === next.clipboardDetailTranslate
+    && current.clipboardDetailDerived === next.clipboardDetailDerived
+    && current.recordsSession === next.recordsSession
+    && current.recordsFocus === next.recordsFocus
+    && current.clipboardVisible === next.clipboardVisible
+    && current.clipboardDetailVisible === next.clipboardDetailVisible
+    && current.clipboardDetailSide === next.clipboardDetailSide
+    && current.clipboardPinned === next.clipboardPinned
+    && current.clipboardWidth === next.clipboardWidth
+    && current.clipboardDetailWidth === next.clipboardDetailWidth
+    && current.clipboardExtent === next.clipboardExtent
+    && current.rightExtent === next.rightExtent;
+}
+
 function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): boolean {
   return current.launchAtLogin === refreshed.launchAtLogin
     && current.showInMenuBar === refreshed.showInMenuBar
@@ -178,7 +207,9 @@ export default function App() {
         () => listen('layout_error', () => { if (!disposed) setError(true); }),
         () => listen<WindowState>('window_state', ({ payload }) => {
           latestWindow = payload;
-          if (!disposed) setSnapshot((current) => ({ ...current, window: payload }));
+          if (!disposed) {
+            setSnapshot((current) => (sameWindowStateForTarget(targetRef.current, current.window, payload) ? current : { ...current, window: payload }));
+          }
         }),
         () => listen<Locale>('locale_changed', ({ payload }) => {
           latestLocale = payload;
