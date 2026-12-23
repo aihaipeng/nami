@@ -25,7 +25,14 @@ pub use selection::{
 /// the application the user was working in before.
 static LAST_FOREIGN_FRONTMOST: OnceLock<Mutex<Option<Target>>> = OnceLock::new();
 static FRONTMOST_TRACKER: Once = Once::new();
+type FrontmostClipboardObserver = std::sync::Arc<dyn Fn(i64) + Send + Sync>;
+static FRONTMOST_CLIPBOARD_OBSERVER: Mutex<Option<FrontmostClipboardObserver>> = Mutex::new(None);
 static ACTIVATION_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Registers a callback invoked with the latest pasteboard change count when the frontmost app changes.
+pub(crate) fn set_frontmost_clipboard_observer(observer: impl Fn(i64) + Send + Sync + 'static) {
+    *nami::lock_or_recover(&FRONTMOST_CLIPBOARD_OBSERVER) = Some(std::sync::Arc::new(observer));
+}
 
 pub fn activation_epoch() -> u64 {
     ACTIVATION_EPOCH.load(Ordering::SeqCst)
@@ -266,9 +273,10 @@ pub fn install_frontmost_tracker() {
             let self_pid = std::process::id() as i32;
             let snapshot = app_snapshot(&*app);
             let target = snapshot.target;
+            let version = clipboard_version();
             nami::lock_or_recover(&CLIPBOARD_FOCUS).observe_snapshot(
                 Some(snapshot),
-                clipboard_version(),
+                version,
                 self_pid,
                 true,
             );
@@ -276,6 +284,10 @@ pub fn install_frontmost_tracker() {
                 if target.pid != self_pid {
                     remember_foreign_frontmost(target);
                 }
+            }
+            let observer = nami::lock_or_recover(&FRONTMOST_CLIPBOARD_OBSERVER).clone();
+            if let Some(observer) = observer {
+                observer(version);
             }
         });
         let main_queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
@@ -442,6 +454,7 @@ unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: *const c_void, key: u16, down: bool) -> *mut c_void;
     fn CGEventSetFlags(event: *mut c_void, flags: u64);
     fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
+    fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> f64;
     fn CGEventPost(tap: u32, event: *const c_void);
     fn CGEventPostToPid(pid: i32, event: *const c_void);
     #[cfg(feature = "ui-tests")]
@@ -753,12 +766,44 @@ pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+unsafe fn target_from_metadata(
+    application: &AnyObject,
+    pid: i32,
+    bundle_id: Option<&str>,
+    bundle_path: Option<&str>,
+    executable_path: Option<&str>,
+) -> Option<Target> {
+    if pid <= 0 {
+        return None;
+    }
+    // launchDate is unavailable for some system-managed applications on
+    // current macOS versions; a missing value must not discard the target.
+    let date: Option<Retained<AnyObject>> = msg_send![application, launchDate];
+    let started = date
+        .as_ref()
+        .map_or(0.0, |date| msg_send![date, timeIntervalSince1970]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(bundle) = bundle_id {
+        bundle.hash(&mut hasher);
+    }
+    if let Some(path) = bundle_path {
+        path.hash(&mut hasher);
+    }
+    if let Some(path) = executable_path {
+        path.hash(&mut hasher);
+    }
+    Some(Target {
+        pid,
+        started,
+        bundle: hasher.finish(),
+    })
+}
+
 unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
     let pid: i32 = msg_send![application, processIdentifier];
     // NSApplicationActivationPolicyRegular = 0
     let activation_policy: isize = msg_send![application, activationPolicy];
     let is_regular = activation_policy == 0;
-    let target = identity(application);
     let bundle_id = bundle_identifier(application);
     let name: Option<Retained<NSString>> = msg_send![application, localizedName];
     let name = name
@@ -772,6 +817,13 @@ unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
     let executable_path = executable_url
         .and_then(|url| url.path())
         .map(|path| path.to_string());
+    let target = target_from_metadata(
+        application,
+        pid,
+        bundle_id.as_deref(),
+        bundle_path.as_deref(),
+        executable_path.as_deref(),
+    );
     AppSnapshot {
         pid,
         is_regular,
@@ -873,30 +925,22 @@ unsafe fn identity(application: &AnyObject) -> Option<Target> {
     if pid <= 0 {
         return None;
     }
-    // launchDate is unavailable for some system-managed applications on
-    // current macOS versions; a missing value must not discard the target.
-    let date: Option<Retained<AnyObject>> = msg_send![application, launchDate];
-    let started = date
-        .as_ref()
-        .map_or(0.0, |date| msg_send![date, timeIntervalSince1970]);
-    let bundle: Option<Retained<NSString>> = msg_send![application, bundleIdentifier];
+    let bundle_id = bundle_identifier(application);
     let bundle_url: Option<Retained<NSURL>> = msg_send![application, bundleURL];
+    let bundle_path = bundle_url
+        .and_then(|url| url.path())
+        .map(|path| path.to_string());
     let executable_url: Option<Retained<NSURL>> = msg_send![application, executableURL];
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    if let Some(bundle) = bundle {
-        bundle.to_string().hash(&mut hasher);
-    }
-    if let Some(url) = bundle_url.and_then(|url| url.path()) {
-        url.to_string().hash(&mut hasher);
-    }
-    if let Some(url) = executable_url.and_then(|url| url.path()) {
-        url.to_string().hash(&mut hasher);
-    }
-    Some(Target {
+    let executable_path = executable_url
+        .and_then(|url| url.path())
+        .map(|path| path.to_string());
+    target_from_metadata(
+        application,
         pid,
-        started,
-        bundle: hasher.finish(),
-    })
+        bundle_id.as_deref(),
+        bundle_path.as_deref(),
+        executable_path.as_deref(),
+    )
 }
 
 fn choose_clipboard_target(current: Option<Target>) -> Option<Target> {
@@ -3362,7 +3406,6 @@ struct CachedAppPresentation {
     bundle_id: Option<String>,
     name: Option<String>,
     icon_png: Option<Vec<u8>>,
-    icon_data_url: Option<String>,
 }
 
 impl CachedAppPresentation {
@@ -3371,17 +3414,15 @@ impl CachedAppPresentation {
         name: Option<String>,
         icon_png: Option<Vec<u8>>,
     ) -> Self {
-        let icon_data_url = icon_png.as_deref().map(png_bytes_data_url);
         Self {
             bundle_id,
             name,
             icon_png,
-            icon_data_url,
         }
     }
 
     fn icon_data_url(&self) -> Option<String> {
-        self.icon_data_url.clone()
+        self.icon_png.as_deref().map(png_bytes_data_url)
     }
 }
 
@@ -3406,13 +3447,12 @@ impl AppIconCache {
     }
 
     fn insert(&mut self, key: String, entry: CachedAppPresentation) {
-        let ttl = if entry.icon_data_url.is_some() {
+        let ttl = if entry.icon_png.is_some() {
             APP_ICON_POSITIVE_TTL
         } else {
             APP_ICON_NEGATIVE_TTL
         };
-        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len)
-            + entry.icon_data_url.as_ref().map_or(0, String::len);
+        let bytes = entry.icon_png.as_ref().map_or(0, Vec::len);
         self.entries.insert(key, entry, bytes, Some(ttl));
     }
 
@@ -3521,7 +3561,7 @@ fn lookup_bundle_presentation(bundle_id: &str) -> Option<CachedAppPresentation> 
             icon_png,
         )
     });
-    let found = entry.name.is_some() || entry.icon_data_url.is_some();
+    let found = entry.name.is_some() || entry.icon_png.is_some();
     nami::lock_or_recover(app_icon_cache()).insert(cache_key, entry.clone());
     found.then_some(entry)
 }
@@ -3642,7 +3682,7 @@ fn resolve_snapshot_app_info(
         let cached_icon = cache_key
             .as_deref()
             .and_then(|key| nami::lock_or_recover(app_icon_cache()).get(key))
-            .and_then(|entry| entry.icon_data_url());
+            .and_then(|entry| entry.icon_png);
 
         let icon_data_url = cached_icon
             .or_else(|| {
@@ -3668,19 +3708,20 @@ fn resolve_snapshot_app_info(
                         let exec_path = snapshot.executable_path.as_deref()?;
                         application_thumbnail_png(workspace, &NSString::from_str(exec_path))
                     });
-                let data_url = icon_png.as_deref().map(png_bytes_data_url);
                 if let Some(key) = cache_key {
                     nami::lock_or_recover(app_icon_cache()).insert(
                         key,
                         CachedAppPresentation::from_png(
                             bundle_id.clone(),
                             Some(name.clone()),
-                            icon_png,
+                            icon_png.clone(),
                         ),
                     );
                 }
-                data_url
+                icon_png
             })
+            .as_deref()
+            .map(png_bytes_data_url)
             .or_else(generic_app_icon_data_url);
 
         let mut payload = serde_json::Map::new();
@@ -3792,8 +3833,25 @@ pub fn clipboard_version() -> i64 {
     })
 }
 
+const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: i32 = 0;
+const K_CG_ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
+
+/// Returns elapsed time since the last combined-session HID input event, if available.
+pub(crate) fn hid_idle_duration() -> Option<std::time::Duration> {
+    let seconds = unsafe {
+        CGEventSourceSecondsSinceLastEventType(
+            K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
+            K_CG_ANY_INPUT_EVENT_TYPE,
+        )
+    };
+    if !seconds.is_finite() || seconds < 0.0 {
+        return None;
+    }
+    std::time::Duration::try_from_secs_f64(seconds).ok()
+}
+
 pub fn write_text(text: &str) -> Result<i64, (&'static str, Option<i64>)> {
-    unsafe {
+    objc2::rc::autoreleasepool(|_| unsafe {
         let board = runtime_pasteboard();
         let text = NSString::from_str(text);
         let owned_version: isize = msg_send![board, clearContents];
@@ -3806,7 +3864,7 @@ pub fn write_text(text: &str) -> Result<i64, (&'static str, Option<i64>)> {
         } else {
             Ok(owned_version as i64)
         }
-    }
+    })
 }
 
 // Command down, V down, V up, Command up. Flags match a physical Cmd+V.
@@ -4003,8 +4061,8 @@ struct FileIconCacheKey {
 }
 
 struct FileIconCache {
-    entries: nami::sieve_cache::SieveCache<FileIconCacheKey, Option<String>>,
-    by_ext: nami::sieve_cache::SieveCache<String, Option<String>>,
+    entries: nami::sieve_cache::SieveCache<FileIconCacheKey, Option<Vec<u8>>>,
+    by_ext: nami::sieve_cache::SieveCache<String, Option<Vec<u8>>>,
 }
 
 impl Default for FileIconCache {
@@ -4059,6 +4117,31 @@ pub(crate) unsafe fn tune_webview_instance(wkwebview: *mut AnyObject) {
     }
     if msg_send![wkwebview, respondsToSelector: objc2::sel!(_setWantsMediaPlaybackControlsView:)] {
         let _: () = msg_send![wkwebview, _setWantsMediaPlaybackControlsView: false];
+    }
+    // wry resets media/fullscreen preferences while constructing WKWebView; re-apply them here.
+    let config: *mut AnyObject = msg_send![wkwebview, configuration];
+    if !config.is_null() {
+        let prefs: *mut AnyObject = msg_send![config, preferences];
+        if !prefs.is_null() {
+            if msg_send![
+                prefs,
+                respondsToSelector: objc2::sel!(_setAllowsPictureInPictureMediaPlayback:)
+            ] {
+                let _: () = msg_send![prefs, _setAllowsPictureInPictureMediaPlayback: false];
+            }
+            if msg_send![
+                prefs,
+                respondsToSelector: objc2::sel!(setElementFullscreenEnabled:)
+            ] {
+                let _: () = msg_send![prefs, setElementFullscreenEnabled: false];
+            }
+            if msg_send![
+                prefs,
+                respondsToSelector: objc2::sel!(_setFullScreenEnabled:)
+            ] {
+                let _: () = msg_send![prefs, _setFullScreenEnabled: false];
+            }
+        }
     }
 }
 
@@ -4115,10 +4198,22 @@ pub(crate) unsafe fn purge_webview_memory_cache(wkwebview: *mut AnyObject) {
     ];
 }
 
-fn file_icon_cache_key(path: &str, exists: bool, is_dir: bool) -> FileIconCacheKey {
+fn file_icon_cache_key_with_metadata(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
+) -> FileIconCacheKey {
     let (len, mtime_secs, mtime_nanos) = if exists {
-        std::fs::metadata(path)
-            .ok()
+        let meta_owned;
+        let meta_ref = match metadata {
+            Some(meta) => Some(meta),
+            None => {
+                meta_owned = std::fs::metadata(path).ok();
+                meta_owned.as_ref()
+            }
+        };
+        meta_ref
             .map(|meta| {
                 let (secs, nanos) = meta
                     .modified()
@@ -4141,9 +4236,71 @@ fn file_icon_cache_key(path: &str, exists: bool, is_dir: bool) -> FileIconCacheK
     }
 }
 
-pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option<String> {
+/// Returns `Some(None)` for generic folder icon, `Some(Some(ext))` for UTType/extension icon,
+/// or `None` when a per-file icon/thumbnail lookup is required.
+pub fn file_icon_ext_route(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
+) -> Option<Option<String>> {
+    if !exists && is_dir {
+        return Some(None);
+    }
+    if !exists {
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        return Some(Some(ext));
+    }
+    if !is_dir {
+        if let Some(ext) = std::path::Path::new(path)
+            .extension()
+            .and_then(|value| value.to_str())
+        {
+            if ext.is_ascii() && ext.len() <= 8 {
+                let mut buf = [0u8; 8];
+                for (dst, src) in buf.iter_mut().zip(ext.bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                if let Ok(lower) = std::str::from_utf8(&buf[..ext.len()]) {
+                    if is_uttype_only_extension(lower) {
+                        return Some(Some(lower.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    let is_dataless = match metadata {
+        Some(meta) => nami::clipboard::is_dataless_file(meta),
+        None => match std::fs::symlink_metadata(path) {
+            Ok(meta) if nami::clipboard::is_dataless_file(&meta) => true,
+            Ok(meta) if meta.file_type().is_symlink() => std::fs::metadata(path)
+                .ok()
+                .is_some_and(|target| nami::clipboard::is_dataless_file(&target)),
+            _ => false,
+        },
+    };
+    if is_dataless {
+        return Some(if is_dir {
+            None
+        } else {
+            let ext = std::path::Path::new(path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            Some(ext)
+        });
+    }
+    None
+}
+
+pub fn file_icon_png_for_extension(extension: &str, is_dir: bool) -> Option<Vec<u8>> {
     if is_dir {
-        return folder_icon_data_url();
+        return folder_icon_png();
     }
     let ext = extension
         .trim()
@@ -4168,10 +4325,8 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
         let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForContentType: &*ut_type];
         let icon = icon?;
         render_icon_png(&icon, FILE_ICON_SIZE)
-            .as_deref()
-            .map(png_bytes_data_url)
     });
-    let bytes = rendered.as_ref().map_or(0, String::len);
+    let bytes = rendered.as_ref().map_or(0, Vec::len);
     nami::lock_or_recover(file_icon_cache())
         .by_ext
         .insert(ext, rendered.clone(), bytes, None);
@@ -4179,53 +4334,19 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
 }
 
 // NSWorkspace file icons may be queried on a worker; no window/view API is touched.
-pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<String> {
-    if !exists && is_dir {
-        return folder_icon_data_url();
+pub fn file_icon_png_with_metadata(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
+) -> Option<Vec<u8>> {
+    if let Some(route) = file_icon_ext_route(path, exists, is_dir, metadata) {
+        return match route {
+            None => folder_icon_png(),
+            Some(ext) => file_icon_png_for_extension(&ext, false),
+        };
     }
-    if !exists {
-        let ext = std::path::Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        return file_icon_data_url_for_extension(ext, false);
-    }
-    if !is_dir {
-        if let Some(ext) = std::path::Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-        {
-            if ext.is_ascii() && ext.len() <= 8 {
-                let mut buf = [0u8; 8];
-                for (dst, src) in buf.iter_mut().zip(ext.bytes()) {
-                    *dst = src.to_ascii_lowercase();
-                }
-                if let Ok(lower) = std::str::from_utf8(&buf[..ext.len()]) {
-                    if is_uttype_only_extension(lower) {
-                        return file_icon_data_url_for_extension(lower, false);
-                    }
-                }
-            }
-        }
-    }
-    let is_dataless = match std::fs::symlink_metadata(path) {
-        Ok(meta) if nami::clipboard::is_dataless_file(&meta) => true,
-        Ok(meta) if meta.file_type().is_symlink() => std::fs::metadata(path)
-            .ok()
-            .is_some_and(|target| nami::clipboard::is_dataless_file(&target)),
-        _ => false,
-    };
-    if is_dataless {
-        if is_dir {
-            return folder_icon_data_url();
-        }
-        let ext = std::path::Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        return file_icon_data_url_for_extension(ext, false);
-    }
-    let key = file_icon_cache_key(path, exists, is_dir);
+    let key = file_icon_cache_key_with_metadata(path, exists, is_dir, metadata);
     if let Some(hit) = nami::lock_or_recover(file_icon_cache())
         .entries
         .get_cloned(&key)
@@ -4235,23 +4356,27 @@ pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<Stri
     let rendered = objc2::rc::autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let ns_path = NSString::from_str(path);
-        file_thumbnail(workspace, &ns_path).or_else(|| {
+        file_thumbnail_png(workspace, &ns_path).or_else(|| {
             let tiff = file_icon_tiff(workspace, &ns_path)?;
-            super::clipboard_image_preview(tiff.as_bytes_unchecked(), FILE_ICON_SIZE as u32)
-                .ok()
-                .as_deref()
-                .map(png_bytes_data_url)
+            super::clipboard_image_preview(tiff.as_bytes_unchecked(), FILE_ICON_SIZE as u32).ok()
         })
     });
-    let bytes = rendered.as_ref().map_or(0, String::len);
+    let bytes = rendered.as_ref().map_or(0, Vec::len);
     nami::lock_or_recover(file_icon_cache())
         .entries
         .insert(key, rendered.clone(), bytes, None);
     rendered
 }
 
-fn folder_icon_data_url() -> Option<String> {
-    static FOLDER_ICON: OnceLock<Option<String>> = OnceLock::new();
+#[cfg(test)]
+pub fn file_icon_data_url(path: &str, exists: bool, is_dir: bool) -> Option<String> {
+    file_icon_png_with_metadata(path, exists, is_dir, None)
+        .as_deref()
+        .map(png_bytes_data_url)
+}
+
+fn folder_icon_png() -> Option<Vec<u8>> {
+    static FOLDER_ICON: OnceLock<Option<Vec<u8>>> = OnceLock::new();
     FOLDER_ICON
         .get_or_init(|| {
             objc2::rc::autoreleasepool(|_| unsafe {
@@ -4262,19 +4387,14 @@ fn folder_icon_data_url() -> Option<String> {
                 let icon: Option<Retained<AnyObject>> =
                     msg_send![workspace, iconForContentType: &*ut_type];
                 let icon = icon?;
-                render_icon_png(&icon, FILE_ICON_SIZE)
-                    .as_deref()
-                    .map(png_bytes_data_url)
-                    .or_else(|| {
-                        let tiff: Option<Retained<NSData>> = msg_send![&*icon, TIFFRepresentation];
-                        super::clipboard_image_preview(
-                            tiff?.as_bytes_unchecked(),
-                            FILE_ICON_SIZE as u32,
-                        )
-                        .ok()
-                        .as_deref()
-                        .map(png_bytes_data_url)
-                    })
+                render_icon_png(&icon, FILE_ICON_SIZE).or_else(|| {
+                    let tiff: Option<Retained<NSData>> = msg_send![&*icon, TIFFRepresentation];
+                    super::clipboard_image_preview(
+                        tiff?.as_bytes_unchecked(),
+                        FILE_ICON_SIZE as u32,
+                    )
+                    .ok()
+                })
             })
         })
         .clone()
@@ -4352,12 +4472,10 @@ unsafe fn application_thumbnail_png(workspace: *mut AnyObject, path: &NSString) 
     render_icon_png(&icon, APP_ICON_SIZE)
 }
 
-unsafe fn file_thumbnail(workspace: *mut AnyObject, path: &NSString) -> Option<String> {
+unsafe fn file_thumbnail_png(workspace: *mut AnyObject, path: &NSString) -> Option<Vec<u8>> {
     let icon: Option<Retained<AnyObject>> = msg_send![workspace, iconForFile: path];
     let icon = icon?;
     render_icon_png(&icon, FILE_ICON_SIZE)
-        .as_deref()
-        .map(png_bytes_data_url)
 }
 
 unsafe fn render_icon_png(icon: &AnyObject, px: usize) -> Option<Vec<u8>> {

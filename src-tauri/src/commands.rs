@@ -144,7 +144,8 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
     authorize(&window, crate::ALL_WEBVIEWS)?;
     let state = app.state::<AppState>();
     let clipboard_shortcut = nami::lock_or_recover(&state.clipboard_shortcut).clone();
-    let initial_settings_page = if window.label() == "settings" {
+    let is_settings = window.label() == "settings";
+    let initial_settings_page = if is_settings {
         nami::lock_or_recover(&state.pending_settings_page).take()
     } else {
         None
@@ -164,7 +165,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         active_wallpaper_id: nami::lock_or_recover(&state.active_wallpaper_id).clone(),
         window_opacity: state.window_opacity.load(Ordering::SeqCst),
         window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
-        launch_at_login: if window.label() == "settings" {
+        launch_at_login: if is_settings {
             platform::launch_at_login_enabled()
         } else {
             false
@@ -172,9 +173,9 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
         menu_bar_icon: *nami::lock_or_recover(&state.menu_bar_icon),
         show_recent_copy_in_menu_bar: state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst),
-        accessibility: platform::accessibility(),
-        screen_recording: platform::screen_recording(),
-        full_disk_access: platform::full_disk_access(),
+        accessibility: is_settings && platform::accessibility(),
+        screen_recording: is_settings && platform::screen_recording(),
+        full_disk_access: is_settings && platform::full_disk_access(),
         shortcut_errors: nami::lock_or_recover(&state.shortcut_errors).clone(),
         shortcuts_disabled: state.shortcuts_disabled.load(Ordering::SeqCst),
         translation_engine: nami::lock_or_recover(&state.translation_engine).clone(),
@@ -3770,7 +3771,11 @@ pub async fn clipboard_query(
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let search = nami::lock_or_recover(&app.state::<AppState>().clipboard_options).search;
     crate::clipboard_runtime::database_read(&app, move |database| {
-        let mut page = database.clipboard_keyset_page_with_offset(
+        let source_hooks = nami::database::SourceAppMetaHooks {
+            lookup: &crate::media::lookup_cached_source_app_meta,
+            store: &crate::media::cache_rewritten_source_app_meta,
+        };
+        let page = database.clipboard_keyset_page_with_source_cache(
             &query,
             favorites_only,
             bookmark_id.as_deref(),
@@ -3780,8 +3785,8 @@ pub async fn clipboard_query(
             search,
             direction.unwrap_or_default(),
             ordinary_offset,
+            Some(&source_hooks),
         )?;
-        crate::media::rewrite_page_source_icons(&mut page.page);
         Ok(nami::clipboard::ClipboardQueryResult {
             page,
             alternate: None,
@@ -3828,55 +3833,68 @@ pub async fn clipboard_record_detail(
     }
     let record_id_for_db = record_id.clone();
     let record_id_for_backfill = record_id.clone();
-    let (mut detail, needs_image_index_status, measure_files, image_file_paths, directory_paths) =
-        crate::clipboard_runtime::database_read(&app, move |database| {
-            let mut detail = database.clipboard_detail(&record_id_for_db)?;
-            let directory_paths = if detail.kind == "files" {
-                database.clipboard_directory_paths(&record_id_for_db)?
-            } else {
-                Vec::new()
-            };
-            let is_ocr_target = detail.kind == "image"
-                || (detail.kind == "files"
-                    && detail.is_image_file
-                    && nami::clipboard::single_raster_image_file_path_with_dirs(
-                        &detail.text,
-                        &directory_paths,
-                    )
-                    .is_some());
-            let mut needs_image_index_status = false;
-            if is_ocr_target && platform::capabilities().image_ocr {
-                match database.clipboard_ocr_text(&record_id_for_db)? {
-                    Some(text) if text.trim().is_empty() => {
-                        detail.image_index_status = Some("empty");
-                    }
-                    Some(text) => {
-                        detail.image_index_status = Some("indexed");
-                        detail.ocr_text = Some(text);
-                    }
-                    None => {
-                        needs_image_index_status = true;
-                    }
+    let (
+        mut detail,
+        source_app_id,
+        needs_image_index_status,
+        measure_files,
+        image_file_paths,
+        directory_paths,
+    ) = crate::clipboard_runtime::database_read(&app, move |database| {
+        let (mut detail, source_app_id) =
+            database.clipboard_detail_with_source_id(&record_id_for_db)?;
+        let directory_paths = if detail.kind == "files" {
+            database.clipboard_directory_paths(&record_id_for_db)?
+        } else {
+            Vec::new()
+        };
+        let is_ocr_target = detail.kind == "image"
+            || (detail.kind == "files"
+                && detail.is_image_file
+                && nami::clipboard::single_raster_image_file_path_with_dirs(
+                    &detail.text,
+                    &directory_paths,
+                )
+                .is_some());
+        let mut needs_image_index_status = false;
+        if is_ocr_target && platform::capabilities().image_ocr {
+            match database.clipboard_ocr_text(&record_id_for_db)? {
+                Some(text) if text.trim().is_empty() => {
+                    detail.image_index_status = Some("empty");
+                }
+                Some(text) => {
+                    detail.image_index_status = Some("indexed");
+                    detail.ocr_text = Some(text);
+                }
+                None => {
+                    needs_image_index_status = true;
                 }
             }
-            let representation = if detail.kind != "text" {
-                database.clipboard_file_representation(&record_id_for_db)?
-            } else {
-                None
-            };
-            let measure_files = representation.is_none();
-            let image_file_paths = (detail.kind == "image")
-                .then(|| representation.map(|value| value.paths))
-                .flatten();
-            Ok((
-                detail,
-                needs_image_index_status,
-                measure_files,
-                image_file_paths,
-                directory_paths,
-            ))
-        })
-        .await?;
+        }
+        let representation = if detail.kind != "text" {
+            database.clipboard_file_representation_for_fields(
+                &record_id_for_db,
+                &detail.kind,
+                &detail.text,
+                detail.image_path.as_deref(),
+            )?
+        } else {
+            None
+        };
+        let measure_files = representation.is_none();
+        let image_file_paths = (detail.kind == "image")
+            .then(|| representation.map(|value| value.paths))
+            .flatten();
+        Ok((
+            detail,
+            source_app_id,
+            needs_image_index_status,
+            measure_files,
+            image_file_paths,
+            directory_paths,
+        ))
+    })
+    .await?;
     if check_stale(&app, &record_id) {
         return Err("preview_stale".into());
     }
@@ -3905,26 +3923,30 @@ pub async fn clipboard_record_detail(
             return Err("preview_stale".into());
         }
         tauri::async_runtime::spawn_blocking(move || {
-            let mut detail = crate::clipboard_detail::enrich_with_preview_options(
-                detail,
-                &root,
-                measure_files,
-                image_file_paths,
-                &directory_paths,
-                Some(&verified_cache),
-                resolve_open_target,
-                crate::clipboard_detail::DetailPreviewOptions {
-                    image_file_preview,
-                    file_preview,
-                },
-            )?;
+            let (mut detail, file_metas) =
+                crate::clipboard_detail::enrich_with_preview_options_and_meta(
+                    detail,
+                    &root,
+                    measure_files,
+                    image_file_paths,
+                    &directory_paths,
+                    Some(&verified_cache),
+                    resolve_open_target,
+                    crate::clipboard_detail::DetailPreviewOptions {
+                        image_file_preview,
+                        file_preview,
+                    },
+                )?;
             let updated_dirs = if detail.kind == "files" {
                 nami::clipboard::merge_observed_directory_paths(&directory_paths, &detail.files)
             } else {
                 None
             };
             if !detail.files.is_empty() {
-                attach_file_entry_icons(&mut detail.files, 0, image_file_preview);
+                attach_file_entry_icons(&mut detail.files, &file_metas, 0, image_file_preview);
+            }
+            if let (Some(id), Some(source)) = (source_app_id, detail.source_app.as_mut()) {
+                crate::media::rewrite_source_app_icon(id, source);
             }
             if let Some(source) = detail.source_app.as_mut().and_then(|v| v.as_object_mut()) {
                 let missing_icon = source
@@ -3959,37 +3981,99 @@ pub async fn clipboard_record_detail(
     Ok(detail)
 }
 
-fn resolve_file_icon_data_url(
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+fn resolve_file_icon_ext_url(ext: &str) -> (Option<String>, bool) {
+    if let Some(url) = crate::media::file_icon_ext_media_url(ext) {
+        return (Some(url), false);
+    }
+    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let key = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"file-ext\0");
+        hasher.update(normalized.as_bytes());
+        format!("{:x}", hasher.finalize())
+    };
+    if crate::media::has_file_icon_png(&key) {
+        return (Some(crate::media::file_icon_item_media_url(&key)), false);
+    }
+    match platform::file_icon_png_for_extension(&normalized, false) {
+        Some(png) => {
+            crate::media::store_file_icon_png(key.clone(), png);
+            (Some(crate::media::file_icon_item_media_url(&key)), true)
+        }
+        None => (None, false),
+    }
+}
+
+fn resolve_file_icon_url(
     path: &str,
     exists: bool,
     is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
     extension_only: bool,
-) -> Option<String> {
-    if extension_only {
-        let ext = std::path::Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default();
-        platform::file_icon_data_url_for_extension(ext, is_dir)
-    } else {
-        platform::file_icon_data_url(path, exists, is_dir)
+) -> (Option<String>, bool) {
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    {
+        if extension_only {
+            if is_dir {
+                return (Some(crate::media::file_icon_dir_media_url()), false);
+            }
+            let ext = std::path::Path::new(path)
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default();
+            return resolve_file_icon_ext_url(ext);
+        }
+        if let Some(route) = platform::file_icon_ext_route(path, exists, is_dir, metadata) {
+            return match route {
+                None => (Some(crate::media::file_icon_dir_media_url()), false),
+                Some(ext) => resolve_file_icon_ext_url(&ext),
+            };
+        }
+        let key = crate::media::file_icon_media_key(path, exists, is_dir, metadata);
+        if crate::media::has_file_icon_png(&key) {
+            return (Some(crate::media::file_icon_item_media_url(&key)), false);
+        }
+        match platform::file_icon_png_with_metadata(path, exists, is_dir, metadata) {
+            Some(png) => {
+                crate::media::store_file_icon_png(key.clone(), png);
+                (Some(crate::media::file_icon_item_media_url(&key)), true)
+            }
+            None => (None, false),
+        }
+    }
+    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    {
+        let _ = (path, exists, is_dir, metadata, extension_only);
+        (None, false)
     }
 }
 
 fn attach_file_entry_icons(
     entries: &mut [nami::clipboard::FileEntry],
+    metas: &[Option<std::fs::Metadata>],
     base_index: usize,
     image_file_preview: bool,
 ) {
     const PER_FILE_ICON_LIMIT: usize = 48;
+    let mut rendered_any = false;
     for (offset, entry) in entries.iter_mut().enumerate() {
         let index = base_index.saturating_add(offset);
         let extension_only = index >= PER_FILE_ICON_LIMIT
             || (!image_file_preview && entry.is_image && !entry.is_dir);
-        entry.icon_data_url =
-            resolve_file_icon_data_url(&entry.path, entry.exists, entry.is_dir, extension_only);
+        let meta = metas.get(offset).and_then(Option::as_ref);
+        let (url, rendered) = resolve_file_icon_url(
+            &entry.path,
+            entry.exists,
+            entry.is_dir,
+            meta,
+            extension_only,
+        );
+        entry.icon_data_url = url;
+        rendered_any |= rendered;
     }
-    if !entries.is_empty() {
+    if rendered_any {
         platform::release_allocator_memory();
     }
 }
@@ -4010,19 +4094,19 @@ pub async fn clipboard_record_files_page(
     let record_id_for_backfill = record_id;
     let (kind, paths, directory_paths) =
         crate::clipboard_runtime::database_read(&app, move |database| {
-            let detail = database.clipboard_detail(&record_id_for_db)?;
-            match detail.kind.as_str() {
+            let (kind, text) = database.clipboard_kind_and_text(&record_id_for_db)?;
+            match kind.as_str() {
                 "files" => {
-                    let paths = nami::clipboard::parse_file_paths(&detail.text)?;
+                    let paths = nami::clipboard::parse_file_paths(&text)?;
                     let directory_paths = database.clipboard_directory_paths(&record_id_for_db)?;
-                    Ok((detail.kind, paths, directory_paths))
+                    Ok((kind, paths, directory_paths))
                 }
                 "image" => {
                     let paths = database
                         .clipboard_file_representation(&record_id_for_db)?
                         .map(|value| value.paths)
                         .unwrap_or_default();
-                    Ok((detail.kind, paths, Vec::new()))
+                    Ok((kind, paths, Vec::new()))
                 }
                 _ => Err("invalid_argument".into()),
             }
@@ -4043,7 +4127,7 @@ pub async fn clipboard_record_files_page(
             .await
             .map_err(|_| "storage_worker".to_owned())?;
         tauri::async_runtime::spawn_blocking(move || {
-            let mut page = nami::clipboard::file_entries_page_from_paths(
+            let (mut page, file_metas) = nami::clipboard::file_entries_page_from_paths_with_meta(
                 &paths,
                 offset,
                 bounded_limit,
@@ -4055,7 +4139,7 @@ pub async fn clipboard_record_files_page(
                 None
             };
             if !page.entries.is_empty() {
-                attach_file_entry_icons(&mut page.entries, offset, image_file_preview);
+                attach_file_entry_icons(&mut page.entries, &file_metas, offset, image_file_preview);
             }
             Ok::<_, String>((page, updated_dirs))
         })
@@ -4075,15 +4159,15 @@ async fn resolve_single_text_file_path(
     app: &AppHandle,
     record_id: String,
 ) -> Result<String, String> {
-    let detail = crate::clipboard_runtime::database_read(app, move |database| {
-        database.clipboard_detail(&record_id)
+    let (kind, text) = crate::clipboard_runtime::database_read(app, move |database| {
+        database.clipboard_kind_and_text(&record_id)
     })
     .await?;
-    if detail.kind != "files" {
+    if kind != "files" {
         return Err("invalid_argument".into());
     }
     let paths: Vec<String> =
-        serde_json::from_str(&detail.text).map_err(|_| "storage_corrupt".to_owned())?;
+        serde_json::from_str(&text).map_err(|_| "storage_corrupt".to_owned())?;
     let [path]: [String; 1] = paths
         .try_into()
         .map_err(|_| "clipboard_file_unpreviewable".to_owned())?;
@@ -5259,11 +5343,11 @@ pub async fn clipboard_open_target(
         return Err("platform_unavailable".into());
     }
     let missing_record_id = record_id.clone();
-    let (record, image_paths) = crate::clipboard_runtime::database(&app, move |database| {
+    let (record, image_paths) = crate::clipboard_runtime::database_read(&app, move |database| {
         let record = database.clipboard_record(&record_id)?;
         let image_paths = if record.kind == "image" {
             database
-                .clipboard_file_representation(&record_id)?
+                .clipboard_file_representation_for_record(&record)?
                 .map(|value| value.paths)
         } else {
             None
@@ -5396,7 +5480,9 @@ pub struct ClipboardRecordUpdateResult {
 #[derive(Default)]
 struct ClipboardRecordUpdateOutcome {
     invalidated_id: Option<String>,
-    deleted_had_files: bool,
+    deleted_kind: Option<String>,
+    deleted_unreferenced_image_path: Option<String>,
+    deleted_file_paths: Vec<std::path::PathBuf>,
     removed_link_text: Option<String>,
     unreferenced_blobs: Vec<String>,
     is_pinned: Option<bool>,
@@ -5464,20 +5550,50 @@ async fn clipboard_record_update_inner(
         let existing_meta = matches!(action.as_str(), "delete" | "pin" | "favorite")
             .then(|| database.clipboard_record_meta(&record_id).ok())
             .flatten();
-        let (deleted_had_files, removed_link_text, is_pinned, feedback) = match action.as_str() {
+        let (
+            deleted_kind,
+            deleted_image_path,
+            deleted_file_paths,
+            removed_link_text,
+            is_pinned,
+            feedback,
+        ) = match action.as_str() {
             "delete" => {
-                let had_files = existing_meta.as_ref().is_some_and(|r| r.kind == "files");
+                let kind = existing_meta.as_ref().map(|r| r.kind.clone());
+                let image_path = existing_meta
+                    .as_ref()
+                    .filter(|r| r.kind == "image")
+                    .and_then(|r| r.image_path.clone());
+                let file_paths = if kind.as_deref() == Some("files") {
+                    database
+                        .clipboard_file_representation(&record_id)
+                        .ok()
+                        .flatten()
+                        .map(|rep| rep.paths)
+                        .or_else(|| {
+                            database
+                                .clipboard_record(&record_id)
+                                .ok()
+                                .and_then(|r| nami::clipboard::parse_file_paths(&r.text).ok())
+                        })
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(std::path::PathBuf::from)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let text = existing_meta
                     .as_ref()
                     .filter(|r| r.kind == "text" && r.text_subtype.as_deref() == Some("link"))
                     .and_then(|_| database.clipboard_record(&record_id).ok())
                     .map(|r| r.text);
-                (had_files, text, None, Some("deleted"))
+                (kind, image_path, file_paths, text, None, Some("deleted"))
             }
             "pin" => {
                 let next = existing_meta.map(|r| !r.is_pinned);
                 let kind = next.map(|pinned| if pinned { "pinned" } else { "unpinned" });
-                (false, None, next, kind)
+                (None, None, Vec::new(), None, next, kind)
             }
             "favorite" => {
                 let kind = existing_meta.map(|r| {
@@ -5487,9 +5603,9 @@ async fn clipboard_record_update_inner(
                         "unbookmarked"
                     }
                 });
-                (false, None, None, kind)
+                (None, None, Vec::new(), None, None, kind)
             }
-            _ => (false, None, None, None),
+            _ => (None, None, Vec::new(), None, None, None),
         };
         let candidate_blobs = if action == "delete" {
             database.clipboard_record_blobs(&record_id)?
@@ -5497,6 +5613,8 @@ async fn clipboard_record_update_inner(
             Vec::new()
         };
         database.clipboard_update(&record_id, &action)?;
+        let deleted_unreferenced_image_path = deleted_image_path
+            .filter(|rel| !database.clipboard_image_referenced(rel).unwrap_or(true));
         let unreferenced_blobs = if candidate_blobs.is_empty() {
             Vec::new()
         } else {
@@ -5504,7 +5622,9 @@ async fn clipboard_record_update_inner(
         };
         Ok(ClipboardRecordUpdateOutcome {
             invalidated_id: (action == "delete").then_some(record_id),
-            deleted_had_files,
+            deleted_kind,
+            deleted_unreferenced_image_path,
+            deleted_file_paths,
             removed_link_text,
             unreferenced_blobs,
             is_pinned,
@@ -5542,13 +5662,30 @@ async fn clipboard_record_update_inner(
         crate::clipboard_preferences::unlink_blobs_locked(app, outcome.unreferenced_blobs).await;
     }
     if deleting {
-        state.verified_image_cache.clear();
-        crate::clipboard_text::clear_image_text_cache();
-        if outcome.deleted_had_files {
-            crate::media::remove_file_thumbs(app);
-        }
-        if crate::clipboard_preferences::retry_image_deletions_locked(app, root).await? {
-            return Err("clipboard_cleanup_failed".into());
+        match outcome.deleted_kind.as_deref() {
+            Some("text") => {
+                // Deleting a text record cannot affect image verification, OCR/QR, or file thumbnails.
+            }
+            Some("image") => {
+                if let Some(rel) = outcome.deleted_unreferenced_image_path.as_deref() {
+                    state.verified_image_cache.remove(&root, rel);
+                    if let Some(filename) = rel.rsplit('/').next() {
+                        if let Some(fingerprint) = filename.split('.').next() {
+                            crate::clipboard_text::remove_image_text_cache_key(fingerprint);
+                        }
+                    }
+                }
+                if crate::clipboard_preferences::retry_image_deletions_locked(app, root).await? {
+                    return Err("clipboard_cleanup_failed".into());
+                }
+            }
+            Some("files") => {
+                state
+                    .verified_image_cache
+                    .remove_local_probes_for_paths(&outcome.deleted_file_paths);
+                crate::media::remove_file_thumbs_for_paths(app, outcome.deleted_file_paths);
+            }
+            _ => {}
         }
     }
     Ok((
@@ -5681,7 +5818,7 @@ pub async fn bookmark_group_record_count(
     id: String,
 ) -> Result<usize, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    crate::clipboard_runtime::database(&app, move |database| {
+    crate::clipboard_runtime::database_read(&app, move |database| {
         database.bookmark_group_record_count(&id)
     })
     .await
@@ -6000,26 +6137,36 @@ pub async fn clipboard_files(
             .await
             .map_err(|_| "storage_worker".to_owned())?;
         tauri::async_runtime::spawn_blocking(move || {
-            let (mut summary, targets) = nami::clipboard::file_preview_summary_with_options(
-                &record.text,
-                &directory_paths,
-                image_file_preview,
-            )?;
+            let (mut summary, targets, single_meta) =
+                nami::clipboard::file_preview_summary_with_options_and_meta(
+                    &record.text,
+                    &directory_paths,
+                    image_file_preview,
+                )?;
             let updated_dirs =
                 nami::clipboard::merge_observed_directory_paths(&directory_paths, &summary.entries);
+            let mut rendered_any = false;
             summary.stack_icons = targets
                 .into_iter()
-                .map(|target| nami::clipboard::FilesPreviewIcon {
-                    is_dir: target.is_dir,
-                    exists: target.exists,
-                    icon_data_url: resolve_file_icon_data_url(
+                .map(|target| {
+                    let (icon_data_url, rendered) = resolve_file_icon_url(
                         &target.path,
                         target.exists,
                         target.is_dir,
+                        single_meta.as_ref(),
                         target.extension_only,
-                    ),
+                    );
+                    rendered_any |= rendered;
+                    nami::clipboard::FilesPreviewIcon {
+                        is_dir: target.is_dir,
+                        exists: target.exists,
+                        icon_data_url,
+                    }
                 })
                 .collect();
+            if rendered_any {
+                platform::release_allocator_memory();
+            }
             Ok::<_, String>((summary, updated_dirs))
         })
         .await

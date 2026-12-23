@@ -1,5 +1,5 @@
 use crate::{
-    clipboard_runtime::{changed_immediate, database, image_root},
+    clipboard_runtime::{changed_immediate, database, database_read, image_root},
     commands::{authorize, on_main},
     platform, AppState,
 };
@@ -139,12 +139,11 @@ impl Default for RecordPreviewLines {
 }
 
 impl RecordPreviewLines {
-    fn load(db: &HistoryDatabase) -> Result<u8, String> {
-        Ok(db
-            .preference("clipboard_preview_lines")?
+    fn from_store(value: Option<&str>) -> u8 {
+        value
             .and_then(|value| value.parse().ok())
             .filter(|lines| (1..=3).contains(lines))
-            .unwrap_or(3))
+            .unwrap_or(3)
     }
 }
 
@@ -407,18 +406,17 @@ impl Default for ClipboardOptions {
 }
 
 impl ClipboardOptions {
-    pub(crate) fn load(db: &HistoryDatabase) -> Result<Self, String> {
+    pub(crate) fn load_from_preferences(prefs: &std::collections::HashMap<String, String>) -> Self {
         let mut options = Self::default();
-        if let Some(apps) = db
-            .preference("clipboard_excluded_apps")?
-            .and_then(|value| serde_json::from_str::<Vec<ExcludedApp>>(&value).ok())
+        let get = |key: &str| prefs.get(key).map(String::as_str);
+        if let Some(apps) = get("clipboard_excluded_apps")
+            .and_then(|value| serde_json::from_str::<Vec<ExcludedApp>>(value).ok())
             .filter(|apps| apps.len() <= 256 && apps.iter().all(valid_app))
         {
             options.excluded_apps = apps;
         }
-        if let Some(types) = db
-            .preference("clipboard_ignored_pasteboard_types")?
-            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        if let Some(types) = get("clipboard_ignored_pasteboard_types")
+            .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
             .filter(|types| {
                 types.len() <= nami::clipboard::MAX_IGNORED_PASTEBOARD_TYPES
                     && types
@@ -428,9 +426,8 @@ impl ClipboardOptions {
         {
             options.ignored_pasteboard_types = types;
         }
-        if let Some(patterns) = db
-            .preference("clipboard_ignored_regexps")?
-            .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        if let Some(patterns) = get("clipboard_ignored_regexps")
+            .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
             .filter(|patterns| patterns.len() <= nami::clipboard::MAX_IGNORED_REGEXPS)
         {
             let mut valid = Vec::with_capacity(patterns.len());
@@ -445,82 +442,69 @@ impl ClipboardOptions {
             options.compiled_regexps = compiled;
         }
         options.ignore_secrets = false;
-        options.history_policy = normalize_active_history_policy(db.clipboard_history_policy()?);
-        options.paste_as_plain_text = db
-            .preference("clipboard_paste_as_plain_text")?
-            .is_some_and(|value| value == "true");
-        options.left_click_action = db
-            .preference("clipboard_left_click_action")?
-            .as_deref()
+        options.history_policy = normalize_active_history_policy(HistoryPolicy::from_store(
+            get("clipboard_history_policy").map(str::to_owned),
+        ));
+        options.paste_as_plain_text = get("clipboard_paste_as_plain_text") == Some("true");
+        options.left_click_action = get("clipboard_left_click_action")
             .and_then(ClipboardLeftClickAction::parse)
             .unwrap_or(ClipboardLeftClickAction::ClickPaste);
-        options.middle_click_action = db
-            .preference("clipboard_middle_click_action")?
-            .as_deref()
+        options.middle_click_action = get("clipboard_middle_click_action")
             .and_then(ClipboardMiddleClickAction::parse)
             .unwrap_or(ClipboardMiddleClickAction::None);
-        options.hover_preview_enabled =
-            db.preference("clipboard_hover_preview_enabled")?.as_deref() != Some("false");
-        options.hover_preview_delay_ms = db
-            .preference("clipboard_hover_preview_delay_ms")?
+        options.hover_preview_enabled = get("clipboard_hover_preview_enabled") != Some("false");
+        options.hover_preview_delay_ms = get("clipboard_hover_preview_delay_ms")
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|delay| is_valid_hover_preview_delay_ms(*delay))
             .unwrap_or(DEFAULT_HOVER_PREVIEW_DELAY_MS);
-        options.link_preview_enabled =
-            db.preference("clipboard_link_preview_enabled")?.as_deref() != Some("false");
-        options.smart_views = db
-            .preference("clipboard_smart_views")?
-            .and_then(|value| serde_json::from_str::<SmartViewsOptions>(&value).ok())
+        options.link_preview_enabled = get("clipboard_link_preview_enabled") != Some("false");
+        options.smart_views = get("clipboard_smart_views")
+            .and_then(|value| serde_json::from_str::<SmartViewsOptions>(value).ok())
             .unwrap_or_default();
         options.promote_on_paste = true;
-        options.delete_confirm_policy = db
-            .preference("clipboard_delete_confirm_policy")?
-            .as_deref()
+        options.delete_confirm_policy = get("clipboard_delete_confirm_policy")
             .and_then(DeleteConfirmPolicy::parse)
             .unwrap_or(DeleteConfirmPolicy::Marked);
-        options.keep_search_on_hide =
-            db.preference("clipboard_keep_search_on_hide")?.as_deref() != Some("false");
-        options.keep_filter_on_hide =
-            db.preference("clipboard_keep_filter_on_hide")?.as_deref() != Some("false");
+        options.keep_search_on_hide = get("clipboard_keep_search_on_hide") != Some("false");
+        options.keep_filter_on_hide = get("clipboard_keep_filter_on_hide") != Some("false");
         options.clear_on_quit = false;
-        options.show_invisible_characters = db
-            .preference("clipboard_show_invisible_characters")?
-            .is_some_and(|value| value == "true");
-        options.max_text_size_mb = db
-            .preference("clipboard_max_text_size_mb")?
+        options.show_invisible_characters =
+            get("clipboard_show_invisible_characters") == Some("true");
+        options.max_text_size_mb = get("clipboard_max_text_size_mb")
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|mb| {
                 (nami::clipboard::MIN_TEXT_CAPTURE_MB..=nami::clipboard::MAX_TEXT_CAPTURE_MB)
                     .contains(mb)
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_TEXT_CAPTURE_MB);
-        options.max_image_size_mb = db
-            .preference("clipboard_max_image_size_mb")?
+        options.max_image_size_mb = get("clipboard_max_image_size_mb")
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|mb| {
                 (nami::clipboard::MIN_IMAGE_CAPTURE_MB..=nami::clipboard::MAX_IMAGE_CAPTURE_MB)
                     .contains(mb)
             })
             .unwrap_or(nami::clipboard::DEFAULT_MAX_IMAGE_CAPTURE_MB);
-        options.auto_image_ocr =
-            db.preference("clipboard_auto_image_ocr")?.as_deref() == Some("true");
+        options.auto_image_ocr = get("clipboard_auto_image_ocr") == Some("true");
         options.search = ClipboardSearchOptions::default();
-        options.records_open_focus = db
-            .preference("records_open_focus")?
-            .and_then(|value| serde_json::from_str(&value).ok())
+        options.records_open_focus = get("records_open_focus")
+            .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_default();
         options.preview_lines = RecordPreviewLines {
-            clipboard: RecordPreviewLines::load(db)?,
+            clipboard: RecordPreviewLines::from_store(get("clipboard_preview_lines")),
         };
-        options.image_height = db
-            .preference("clipboard_image_height")?
+        options.image_height = get("clipboard_image_height")
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|height| (MIN_IMAGE_HEIGHT..=MAX_IMAGE_HEIGHT).contains(height))
             .unwrap_or(DEFAULT_IMAGE_HEIGHT);
         options.record_shortcuts = nami::shortcuts::ClipboardRecordShortcuts::from_store(
-            db.preference("clipboard_record_shortcuts")?,
+            get("clipboard_record_shortcuts").map(str::to_owned),
         );
-        Ok(options)
+        options
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn load(db: &HistoryDatabase) -> Result<Self, String> {
+        Ok(Self::load_from_preferences(&db.all_preferences()?))
     }
 
     pub(crate) fn excludes(&self, bundle_id: &str) -> bool {
@@ -1742,8 +1726,10 @@ async fn build_storage_usage(
 pub(crate) async fn storage_usage_snapshot(
     app: &AppHandle,
 ) -> Result<StorageUsageSnapshot, String> {
-    let (breakdown, refs) = database(app, |db| {
-        Ok((db.clipboard_storage_breakdown()?, collect_storage_refs(db)?))
+    let (breakdown, refs) = database_read(app, |db| {
+        db.with_read_snapshot(|db| {
+            Ok((db.clipboard_storage_breakdown()?, collect_storage_refs(db)?))
+        })
     })
     .await?;
     build_storage_usage(app, breakdown, refs).await
@@ -1756,12 +1742,14 @@ async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
 #[tauri::command]
 pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<StorageInfo, String> {
     authorize(&window, &["settings"])?;
-    let (breakdown, policy, refs) = database(&app, move |db| {
-        Ok((
-            db.clipboard_storage_breakdown()?,
-            db.clipboard_history_policy()?,
-            collect_storage_refs(db)?,
-        ))
+    let (breakdown, policy, refs) = database_read(&app, move |db| {
+        db.with_read_snapshot(|db| {
+            Ok((
+                db.clipboard_storage_breakdown()?,
+                db.clipboard_history_policy()?,
+                collect_storage_refs(db)?,
+            ))
+        })
     })
     .await?;
     let usage = build_storage_usage(&app, breakdown, refs).await?;
@@ -1793,7 +1781,7 @@ pub async fn clipboard_clear_preview(
 ) -> Result<CleanupPreview, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let _task_guard = crate::StorageTaskGuard::new(&app);
-    database(&app, move |db| {
+    database_read(&app, move |db| {
         db.records_cleanup_preview_with_media(None, None)
     })
     .await
@@ -1829,14 +1817,16 @@ pub async fn records_cleanup_preview(
     }
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let root = image_root(&app).ok();
-    let (mut preview, refs) = database(&app, move |db| {
-        let preview = db.records_cleanup_preview_with_media(policy, root.as_deref())?;
-        let refs = if policy.is_none() {
-            Some(collect_storage_refs(db)?)
-        } else {
-            None
-        };
-        Ok((preview, refs))
+    let (mut preview, refs) = database_read(&app, move |db| {
+        db.with_read_snapshot(|db| {
+            let preview = db.records_cleanup_preview_with_media(policy, root.as_deref())?;
+            let refs = if policy.is_none() {
+                Some(collect_storage_refs(db)?)
+            } else {
+                None
+            };
+            Ok((preview, refs))
+        })
     })
     .await?;
     if let Some(refs) = refs {
@@ -2038,12 +2028,14 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let _ = retry_image_deletions_detailed_locked(app, root.clone()).await;
 
     // 2. Remove orphan stored images & external blobs older than 60s and stale thumbnails.
-    let Ok((referenced, referenced_blobs, blob_root)) = database(app, |db| {
-        Ok((
-            db.referenced_clipboard_images()?,
-            db.referenced_clipboard_blobs()?,
-            db.blob_root().map(Path::to_path_buf),
-        ))
+    let Ok((referenced, referenced_blobs, blob_root)) = database_read(app, |db| {
+        db.with_read_snapshot(|db| {
+            Ok((
+                db.referenced_clipboard_images()?,
+                db.referenced_clipboard_blobs()?,
+                db.blob_root().map(Path::to_path_buf),
+            ))
+        })
     })
     .await
     else {
@@ -2216,12 +2208,16 @@ pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
             }
         }
     }
-    if let Ok(compacted_bytes) = database(app, |db| {
-        let _ = db.reclaim_unreferenced_source_apps()?;
-        db.compact_if_needed(nami::database::SqliteCompactPolicy::FORCE)
+    if let Ok((removed_sources, compacted_bytes)) = database(app, |db| {
+        let (sources, _) = db.reclaim_unreferenced_source_apps()?;
+        let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::FORCE)?;
+        Ok((sources, compacted))
     })
     .await
     {
+        if removed_sources > 0 {
+            crate::media::clear_source_icon_cache();
+        }
         reclaimed = reclaimed.saturating_add(compacted_bytes);
     }
     reclaimed
@@ -2536,6 +2532,9 @@ pub(crate) async fn set_recording(app: &AppHandle, enabled: Option<bool>) -> Res
             .clipboard_version
             .store(platform::clipboard_version(), Ordering::SeqCst);
         state.clipboard_enabled.store(enabled, Ordering::SeqCst);
+        if enabled {
+            state.capture_suspend.request_poll();
+        }
         crate::tray_menu::sync(&app);
         for label in crate::ALL_WEBVIEWS {
             if let Some(view) = app.get_webview(label) {

@@ -1,5 +1,5 @@
 use super::retention::{check_cleanup, clipboard_cleanup_sequences, persist_limit, CleanupContext};
-use super::{storage_error, HistoryDatabase};
+use super::{storage_error, CountCacheKey, HistoryDatabase};
 use crate::clipboard::classify::{
     MAX_LINK_OR_EMAIL_UTF16 as MAX_LINK_UTF16, MAX_LINK_OR_EMAIL_UTF8_BYTES as MAX_LINK_UTF8_BYTES,
 };
@@ -1068,8 +1068,16 @@ fn serialize_directory_paths(
     Ok(Some(serialized))
 }
 
-fn valid_file_representation(
-    record: &ClipboardRecord,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardPreviewSource {
+    StoredImage { relative: String },
+    LocalFiles { paths: Vec<String> },
+}
+
+fn valid_file_representation_fields(
+    kind: &str,
+    text: &str,
+    record_image_path: Option<&str>,
     representation: &ClipboardFileRepresentation,
 ) -> bool {
     !representation.paths.is_empty()
@@ -1079,15 +1087,27 @@ fn valid_file_representation(
             .iter()
             .all(|path| std::path::Path::new(path).is_absolute() && !path.contains('\0'))
         && valid_image_name(&representation.image_path)
-        && match record.kind.as_str() {
+        && match kind {
             "image" => {
                 representation.paths.len() == 1
-                    && record.image_path.as_ref() == Some(&representation.image_path)
+                    && record_image_path == Some(representation.image_path.as_str())
             }
-            "files" => serde_json::from_str::<Vec<String>>(&record.text)
+            "files" => serde_json::from_str::<Vec<String>>(text)
                 .is_ok_and(|paths| paths == representation.paths),
             _ => false,
         }
+}
+
+fn valid_file_representation(
+    record: &ClipboardRecord,
+    representation: &ClipboardFileRepresentation,
+) -> bool {
+    valid_file_representation_fields(
+        &record.kind,
+        &record.text,
+        record.image_path.as_deref(),
+        representation,
+    )
 }
 
 fn decode(row: &Row<'_>) -> rusqlite::Result<ClipboardRecord> {
@@ -1532,6 +1552,11 @@ impl AdvancedMatch {
     }
 }
 
+pub struct SourceAppMetaHooks<'a> {
+    pub lookup: &'a dyn Fn(i64) -> Option<serde_json::Value>,
+    pub store: &'a dyn Fn(i64, serde_json::Value) -> serde_json::Value,
+}
+
 #[derive(Clone, Copy)]
 struct ClipboardPageScope<'a> {
     favorites_only: bool,
@@ -1928,6 +1953,34 @@ impl HistoryDatabase {
         direction: ClipboardPageDirection,
         ordinary_offset: Option<usize>,
     ) -> Result<ClipboardKeysetPage, String> {
+        self.clipboard_keyset_page_with_source_cache(
+            query,
+            favorites_only,
+            bookmark_id,
+            kind,
+            cursor,
+            limit,
+            options,
+            direction,
+            ordinary_offset,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn clipboard_keyset_page_with_source_cache(
+        &self,
+        query: &str,
+        favorites_only: bool,
+        bookmark_id: Option<&str>,
+        kind: Option<&str>,
+        cursor: Option<&ClipboardCursor>,
+        limit: usize,
+        options: ClipboardSearchOptions,
+        direction: ClipboardPageDirection,
+        ordinary_offset: Option<usize>,
+        source_cache: Option<&SourceAppMetaHooks<'_>>,
+    ) -> Result<ClipboardKeysetPage, String> {
         if direction == ClipboardPageDirection::Newer && cursor.is_none_or(|c| c.pinned) {
             return Err("invalid_argument".into());
         }
@@ -1971,6 +2024,7 @@ impl HistoryDatabase {
                 scope,
                 &budget,
                 None,
+                source_cache,
             );
         }
 
@@ -1997,6 +2051,7 @@ impl HistoryDatabase {
                     scope,
                     &budget,
                     Some(&exact_fts_empty),
+                    source_cache,
                 )?;
                 if page.page.total_records > 0 {
                     return Ok(page);
@@ -2011,18 +2066,42 @@ impl HistoryDatabase {
                 scope,
                 &budget,
                 None,
+                source_cache,
             )
         };
-        if ordinary_offset.is_some() {
+        let can_cache_counts = self.sync_count_cache()?;
+        let pinned_key = CountCacheKey {
+            favorites_only,
+            bookmark_id: bookmark_id.map(str::to_owned),
+            kind: kind.map(str::to_owned),
+            pinned: Some(true),
+            query: query.to_lowercase(),
+            search_options: options,
+        };
+        let skip_pinned_rows =
+            cursor.is_some_and(|c| !c.pinned) && direction == ClipboardPageDirection::Older;
+        if ordinary_offset.is_some() || skip_pinned_rows {
             let pinned_total = if has_pinned_records {
-                section(ClipboardPageScope {
-                    pinned: Some(true),
-                    limit: 1,
-                    ordinary_offset: None,
-                    ..scope
-                })?
-                .page
-                .total_records
+                if let Some(cached) = can_cache_counts
+                    .then(|| self.cached_count(&pinned_key))
+                    .flatten()
+                {
+                    cached
+                } else {
+                    let count = section(ClipboardPageScope {
+                        pinned: Some(true),
+                        cursor: None,
+                        limit: 1,
+                        ordinary_offset: None,
+                        ..scope
+                    })?
+                    .page
+                    .total_records;
+                    if can_cache_counts {
+                        self.store_cached_count(pinned_key, count);
+                    }
+                    count
+                }
             } else {
                 0
             };
@@ -2034,10 +2113,14 @@ impl HistoryDatabase {
             return Ok(ordinary);
         }
         let mut pinned = if has_pinned_records {
-            section(ClipboardPageScope {
+            let page = section(ClipboardPageScope {
                 pinned: Some(true),
                 ..scope
-            })?
+            })?;
+            if can_cache_counts {
+                self.store_cached_count(pinned_key, page.page.total_records);
+            }
+            page
         } else {
             ClipboardKeysetPage::default()
         };
@@ -2068,6 +2151,7 @@ impl HistoryDatabase {
         scope: ClipboardPageScope<'_>,
         budget: &OnceCell<Arc<AdvancedSearchBudget>>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
+        source_cache: Option<&SourceAppMetaHooks<'_>>,
     ) -> Result<ClipboardKeysetPage, String> {
         let folded = (options.mode != ClipboardSearchMode::Regex).then(|| query.to_lowercase());
         let needle = folded.as_deref().unwrap_or(query);
@@ -2077,7 +2161,7 @@ impl HistoryDatabase {
             advanced: !query.is_empty() && options.mode != ClipboardSearchMode::Exact,
         };
         if !search.advanced {
-            return self.query_clipboard_page(&search, scope, exact_fts_empty);
+            return self.query_clipboard_page(&search, scope, exact_fts_empty, source_cache);
         }
         let matcher = match options.mode {
             ClipboardSearchMode::Fuzzy => AdvancedMatch::Fuzzy(needle.chars().collect()),
@@ -2118,7 +2202,7 @@ impl HistoryDatabase {
                 },
             )
             .map_err(storage_error)?;
-        let result = self.query_clipboard_page(&search, scope, None);
+        let result = self.query_clipboard_page(&search, scope, None, source_cache);
         self.connection
             .remove_function(ADVANCED_MATCH, 1)
             .map_err(storage_error)?;
@@ -2136,6 +2220,7 @@ impl HistoryDatabase {
         search: &ClipboardSearch<'_>,
         scope: ClipboardPageScope<'_>,
         exact_fts_empty: Option<&std::cell::Cell<bool>>,
+        source_cache: Option<&SourceAppMetaHooks<'_>>,
     ) -> Result<ClipboardKeysetPage, String> {
         let ClipboardPageScope {
             direction,
@@ -2371,27 +2456,40 @@ impl HistoryDatabase {
                 .map_err(storage_error)
                 .map(|count| count as usize)
         };
-        let total_records = if needle.is_empty() && unfiltered {
-            if !self.read_only {
-                self.clipboard_total_records
-            } else {
-                let data_version: i64 = self
-                    .connection
-                    .pragma_query_value(None, "data_version", |row| row.get(0))
-                    .map_err(storage_error)?;
-                match self.read_only_total_cache.get() {
-                    Some((cached_version, cached_total)) if cached_version == data_version => {
-                        cached_total
-                    }
-                    _ => {
-                        let count = count_rows(pin, unfiltered)?;
-                        self.read_only_total_cache.set(Some((data_version, count)));
-                        count
-                    }
-                }
-            }
+        let total_records = if needle.is_empty() && unfiltered && !self.read_only {
+            self.clipboard_total_records
         } else {
-            count_rows(pin, unfiltered)?
+            let can_cache_total = self.sync_count_cache()?;
+            let cache_key = if needle.is_empty() {
+                CountCacheKey {
+                    favorites_only,
+                    bookmark_id: bookmark_id.map(str::to_owned),
+                    kind: kind.map(str::to_owned),
+                    pinned,
+                    ..CountCacheKey::unfiltered()
+                }
+            } else {
+                CountCacheKey {
+                    favorites_only,
+                    bookmark_id: bookmark_id.map(str::to_owned),
+                    kind: kind.map(str::to_owned),
+                    pinned,
+                    query: needle.to_owned(),
+                    search_options: search.options,
+                }
+            };
+            if let Some(cached) = can_cache_total
+                .then(|| self.cached_count(&cache_key))
+                .flatten()
+            {
+                cached
+            } else {
+                let count = count_rows(pin, unfiltered)?;
+                if can_cache_total {
+                    self.store_cached_count(cache_key, count);
+                }
+                count
+            }
         };
         let newer = direction == ClipboardPageDirection::Newer;
         if total_records == 0 || (newer && pinned == Some(true)) {
@@ -2753,35 +2851,53 @@ impl HistoryDatabase {
             .collect();
         source_ids.sort_unstable();
         source_ids.dedup();
-        if source_ids.len() == 1 {
-            let id = source_ids[0];
+        let total_source_ids = source_ids.len();
+        let missing_ids = if let Some(cache) = source_cache {
+            let mut missing = Vec::new();
+            for id in source_ids {
+                if let Some(cached) = (cache.lookup)(id) {
+                    sources.insert(id, cached);
+                } else {
+                    missing.push(id);
+                }
+            }
+            missing
+        } else {
+            source_ids
+        };
+        if missing_ids.len() == 1 {
+            let id = missing_ids[0];
             let json: String = self
                 .connection
                 .prepare_cached("SELECT payload FROM source_apps WHERE id=?1")
                 .map_err(storage_error)?
                 .query_row([id], |row| row.get(0))
                 .map_err(storage_error)?;
-            sources.insert(
-                id,
-                serde_json::from_str(&json).map_err(|_| "storage_corrupt")?,
-            );
-        } else if !source_ids.is_empty() {
-            let placeholders = vec!["?"; source_ids.len()].join(",");
+            let value = serde_json::from_str(&json).map_err(|_| "storage_corrupt")?;
+            let value = match source_cache {
+                Some(cache) => (cache.store)(id, value),
+                None => value,
+            };
+            sources.insert(id, value);
+        } else if !missing_ids.is_empty() {
+            let placeholders = vec!["?"; missing_ids.len()].join(",");
             let sql = format!("SELECT id, payload FROM source_apps WHERE id IN ({placeholders})");
             let mut stmt = self.connection.prepare(&sql).map_err(storage_error)?;
             let rows = stmt
-                .query_map(rusqlite::params_from_iter(source_ids.iter()), |row| {
+                .query_map(rusqlite::params_from_iter(missing_ids.iter()), |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(storage_error)?;
             for row in rows {
                 let (id, json) = row.map_err(storage_error)?;
-                sources.insert(
-                    id,
-                    serde_json::from_str(&json).map_err(|_| "storage_corrupt")?,
-                );
+                let value = serde_json::from_str(&json).map_err(|_| "storage_corrupt")?;
+                let value = match source_cache {
+                    Some(cache) => (cache.store)(id, value),
+                    None => value,
+                };
+                sources.insert(id, value);
             }
-            if sources.len() != source_ids.len() {
+            if sources.len() != total_source_ids {
                 return Err("storage_corrupt".into());
             }
         }
@@ -2808,12 +2924,134 @@ impl HistoryDatabase {
         };
         let (mut record, blob_path): (ClipboardRecord, Option<String>) = self
             .connection
-            .query_row(&sql, [id], |row| Ok((decode(row)?, row.get(10)?)))
+            .prepare_cached(&sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| Ok((decode(row)?, row.get(10)?)))
             .optional()
             .map_err(storage_error)?
             .ok_or_else(|| "not_found".to_owned())?;
         record.text = hydrate_text(self.blob_root.as_deref(), record.text, blob_path)?;
         Ok(record)
+    }
+
+    /// Reads only `(kind, hydrated_text)` without joining `source_apps` or querying bookmarks.
+    pub fn clipboard_kind_and_text(&self, id: &str) -> Result<(String, String), String> {
+        let has_blobs = self.schema_flags()?.has_external_blobs;
+        let sql = if has_blobs {
+            "SELECT r.kind,c.text,c.text_blob_path FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.id=?1"
+        } else {
+            "SELECT r.kind,c.text,NULL FROM clipboard_records r JOIN clipboard_contents c USING(sequence) WHERE r.id=?1"
+        };
+        let (kind, inline_text, blob_path): (String, String, Option<String>) = self
+            .connection
+            .prepare_cached(sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| "not_found".to_owned())?;
+        let text = hydrate_text(self.blob_root.as_deref(), inline_text, blob_path)?;
+        Ok((kind, text))
+    }
+
+    /// Lightweight media preview lookup that avoids reading or parsing `source_apps`.
+    pub fn clipboard_preview_source(&self, id: &str) -> Result<ClipboardPreviewSource, String> {
+        let schema = self.schema_flags()?;
+        let blob_col = if schema.has_external_blobs {
+            "CASE WHEN r.kind='files' THEN c.text_blob_path ELSE NULL END"
+        } else {
+            "NULL"
+        };
+        let (rep_col, join_clause) = if schema.has_file_representations {
+            (
+                "f.paths, f.image_path",
+                "LEFT JOIN clipboard_file_representations f ON f.sequence=r.sequence",
+            )
+        } else {
+            ("NULL, NULL", "")
+        };
+        let sql = format!(
+            "SELECT r.kind, r.image_path, CASE WHEN r.kind='files' THEN c.text ELSE '' END, {blob_col}, {rep_col} \
+             FROM clipboard_records r \
+             JOIN clipboard_contents c USING(sequence) \
+             {join_clause} \
+             WHERE r.id=?1"
+        );
+        let (kind, record_image_path, inline_text, blob_path, rep_paths, rep_image_path): (
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = self
+            .connection
+            .prepare_cached(&sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| "not_found".to_owned())?;
+        let rep = match (rep_paths, rep_image_path) {
+            (Some(paths_json), Some(image_path)) => {
+                if paths_json.len() > MAX_TEXT_BYTES {
+                    return Err("storage_corrupt".into());
+                }
+                let paths: Vec<String> =
+                    serde_json::from_str(&paths_json).map_err(|_| "storage_corrupt")?;
+                Some(ClipboardFileRepresentation { paths, image_path })
+            }
+            (None, None) => None,
+            _ => return Err("storage_corrupt".into()),
+        };
+        match kind.as_str() {
+            "image" => {
+                if let Some(representation) = rep {
+                    if !valid_file_representation_fields(
+                        "image",
+                        "",
+                        record_image_path.as_deref(),
+                        &representation,
+                    ) {
+                        return Err("storage_corrupt".into());
+                    }
+                    return Ok(ClipboardPreviewSource::StoredImage {
+                        relative: representation.image_path,
+                    });
+                }
+                let relative = record_image_path.ok_or("storage_corrupt")?;
+                Ok(ClipboardPreviewSource::StoredImage { relative })
+            }
+            "files" => {
+                let text = hydrate_text(self.blob_root.as_deref(), inline_text, blob_path)?;
+                if let Some(representation) = rep {
+                    if !valid_file_representation_fields(
+                        "files",
+                        &text,
+                        record_image_path.as_deref(),
+                        &representation,
+                    ) {
+                        return Err("storage_corrupt".into());
+                    }
+                    return Ok(ClipboardPreviewSource::LocalFiles {
+                        paths: representation.paths,
+                    });
+                }
+                let paths: Vec<String> =
+                    serde_json::from_str(&text).map_err(|_| "storage_corrupt")?;
+                Ok(ClipboardPreviewSource::LocalFiles { paths })
+            }
+            _ => Err("invalid_argument".into()),
+        }
     }
 
     pub fn clipboard_preview_link(&self, id: &str) -> Result<Option<String>, String> {
@@ -2823,7 +3061,9 @@ impl HistoryDatabase {
              WHERE r.id=?1 AND r.kind='text' AND r.text_subtype='link' AND octet_length(c.text)<=?2";
         let row = self
             .connection
-            .query_row(SQL, params![id, MAX_TEXT_BYTES as i64], |row| {
+            .prepare_cached(SQL)
+            .map_err(storage_error)?
+            .query_row(params![id, MAX_TEXT_BYTES as i64], |row| {
                 let blob_path: Option<String> = row.get(1)?;
                 if blob_path.is_some() {
                     return Ok((None, blob_path));
@@ -2858,7 +3098,9 @@ impl HistoryDatabase {
             "SELECT id,kind,'',is_favorite,is_pinned,image_path FROM clipboard_records WHERE id=?1"
         };
         self.connection
-            .query_row(sql, [id], |row| {
+            .prepare_cached(sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| {
                 let raw_subtype: String = row.get(2)?;
                 Ok(ClipboardRecordMeta {
                     id: row.get(0)?,
@@ -2881,12 +3123,12 @@ impl HistoryDatabase {
     ) -> Result<ClipboardRecord, String> {
         let mut record = self
             .connection
-            .query_row(
+            .prepare_cached(
                 "SELECT r.sequence,r.id,r.kind,'',r.date,r.is_favorite,r.is_pinned,a.payload,r.image_path,r.fingerprint \
                  FROM clipboard_records r LEFT JOIN source_apps a ON a.id=r.source_app_id WHERE r.id=?1",
-                [id],
-                decode,
             )
+            .map_err(storage_error)?
+            .query_row([id], decode)
             .optional()
             .map_err(storage_error)?
             .ok_or_else(|| "not_found".to_owned())?;
@@ -2962,11 +3204,11 @@ impl HistoryDatabase {
         }
         let stored: Option<Option<String>> = self
             .connection
-            .query_row(
+            .prepare_cached(
                 "SELECT c.directory_paths FROM clipboard_contents c JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='files'",
-                [id],
-                |row| row.get(0),
             )
+            .map_err(storage_error)?
+            .query_row([id], |row| row.get(0))
             .optional()
             .map_err(storage_error)?;
         let Some(Some(raw)) = stored else {
@@ -3047,21 +3289,20 @@ impl HistoryDatabase {
         id: &str,
     ) -> Result<Option<ClipboardTextFormatting>, String> {
         let has_blobs = self.schema_flags()?.has_external_blobs;
-        let row_data: Option<FormattingQueryRow> = if has_blobs {
-            self.connection.query_row(
-                "SELECT f.html,f.rtf,f.html_blob_path,f.rtf_blob_path FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
+        let sql = if has_blobs {
+            "SELECT f.html,f.rtf,f.html_blob_path,f.rtf_blob_path FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'"
         } else {
-            self.connection.query_row(
-                "SELECT f.html,f.rtf,NULL,NULL FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-        }
-        .optional()
-        .map_err(storage_error)?;
+            "SELECT f.html,f.rtf,NULL,NULL FROM clipboard_text_formatting f JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='text'"
+        };
+        let row_data: Option<FormattingQueryRow> = self
+            .connection
+            .prepare_cached(sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()
+            .map_err(storage_error)?;
         let Some((html, rtf, html_blob, rtf_blob)) = row_data else {
             return Ok(None);
         };
@@ -3092,7 +3333,9 @@ impl HistoryDatabase {
             "SELECT o.original_text FROM clipboard_ocr o JOIN clipboard_records r USING(sequence) WHERE r.id=?1 AND r.kind='image' AND o.original_text IS NOT NULL"
         };
         self.connection
-            .query_row(sql, [id], |row| row.get(0))
+            .prepare_cached(sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| row.get(0))
             .optional()
             .map_err(storage_error)
     }
@@ -3657,6 +3900,7 @@ impl HistoryDatabase {
             Ok((meta, inserted)) => {
                 if inserted {
                     self.clipboard_total_records += 1;
+                    self.invalidate_count_cache();
                 }
                 Ok(meta)
             }
@@ -3669,23 +3913,65 @@ impl HistoryDatabase {
         }
     }
 
-    pub fn clipboard_file_representation(
+    fn read_raw_file_representation(
         &self,
         id: &str,
     ) -> Result<Option<ClipboardFileRepresentation>, String> {
-        let stored: Option<(String, String)> = self.connection.query_row(
-            "SELECT f.paths,f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.id=?1",
-            [id], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional().map_err(storage_error)?;
+        let stored: Option<(String, String)> = self
+            .connection
+            .prepare_cached(
+                "SELECT f.paths,f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.id=?1",
+            )
+            .map_err(storage_error)?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(storage_error)?;
         let Some((paths, image_path)) = stored else {
             return Ok(None);
         };
         if paths.len() > MAX_TEXT_BYTES {
             return Err("storage_corrupt".into());
         }
-        let representation = ClipboardFileRepresentation {
+        Ok(Some(ClipboardFileRepresentation {
             paths: serde_json::from_str(&paths).map_err(|_| "storage_corrupt")?,
             image_path,
+        }))
+    }
+
+    pub fn clipboard_file_representation_for_fields(
+        &self,
+        id: &str,
+        kind: &str,
+        text: &str,
+        image_path: Option<&str>,
+    ) -> Result<Option<ClipboardFileRepresentation>, String> {
+        let Some(representation) = self.read_raw_file_representation(id)? else {
+            return Ok(None);
+        };
+        if !valid_file_representation_fields(kind, text, image_path, &representation) {
+            return Err("storage_corrupt".into());
+        }
+        Ok(Some(representation))
+    }
+
+    pub fn clipboard_file_representation_for_record(
+        &self,
+        record: &ClipboardRecord,
+    ) -> Result<Option<ClipboardFileRepresentation>, String> {
+        self.clipboard_file_representation_for_fields(
+            &record.id,
+            &record.kind,
+            &record.text,
+            record.image_path.as_deref(),
+        )
+    }
+
+    pub fn clipboard_file_representation(
+        &self,
+        id: &str,
+    ) -> Result<Option<ClipboardFileRepresentation>, String> {
+        let Some(representation) = self.read_raw_file_representation(id)? else {
+            return Ok(None);
         };
         let record = self.clipboard_record(id)?;
         if !valid_file_representation(&record, &representation) {
@@ -3700,9 +3986,9 @@ impl HistoryDatabase {
 
     pub fn source_app_payload(&self, id: i64) -> Result<Option<String>, String> {
         self.connection
-            .query_row("SELECT payload FROM source_apps WHERE id=?1", [id], |row| {
-                row.get::<_, String>(0)
-            })
+            .prepare_cached("SELECT payload FROM source_apps WHERE id=?1")
+            .map_err(storage_error)?
+            .query_row([id], |row| row.get::<_, String>(0))
             .optional()
             .map_err(storage_error)
     }
@@ -3830,33 +4116,82 @@ impl HistoryDatabase {
     }
 
     pub fn clipboard_detail(&self, id: &str) -> Result<crate::clipboard::ClipboardDetail, String> {
-        let record = self.clipboard_record(id)?;
+        self.clipboard_detail_with_source_id(id)
+            .map(|(detail, _)| detail)
+    }
+
+    pub fn clipboard_detail_with_source_id(
+        &self,
+        id: &str,
+    ) -> Result<(crate::clipboard::ClipboardDetail, Option<i64>), String> {
         let schema = self.schema_flags()?;
+        let blob_col = if schema.has_external_blobs {
+            "c.text_blob_path"
+        } else {
+            "NULL"
+        };
         let bookmark_col = if schema.has_bookmark_groups {
-            "bookmark_id"
+            "r.bookmark_id"
         } else {
             "NULL"
         };
         let image_file_col = if schema.has_is_image_file {
-            "is_image_file"
+            "r.is_image_file"
         } else {
             "0"
         };
+        let subtype_col = if schema.has_text_subtype {
+            "r.text_subtype"
+        } else {
+            "''"
+        };
         let sql = format!(
-            "SELECT sequence,title,{bookmark_col},{image_file_col} FROM clipboard_records WHERE id=?1"
+            "SELECT {COLUMNS},{blob_col},r.title,{bookmark_col},{image_file_col},{subtype_col},r.source_app_id \
+             FROM clipboard_records r \
+             JOIN clipboard_contents c USING(sequence) \
+             LEFT JOIN source_apps a ON a.id=r.source_app_id \
+             WHERE r.id=?1"
         );
-        let (sequence, title, legacy_bookmark_id, is_image_file_flag): (
-            i64,
-            String,
-            Option<String>,
-            i64,
-        ) = self
+        struct ClipboardDetailRow {
+            sequence: i64,
+            record: ClipboardRecord,
+            blob_path: Option<String>,
+            title: String,
+            legacy_bookmark_id: Option<String>,
+            is_image_file_flag: i64,
+            raw_subtype: String,
+            source_app_id: Option<i64>,
+        }
+        let ClipboardDetailRow {
+            sequence,
+            mut record,
+            blob_path,
+            title,
+            legacy_bookmark_id,
+            is_image_file_flag,
+            raw_subtype,
+            source_app_id,
+        } = self
             .connection
-            .query_row(&sql, [id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            .prepare_cached(&sql)
+            .map_err(storage_error)?
+            .query_row([id], |row| {
+                Ok(ClipboardDetailRow {
+                    sequence: row.get(0)?,
+                    record: decode(row)?,
+                    blob_path: row.get(10)?,
+                    title: row.get(11)?,
+                    legacy_bookmark_id: row.get(12)?,
+                    is_image_file_flag: row.get(13)?,
+                    raw_subtype: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+                    source_app_id: row.get(15)?,
+                })
             })
-            .map_err(storage_error)?;
-        let bookmark_ids = if schema.has_record_bookmarks {
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| "not_found".to_owned())?;
+        record.text = hydrate_text(self.blob_root.as_deref(), record.text, blob_path)?;
+        let bookmark_ids = if record.is_favorite && schema.has_record_bookmarks {
             let mut stmt = self
                 .connection
                 .prepare_cached(
@@ -3887,35 +4222,43 @@ impl HistoryDatabase {
                     .map_err(|_| "storage_corrupt")?;
                 crate::clipboard::is_single_image_file_record(&record.text, dirs_json.as_deref())
             };
-        let text_subtype = (record.kind == "text")
-            .then(|| crate::clipboard::classify::classify_text_subtype(&record.text))
-            .flatten()
-            .map(str::to_string);
-        Ok(crate::clipboard::ClipboardDetail {
-            title,
-            character_count: (record.kind == "text").then(|| record.text.chars().count()),
-            image_index_status: None,
-            ocr_text: None,
-            open_target_kind: None,
-            id: record.id,
-            date: record.date,
-            is_favorite: record.is_favorite,
-            bookmark_id,
-            bookmark_ids,
-            is_pinned: record.is_pinned,
-            source_app: record.source_app,
-            image_path: record.image_path,
-            text: record.text,
-            kind: record.kind,
-            text_subtype,
-            width: None,
-            height: None,
-            size: None,
-            files: Vec::new(),
-            files_total_count: None,
-            has_existing_file: None,
-            is_image_file,
-        })
+        let text_subtype = if record.kind == "text" {
+            if schema.has_text_subtype {
+                (!raw_subtype.is_empty()).then_some(raw_subtype)
+            } else {
+                crate::clipboard::classify::classify_text_subtype(&record.text).map(str::to_string)
+            }
+        } else {
+            None
+        };
+        Ok((
+            crate::clipboard::ClipboardDetail {
+                title,
+                character_count: (record.kind == "text").then(|| record.text.chars().count()),
+                image_index_status: None,
+                ocr_text: None,
+                open_target_kind: None,
+                id: record.id,
+                date: record.date,
+                is_favorite: record.is_favorite,
+                bookmark_id,
+                bookmark_ids,
+                is_pinned: record.is_pinned,
+                source_app: record.source_app,
+                image_path: record.image_path,
+                text: record.text,
+                kind: record.kind,
+                text_subtype,
+                width: None,
+                height: None,
+                size: None,
+                files: Vec::new(),
+                files_total_count: None,
+                has_existing_file: None,
+                is_image_file,
+            },
+            source_app_id,
+        ))
     }
 
     pub fn clipboard_edit(
@@ -4321,7 +4664,8 @@ impl HistoryDatabase {
         if id.is_empty() || id.len() > 160 || id.contains('\0') {
             return Err("invalid_argument".into());
         }
-        if !self.schema_flags()?.has_bookmark_groups {
+        let schema = self.schema_flags()?;
+        if !schema.has_bookmark_groups {
             return Err("not_found".into());
         }
         let exists: bool = self
@@ -4333,8 +4677,7 @@ impl HistoryDatabase {
         if !exists {
             return Err("not_found".into());
         }
-        let has_record_bookmarks = self.schema_flags()?.has_record_bookmarks;
-        let count: i64 = if has_record_bookmarks {
+        let count: i64 = if schema.has_record_bookmarks {
             self.connection
                 .prepare_cached(
                     "SELECT count(*) FROM clipboard_record_bookmarks WHERE bookmark_id=?1",
@@ -4528,6 +4871,7 @@ impl HistoryDatabase {
             .map_err(storage_error)?;
         tx.commit().map_err(storage_error)?;
         self.clipboard_total_records = self.clipboard_total_records.saturating_sub(removed);
+        self.invalidate_count_cache();
         Ok((
             removed,
             had_files,
@@ -4901,6 +5245,7 @@ impl HistoryDatabase {
                     .map_err(storage_error)?;
                 transaction.commit().map_err(storage_error)?;
                 self.clipboard_total_records = self.clipboard_total_records.saturating_sub(1);
+                self.invalidate_count_cache();
                 Ok(())
             }
             _ => Err("invalid_argument".into()),
@@ -5282,11 +5627,11 @@ impl HistoryDatabase {
     pub fn clipboard_latest_unpinned_text_summary(&self) -> Result<Option<String>, String> {
         let row: Option<(String, String)> = self
             .connection
-            .query_row(
+            .prepare_cached(
                 "SELECT kind, summary FROM clipboard_records WHERE is_pinned = 0 ORDER BY created_at DESC, sequence DESC LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
             )
+            .map_err(storage_error)?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
             .map_err(storage_error)?;
         Ok(match row {
@@ -5508,6 +5853,7 @@ impl HistoryDatabase {
         persist_limit(&transaction, policy, expected)?;
         transaction.commit().map_err(storage_error)?;
         self.clipboard_total_records = self.clipboard_total_records.saturating_sub(outcome.removed);
+        self.invalidate_count_cache();
         Ok(outcome)
     }
 
@@ -5628,6 +5974,7 @@ impl HistoryDatabase {
         }
         transaction.commit().map_err(storage_error)?;
         self.clipboard_total_records = self.clipboard_total_records.saturating_sub(outcome.removed);
+        self.invalidate_count_cache();
         Ok(StorageCleanupApplyOutcome {
             removed: outcome.removed,
             unreferenced_images: outcome.unreferenced_images,
@@ -5787,11 +6134,9 @@ impl HistoryDatabase {
     pub fn clipboard_capture_enabled(&self) -> Result<bool, String> {
         let value: String = self
             .connection
-            .query_row(
-                "SELECT value FROM preferences WHERE key='clipboard_capture'",
-                [],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT value FROM preferences WHERE key='clipboard_capture'")
+            .map_err(storage_error)?
+            .query_row([], |row| row.get(0))
             .map_err(storage_error)?;
         match value.as_str() {
             "true" => Ok(true),
@@ -5812,11 +6157,30 @@ impl HistoryDatabase {
 
     pub fn preference(&self, key: &str) -> Result<Option<String>, String> {
         self.connection
-            .query_row("SELECT value FROM preferences WHERE key=?1", [key], |row| {
-                row.get(0)
-            })
+            .prepare_cached("SELECT value FROM preferences WHERE key=?1")
+            .map_err(storage_error)?
+            .query_row([key], |row| row.get(0))
             .optional()
             .map_err(storage_error)
+    }
+
+    /// Loads all preference entries in a single query for cold-start initialization.
+    pub fn all_preferences(&self) -> Result<std::collections::HashMap<String, String>, String> {
+        let mut stmt = self
+            .connection
+            .prepare_cached("SELECT key, value FROM preferences")
+            .map_err(storage_error)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage_error)?;
+        let mut prefs = std::collections::HashMap::new();
+        for row in rows {
+            let (key, value) = row.map_err(storage_error)?;
+            prefs.insert(key, value);
+        }
+        Ok(prefs)
     }
 
     pub fn reset_shortcut_group(
@@ -7720,7 +8084,7 @@ mod tests {
         db.clipboard_edit("orphan-row", "PhantomTitle", None)
             .unwrap();
 
-        // Simulate external SQLite seeding or drift:
+        // Simulate external SQLite seeding or drift from a pre-VERSION database so open() runs reconciliation:
         // 1) missing-row has a Chinese title in clipboard_records but no clipboard_titles row
         // 2) stale-unicode has updated Unicode title but stale search_folded
         // 3) orphan-row had title cleared directly in clipboard_records but remains in clipboard_titles
@@ -7741,6 +8105,9 @@ mod tests {
                 "UPDATE clipboard_records SET title='' WHERE id='orphan-row'",
                 [],
             )
+            .unwrap();
+        db.connection
+            .pragma_update(None, "user_version", 26)
             .unwrap();
         drop(db);
 
@@ -10942,6 +11309,87 @@ mod tests {
     }
 
     #[test]
+    fn source_app_meta_cache_hooks_skip_sqlite_read_and_json_parse_on_hits() {
+        use std::sync::{Arc, Mutex};
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let mut rec = record("cached-src", "hello world");
+        rec.source_app = Some(serde_json::json!({
+            "bundleId": "com.example.Cached",
+            "name": "Cached App",
+            "iconDataUrl": "data:image/png;base64,iVBORw0KGgo="
+        }));
+        db.clipboard_insert(&rec).unwrap();
+
+        let cache: Arc<Mutex<std::collections::HashMap<i64, serde_json::Value>>> =
+            Arc::new(Mutex::new(std::collections::HashMap::new()));
+        let store_calls = std::sync::atomic::AtomicUsize::new(0);
+        let lookup = |id: i64| cache.lock().unwrap().get(&id).cloned();
+        let store = |id: i64, mut value: serde_json::Value| {
+            store_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "iconDataUrl".into(),
+                    serde_json::Value::String(format!("nami-media://localhost/icon/{id}")),
+                );
+            }
+            cache.lock().unwrap().insert(id, value.clone());
+            value
+        };
+        let hooks = SourceAppMetaHooks {
+            lookup: &lookup,
+            store: &store,
+        };
+
+        let first = db
+            .clipboard_keyset_page_with_source_cache(
+                "",
+                false,
+                None,
+                None,
+                None,
+                10,
+                ClipboardSearchOptions::default(),
+                ClipboardPageDirection::Older,
+                None,
+                Some(&hooks),
+            )
+            .unwrap();
+        assert_eq!(store_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let source_id = first.page.records[0].source_app_id.unwrap();
+        assert_eq!(
+            first.page.sources[&source_id]["iconDataUrl"].as_str(),
+            Some(format!("nami-media://localhost/icon/{source_id}").as_str())
+        );
+
+        // Corrupt the DB payload to prove the second query hits the cache and skips DB read/parse.
+        db.connection
+            .execute(
+                "UPDATE source_apps SET payload='not-json' WHERE id=?1",
+                [source_id],
+            )
+            .unwrap();
+        let second = db
+            .clipboard_keyset_page_with_source_cache(
+                "",
+                false,
+                None,
+                None,
+                None,
+                10,
+                ClipboardSearchOptions::default(),
+                ClipboardPageDirection::Older,
+                None,
+                Some(&hooks),
+            )
+            .unwrap();
+        assert_eq!(store_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            second.page.sources[&source_id]["iconDataUrl"].as_str(),
+            Some(format!("nami-media://localhost/icon/{source_id}").as_str())
+        );
+    }
+
+    #[test]
     fn exact_blob_instr_preserves_multibyte_utf8_and_case_folding() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
         db.clipboard_insert(&record("cjk", "海浪波涛 Alpha"))
@@ -11515,7 +11963,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &broad_budget, None)
+            db.clipboard_page_for_mode("text", options, scope, &broad_budget, None, None)
                 .unwrap_err(),
             "clipboard_search_too_broad"
         );
@@ -11529,7 +11977,7 @@ mod tests {
             timed_out: AtomicBool::new(false),
         }));
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &timeout_budget, None)
+            db.clipboard_page_for_mode("text", options, scope, &timeout_budget, None, None)
                 .unwrap_err(),
             "clipboard_search_timeout"
         );
@@ -11540,7 +11988,7 @@ mod tests {
             .unwrap();
         let fresh_budget = OnceCell::new();
         assert_eq!(
-            db.clipboard_page_for_mode("text", options, scope, &fresh_budget, None)
+            db.clipboard_page_for_mode("text", options, scope, &fresh_budget, None, None)
                 .unwrap_err(),
             "storage_unavailable"
         );
@@ -12251,7 +12699,8 @@ mod tests {
                      ('g-olive', 'GreenTag', 'olive', 0, 1),
                      ('g-indigo', 'BlueTag', 'indigo', 1, 2),
                      ('g-brown', 'BrownTag', 'brown', 2, 3),
-                     ('g-slate', 'GrayTag', 'slate', 3, 4);",
+                     ('g-slate', 'GrayTag', 'slate', 3, 4);
+                     PRAGMA user_version=26;",
                 )
                 .unwrap();
         }

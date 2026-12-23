@@ -692,6 +692,22 @@ pub fn file_preview_summary_with_options(
     known_dirs: &[String],
     image_file_preview: bool,
 ) -> Result<(FilesPreviewSummary, Vec<FileIconTarget>), String> {
+    file_preview_summary_with_options_and_meta(text, known_dirs, image_file_preview)
+        .map(|(summary, targets, _)| (summary, targets))
+}
+
+pub fn file_preview_summary_with_options_and_meta(
+    text: &str,
+    known_dirs: &[String],
+    image_file_preview: bool,
+) -> Result<
+    (
+        FilesPreviewSummary,
+        Vec<FileIconTarget>,
+        Option<std::fs::Metadata>,
+    ),
+    String,
+> {
     let paths: Vec<String> = serde_json::from_str(text).map_err(|_| "storage_corrupt")?;
     if paths.is_empty() || paths.len() > MAX_FILE_COUNT {
         return Err("storage_corrupt".into());
@@ -708,9 +724,13 @@ pub fn file_preview_summary_with_options(
     let mut entries = Vec::with_capacity(preview_len);
     let mut has_files = false;
     let mut has_folders = false;
+    let mut single_meta: Option<std::fs::Metadata> = None;
 
-    for path in paths.iter().take(preview_len) {
-        let entry = build_file_entry(path.clone(), &known_dir_set)?;
+    for (idx, path) in paths.iter().take(preview_len).enumerate() {
+        let (entry, meta) = build_file_entry_with_meta(path.clone(), &known_dir_set)?;
+        if total_count == 1 && idx == 0 {
+            single_meta = meta;
+        }
         if entry.is_dir {
             has_folders = true;
         } else {
@@ -802,6 +822,7 @@ pub fn file_preview_summary_with_options(
             stack_icons: Vec::new(),
         },
         stack_targets,
+        single_meta,
     ))
 }
 
@@ -862,21 +883,37 @@ pub fn file_entries_page_from_paths(
     limit: usize,
     known_dirs: &[String],
 ) -> Result<FileEntriesPage, String> {
+    file_entries_page_from_paths_with_meta(paths, offset, limit, known_dirs).map(|(page, _)| page)
+}
+
+pub fn file_entries_page_from_paths_with_meta(
+    paths: &[String],
+    offset: usize,
+    limit: usize,
+    known_dirs: &[String],
+) -> Result<(FileEntriesPage, Vec<Option<std::fs::Metadata>>), String> {
     validate_file_paths(paths)?;
     let total_count = paths.len();
     let bounded_limit = limit.clamp(1, DETAIL_FILES_MAX_PAGE_SIZE);
     let start = offset.min(total_count);
     let end = start.saturating_add(bounded_limit).min(total_count);
     let known_dir_set: HashSet<&str> = known_dirs.iter().map(String::as_str).collect();
-    let mut entries = Vec::with_capacity(end.saturating_sub(start));
+    let capacity = end.saturating_sub(start);
+    let mut entries = Vec::with_capacity(capacity);
+    let mut metas = Vec::with_capacity(capacity);
     for path in &paths[start..end] {
-        entries.push(build_file_entry(path.clone(), &known_dir_set)?);
+        let (entry, meta) = build_file_entry_with_meta(path.clone(), &known_dir_set)?;
+        entries.push(entry);
+        metas.push(meta);
     }
-    Ok(FileEntriesPage {
-        entries,
-        total_count,
-        has_more: end < total_count,
-    })
+    Ok((
+        FileEntriesPage {
+            entries,
+            total_count,
+            has_more: end < total_count,
+        },
+        metas,
+    ))
 }
 
 /// Early-stopping existence probe for paths beyond the initial detail page,
@@ -1146,7 +1183,15 @@ pub fn is_likely_svg(bytes: &[u8]) -> bool {
     )
 }
 
+#[cfg(test)]
 fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileEntry, String> {
+    build_file_entry_with_meta(path, known_dir_set).map(|(entry, _)| entry)
+}
+
+fn build_file_entry_with_meta(
+    path: String,
+    known_dir_set: &HashSet<&str>,
+) -> Result<(FileEntry, Option<std::fs::Metadata>), String> {
     let file = Path::new(&path);
     if !file.is_absolute() || path.contains('\0') {
         return Err("storage_corrupt".into());
@@ -1176,22 +1221,25 @@ fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileE
     } else {
         None
     };
-    Ok(FileEntry {
-        name: file
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or(&path)
-            .to_owned(),
-        path,
-        exists,
-        is_dir,
-        is_image,
-        previewable: None,
-        text_previewable: None,
-        access_denied,
-        mtime_ms,
-        icon_data_url: None,
-    })
+    Ok((
+        FileEntry {
+            name: file
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or(&path)
+                .to_owned(),
+            path,
+            exists,
+            is_dir,
+            is_image,
+            previewable: None,
+            text_previewable: None,
+            access_denied,
+            mtime_ms,
+            icon_data_url: None,
+        },
+        metadata,
+    ))
 }
 
 fn file_entries_from_paths_with_limit(
@@ -1206,7 +1254,7 @@ fn file_entries_from_paths_with_limit(
     paths
         .into_iter()
         .take(limit)
-        .map(|path| build_file_entry(path, &known_dir_set))
+        .map(|path| build_file_entry_with_meta(path, &known_dir_set).map(|(entry, _)| entry))
         .collect()
 }
 

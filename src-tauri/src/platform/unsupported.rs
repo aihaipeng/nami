@@ -149,6 +149,12 @@ pub fn target_focused(_: Target) -> bool {
 pub fn clipboard_version() -> i64 {
     0
 }
+#[allow(dead_code)]
+pub(crate) fn hid_idle_duration() -> Option<std::time::Duration> {
+    None
+}
+#[allow(dead_code)]
+pub(crate) fn set_frontmost_clipboard_observer(_observer: impl Fn(i64) + Send + Sync + 'static) {}
 pub fn write_text(_: &str) -> Result<i64, (&'static str, Option<i64>)> {
     Err((UNAVAILABLE, None))
 }
@@ -333,10 +339,36 @@ pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
     work();
 }
 
+#[allow(dead_code)]
+pub fn file_icon_ext_route(
+    _: &str,
+    _: bool,
+    _: bool,
+    _: Option<&std::fs::Metadata>,
+) -> Option<Option<String>> {
+    None
+}
+
+#[allow(dead_code)]
+pub fn file_icon_png_with_metadata(
+    _: &str,
+    _: bool,
+    _: bool,
+    _: Option<&std::fs::Metadata>,
+) -> Option<Vec<u8>> {
+    None
+}
+
+pub fn file_icon_png_for_extension(_: &str, _: bool) -> Option<Vec<u8>> {
+    None
+}
+
+#[allow(dead_code)]
 pub fn file_icon_data_url(_: &str, _: bool, _: bool) -> Option<String> {
     None
 }
 
+#[allow(dead_code)]
 pub fn file_icon_data_url_for_extension(_: &str, _: bool) -> Option<String> {
     None
 }
