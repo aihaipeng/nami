@@ -70,6 +70,16 @@ export type SettingsPage =
   | 'data'
   | 'about';
 
+export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
+  general: 571,
+  appearance: 832,
+  clipboard: 818,
+  ignore: 560,
+  translation: 570,
+  data: 487,
+  about: 500,
+};
+
 const TABS: readonly { value: SettingsPage; titleKey: MessageKey; icon: typeof SettingsIcon }[] = [
   { value: 'general', titleKey: 'general', icon: SettingsIcon },
   { value: 'appearance', titleKey: 'appearancePage', icon: Palette },
@@ -189,6 +199,14 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pendingHeadingFocus = useRef(false);
   const pendingRevealKey = useRef<string | null>(initialTarget.revealKey ?? null);
+  const readySentRef = useRef(false);
+  const lastReportedHeightRef = useRef<number | null>(null);
+  const hasSwitchedPageRef = useRef(false);
+  const resizeLockTimerRef = useRef<number | null>(null);
+  const initialPageRef = useRef(page);
+  if (page !== initialPageRef.current) {
+    hasSwitchedPageRef.current = true;
+  }
   const storageTasksRef = useRef<StorageTaskStore | null>(null);
   if (!storageTasksRef.current) storageTasksRef.current = new StorageTaskStore();
   const storageTasks = storageTasksRef.current;
@@ -215,7 +233,10 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const notifyReady = () => {
       if (notified) return;
       notified = true;
-      void invoke('settings_ready').catch(() => {});
+      const height = SETTINGS_PAGE_HEIGHTS[pageRef.current];
+      readySentRef.current = true;
+      lastReportedHeightRef.current = height;
+      void invoke('settings_ready', { height }).catch(() => {});
     };
     raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(notifyReady);
@@ -223,11 +244,34 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const timer = window.setTimeout(notifyReady, 32);
     return () => {
       notified = true;
+      readySentRef.current = false;
+      lastReportedHeightRef.current = null;
       window.cancelAnimationFrame(raf1);
       window.cancelAnimationFrame(raf2);
       window.clearTimeout(timer);
     };
   }, [native]);
+
+  useLayoutEffect(() => {
+    if (!native || !readySentRef.current) return;
+    const nextHeight = SETTINGS_PAGE_HEIGHTS[page];
+    if (lastReportedHeightRef.current === nextHeight) return;
+    lastReportedHeightRef.current = nextHeight;
+    contentRef.current?.setAttribute('data-resizing', 'true');
+    if (resizeLockTimerRef.current !== null) window.clearTimeout(resizeLockTimerRef.current);
+    resizeLockTimerRef.current = window.setTimeout(() => {
+      resizeLockTimerRef.current = null;
+      contentRef.current?.removeAttribute('data-resizing');
+    }, 260);
+    void invoke('settings_resize_height', { height: nextHeight }).catch(() => {});
+    return () => {
+      if (resizeLockTimerRef.current !== null) {
+        window.clearTimeout(resizeLockTimerRef.current);
+        resizeLockTimerRef.current = null;
+      }
+      contentRef.current?.removeAttribute('data-resizing');
+    };
+  }, [native, page]);
 
   useEffect(() => {
     if (!native) return;
@@ -489,7 +533,11 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       role="region"
       aria-labelledby="settings-page-title"
     >
-      <div className="settings-page">
+      <div
+        className="settings-page"
+        data-page={page}
+        data-entering={hasSwitchedPageRef.current ? 'true' : undefined}
+      >
         <h1 id="settings-page-title" ref={headingRef} tabIndex={-1} className="sr-only">{pageTitle}</h1>
 
         {page === 'general' && <div className="settings-sections">

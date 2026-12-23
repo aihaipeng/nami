@@ -368,9 +368,15 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
 }
 
 #[tauri::command]
-pub fn settings_ready(window: Webview, app: AppHandle) -> Result<(), String> {
+pub fn settings_ready(window: Webview, app: AppHandle, height: Option<f64>) -> Result<(), String> {
     authorize(&window, &["settings"])?;
-    windows::mark_settings_ready(&app)
+    windows::mark_settings_ready(&app, height)
+}
+
+#[tauri::command]
+pub fn settings_resize_height(window: Webview, app: AppHandle, height: f64) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    windows::resize_settings_height(&app, height)
 }
 
 #[tauri::command]

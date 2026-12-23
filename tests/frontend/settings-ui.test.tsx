@@ -793,6 +793,68 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
   });
 
+  it('uses fixed per-tab settings heights, deduplicates equal heights, ignores sub-tab changes, and centers About cleanly', async () => {
+    const style = document.createElement('style');
+    style.textContent = SETTINGS_CSS;
+    document.head.appendChild(style);
+    try {
+      await mount('settings');
+      // Initial mount (General -> 571) skips fade-in animation so opening is instant.
+      expect(document.querySelector('.settings-page')?.getAttribute('data-entering')).toBeNull();
+      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 571 }]]));
+      expect(calls('settings_resize_height')).toHaveLength(0);
+
+      // Switching to About uses its taller fixed height (500), fades in, hides scrollbar during resize, and vertically centers.
+      fireEvent.click(screen.getByRole('button', { name: 'About' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toEqual([['settings_resize_height', { height: 500 }]]));
+      const aboutPage = document.querySelector<HTMLElement>('.settings-page')!;
+      expect(aboutPage.dataset.page).toBe('about');
+      expect(aboutPage.dataset.entering).toBe('true');
+      expect(getComputedStyle(aboutPage).display).toBe('flex');
+      expect(getComputedStyle(aboutPage).justifyContent).toBe('center');
+      expect(getComputedStyle(aboutPage).animationName).toBe('settings-page-enter');
+      const aboutContent = document.querySelector<HTMLElement>('.settings-content')!;
+      expect(aboutContent.dataset.resizing).toBe('true');
+      expect(getComputedStyle(aboutContent).overflow).toBe('hidden');
+      await waitFor(() => expect(aboutContent.getAttribute('data-resizing')).toBeNull(), { timeout: 600 });
+
+      // Switching to Ignore sets fixed 560px; changing Ignore sub-tabs never resizes the window.
+      fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toEqual([
+        ['settings_resize_height', { height: 500 }],
+        ['settings_resize_height', { height: 560 }],
+      ]));
+      const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
+      fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
+      fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Text Regex' }));
+      await act(async () => { await flushFrames(); await flushFrames(); });
+      expect(calls('settings_resize_height')).toHaveLength(2);
+
+      // Remaining tabs report exact fixed heights with uniform bottom padding, and re-clicking the active tab deduplicates IPC.
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(3));
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 832 }]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(4));
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 818 }]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(5));
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 570 }]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(6));
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 487 }]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      await act(async () => { await flushFrames(); await flushFrames(); });
+      expect(calls('settings_resize_height')).toHaveLength(6);
+    } finally {
+      style.remove();
+    }
+  });
+
   it('formats shortcut registration error tokens and adapts fallback hint when menu bar icon is hidden', async () => {
     bridge.snapshot.shortcutErrors = ['control+Backquote'];
     bridge.snapshot.showInMenuBar = true;
@@ -1090,7 +1152,7 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
       const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo')!;
       expect(getComputedStyle(aboutLogo).display).toBe('block');
-      expect(getComputedStyle(aboutLogo).width).toBe('184px');
+      expect(getComputedStyle(aboutLogo).width).toBe('196px');
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(240, 240, 242)');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(22, 23, 26)');
