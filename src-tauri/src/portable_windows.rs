@@ -52,6 +52,18 @@ pub fn sync_theme(_app: &AppHandle) {}
 
 pub fn sync_window_opacity(_app: &AppHandle) {}
 
+fn settings_initial_height_for_page(page: Option<&str>) -> f64 {
+    match page {
+        Some("appearance" | "smartViews") => 832.0,
+        Some("clipboard" | "capture" | "interaction") => 818.0,
+        Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 560.0,
+        Some("translation" | "translationPage") => 570.0,
+        Some("data" | "storage") => 487.0,
+        Some("about") => 500.0,
+        _ => 571.0,
+    }
+}
+
 fn any_nami_window_focused(app: &AppHandle) -> bool {
     ["clipboard", "translation", "settings"]
         .into_iter()
@@ -113,6 +125,9 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             )
         }
         "settings" => {
+            let initial_settings_page =
+                nami::lock_or_recover(&app.state::<AppState>().pending_settings_page).clone();
+            let desired_height = settings_initial_height_for_page(initial_settings_page.as_deref());
             let visible = app
                 .primary_monitor()
                 .ok()
@@ -122,15 +137,16 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
                 _ => 580.0,
             };
-            let height = match visible.map(|s| s.height) {
-                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).clamp(520.0, 830.0).floor(),
-                _ => 830.0,
+            let max_h = match visible.map(|s| s.height) {
+                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).max(460.0).floor(),
+                _ => 840.0,
             };
-            (width, height, 540.0, 520.0)
+            let height = desired_height.ceil().clamp(460.0, max_h);
+            (width, height, 540.0, 460.0)
         }
         _ => return Err("invalid_argument".into()),
     };
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .on_navigation(crate::is_allowed_app_navigation)
         .title(if label == "settings" {
             settings_title(app)
@@ -143,9 +159,13 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         .transparent(false)
         .visible(false)
         .focused(false)
-        .center()
-        .build()
-        .map_err(|_| "window_create")?;
+        .center();
+    let builder = if label == "settings" {
+        builder.resizable(false).maximizable(false)
+    } else {
+        builder
+    };
+    let window = builder.build().map_err(|_| "window_create")?;
     let window = window.as_ref().window();
     if label == "settings" {
         app.state::<AppState>()
@@ -633,18 +653,66 @@ fn schedule_settings_presentation(
     Ok(())
 }
 
-pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
+fn apply_portable_settings_height(app: &AppHandle, height: f64, center_if_hidden: bool) {
+    let Some(window) = app.get_window("settings") else {
+        return;
+    };
+    let visible = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.work_area().size.to_logical::<f64>(m.scale_factor()));
+    let width = match visible.map(|s| s.width) {
+        Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
+        _ => 580.0,
+    };
+    let max_h = match visible.map(|s| s.height) {
+        Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).max(460.0).floor(),
+        _ => 840.0,
+    };
+    let clamped = height.ceil().clamp(460.0, max_h);
+    let _ = window.set_size(LogicalSize::new(width, clamped));
+    if center_if_hidden && !window.is_visible().unwrap_or(false) {
+        let _ = window.center();
+    }
+}
+
+pub fn resize_settings_height(app: &AppHandle, height: f64) -> Result<(), String> {
+    if !height.is_finite() || height <= 0.0 {
+        return Err("invalid_argument".into());
+    }
+    if !app.state::<AppState>().settings_can_present() {
+        return Ok(());
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        apply_portable_settings_height(&handle, height, false);
+    })
+    .map_err(|_| "window_resize".to_owned())
+}
+
+pub fn mark_settings_ready(app: &AppHandle, height: Option<f64>) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !state.settings_can_present() {
         return Ok(());
     }
+    let valid_height = height.filter(|v| v.is_finite() && *v > 0.0);
     state.settings_ready.store(true, Ordering::SeqCst);
     if !state.settings_pending_show.swap(false, Ordering::SeqCst) {
+        if let Some(h) = valid_height {
+            return resize_settings_height(app, h);
+        }
         return Ok(());
     }
     state
         .settings_show_generation
         .fetch_add(1, Ordering::SeqCst);
+    if let Some(h) = valid_height {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            apply_portable_settings_height(&handle, h, true);
+        });
+    }
     present_settings_on_main(app)
 }
 

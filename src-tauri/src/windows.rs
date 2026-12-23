@@ -27,10 +27,22 @@ use tauri::{
 const STAGE_DETAIL_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
 const SETTINGS_DEFAULT_WIDTH: f64 = 580.0;
-const SETTINGS_DEFAULT_HEIGHT: f64 = 830.0;
+const SETTINGS_DEFAULT_HEIGHT: f64 = 840.0;
 const SETTINGS_MIN_WIDTH: f64 = 540.0;
-const SETTINGS_MIN_HEIGHT: f64 = 520.0;
+const SETTINGS_MIN_HEIGHT: f64 = 460.0;
 const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
+
+fn settings_initial_height_for_page(page: Option<&str>) -> f64 {
+    match page {
+        Some("appearance" | "smartViews") => 832.0,
+        Some("clipboard" | "capture" | "interaction") => 818.0,
+        Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 560.0,
+        Some("translation" | "translationPage") => 570.0,
+        Some("data" | "storage") => 487.0,
+        Some("about") => 500.0,
+        _ => 571.0,
+    }
+}
 
 fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
     match visible {
@@ -47,6 +59,45 @@ fn resolve_settings_default_width(visible_width: Option<f64>) -> f64 {
 
 fn resolve_settings_default_height(visible_height: Option<f64>) -> f64 {
     resolve_settings_default_dimension(visible_height, SETTINGS_MIN_HEIGHT, SETTINGS_DEFAULT_HEIGHT)
+}
+
+fn resolve_settings_target_height(desired: f64, visible_height: Option<f64>) -> f64 {
+    if !desired.is_finite() || desired <= 0.0 {
+        return resolve_settings_default_height(visible_height);
+    }
+    let max_height = match visible_height {
+        Some(value) if value.is_finite() && value > 0.0 => (value - SETTINGS_SCREEN_MARGIN)
+            .max(SETTINGS_MIN_HEIGHT)
+            .floor(),
+        _ => SETTINGS_DEFAULT_HEIGHT,
+    };
+    desired.ceil().clamp(SETTINGS_MIN_HEIGHT, max_height)
+}
+
+fn compute_top_anchored_frame(
+    current: NSRect,
+    target_frame_height: f64,
+    visible: Option<NSRect>,
+) -> Option<NSRect> {
+    if (target_frame_height - current.size.height).abs() < 1.0 {
+        return None;
+    }
+    let top_y = current.origin.y + current.size.height;
+    let mut new_y = top_y - target_frame_height;
+    if let Some(vis) = visible {
+        let min_y = vis.origin.y + 8.0;
+        let max_top = vis.origin.y + vis.size.height - 8.0;
+        if new_y < min_y {
+            new_y = min_y;
+        }
+        if new_y + target_frame_height > max_top {
+            new_y = (max_top - target_frame_height).max(vis.origin.y);
+        }
+    }
+    Some(NSRect::new(
+        NSPoint::new(current.origin.x, new_y),
+        NSSize::new(current.size.width, target_frame_height),
+    ))
 }
 
 fn primary_monitor_visible_size(app: &AppHandle) -> Option<(f64, f64)> {
@@ -3115,8 +3166,8 @@ const CLIPBOARD_READY_FALLBACK_MS: u64 = 300;
 
 fn settings_window_background_rgba(dark: bool) -> [f64; 4] {
     if dark {
-        // Matches --s-page-bg (#1e1f22)
-        [30.0 / 255.0, 31.0 / 255.0, 34.0 / 255.0, 1.0]
+        // Matches --s-page-bg (#161617)
+        [22.0 / 255.0, 22.0 / 255.0, 23.0 / 255.0, 1.0]
     } else {
         // Matches --s-page-bg (#f4f4f6)
         [244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, 1.0]
@@ -3386,6 +3437,12 @@ fn create_on_main(
     if label != "settings" {
         ensure_app_blur_observer(app, marker);
     }
+    let initial_settings_page = if label == "settings" {
+        nami::lock_or_recover(&app.state::<AppState>().pending_settings_page).clone()
+    } else {
+        None
+    };
+    let target_settings_height = settings_initial_height_for_page(initial_settings_page.as_deref());
     let (width, height) = match label {
         "translation" => {
             let state = app.state::<AppState>();
@@ -3404,7 +3461,7 @@ fn create_on_main(
             let visible = primary_monitor_visible_size(app);
             (
                 resolve_settings_default_width(visible.map(|(w, _)| w)),
-                resolve_settings_default_height(visible.map(|(_, h)| h)),
+                resolve_settings_target_height(target_settings_height, visible.map(|(_, h)| h)),
             )
         }
         _ => return Err("invalid_argument".into()),
@@ -3444,6 +3501,8 @@ fn create_on_main(
     let builder = if label == "settings" {
         builder
             .center()
+            .resizable(false)
+            .maximizable(false)
             .disable_drag_drop_handler()
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
@@ -3464,9 +3523,26 @@ fn create_on_main(
         app.state::<AppState>()
             .settings_ready
             .store(false, Ordering::SeqCst);
+        if let Ok(native) = window.ns_window() {
+            unsafe {
+                let native = native.cast::<AnyObject>();
+                // Disable fullscreen (clear Primary/Auxiliary, set FullScreenNone = 1 << 9).
+                let behavior: usize = objc2::msg_send![native, collectionBehavior];
+                let cleared = behavior & !((1usize << 7) | (1usize << 8));
+                let _: () =
+                    objc2::msg_send![native, setCollectionBehavior: cleared | (1usize << 9)];
+                // Ensure the green zoom traffic-light button is visibly disabled.
+                let zoom_button: *mut AnyObject =
+                    objc2::msg_send![native, standardWindowButton: 2usize];
+                if !zoom_button.is_null() {
+                    let _: () = objc2::msg_send![zoom_button, setEnabled: false];
+                }
+            }
+        }
         if let Some(frame) = platform::window_screen_visible_frame(&window) {
             let clamped_width = resolve_settings_default_width(Some(frame.width));
-            let clamped_height = resolve_settings_default_height(Some(frame.height));
+            let clamped_height =
+                resolve_settings_target_height(target_settings_height, Some(frame.height));
             if (clamped_width - width).abs() >= 1.0 || (clamped_height - height).abs() >= 1.0 {
                 let _ = window.set_size(LogicalSize::new(clamped_width, clamped_height));
                 let _ = window.center();
@@ -3547,6 +3623,7 @@ fn create_on_main(
             }
         }
         WindowEvent::Destroyed if owned_label == "settings" => {
+            let _ = cancel_settings_height_animation();
             let state = handle.state::<AppState>();
             state.settings_wk_view.store(0, Ordering::SeqCst);
             state.settings_destroying.store(false, Ordering::SeqCst);
@@ -5650,25 +5727,464 @@ fn schedule_settings_presentation(
     Ok(())
 }
 
-pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
+const SETTINGS_HEIGHT_ANIM_DURATION: f64 = 0.24;
+const SETTINGS_HEIGHT_ANIM_MAX_FPS: f64 = 120.0;
+
+static SETTINGS_HEIGHT_ANIM_REV: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    static SETTINGS_HEIGHT_LINK: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+fn cancel_settings_height_animation() -> u64 {
+    let rev = SETTINGS_HEIGHT_ANIM_REV
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
+    if objc2::MainThreadMarker::new().is_some() {
+        if let Some(link) = SETTINGS_HEIGHT_LINK.with(|slot| slot.borrow_mut().take()) {
+            unsafe {
+                let _: () = objc2::msg_send![&*link, invalidate];
+            }
+        }
+    }
+    rev
+}
+
+fn clear_settings_height_link(link: *mut AnyObject) {
+    SETTINGS_HEIGHT_LINK.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard
+            .as_ref()
+            .is_some_and(|existing| Retained::as_ptr(existing) == link.cast_const())
+        {
+            *guard = None;
+        }
+    });
+}
+
+fn interpolate_settings_frame(start: NSRect, target: NSRect, elapsed: f64) -> (NSRect, bool) {
+    if elapsed >= SETTINGS_HEIGHT_ANIM_DURATION
+        || ((target.size.height - start.size.height).abs() < 0.5
+            && (target.origin.y - start.origin.y).abs() < 0.5)
+    {
+        return (target, true);
+    }
+    let t = (elapsed / SETTINGS_HEIGHT_ANIM_DURATION).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - t).powi(4);
+    let height = (start.size.height + (target.size.height - start.size.height) * ease).round();
+    let start_top = start.origin.y + start.size.height;
+    let target_top = target.origin.y + target.size.height;
+    let top = (start_top + (target_top - start_top) * ease).round();
+    let y = top - height;
+    if (height - target.size.height).abs() < 0.5 && (y - target.origin.y).abs() < 0.5 {
+        return (target, true);
+    }
+    (
+        NSRect::new(
+            NSPoint::new(target.origin.x, y),
+            NSSize::new(target.size.width, height),
+        ),
+        false,
+    )
+}
+
+const NS_VIEW_WIDTH_SIZABLE: usize = 1 << 1;
+const NS_VIEW_MIN_Y_MARGIN: usize = 1 << 3;
+const NS_VIEW_HEIGHT_SIZABLE: usize = 1 << 4;
+const NS_VIEW_MAX_Y_MARGIN: usize = 1 << 5;
+const NS_VIEW_FULL_SIZABLE_MASK: usize = NS_VIEW_WIDTH_SIZABLE | NS_VIEW_HEIGHT_SIZABLE;
+
+fn top_pinned_webview_autoresizing_mask(flipped: bool) -> usize {
+    if flipped {
+        NS_VIEW_WIDTH_SIZABLE | NS_VIEW_MAX_Y_MARGIN
+    } else {
+        NS_VIEW_WIDTH_SIZABLE | NS_VIEW_MIN_Y_MARGIN
+    }
+}
+
+fn compute_top_pinned_webview_frame(
+    super_bounds: NSRect,
+    target_content_height: f64,
+    flipped: bool,
+) -> NSRect {
+    let height = target_content_height.max(1.0);
+    let y = if flipped {
+        super_bounds.origin.y
+    } else {
+        super_bounds.origin.y + super_bounds.size.height - height
+    };
+    NSRect::new(
+        NSPoint::new(super_bounds.origin.x, y),
+        NSSize::new(super_bounds.size.width, height),
+    )
+}
+
+fn settings_webview_for_height_animation(
+    app: &AppHandle,
+) -> Option<(*mut AnyObject, *mut AnyObject)> {
+    let state = app.state::<AppState>();
+    if state.settings_destroying.load(Ordering::SeqCst) {
+        return None;
+    }
+    let wk = state.settings_wk_view.load(Ordering::SeqCst) as *mut AnyObject;
+    if wk.is_null() {
+        return None;
+    }
+    let superview: *mut AnyObject = unsafe { objc2::msg_send![wk, superview] };
+    if superview.is_null() {
+        return None;
+    }
+    Some((wk, superview))
+}
+
+fn prepare_settings_webview_for_height_animation(app: &AppHandle, target_content_height: f64) {
+    let Some((wk, superview)) = settings_webview_for_height_animation(app) else {
+        return;
+    };
+    unsafe {
+        without_ca_actions(|| {
+            let super_bounds: NSRect = objc2::msg_send![superview, bounds];
+            let flipped: bool = objc2::msg_send![superview, isFlipped];
+            let _: () = objc2::msg_send![wk, setAutoresizingMask: top_pinned_webview_autoresizing_mask(flipped)];
+            let pinned =
+                compute_top_pinned_webview_frame(super_bounds, target_content_height, flipped);
+            let current: NSRect = objc2::msg_send![wk, frame];
+            if current != pinned {
+                let _: () = objc2::msg_send![wk, setFrame: pinned];
+            }
+        });
+    }
+}
+
+fn restore_settings_webview_after_height_animation(app: &AppHandle) {
+    let Some((wk, superview)) = settings_webview_for_height_animation(app) else {
+        return;
+    };
+    unsafe {
+        without_ca_actions(|| {
+            let _: () = objc2::msg_send![wk, setAutoresizingMask: NS_VIEW_FULL_SIZABLE_MASK];
+            let super_bounds: NSRect = objc2::msg_send![superview, bounds];
+            let current: NSRect = objc2::msg_send![wk, frame];
+            if (current.origin.x - super_bounds.origin.x).abs() >= 0.5
+                || (current.origin.y - super_bounds.origin.y).abs() >= 0.5
+                || (current.size.width - super_bounds.size.width).abs() >= 0.5
+                || (current.size.height - super_bounds.size.height).abs() >= 0.5
+            {
+                let _: () = objc2::msg_send![wk, setFrame: super_bounds];
+            }
+        });
+    }
+}
+
+fn apply_settings_frame_rect(window: &Window, rect: NSRect, finished: bool) {
+    let Ok(native) = window.ns_window() else {
+        return;
+    };
+    unsafe {
+        without_ca_actions(|| {
+            let native = native.cast::<AnyObject>();
+            let current: NSRect = objc2::msg_send![native, frame];
+            if current != rect {
+                // Always pass `display: false` to avoid TaoView drawRect / HANDLER.callback deadlocks.
+                let _: () = objc2::msg_send![native, setFrame: rect, display: false];
+            }
+        });
+    }
+    if finished {
+        invalidate_shadow(window);
+    }
+}
+
+fn step_settings_height_animation(
+    app: &AppHandle,
+    window: &Window,
+    start: NSRect,
+    target: NSRect,
+    revision: u64,
+    elapsed: f64,
+) -> bool {
+    if SETTINGS_HEIGHT_ANIM_REV.load(Ordering::SeqCst) != revision
+        || !app.state::<AppState>().settings_can_present()
+    {
+        return false;
+    }
+    if !window.is_visible().unwrap_or(false) {
+        restore_settings_webview_after_height_animation(app);
+        return false;
+    }
+    let (rect, finished) = interpolate_settings_frame(start, target, elapsed);
+    apply_settings_frame_rect(window, rect, finished);
+    if finished {
+        restore_settings_webview_after_height_animation(app);
+    }
+    !finished
+}
+
+struct SettingsHeightDriverState {
+    app: AppHandle,
+    window: Window,
+    start: NSRect,
+    target: NSRect,
+    revision: u64,
+    began: std::time::Instant,
+}
+
+objc2::define_class!(
+    #[unsafe(super = objc2_foundation::NSObject)]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = SettingsHeightDriverState]
+    struct SettingsHeightDisplayLinkTarget;
+
+    impl SettingsHeightDisplayLinkTarget {
+        #[unsafe(method(step:))]
+        fn step(&self, link: *mut AnyObject) {
+            let driver = self.ivars();
+            let elapsed = driver.began.elapsed().as_secs_f64();
+            if !step_settings_height_animation(
+                &driver.app,
+                &driver.window,
+                driver.start,
+                driver.target,
+                driver.revision,
+                elapsed,
+            ) {
+                clear_settings_height_link(link);
+                unsafe {
+                    let _: () = objc2::msg_send![link, invalidate];
+                }
+            }
+        }
+    }
+);
+
+fn start_settings_height_display_link(
+    native: *mut std::ffi::c_void,
+    state: SettingsHeightDriverState,
+) -> bool {
+    let Some(marker) = objc2::MainThreadMarker::new() else {
+        return false;
+    };
+    let native_obj = native.cast::<AnyObject>();
+    let supported: bool = unsafe {
+        objc2::msg_send![native_obj, respondsToSelector: objc2::sel!(displayLinkWithTarget:selector:)]
+    };
+    if !supported {
+        return false;
+    }
+    let driver = SettingsHeightDisplayLinkTarget::alloc(marker).set_ivars(state);
+    let driver: Retained<SettingsHeightDisplayLinkTarget> =
+        unsafe { objc2::msg_send![super(driver), init] };
+    let link: Option<Retained<AnyObject>> = unsafe {
+        objc2::msg_send![native_obj, displayLinkWithTarget: &*driver, selector: objc2::sel!(step:)]
+    };
+    let Some(link) = link else {
+        return false;
+    };
+    unsafe {
+        if objc2::msg_send![&*link, respondsToSelector: objc2::sel!(setPreferredFrameRateRange:)] {
+            let range = CAFrameRateRange {
+                minimum: 30.0,
+                maximum: SETTINGS_HEIGHT_ANIM_MAX_FPS as f32,
+                preferred: SETTINGS_HEIGHT_ANIM_MAX_FPS as f32,
+            };
+            let _: () = objc2::msg_send![&*link, setPreferredFrameRateRange: range];
+        }
+        let run_loop: *mut AnyObject = objc2::msg_send![objc2::class!(NSRunLoop), mainRunLoop];
+        let _: () = objc2::msg_send![
+            &*link,
+            addToRunLoop: run_loop,
+            forMode: NSRunLoopCommonModes
+        ];
+    }
+    SETTINGS_HEIGHT_LINK.with(|slot| {
+        if let Some(old) = slot.borrow_mut().replace(link) {
+            unsafe {
+                let _: () = objc2::msg_send![&*old, invalidate];
+            }
+        }
+    });
+    true
+}
+
+fn apply_settings_height_on_main(
+    app: &AppHandle,
+    height: f64,
+    center_if_hidden: bool,
+    animated: bool,
+) -> Result<(), String> {
+    if !height.is_finite() || height <= 0.0 {
+        return Err("invalid_argument".into());
+    }
+    if !app.state::<AppState>().settings_can_present() {
+        return Ok(());
+    }
+    let revision = cancel_settings_height_animation();
+    let Some(window) = app.get_window("settings") else {
+        return Ok(());
+    };
+    let visible_height = platform::window_screen_visible_frame(&window)
+        .map(|f| f.height)
+        .or_else(|| primary_monitor_visible_size(app).map(|(_, h)| h));
+    let clamped = resolve_settings_target_height(height, visible_height);
+    let visible = window.is_visible().unwrap_or(false);
+    if let Ok(native) = window.ns_window() {
+        let (current, next, chrome_h, refresh_rate) = unsafe {
+            let native = native.cast::<AnyObject>();
+            let current: NSRect = objc2::msg_send![native, frame];
+            let content_rect: NSRect = objc2::msg_send![native, contentRectForFrameRect: current];
+            let chrome_h = (current.size.height - content_rect.size.height).max(0.0);
+            let target_frame_h = clamped + chrome_h;
+            let screen: *mut AnyObject = objc2::msg_send![native, screen];
+            let visible_ns: Option<NSRect> =
+                (!screen.is_null()).then(|| objc2::msg_send![screen, visibleFrame]);
+            let fps = if screen.is_null() {
+                60.0
+            } else {
+                let raw: isize = objc2::msg_send![screen, maximumFramesPerSecond];
+                if raw > 0 {
+                    (raw as f64).clamp(30.0, SETTINGS_HEIGHT_ANIM_MAX_FPS)
+                } else {
+                    60.0
+                }
+            };
+            let next = compute_top_anchored_frame(current, target_frame_h, visible_ns);
+            (current, next, chrome_h, fps)
+        };
+        if let Some(target) = next {
+            if !animated || !visible {
+                restore_settings_webview_after_height_animation(app);
+                apply_settings_frame_rect(&window, target, true);
+                restore_settings_webview_after_height_animation(app);
+            } else {
+                let target_content_h = (target.size.height - chrome_h).max(1.0);
+                prepare_settings_webview_for_height_animation(app, target_content_h);
+                let period = std::time::Duration::from_secs_f64(
+                    1.0 / refresh_rate.min(SETTINGS_HEIGHT_ANIM_MAX_FPS),
+                );
+                let began = std::time::Instant::now() - period;
+                if step_settings_height_animation(
+                    app,
+                    &window,
+                    current,
+                    target,
+                    revision,
+                    period.as_secs_f64(),
+                ) {
+                    let started_display_link = start_settings_height_display_link(
+                        native,
+                        SettingsHeightDriverState {
+                            app: app.clone(),
+                            window: window.clone(),
+                            start: current,
+                            target,
+                            revision,
+                            began,
+                        },
+                    );
+                    if !started_display_link {
+                        let owned = app.clone();
+                        let owned_window = window.clone();
+                        let next_tick = std::time::Instant::now() + period;
+                        tauri::async_runtime::spawn(async move {
+                            let mut ticks = tokio::time::interval_at(next_tick.into(), period);
+                            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                            loop {
+                                ticks.tick().await;
+                                if SETTINGS_HEIGHT_ANIM_REV.load(Ordering::SeqCst) != revision {
+                                    break;
+                                }
+                                let step_app = owned.clone();
+                                let step_window = owned_window.clone();
+                                let (send, receive) = tokio::sync::oneshot::channel();
+                                if owned
+                                    .run_on_main_thread(move || {
+                                        let _ = send.send(step_settings_height_animation(
+                                            &step_app,
+                                            &step_window,
+                                            current,
+                                            target,
+                                            revision,
+                                            began.elapsed().as_secs_f64(),
+                                        ));
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                if !matches!(receive.await, Ok(true)) {
+                                    break;
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        } else {
+            restore_settings_webview_after_height_animation(app);
+        }
+    }
+    if center_if_hidden && !visible {
+        let _ = window.center();
+    }
+    Ok(())
+}
+
+pub fn resize_settings_height(app: &AppHandle, height: f64) -> Result<(), String> {
+    if !height.is_finite() || height <= 0.0 {
+        return Err("invalid_argument".into());
+    }
+    if !app.state::<AppState>().settings_can_present() {
+        return Ok(());
+    }
+    if objc2::MainThreadMarker::new().is_some() {
+        return apply_settings_height_on_main(app, height, false, true);
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = apply_settings_height_on_main(&handle, height, false, true);
+    })
+    .map_err(|_| "window_resize".to_owned())
+}
+
+pub fn mark_settings_ready(app: &AppHandle, height: Option<f64>) -> Result<(), String> {
     let state = app.state::<AppState>();
     if !state.settings_can_present() {
         return Ok(());
     }
+    let valid_height = height.filter(|v| v.is_finite() && *v > 0.0);
     state.settings_ready.store(true, Ordering::SeqCst);
     if !state.settings_pending_show.swap(false, Ordering::SeqCst) {
+        if let Some(h) = valid_height {
+            return resize_settings_height(app, h);
+        }
         return Ok(());
     }
     state
         .settings_show_generation
         .fetch_add(1, Ordering::SeqCst);
     if objc2::MainThreadMarker::new().is_some() {
+        if let Some(h) = valid_height {
+            let _ = apply_settings_height_on_main(app, h, true, false);
+        }
         if let Some(window) = app.get_window("settings") {
             return present_settings_window(app, &window);
         }
         return Ok(());
     }
-    present_settings_on_main(app)
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if !handle.state::<AppState>().settings_can_present() {
+            return;
+        }
+        if let Some(h) = valid_height {
+            let _ = apply_settings_height_on_main(&handle, h, true, false);
+        }
+        if let Some(window) = handle.get_window("settings") {
+            let _ = present_settings_window(&handle, &window);
+        }
+    })
+    .map_err(|_| "window_show".to_owned())
 }
 
 fn present_clipboard_window(app: &AppHandle, window: &Window) -> Result<(), String> {
@@ -6114,6 +6630,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             Ok(())
         }
         "settings" => {
+            let _ = cancel_settings_height_animation();
             let state = app.state::<AppState>();
             state.reset_settings_presentation();
             state
@@ -6768,13 +7285,14 @@ mod stage_layout_tests {
         assert_eq!(resolve_settings_default_width(Some(500.0)), 540.0);
         assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 580.0);
 
-        assert_eq!(resolve_settings_default_height(None), 830.0);
-        assert_eq!(resolve_settings_default_height(Some(1200.0)), 830.0);
-        assert_eq!(resolve_settings_default_height(Some(900.0)), 830.0);
+        assert_eq!(resolve_settings_default_height(None), 840.0);
+        assert_eq!(resolve_settings_default_height(Some(1200.0)), 840.0);
+        assert_eq!(resolve_settings_default_height(Some(900.0)), 840.0);
         assert_eq!(resolve_settings_default_height(Some(720.0)), 680.0);
         assert_eq!(resolve_settings_default_height(Some(640.0)), 600.0);
-        assert_eq!(resolve_settings_default_height(Some(400.0)), 520.0);
-        assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 830.0);
+        assert_eq!(resolve_settings_default_height(Some(500.0)), 460.0);
+        assert_eq!(resolve_settings_default_height(Some(400.0)), 460.0);
+        assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 840.0);
     }
 
     #[test]
@@ -6937,6 +7455,140 @@ mod stage_layout_tests {
         assert_eq!(
             compute_wallpaper_image_frame(500.0, 600.0, 0.0),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(500.0, 600.0))
+        );
+    }
+
+    #[test]
+    fn settings_target_height_fits_content_and_clamps_to_screen_bounds() {
+        // Fits fixed tab heights down to SETTINGS_MIN_HEIGHT (460px) and normal tabs verbatim (ceil).
+        assert_eq!(resolve_settings_target_height(180.0, Some(900.0)), 460.0);
+        assert_eq!(resolve_settings_target_height(499.2, Some(900.0)), 500.0);
+        assert_eq!(resolve_settings_target_height(640.0, Some(900.0)), 640.0);
+        // Clamps tall tabs to visible_height - SETTINGS_SCREEN_MARGIN (40px).
+        assert_eq!(resolve_settings_target_height(920.0, Some(760.0)), 720.0);
+        // Invalid desired height falls back to default clamped height.
+        assert_eq!(
+            resolve_settings_target_height(f64::NAN, Some(900.0)),
+            SETTINGS_DEFAULT_HEIGHT
+        );
+        assert_eq!(resolve_settings_target_height(0.0, Some(700.0)), 660.0);
+    }
+
+    #[test]
+    fn settings_top_anchored_frame_preserves_top_edge_and_stays_within_visible_screen() {
+        let visible = NSRect::new(NSPoint::new(0.0, 40.0), NSSize::new(1440.0, 860.0));
+        let current = NSRect::new(NSPoint::new(430.0, 200.0), NSSize::new(580.0, 600.0));
+        // Sub-pixel change is ignored.
+        assert_eq!(
+            compute_top_anchored_frame(current, 600.4, Some(visible)),
+            None
+        );
+        // Shrinking keeps the top edge (y=800) anchored.
+        let shrunk = compute_top_anchored_frame(current, 420.0, Some(visible)).unwrap();
+        assert_eq!(shrunk.origin.x, 430.0);
+        assert_eq!(shrunk.origin.y + shrunk.size.height, 800.0);
+        assert_eq!(shrunk.size.height, 420.0);
+        // Growing past bottom visible edge shifts upward to stay within vis.origin.y + 8.
+        let grown = compute_top_anchored_frame(current, 800.0, Some(visible)).unwrap();
+        assert_eq!(grown.origin.y, 48.0);
+        assert_eq!(grown.size.height, 800.0);
+    }
+
+    #[test]
+    fn settings_window_dark_background_matches_css_page_bg_and_height_animation_converges() {
+        assert_eq!(
+            settings_window_background_rgba(true),
+            [22.0 / 255.0, 22.0 / 255.0, 23.0 / 255.0, 1.0]
+        );
+        assert_eq!(
+            settings_window_background_rgba(false),
+            [244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, 1.0]
+        );
+
+        let start = NSRect::new(NSPoint::new(430.0, 200.0), NSSize::new(580.0, 600.0));
+        let target = NSRect::new(NSPoint::new(430.0, 400.0), NSSize::new(580.0, 400.0));
+        let mut prev_h = start.size.height;
+        for elapsed in [0.0, 0.06, 0.12, 0.18] {
+            let (frame, finished) = interpolate_settings_frame(start, target, elapsed);
+            assert!(!finished || elapsed >= SETTINGS_HEIGHT_ANIM_DURATION);
+            assert_eq!(frame.origin.x, 430.0);
+            assert_eq!(frame.size.width, 580.0);
+            assert_eq!(frame.origin.y + frame.size.height, 800.0);
+            assert!(frame.size.height <= prev_h);
+            assert!(frame.size.height >= target.size.height);
+            prev_h = frame.size.height;
+        }
+        let (done, finished) =
+            interpolate_settings_frame(start, target, SETTINGS_HEIGHT_ANIM_DURATION);
+        assert!(finished);
+        assert_eq!(done, target);
+    }
+
+    #[test]
+    fn settings_initial_height_matches_all_pages_and_aliases() {
+        assert_eq!(settings_initial_height_for_page(None), 571.0);
+        assert_eq!(settings_initial_height_for_page(Some("general")), 571.0);
+        assert_eq!(settings_initial_height_for_page(Some("unknown")), 571.0);
+        assert_eq!(settings_initial_height_for_page(Some("appearance")), 832.0);
+        assert_eq!(settings_initial_height_for_page(Some("smartViews")), 832.0);
+        assert_eq!(settings_initial_height_for_page(Some("clipboard")), 818.0);
+        assert_eq!(settings_initial_height_for_page(Some("capture")), 818.0);
+        assert_eq!(settings_initial_height_for_page(Some("interaction")), 818.0);
+        assert_eq!(settings_initial_height_for_page(Some("ignore")), 560.0);
+        assert_eq!(settings_initial_height_for_page(Some("privacy")), 560.0);
+        assert_eq!(
+            settings_initial_height_for_page(Some("ignoredTypes")),
+            560.0
+        );
+        assert_eq!(
+            settings_initial_height_for_page(Some("ignoredRegex")),
+            560.0
+        );
+        assert_eq!(settings_initial_height_for_page(Some("translation")), 570.0);
+        assert_eq!(
+            settings_initial_height_for_page(Some("translationPage")),
+            570.0
+        );
+        assert_eq!(settings_initial_height_for_page(Some("data")), 487.0);
+        assert_eq!(settings_initial_height_for_page(Some("storage")), 487.0);
+        assert_eq!(settings_initial_height_for_page(Some("about")), 500.0);
+    }
+
+    #[test]
+    fn settings_top_pinned_webview_frame_and_mask_support_both_coordinate_modes() {
+        assert_eq!(
+            top_pinned_webview_autoresizing_mask(false),
+            NS_VIEW_WIDTH_SIZABLE | NS_VIEW_MIN_Y_MARGIN
+        );
+        assert_eq!(
+            top_pinned_webview_autoresizing_mask(true),
+            NS_VIEW_WIDTH_SIZABLE | NS_VIEW_MAX_Y_MARGIN
+        );
+
+        let super_bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(580.0, 571.0));
+        // Growing (571 -> 832): non-flipped pins top edge at y=571 (origin.y = -261).
+        assert_eq!(
+            compute_top_pinned_webview_frame(super_bounds, 832.0, false),
+            NSRect::new(NSPoint::new(0.0, -261.0), NSSize::new(580.0, 832.0))
+        );
+        // Shrinking (571 -> 487): non-flipped pins top edge at y=571 (origin.y = 84).
+        assert_eq!(
+            compute_top_pinned_webview_frame(super_bounds, 487.0, false),
+            NSRect::new(NSPoint::new(0.0, 84.0), NSSize::new(580.0, 487.0))
+        );
+        // Flipped superview pins top edge at origin.y = 0 for both growing and shrinking.
+        assert_eq!(
+            compute_top_pinned_webview_frame(super_bounds, 832.0, true),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(580.0, 832.0))
+        );
+        assert_eq!(
+            compute_top_pinned_webview_frame(super_bounds, 487.0, true),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(580.0, 487.0))
+        );
+        // Degenerate height clamps to 1.0.
+        assert_eq!(
+            compute_top_pinned_webview_frame(super_bounds, 0.0, false),
+            NSRect::new(NSPoint::new(0.0, 570.0), NSSize::new(580.0, 1.0))
         );
     }
 }

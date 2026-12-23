@@ -937,6 +937,7 @@ fn main() {
             commands::window_show,
             commands::window_hide,
             commands::settings_ready,
+            commands::settings_resize_height,
             commands::clipboard_ready,
             commands::settings_close_complete,
             commands::window_pin,
