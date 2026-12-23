@@ -44,7 +44,7 @@ pub(crate) fn normalize_settings_page(page: Option<&str>) -> Option<String> {
             value @ ("general" | "appearance" | "clipboard" | "interaction" | "translation"
             | "data" | "about" | "smartViews" | "capture" | "storage" | "shortcuts"
             | "advanced" | "hotkey" | "ignore" | "privacy" | "system" | "network"
-            | "permissions" | "backup"),
+            | "permissions"),
         ) => Some(value.to_owned()),
         _ => None,
     }
@@ -205,7 +205,6 @@ mod tests {
             "system",
             "network",
             "permissions",
-            "backup",
         ] {
             assert_eq!(normalize_settings_page(Some(valid)).as_deref(), Some(valid));
         }

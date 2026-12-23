@@ -1339,7 +1339,6 @@ pub fn is_known_binary_preview_extension(path: &Path) -> bool {
             | "sqlite-wal"
             | "trace"
             | "tvdb"
-            | "namibak"
             | "mp3"
             | "wav"
             | "flac"
@@ -2104,7 +2103,7 @@ pub(crate) fn read_link_blob(root: &Path, relative: &str) -> Option<String> {
         return None;
     }
     let mut file = File::open(path).ok()?;
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut digest = Sha256::new();
     digest.update(b"blob\0");
     let mut buffer = [0u8; 32 * 1024];
     let mut carry = 0;
@@ -2150,9 +2149,8 @@ pub(crate) fn read_link_blob(root: &Path, relative: &str) -> Option<String> {
         return None;
     }
     let expected = relative.rsplit('/').next()?.strip_suffix(".blob")?;
-    let hash = digest.finish();
+    let hash = digest.finalize();
     let matches = hash
-        .as_ref()
         .iter()
         .zip(expected.as_bytes().as_chunks::<2>().0)
         .all(|(&byte, hex)| {

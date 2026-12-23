@@ -29,7 +29,6 @@ English | [简体中文](./README.zh-CN.md)
 - **Reuse** — Paste as-is or as plain text, open links and files quickly, or drag items into other apps.
 - **Translation** — Translate selected text, text from screenshots, or items in your clipboard history.
 - **Ignore** — Skip sensitive copies automatically using rules by source app, clipboard type, or regular expression.
-- **Backup** — Export local data as an encrypted backup and restore it by merging or replacing.
 
 ## Build & Install
 
@@ -65,13 +64,13 @@ Nami/
 ├── src/                        # React + TypeScript UI
 │   ├── clipboard/              # Clipboard history, list, and preview cards
 │   ├── translation/            # Instant translation window
-│   ├── settings/               # Settings (shortcuts, ignore rules, backup, themes)
+│   ├── settings/               # Settings (shortcuts, ignore rules, themes)
 │   ├── shared/                 # Shared contracts, i18n, and utilities
 │   └── themes/                 # Built-in appearance themes
 ├── src-tauri/                  # Tauri 2 + Rust backend
 │   └── src/
 │       ├── clipboard/          # Content classification and target opening
-│       ├── database/           # SQLite storage, search, retention, and encrypted backup
+│       ├── database/           # SQLite storage, search, and retention
 │       ├── translation/        # Translation engines and preferences
 │       ├── link_preview/       # Webpage metadata fetching and caching
 │       └── platform/           # OS integration (clipboard, OCR, selected text)

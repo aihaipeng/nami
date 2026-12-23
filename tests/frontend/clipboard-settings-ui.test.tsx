@@ -487,11 +487,6 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'clipboard_excluded_app_pick') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }, { bundleId: 'com.example.synthetic', name: 'Synthetic App' }];
       if (name === 'clipboard_excluded_app_remove') return [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }, { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' }];
       if (name === 'records_storage_info') return { bytes: 4000, limit: 0, breakdown: defaultBreakdown };
-      if (name === 'storage_location_info') {
-        return {
-          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-        };
-      }
       if (name === 'records_cleanup_preview') return { count: 4, token: 'preview-token', ...(!(args as { policy: unknown }).policy && { categories: [1, 2, 2] }) };
       if (name === 'records_cleanup_apply') {
         const categories = (args as { categories?: number }).categories;
@@ -710,9 +705,6 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       const request = args as { policy?: { limit: number } };
       if (name === 'clipboard_options_get') return { excludedApps, pasteAsPlainText: false };
-      if (name === 'storage_location_info') {
-        return { dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami' };
-      }
       if (name === 'records_storage_info') return { bytes: 1900, limit, breakdown: defaultBreakdown };
       if (name === 'records_cleanup_preview') return { count: 0, token: 'empty-preview' };
       if (name === 'records_cleanup_apply') {
@@ -1307,9 +1299,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(usageRegion.querySelectorAll('.storage-usage-count')).toHaveLength(0);
     expect(within(usageRegion).getByText('9 MB')).toBeTruthy();
 
-    const backupFoldersRegion = await screen.findByRole('region', { name: 'Backup & Data Folder' });
-    expect(within(backupFoldersRegion).queryByRole('button', { name: /avoid cloud-synced folders/ })).toBeNull();
-    expect(within(backupFoldersRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
 
     // Storage omits Logs and About omits Log Folder.
     expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
@@ -1337,36 +1327,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
     await emit('settings_page_requested', 'storage');
     expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
-  });
-
-  it('displays Data Folder under Storage Backup & Migration without Logs section, migration buttons, or tooltips', async () => {
-    await openStorageSettings();
-    const invoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
-      if (name === 'storage_open_data_dir') return undefined;
-      return invoke(name, args);
-    });
-
-    const retentionRegion = screen.getByRole('region', { name: 'Retention Rules' });
-    expect(retentionRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
-
-    const dataFolderRegion = await screen.findByRole('region', { name: 'Backup & Data Folder' });
-    expect(dataFolderRegion.querySelectorAll('.clipboard-setting-icon')).toHaveLength(0);
-    expect(within(dataFolderRegion).queryByRole('button', { name: 'Clear Cache' })).toBeNull();
-    expect(within(dataFolderRegion).queryByRole('button', { name: 'Change Folder' })).toBeNull();
-    expect(within(dataFolderRegion).queryByRole('button', { name: 'Reset to Default' })).toBeNull();
-    const dataPathEl = dataFolderRegion.querySelector<HTMLElement>('.storage-location-path')!;
-    expect(dataPathEl.textContent).toBe('~/Library/Application Support/dev.local.nami');
-    expect(dataPathEl.getAttribute('title')).toBe('/Users/synthetic/Library/Application Support/dev.local.nami');
-
-    // Open data folder via borderless Open button without button title tooltip.
-    const openDataBtn = within(dataFolderRegion).getByRole('button', { name: 'Open' });
-    expect(openDataBtn.getAttribute('title')).toBeNull();
-    fireEvent.click(openDataBtn);
-    await waitFor(() => expect(calls('storage_open_data_dir')).toHaveLength(1));
-
-    // Logs section is completely removed.
-    expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
   });
 
   it('prevents Enter on Cancel from deleting in policy cleanup dialog, preserves sibling retention preset, and saves Preview Delay PopUp directly', async () => {
@@ -1444,8 +1404,7 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     expect(screen.getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('Not available on this platform yet')).toBeNull();
-    const openData = within(screen.getByRole('region', { name: 'Backup & Data Folder' })).getByRole<HTMLButtonElement>('button', { name: 'Open' });
-    expect(openData.disabled).toBe(false);
+    expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
   });
 
   it('handles WKWebView null-relatedTarget clicks on proxy checkbox, flushes proxy on settings_before_close, and handles inline ignore edits', async () => {
@@ -1498,25 +1457,6 @@ describe('clipboard privacy, retention and behavior', () => {
       proxyUrl: '127.0.0.1:9099',
     }));
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
-
-    // Encrypted backup unlock failure (on Storage) preserves focus on password input via readOnly instead of disabled.
-    const backupPrevInvoke = bridge.invoke.getMockImplementation()!;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'backup_import_pick') return Promise.resolve({ token: 'tok-enc', fileName: 'secret.namibak', encrypted: true, summary: null });
-      if (name === 'backup_import_unlock') return Promise.reject('backup_wrong_password');
-      return backupPrevInvoke(name, args);
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Import' }));
-    const unlockInput = await screen.findByLabelText<HTMLInputElement>('Backup Password');
-    fireEvent.change(unlockInput, { target: { value: 'wrong-pass' } });
-    fireEvent.submit(unlockInput.closest('form')!);
-    expect((await screen.findByRole('alert')).textContent).toContain('Incorrect password');
-    expect(calls('backup_import_unlock')).toHaveLength(1);
-    expect(unlockInput.disabled).toBe(false);
-    expect(document.activeElement).toBe(unlockInput);
-    fireEvent.click(within(screen.getByRole('dialog', { name: 'Unlock Encrypted Backup' })).getByRole('button', { name: /Cancel/ }));
-    bridge.invoke.mockImplementation(backupPrevInvoke);
 
     // Ignore rule inline edit under Ignore -> Pasteboard Types.
     let pasteboardTypes = ['com.agilebits.onepassword', 'com.typeit4me.clipping'];
@@ -1689,23 +1629,26 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.getByRole('button', { name: /^Count: 100 items$/ })).toBeTruthy();
   });
 
-  it('preserves backup busy state across tab switches and blocks closing while a heavy storage task runs (S5)', async () => {
-    let resolveExport!: (value: unknown) => void;
+  it('preserves cleanup busy state across tab switches and blocks closing while a heavy storage task runs (S5)', async () => {
+    await openStorageSettings();
+    let resolveCleanupApply!: (value: unknown) => void;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'backup_export') {
-        return new Promise((resolve) => { resolveExport = resolve; });
+      if (name === 'records_storage_cleanup_preview') {
+        return Promise.resolve({ token: 's5-tok', count: 3, bytes: 1024, protectedCount: 0, protectedBytes: 0 });
+      }
+      if (name === 'records_storage_cleanup_apply') {
+        return new Promise((resolve) => { resolveCleanupApply = resolve; });
       }
       return baseInvoke(name, args);
     });
 
-    await openStorageSettings();
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    fireEvent.click(within(dialog).getByRole('button', { name: /Export/ }));
-    await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Clean Up' }));
+    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
 
-    // Switch away to General while backup export is still running.
+    // Switch away to General while cleanup is still running.
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
 
@@ -1713,18 +1656,15 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('settings_before_close', undefined);
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: false }));
 
-    // Returning to Storage still displays Exporting… and prevents re-entry.
+    // Returning to Storage keeps cleanup triggers disabled while busy.
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const exportingBtn = await screen.findByRole('button', { name: 'Exporting…' });
-    expect(exportingBtn.getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(exportingBtn);
-    expect(calls('backup_export')).toHaveLength(1);
+    const cleanupBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Clean Up Text' });
+    expect(cleanupBtn.disabled).toBe(true);
 
-    // Once export resolves, status is shown and closing is permitted again.
+    // Once cleanup resolves, closing is permitted again.
     await act(async () => {
-      resolveExport({ exportedAt: '2026-12-01T00:00:00Z', clipboardCount: 12, imageCount: 3, fileSize: 4096 });
+      resolveCleanupApply({ removed: 3, reclaimedBytes: 1024, cacheCleared: false, mediaCleanupFailed: false });
     });
-    expect(await screen.findByRole('status')).toBeTruthy();
     await emit('settings_before_close', undefined);
     await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
   });
@@ -2049,10 +1989,9 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(screen.getByRole('region', { name: 'Disk Usage' })).queryByRole('status')).toBeNull();
   });
 
-  it('shows top-edge ActivityBeam on SettingsDialog during backup/cleanup without duplicating the main window beam and resumes on tab switch', async () => {
+  it('shows top-edge ActivityBeam on SettingsDialog during cleanup without duplicating the main window beam and resumes on tab switch', async () => {
     await openSettings();
     let resolveStorageInfo!: (value: unknown) => void;
-    let resolveExport!: (value: unknown) => void;
     let resolveCleanupApply!: (value: unknown) => void;
     let deferStorageInfo = true;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -2060,9 +1999,6 @@ describe('clipboard privacy, retention and behavior', () => {
       if (name === 'records_storage_info' && deferStorageInfo) {
         deferStorageInfo = false;
         return new Promise((resolve) => { resolveStorageInfo = resolve; });
-      }
-      if (name === 'backup_export') {
-        return new Promise((resolve) => { resolveExport = resolve; });
       }
       if (name === 'records_storage_cleanup_preview') {
         return Promise.resolve({ token: 'd'.repeat(64), count: 3, bytes: 1024, protectedCount: 0, protectedBytes: 0 });
@@ -2084,25 +2020,13 @@ describe('clipboard privacy, retention and behavior', () => {
     });
     await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
 
-    // 2. Row cleanup dialog owns the top-edge ActivityBeam during apply and suppresses the background window beam.
+    // 2. Row cleanup dialog owns the top-edge ActivityBeam during apply and suppresses the background window beam,
+    //    and switching tabs hands the beam cleanly back to the main window.
     fireEvent.click(screen.getByRole('button', { name: 'Clean Up Text' }));
     const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
     fireEvent.click(within(cleanupDialog).getByRole('button', { name: /Clean Up/ }));
     await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
     expect(within(cleanupDialog).getByRole('progressbar')).toBeTruthy();
-    expect(mainBeam()?.getAttribute('role') ?? null).toBeNull();
-    await act(async () => {
-      resolveCleanupApply({ removed: 3, reclaimedBytes: 1024, cacheCleared: false, mediaCleanupFailed: false });
-    });
-    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
-
-    // 3. Backup export dialog (on Storage) owns the beam while open, and switching tabs hands the beam cleanly back to the main window.
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-    const exportDialog = await screen.findByRole('dialog', { name: 'Export Backup' });
-    fireEvent.click(within(exportDialog).getByRole('button', { name: /Export/ }));
-    await waitFor(() => expect(calls('backup_export')).toHaveLength(1));
-    expect(within(exportDialog).getByRole('progressbar')).toBeTruthy();
     expect(mainBeam()?.getAttribute('role') ?? null).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
@@ -2110,7 +2034,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(mainBeam()?.getAttribute('role')).toBe('progressbar'));
 
     await act(async () => {
-      resolveExport({ exportedAt: '2026-12-04T00:00:00Z', clipboardCount: 1, imageCount: 0, fileSize: 512 });
+      resolveCleanupApply({ removed: 3, reclaimedBytes: 1024, cacheCleared: false, mediaCleanupFailed: false });
     });
     await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
   });
@@ -2154,9 +2078,8 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('locale_changed', 'en');
   });
 
-  it('surfaces inline role="alert" and Retry buttons when records_storage_info or storage_location_info fails (UX-19)', async () => {
+  it('surfaces inline role="alert" and Retry button when records_storage_info fails (UX-19)', async () => {
     let failStorageInfo = true;
-    let failLocationInfo = true;
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'records_storage_info') {
@@ -2165,12 +2088,6 @@ describe('clipboard privacy, retention and behavior', () => {
           bytes: 4000,
           limit: 500,
           breakdown: defaultBreakdown,
-        };
-      }
-      if (name === 'storage_location_info') {
-        if (failLocationInfo) throw 'storage_unavailable';
-        return {
-          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
         };
       }
       return baseInvoke(name, args);
@@ -2188,17 +2105,6 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(within(usageAlert).getByRole('button', { name: 'Retry' }));
     await waitFor(() => expect(usageRegion.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
     expect(within(usageRegion).queryByRole('alert')).toBeNull();
-
-    // Backup & Migration on Storage independently shows inline error and Retry when storage_location_info fails.
-    const dataFolderRegion = await screen.findByRole('region', { name: 'Backup & Data Folder' });
-    const locationAlert = await within(dataFolderRegion).findByRole('alert');
-    expect(locationAlert.textContent).toContain('The operation did not complete. Please try again.');
-
-    // Retrying storage location recovers paths and clears the Backup & Migration alert.
-    failLocationInfo = false;
-    fireEvent.click(within(locationAlert).getByRole('button', { name: 'Retry' }));
-    await within(dataFolderRegion).findByText('~/Library/Application Support/dev.local.nami');
-    expect(within(dataFolderRegion).queryByRole('alert')).toBeNull();
   });
 
   it('configures deleteConfirmPolicy under Paste & Actions, hide retention under Window & Search, and omits retired promoteOnPaste', async () => {
@@ -2334,7 +2240,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await within(retentionSection).findByRole('button', { name: 'Count: 500 items' });
     expect(within(retentionSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     expect(within(screen.getByRole('region', { name: 'Disk Usage' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
-    expect(within(await screen.findByRole('region', { name: 'Backup & Data Folder' })).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
 
     // Ignore -> Pasteboard Types retains its icon-only Restore Defaults button.
     fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
@@ -2407,11 +2313,10 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('locale_changed', 'en');
   });
 
-  it('renders clipboard load error via SettingsWarningBanner, persists Preview Details switches, and enforces backup dialog aria-disabled', async () => {
+  it('renders clipboard load error via SettingsWarningBanner and persists Preview Details switches', async () => {
     const baseInvoke = bridge.invoke.getMockImplementation()!;
     let failOptions = true;
     let hoverPreviewEnabled = true;
-    let resolveApply!: (value: unknown) => void;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
         if (failOptions) return Promise.reject('load_failed');
@@ -2432,23 +2337,7 @@ describe('clipboard privacy, retention and behavior', () => {
         return baseInvoke(name, args);
       }
       if (name === 'records_storage_info') return Promise.resolve({ bytes: 4000, limit: 500, breakdown: defaultBreakdown });
-      if (name === 'storage_location_info') {
-        return Promise.resolve({
-          dataDir: '/Users/synthetic/Library/Application Support/dev.local.nami',
-        });
-      }
       if (name === 'settings_section_reset') return Promise.resolve(undefined);
-      if (name === 'backup_import_pick') {
-        return Promise.resolve({
-          token: 'tok-1',
-          fileName: 'backup.namibackup',
-          encrypted: false,
-          summary: { exportedAt: '2026-12-10T00:00:00Z', clipboardCount: 3, imageCount: 1, fileSize: 1024 },
-        });
-      }
-      if (name === 'backup_import_apply') {
-        return new Promise((resolve) => { resolveApply = resolve; });
-      }
       return baseInvoke(name, args);
     });
 
@@ -2466,20 +2355,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(within(previewSection).queryByRole('button', { name: 'Restore Defaults' })).toBeNull();
     fireEvent.click(within(previewSection).getByRole('checkbox', { name: 'Auto Preview' }));
     await waitFor(() => expect(within(previewSection).getByRole<HTMLInputElement>('checkbox', { name: 'Auto Preview' }).checked).toBe(false));
-
-    // Backup Merge button (on Storage) carries data-dialog-action="confirm" and uses aria-disabled while applying.
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const importBtn = await screen.findByRole('button', { name: 'Import' });
-    fireEvent.click(importBtn);
-    const importDialog = await screen.findByRole('dialog', { name: 'Import Backup' });
-    const mergeBtn = within(importDialog).getByRole('button', { name: /Merge/ });
-    expect(mergeBtn.getAttribute('data-dialog-action')).toBe('confirm');
-    fireEvent.click(mergeBtn);
-    await waitFor(() => expect(mergeBtn.getAttribute('aria-disabled')).toBe('true'));
-    expect((mergeBtn as HTMLButtonElement).disabled).toBe(false);
-    await act(async () => {
-      resolveApply({ mode: 'merge', importedClipboard: 3, skippedClipboard: 0, restoredImages: 1 });
-    });
   });
 
   it('renders Smart Views 4 collapsible groups inside Appearance with group count left of switch, icons, and formal inline descriptions', async () => {

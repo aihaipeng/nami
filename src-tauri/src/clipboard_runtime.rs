@@ -908,7 +908,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         let state = maintenance.state::<AppState>();
                         let _write = state.clipboard_writes.lock().await;
                         crate::clipboard_preferences::enforce_history(&maintenance, true).await;
-                        crate::storage_location::run_auto_cache_cleanup_locked(&maintenance).await;
+                        crate::clipboard_preferences::run_auto_cache_cleanup_locked(&maintenance)
+                            .await;
                     }
                     tokio::time::sleep(MAINTENANCE_INTERVAL).await;
                 }
@@ -1405,14 +1406,18 @@ pub(crate) fn should_persist_internal_text_copy(state: &AppState, text: &str) ->
     )
 }
 
+pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map_err(|_| "storage_unavailable".into())
+}
+
 pub(crate) fn image_root(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::storage_location::active_data_dir(app)
-        .map(|root| root.join("resources").join("clipboard-images"))
+    app_data_dir(app).map(|root| root.join("resources").join("clipboard-images"))
 }
 
 pub(crate) fn blob_root(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::storage_location::active_data_dir(app)
-        .map(|root| root.join("resources").join("clipboard-blobs"))
+    app_data_dir(app).map(|root| root.join("resources").join("clipboard-blobs"))
 }
 
 pub(crate) async fn persist_screenshot_image_copy(
