@@ -1,5 +1,3 @@
-export const SETTINGS_AUTO_SAVE_DELAY_MS = 2000;
-
 export type SettingsFlushReason = 'close' | 'navigate';
 export type SettingsFlushOutcome = 'ok' | 'blocked';
 type SettingsFlushHandler = (reason: SettingsFlushReason) => SettingsFlushOutcome | Promise<SettingsFlushOutcome>;

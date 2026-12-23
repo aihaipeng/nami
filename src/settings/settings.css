@@ -1358,32 +1358,6 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 /* ==========================================================================
- * Proxy 3-Column Centered Row & Probe Status
- * ========================================================================== */
-
-.settings-field.settings-proxy-server-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.settings-proxy-import-slot {
-  justify-self: end;
-  margin-inline-end: -8px;
-}
-
-.settings-shell .settings-proxy-address-input {
-  width: 100%;
-  height: 25px;
-  min-height: 25px;
-  padding-inline: 10px;
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  text-align: start;
-}
-
-/* ==========================================================================
  * Appearance: 4-Column Theme Gallery, Opacity Row & Import Modal
  * ========================================================================== */
 

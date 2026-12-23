@@ -20,8 +20,6 @@ function makePrefs(overrides: Partial<TranslationPreferences> = {}): Translation
     sourceLanguage: 'auto',
     primaryLanguage: 'en',
     secondaryLanguage: 'zh-CN',
-    proxyUrl: '',
-    proxyEnabled: false,
     quickTranslateEnabled: true,
     autofillSelectedText: true,
     shortcuts: defaultTranslationShortcuts('meta'),

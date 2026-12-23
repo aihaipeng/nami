@@ -17,7 +17,7 @@ describe('Settings', () => {
     expect(screen.queryByRole('combobox', { name: /Search settings/i })).toBeNull();
     expect(document.querySelector('.settings-titlebar[data-tauri-drag-region]')).not.toBeNull();
     expect(document.querySelector('.settings-titlebar-label')).toBeNull();
-    expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Server' }).placeholder).toBe('http://127.0.0.1:7890');
+    expect(screen.queryByRole('region', { name: 'Proxy' })).toBeNull();
 
     const nav = screen.getByRole('navigation', { name: 'Settings' });
     const tabButtons = within(nav).getAllByRole('button');
@@ -36,7 +36,6 @@ describe('Settings', () => {
       'Startup & Language',
       'Shortcuts',
       'System Permissions',
-      'Proxy',
     ]);
 
     // ArrowRight / ArrowLeft cycles tabs cleanly.
@@ -142,10 +141,6 @@ describe('Settings', () => {
       await emit('settings_page_requested', 'privacy');
       expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
       expect(screen.getByRole('tablist', { name: 'Ignore' })).toBeTruthy();
-
-      await emit('settings_page_requested', 'network');
-      expect(await screen.findByRole('heading', { level: 1, name: 'General' })).toBeTruthy();
-      expect(screen.getByRole('region', { name: 'Proxy' })).toBeTruthy();
 
       await emit('settings_page_requested', 'ignore');
       expect(await screen.findByRole('heading', { level: 1, name: 'Ignore' })).toBeTruthy();
@@ -407,47 +402,6 @@ describe('Settings', () => {
     const listbox = await screen.findByRole('listbox', { name: '缩略图高度' });
     const defaultOpt = within(listbox).getAllByRole('option').find((opt) => opt.textContent?.includes('50 px'));
     expect(defaultOpt?.querySelector('.language-option-hint')?.textContent).toBe('默认');
-  });
-
-  it('renders single-input centered proxy server row under General and supports atomic scope toggle via htmlFor label (UX-08)', async () => {
-    const view = await mount('settings');
-    const proxyRegion = screen.getByRole('region', { name: 'Proxy' });
-    expect(within(proxyRegion).queryByRole('checkbox', { name: 'Use Custom Proxy' })).toBeNull();
-    expect(proxyRegion.querySelectorAll('.settings-group')).toHaveLength(1);
-
-    const addressInput = within(proxyRegion).getByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    const label = document.querySelector<HTMLLabelElement>('label[for="network-proxy-address"]');
-    expect(label).not.toBeNull();
-    expect(label?.textContent).toBe('Server');
-    expect(addressInput.disabled).toBe(false);
-    expect(addressInput.closest('.settings-proxy-server-row')).not.toBeNull();
-
-    const msCheckbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
-    expect(msCheckbox.disabled).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' }).disabled).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Link Previews' }).disabled).toBe(true);
-
-    // Entering full URL enables scopes; clicking htmlFor label saves both atomically.
-    const msLabel = document.querySelector<HTMLLabelElement>(`label[for="${msCheckbox.id}"]`)!;
-    expect(msLabel).not.toBeNull();
-    fireEvent.change(addressInput, { target: { value: 'http://127.0.0.1:7890' } });
-    expect(msCheckbox.disabled).toBe(false);
-    addressInput.focus();
-    fireEvent.mouseDown(msLabel);
-    fireEvent.blur(addressInput, { relatedTarget: null });
-    fireEvent.click(msLabel);
-
-    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(1));
-    expect(msCheckbox.checked).toBe(true);
-    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: 'http://127.0.0.1:7890',
-      proxyScopes: { microsoft: true, google: false, linkPreview: false },
-    });
-
-    await emit('locale_changed', 'zh-CN');
-    expect(screen.getByLabelText('服务器')).toBe(addressInput);
-    expect(label?.textContent).toBe('服务器');
-    view.unmount();
   });
 
   it('uses alertdialog for destructive storage cleanup confirmations (UX-14)', async () => {
@@ -778,16 +732,7 @@ describe('Settings', () => {
     fireEvent(window, new FocusEvent('focus'));
     expect(shell.dataset.windowFocused).toBe('true');
 
-    // Dirty proxy input captures Escape to revert draft without closing window.
-    const addressInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    addressInput.focus();
-    fireEvent.change(addressInput, { target: { value: '127.0.0.1:7890' } });
-    fireEvent.keyDown(addressInput, { key: 'Escape', code: 'Escape' });
-    expect(addressInput.value).toBe('');
-    expect(bridge.close).not.toHaveBeenCalled();
-
     // Bare Escape outside inputs/dialogs closes the settings window.
-    addressInput.blur();
     fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
     expect(bridge.close).toHaveBeenCalledTimes(1);
   });
@@ -797,7 +742,6 @@ describe('Settings', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'launch_at_login_set') return Promise.reject(new Error('launch_failed'));
       if (name === 'menu_bar_icon_set') return Promise.reject(new Error('menu_failed'));
-      if (name === 'proxy_detect_system') return Promise.resolve(null);
       return baseInvoke(name, args);
     });
 
@@ -827,10 +771,10 @@ describe('Settings', () => {
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(0);
 
       fireEvent.click(screen.getByRole('button', { name: 'General' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Import from System' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Launch at Login' }));
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
-      expect(document.querySelector<HTMLElement>('.settings-toast')?.textContent).toBe('No system proxy detected.');
+      expect(document.querySelector<HTMLElement>('.settings-toast')?.dataset.tone).toBe('error');
       await act(async () => { await vi.advanceTimersByTimeAsync(2900); });
       expect(document.querySelectorAll('.settings-toast')).toHaveLength(1);
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
@@ -863,14 +807,11 @@ describe('Settings', () => {
     expect(screen.getByRole('alert').textContent).toBe('Shortcut registration failed (⌃`). Reopen Nami to access Settings.');
   });
 
-  it('flushes pending General Proxy edits when switching tabs and omits In-App Reference from Clipboard', async () => {
+  it('omits In-App Reference from Clipboard settings', async () => {
     const user = userEvent.setup();
     await mount('settings');
 
-    const proxyInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:8899' } });
     await user.click(screen.getByRole('button', { name: 'Clipboard' }));
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ proxyUrl: 'http://127.0.0.1:8899' }));
     expect(screen.queryByRole('button', { name: /In-App Reference/ })).toBeNull();
   });
 
@@ -907,10 +848,10 @@ describe('Settings', () => {
     expect(document.querySelector('.global-error')).toBeNull();
 
     // Help tip opens on hover and closes on Escape.
-    const proxyTipBtn = screen.getByRole('button', { name: /Supports http:\/\/, https:\/\/, and socks5:\/\//i });
-    fireEvent.mouseEnter(proxyTipBtn);
+    const accessibilityTipBtn = screen.getByRole('button', { name: 'Allow the app to paste automatically, read selected text, and locate the text cursor' });
+    fireEvent.mouseEnter(accessibilityTipBtn);
     const tip = await screen.findByRole('tooltip');
-    expect(tip.textContent).toMatch(/socks5:\/\//i);
+    expect(tip.textContent).toContain('paste automatically');
     const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
     act(() => { document.dispatchEvent(escEvent); });
     expect(escEvent.defaultPrevented).toBe(true);
@@ -924,7 +865,7 @@ describe('Settings', () => {
     view.unmount();
   });
 
-  it('enforces real-CSS cascade and layout invariants across top tabbar, flat switches, borderless buttons, proxy 3-col grid, Smart Views checkboxes, and dialogs', async () => {
+  it('enforces real-CSS cascade and layout invariants across top tabbar, flat switches, borderless buttons, Smart Views checkboxes, and dialogs', async () => {
     expect(SETTINGS_CSS).not.toMatch(/:hover\b/);
     const style = document.createElement('style');
     style.textContent = `${STYLES_CSS}\n${SETTINGS_CSS}`;
@@ -985,37 +926,27 @@ describe('Settings', () => {
       expect(getComputedStyle(checkbox).width).toBe('34px');
       expect(getComputedStyle(checkbox).height).toBe('16px');
 
-      const proxyRow = document.querySelector<HTMLElement>('.settings-proxy-server-row')!;
-      expect(getComputedStyle(proxyRow).display).toBe('grid');
-
       const groupCard = document.querySelector<HTMLElement>('.settings-group')!;
       expect(getComputedStyle(groupCard).borderTopWidth).toBe('0px');
-      const proxyInput = document.querySelector<HTMLInputElement>('#network-proxy-address')!;
-      expect(getComputedStyle(proxyInput).borderTopWidth).toBe('0px');
       const grantedPill = document.querySelector<HTMLElement>('.settings-perm-pill[data-state="granted"]')!;
       expect(getComputedStyle(grantedPill).borderTopWidth).toBe('0px');
       const requestPill = document.querySelector<HTMLElement>('.settings-perm-pill.settings-perm-action')!;
       expect(getComputedStyle(requestPill).borderTopWidth).toBe('0px');
+      expect(getComputedStyle(requestPill).transitionProperty).not.toMatch(/background/);
 
       // Borderless transparent-at-rest buttons highlight only via [data-hovered="true"] without background transition.
-      const importBtn = document.querySelector<HTMLButtonElement>('#network-proxy-import-system')!;
-      expect(getComputedStyle(importBtn).backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
-      expect(getComputedStyle(importBtn).transitionProperty).not.toMatch(/background/);
-      importBtn.dataset.hovered = 'true';
-      expect(getComputedStyle(importBtn).backgroundColor || getComputedStyle(importBtn).background).toBeTruthy();
-      delete importBtn.dataset.hovered;
-
       const langTrigger = screen.getByRole('button', { name: /^Language:/ });
       expect(getComputedStyle(langTrigger).minHeight).toBe('25px');
       expect(getComputedStyle(langTrigger).marginInlineEnd).toBe('-8px');
       expect(getComputedStyle(langTrigger).backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
+      expect(getComputedStyle(langTrigger).transitionProperty).not.toMatch(/background/);
       langTrigger.dataset.hovered = 'true';
       const hoveredBg = getComputedStyle(langTrigger).backgroundColor || getComputedStyle(langTrigger).background;
       expect(hoveredBg).toBeTruthy();
       expect(hoveredBg).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
       delete langTrigger.dataset.hovered;
 
-      // Label/button hitboxes must not stretch across empty middle whitespace or proxy PopUp dropdowns.
+      // Label/button hitboxes must not stretch across empty middle whitespace or PopUp dropdowns.
       const launchFieldMain = screen.getByText('Launch at Login').closest<HTMLElement>('.settings-field-main')!;
       expect(getComputedStyle(launchFieldMain).alignItems).toBe('flex-start');
       fireEvent.click(screen.getByText('Language'));

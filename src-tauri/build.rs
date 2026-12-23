@@ -22,7 +22,6 @@ fn main() {
             "translation_engine_set",
             "translation_language_settings_open",
             "translation_preferences_set",
-            "proxy_detect_system",
             "translation_shortcut_set",
             "translation_shortcuts_restore",
             "translation_shortcut_capture",

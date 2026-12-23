@@ -2561,9 +2561,6 @@ pub async fn translation_preferences_set(
     source_language: Option<String>,
     primary_language: Option<String>,
     secondary_language: Option<String>,
-    proxy_url: Option<String>,
-    proxy_enabled: Option<bool>,
-    proxy_scopes: Option<crate::translation::ProxyScopes>,
     quick_translate_enabled: Option<bool>,
     screenshot_translate_enabled: Option<bool>,
     autofill_selected_text: Option<bool>,
@@ -2577,9 +2574,6 @@ pub async fn translation_preferences_set(
         source_language,
         primary_language,
         secondary_language,
-        proxy_url,
-        proxy_enabled,
-        proxy_scopes,
         quick_translate_enabled,
         screenshot_translate_enabled,
         autofill_selected_text,
@@ -2598,12 +2592,6 @@ pub async fn translation_preferences_set(
     let sync_shortcuts = preferences.quick_translate_enabled != previous_quick_translate_enabled
         || preferences.screenshot_translate_enabled != previous_screenshot_translate_enabled;
     commit_preferences(&app, preferences, engine_changed, sync_shortcuts).await
-}
-
-#[tauri::command]
-pub fn proxy_detect_system(window: Webview) -> Result<Option<String>, String> {
-    authorize(&window, &["settings"])?;
-    nami::net_proxy::detect_system_proxy_status().map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -3333,14 +3321,7 @@ pub(crate) async fn run_translation(
         lane,
         skip_cache,
         table_format,
-        |run_engine,
-         run_targets,
-         is_fallback,
-         text_owned,
-         source_owned,
-         proxy_url_owned,
-         proxy_enabled,
-         batch_deadline| {
+        |run_engine, run_targets, is_fallback, text_owned, source_owned, batch_deadline| {
             let table_owned = table.clone();
             async move {
                 #[cfg(feature = "ui-tests")]
@@ -3363,8 +3344,6 @@ pub(crate) async fn run_translation(
                     &text_owned,
                     &source_owned,
                     &run_targets,
-                    &proxy_url_owned,
-                    proxy_enabled,
                     batch_deadline,
                     retry_limit,
                     table_owned.as_deref(),
@@ -3393,7 +3372,7 @@ async fn run_translation_with_slot<F, Fut>(
     mut translate_batch: F,
 ) -> Result<TranslationRunOutput, String>
 where
-    F: FnMut(String, Vec<String>, bool, String, String, String, bool, tokio::time::Instant) -> Fut,
+    F: FnMut(String, Vec<String>, bool, String, String, tokio::time::Instant) -> Fut,
     Fut: std::future::Future<Output = Result<crate::translation::TranslationResult, String>>,
 {
     let effective_auto_fallback = allow_fallback.unwrap_or(preferences.auto_fallback);
@@ -3450,9 +3429,6 @@ where
     let mut retry_guard = retried
         .as_ref()
         .map(|_| RetryDraftGuard::new(slot, ticket.epoch));
-    let proxy_url = preferences.proxy_url.clone();
-    let proxy_enabled_base = preferences.proxy_enabled;
-    let proxy_scopes = preferences.proxy_scopes;
     let previous = retried
         .as_ref()
         .map(|draft| &draft.output)
@@ -3548,7 +3524,6 @@ where
     } else {
         let text_ref = &text;
         let source_ref = &source;
-        let proxy_url_ref = &proxy_url;
         let primary_engine = engine.as_str();
         crate::translation::translate_with_fallback(
             primary_engine,
@@ -3561,9 +3536,6 @@ where
                 let run_targets = run_targets.to_vec();
                 let text_owned = text_ref.clone();
                 let source_owned = source_ref.clone();
-                let proxy_url_owned = proxy_url_ref.clone();
-                let engine_proxy_enabled =
-                    proxy_enabled_base && proxy_scopes.for_engine(&run_engine);
                 let engine_deadline = tokio::time::Instant::now()
                     + crate::translation::budget_for_engine(&run_engine);
                 let request = translate_batch(
@@ -3572,8 +3544,6 @@ where
                     is_fallback,
                     text_owned,
                     source_owned,
-                    proxy_url_owned,
-                    engine_proxy_enabled,
                     engine_deadline,
                 );
                 async move {
@@ -6609,14 +6579,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                |_engine,
-                 run_targets,
-                 _fallback,
-                 _text,
-                 _source,
-                 _proxy_url,
-                 _proxy_enabled,
-                 _deadline| async move {
+                |_engine, run_targets, _fallback, _text, _source, _deadline| async move {
                     assert_eq!(run_targets, vec!["en".to_string(), "lzh".to_string()]);
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["Hello".into(), String::new()],
@@ -6651,14 +6614,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                |_engine,
-                 run_targets,
-                 _fallback,
-                 _text,
-                 _source,
-                 _proxy_url,
-                 _proxy_enabled,
-                 _deadline| async move {
+                |_engine, run_targets, _fallback, _text, _source, _deadline| async move {
                     assert_eq!(run_targets, vec!["lzh".to_string()]);
                     Ok(crate::translation::TranslationResult {
                         translations: Vec::new(),
@@ -6691,14 +6647,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                |_engine,
-                 run_targets,
-                 _fallback,
-                 _text,
-                 _source,
-                 _proxy_url,
-                 _proxy_enabled,
-                 _deadline| async move {
+                |_engine, run_targets, _fallback, _text, _source, _deadline| async move {
                     assert_eq!(run_targets, vec!["lzh".to_string()]);
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["安好".into()],
@@ -6765,14 +6714,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                |_engine,
-                 _targets,
-                 _fallback,
-                 _text,
-                 _source,
-                 _proxy_url,
-                 _proxy_enabled,
-                 _deadline| async move {
+                |_engine, _targets, _fallback, _text, _source, _deadline| async move {
                     Ok(crate::translation::TranslationResult {
                         translations: vec![String::new()],
                         errors: vec![Some("still_failing".into())],
@@ -6803,14 +6745,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                |_engine,
-                 _targets,
-                 _fallback,
-                 _text,
-                 _source,
-                 _proxy_url,
-                 _proxy_enabled,
-                 _deadline| async move {
+                |_engine, _targets, _fallback, _text, _source, _deadline| async move {
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["安好".into()],
                         errors: vec![None],
@@ -7055,14 +6990,7 @@ mod tests {
                     nami::model::TranslationLane::All,
                     false,
                     None,
-                    move |_engine,
-                          _targets,
-                          _fallback,
-                          _text,
-                          _source,
-                          _proxy_url,
-                          _proxy_enabled,
-                          _deadline| {
+                    move |_engine, _targets, _fallback, _text, _source, _deadline| {
                         let started_inner = std::sync::Arc::clone(&started_for_task);
                         async move {
                             started_inner.notify_one();
@@ -7254,7 +7182,7 @@ mod tests {
                         nami::model::TranslationLane::All,
                         false,
                         None,
-                        move |run_engine, run_targets, _fallback, _text, run_source, _, _, _| {
+                        move |run_engine, run_targets, _fallback, _text, run_source, _| {
                             reqs.lock().unwrap().push((
                                 run_engine.clone(),
                                 run_source,
@@ -7472,7 +7400,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |run_engine, _targets, _fallback, _text, _source, _| {
                     called_ref.lock().unwrap().push(run_engine);
                     async move { Err("edge_down".into()) }
                 },
@@ -7495,7 +7423,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| async move {
+                move |run_engine, _targets, _fallback, _text, _source, _| async move {
                     if run_engine == "edge" {
                         Err("edge_down".into())
                     } else {
@@ -7559,7 +7487,7 @@ mod tests {
                     nami::model::TranslationLane::Primary,
                     false,
                     None,
-                    move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                    move |_engine, _targets, _fallback, _text, _source, _| {
                         let started = std::sync::Arc::clone(&p_started);
                         let release = std::sync::Arc::clone(&p_release);
                         async move {
@@ -7591,7 +7519,7 @@ mod tests {
                 nami::model::TranslationLane::Secondary,
                 false,
                 None,
-                move |_engine, _targets, _fallback, _text, _source, _, _, _| async move {
+                move |_engine, _targets, _fallback, _text, _source, _| async move {
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["並行".into()],
                         errors: vec![None],
@@ -7636,7 +7564,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |_engine, _targets, _fallback, _text, _source, _| {
                     let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7668,7 +7596,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |_engine, _targets, _fallback, _text, _source, _| {
                     calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move { panic!("should have hit backend session cache") }
                 },
@@ -7693,7 +7621,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 true,
                 None,
-                move |_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |_engine, _targets, _fallback, _text, _source, _| {
                     let count = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7739,7 +7667,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |run_engine, _targets, _fallback, _text, _source, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7774,7 +7702,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |run_engine, _targets, _fallback, _text, _source, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move { panic!("should have hit fallback cache under google") }
                 },
@@ -7802,7 +7730,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |run_engine, _targets, _fallback, _text, _source, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7831,7 +7759,7 @@ mod tests {
                 nami::model::TranslationLane::Primary,
                 false,
                 None,
-                move |run_engine, _targets, _fallback, _text, _source, _, _, _| {
+                move |run_engine, _targets, _fallback, _text, _source, _| {
                     calls_ref.lock().unwrap().push(run_engine);
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7918,7 +7846,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                move |_, _, _, _, _, _, _, _| {
+                move |_, _, _, _, _, _| {
                     plain_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7951,7 +7879,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 Some(crate::translation::TableFormat::Csv),
-                move |_, _, _, _, _, _, _, _| {
+                move |_, _, _, _, _, _| {
                     csv_calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     async move {
                         Ok(crate::translation::TranslationResult {
@@ -7983,7 +7911,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 Some(crate::translation::TableFormat::Csv),
-                move |_, run_targets, _, _, _, _, _, _| async move {
+                move |_, run_targets, _, _, _, _| async move {
                     assert_eq!(run_targets, vec!["fr".to_string(), "ja".to_string()]);
                     Ok(crate::translation::TranslationResult {
                         translations: vec!["csv-tr-fr".into(), String::new()],
@@ -8012,7 +7940,7 @@ mod tests {
                 nami::model::TranslationLane::All,
                 false,
                 None,
-                move |_, _, _, _, _, _, _, _| async move {
+                move |_, _, _, _, _, _| async move {
                     panic!("should reuse non-table cache")
                 },
             )

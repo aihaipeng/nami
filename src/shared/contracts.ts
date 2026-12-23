@@ -146,20 +146,6 @@ export interface PlatformCapabilities {
   primaryModifier: 'meta' | 'control';
 }
 
-export interface ProxyScopes {
-  microsoft: boolean;
-  google: boolean;
-  linkPreview: boolean;
-}
-
-export type ProxyScopeKey = keyof ProxyScopes;
-
-export const defaultProxyScopes: ProxyScopes = {
-  microsoft: false,
-  google: false,
-  linkPreview: false,
-};
-
 export const DEFAULT_TRANSLATION_RESULT_ORDER = ['primary', 'secondary', 'source', 'image'] as const;
 export type TranslationResultItem = typeof DEFAULT_TRANSLATION_RESULT_ORDER[number];
 
@@ -202,9 +188,6 @@ export interface TranslationPreferences {
   sourceLanguage: string;
   primaryLanguage: string;
   secondaryLanguage: string;
-  proxyUrl: string;
-  proxyEnabled: boolean;
-  proxyScopes?: ProxyScopes;
   quickTranslateEnabled: boolean;
   screenshotTranslateEnabled?: boolean;
   autofillSelectedText: boolean;
@@ -292,9 +275,6 @@ export const initialSnapshot: AppSnapshot = {
     sourceLanguage: 'auto',
     primaryLanguage: 'en',
     secondaryLanguage: 'zh-CN',
-    proxyUrl: '',
-    proxyEnabled: false,
-    proxyScopes: { microsoft: false, google: false, linkPreview: false },
     quickTranslateEnabled: true,
     screenshotTranslateEnabled: true,
     autofillSelectedText: true,

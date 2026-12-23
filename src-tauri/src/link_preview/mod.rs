@@ -23,6 +23,7 @@ use http::{
     cross_domain_final_url, get_following_safe_redirects, http_client, prepare_preview_url,
     read_bounded_bytes, FetchErrorKind, FetchPolicy, RedirectOptions, SafeHttpClient,
 };
+use nami::net_proxy::SystemProxyConfig;
 use reqwest::{header, Url};
 use serde::Serialize;
 use std::{
@@ -577,28 +578,8 @@ pub(crate) fn detail_url_hash_for_text(text: &str) -> Option<String> {
     Some(meta_url_hash(&url))
 }
 
-fn resolve_configured_link_proxy(
-    proxy_url: &str,
-    proxy_enabled: bool,
-    link_preview_scope: bool,
-) -> Result<Option<String>, ()> {
-    if !proxy_enabled || !link_preview_scope {
-        return Ok(None);
-    }
-    nami::translation::configured_proxy(proxy_url, true)
-        .map_err(|_| ())?
-        .map(|_| Some(proxy_url.trim().to_string()))
-        .ok_or(())
-}
-
-fn app_proxy(app: &AppHandle) -> Result<Option<String>, ()> {
-    let state = app.state::<AppState>();
-    let prefs = nami::lock_or_recover(&state.translation_preferences);
-    resolve_configured_link_proxy(
-        &prefs.proxy_url,
-        prefs.proxy_enabled,
-        prefs.proxy_scopes.link_preview,
-    )
+fn current_link_proxy() -> SystemProxyConfig {
+    nami::net_proxy::current_system_proxy()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -770,7 +751,7 @@ async fn fetch_direct_favicon_from_origin(
 
 async fn fetch_favicon_bytes(
     host: &str,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
 ) -> Option<Vec<u8>> {
@@ -896,16 +877,14 @@ fn ensure_favicon_worker(app: &AppHandle) {
 
                             let writes = inner_app.state::<AppState>().link_preview.cache_writes.ticket();
                             let policy = FetchPolicy::default();
-                            let result = match app_proxy(&inner_app) {
-                                Ok(proxy) => tokio::select! {
-                                    biased;
-                                    _ = cancel.changed() => {
-                                        nami::lock_or_recover(&inner_app.state::<AppState>().link_preview.favicon_state).in_flight.remove(&inner_host);
-                                        return;
-                                    }
-                                    bytes = fetch_favicon_bytes(&inner_host, proxy.as_deref(), Some(&task_decode_sem), &policy) => bytes,
-                                },
-                                Err(()) => None,
+                            let proxy = current_link_proxy();
+                            let result = tokio::select! {
+                                biased;
+                                _ = cancel.changed() => {
+                                    nami::lock_or_recover(&inner_app.state::<AppState>().link_preview.favicon_state).in_flight.remove(&inner_host);
+                                    return;
+                                }
+                                bytes = fetch_favicon_bytes(&inner_host, &proxy, Some(&task_decode_sem), &policy) => bytes,
                             };
 
                             if is_stale_refresh {
@@ -1065,7 +1044,7 @@ fn spawn_resolved_host_favicon_backfill(
     app: &AppHandle,
     resolved_url: &Url,
     favicon_urls: Vec<String>,
-    proxy: Option<String>,
+    proxy: SystemProxyConfig,
 ) {
     if favicon_urls.is_empty() {
         return;
@@ -1122,7 +1101,7 @@ fn spawn_resolved_host_favicon_backfill(
             .bg_refresh_cancel
             .subscribe();
         let mut fetched_bytes = None;
-        if let Ok(client) = http_client(proxy.as_deref(), &policy) {
+        if let Ok(client) = http_client(&proxy, &policy) {
             for candidate in favicon_urls.into_iter().take(2) {
                 let Ok(url) = Url::parse(&candidate) else {
                     continue;
@@ -1297,7 +1276,7 @@ async fn fetch_detail_stage1(
     origin_url: Url,
     origin_hash: &str,
     root: &Path,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     policy: &FetchPolicy,
 ) -> Stage1Outcome {
     fetch_detail_with_cache(origin_url, origin_hash, root, proxy, policy, None).await
@@ -1307,7 +1286,7 @@ async fn fetch_detail_with_cache(
     origin_url: Url,
     origin_hash: &str,
     root: &Path,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     policy: &FetchPolicy,
     existing: Option<&CachedMeta>,
 ) -> Stage1Outcome {
@@ -1323,7 +1302,7 @@ async fn fetch_page_head(
     origin_url: Url,
     origin_hash: &str,
     root: &Path,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     policy: &FetchPolicy,
     existing: Option<&CachedMeta>,
 ) -> Stage1Outcome {
@@ -1514,7 +1493,7 @@ async fn fetch_and_store_cover_image(
     candidates: &[CoverImageCandidate],
     resolved_url: &Url,
     root: &Path,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
 ) -> CoverFetchOutcome {
@@ -1534,7 +1513,7 @@ async fn fetch_cover(
     candidates: &[CoverImageCandidate],
     resolved_url: &Url,
     root: &Path,
-    proxy: Option<&str>,
+    proxy: &SystemProxyConfig,
     decode_semaphore: Option<&Arc<Semaphore>>,
     policy: &FetchPolicy,
     defer_cover: bool,
@@ -1734,7 +1713,7 @@ struct BgRefreshJob {
     url: Url,
     origin_hash: String,
     root: PathBuf,
-    proxy: Option<String>,
+    proxy: SystemProxyConfig,
     decode_semaphore: Option<Arc<Semaphore>>,
     policy: FetchPolicy,
     existing: Option<CachedMeta>,
@@ -1766,7 +1745,7 @@ where
     let mut stage1 = tokio::select! {
         biased;
         _ = cancel_rx.changed() => return None,
-        res = fetch_detail_with_cache(url, &origin_hash, &root, proxy.as_deref(), &policy, existing.as_ref()) => res,
+        res = fetch_detail_with_cache(url, &origin_hash, &root, &proxy, &policy, existing.as_ref()) => res,
     };
     if !stage1.should_persist || aborted(&cancel_rx) {
         return None;
@@ -1780,7 +1759,7 @@ where
                     &stage1.meta.pending_image_candidates,
                     resolved,
                     &root,
-                    proxy.as_deref(),
+                    &proxy,
                     decode_semaphore.as_ref(),
                     &policy,
                     stage1.meta.defer_cover,
@@ -1834,7 +1813,7 @@ async fn refresh_detail_full(
     url: Url,
     origin_hash: String,
     root: PathBuf,
-    proxy: Option<String>,
+    proxy: SystemProxyConfig,
     decode_semaphore: Option<Arc<Semaphore>>,
     policy: FetchPolicy,
 ) -> CachedMeta {
@@ -1912,7 +1891,7 @@ struct Stage2Job {
     meta: CachedMeta,
     resolved_url: Url,
     root: PathBuf,
-    proxy: Option<String>,
+    proxy: SystemProxyConfig,
     generation: u64,
 }
 
@@ -1947,9 +1926,7 @@ fn spawn_background_refresh(
         return;
     }
 
-    let Ok(proxy) = app_proxy(app) else {
-        return;
-    };
+    let proxy = current_link_proxy();
     let bg_app = app.clone();
     let check_app = app.clone();
     let emit_app = app.clone();
@@ -2097,7 +2074,7 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
                 &meta.pending_image_candidates,
                 &resolved_url,
                 &root,
-                proxy.as_deref(),
+                &proxy,
                 Some(&decode_sem),
                 &policy,
                 meta.defer_cover,
@@ -2231,24 +2208,23 @@ pub(crate) async fn load_detail_preview(
                     },
                 );
             } else if let Some(resolved_url) = pending_stage2_resume(&meta, now) {
-                if let Ok(proxy) = app_proxy(app) {
-                    result.image_pending = spawn_detail_stage2(
-                        app,
-                        Stage2Job {
-                            record_id,
-                            origin_url: raw_text,
-                            request_id,
-                            policy,
-                            origin_hash,
-                            meta,
-                            resolved_url,
-                            root,
-                            proxy,
-                            generation,
-                        },
-                    );
-                    result.cache_ttl_secs = 0;
-                }
+                let proxy = current_link_proxy();
+                result.image_pending = spawn_detail_stage2(
+                    app,
+                    Stage2Job {
+                        record_id,
+                        origin_url: raw_text,
+                        request_id,
+                        policy,
+                        origin_hash,
+                        meta,
+                        resolved_url,
+                        root,
+                        proxy,
+                        generation,
+                    },
+                );
+                result.cache_ttl_secs = 0;
             }
             return result;
         }
@@ -2261,14 +2237,11 @@ pub(crate) async fn load_detail_preview(
     if !current() {
         return LinkPreviewResult::default();
     }
-    let Ok(proxy) = app_proxy(app) else {
-        runtime.clear_stage1_cancel_if_generation(generation);
-        return LinkPreviewResult::default();
-    };
+    let proxy = current_link_proxy();
     let stage1 = tokio::select! {
         biased;
         _ = cancel => return LinkPreviewResult::default(),
-        outcome = fetch_detail_stage1(url, &origin_hash, &root, proxy.as_deref(), &policy) => outcome,
+        outcome = fetch_detail_stage1(url, &origin_hash, &root, &proxy, &policy) => outcome,
     };
     runtime.clear_stage1_cancel_if_generation(generation);
     if !current() {
@@ -2359,7 +2332,7 @@ mod tests {
                     url.clone(),
                     &meta_url_hash(&url),
                     &root,
-                    None,
+                    &SystemProxyConfig::default(),
                     &loopback_policy(),
                 )
                 .await;
@@ -2421,7 +2394,7 @@ mod tests {
             url.clone(),
             origin_hash.clone(),
             root.clone(),
-            None,
+            SystemProxyConfig::default(),
             None,
             loopback_policy(),
         ));
@@ -2433,7 +2406,7 @@ mod tests {
                 url,
                 origin_hash,
                 root: root.clone(),
-                proxy: None,
+                proxy: SystemProxyConfig::default(),
                 decode_semaphore: None,
                 policy: loopback_policy(),
                 existing: Some(cached),
@@ -2572,7 +2545,7 @@ mod tests {
             url.clone(),
             &meta_url_hash(&url),
             &root,
-            None,
+            &SystemProxyConfig::default(),
             &policy,
         ));
         let first = hits.load(Ordering::SeqCst);
@@ -2580,7 +2553,7 @@ mod tests {
             &stage.meta.pending_image_candidates,
             &url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
             stage.meta.defer_cover,
@@ -2902,7 +2875,7 @@ mod tests {
                 url,
                 url_hash.clone(),
                 root.clone(),
-                None,
+                SystemProxyConfig::default(),
                 None,
                 loopback_policy(),
             )
@@ -2911,7 +2884,7 @@ mod tests {
                 direct_img,
                 direct_hash.clone(),
                 root.clone(),
-                None,
+                SystemProxyConfig::default(),
                 None,
                 loopback_policy(),
             )
@@ -2953,7 +2926,7 @@ mod tests {
         });
 
         let policy = loopback_policy();
-        let client = http_client(None, &policy).unwrap();
+        let client = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         let url = Url::parse(&format!("http://127.0.0.1:{}/redirect", addr.port())).unwrap();
         let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
         let err = tauri::async_runtime::block_on(get_following_safe_redirects(
@@ -3206,7 +3179,7 @@ mod tests {
         });
 
         let policy = loopback_policy();
-        let client = http_client(None, &policy).unwrap();
+        let client = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         let base = format!("http://127.0.0.1:{}", addr.port());
         let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
 
@@ -3349,7 +3322,7 @@ mod tests {
         });
 
         let policy = loopback_policy();
-        let client = http_client(None, &policy).unwrap();
+        let client = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         let base = format!("http://127.0.0.1:{}", addr.port());
         let opts = RedirectOptions::html(Duration::from_secs(4), SAFARI_USER_AGENT);
 
@@ -3441,7 +3414,7 @@ mod tests {
                 url1.clone(),
                 &meta_url_hash(&url1),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &loopback_policy(),
             )
             .await;
@@ -3454,7 +3427,7 @@ mod tests {
                 url2.clone(),
                 &meta_url_hash(&url2),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &loopback_policy(),
             )
             .await;
@@ -3468,7 +3441,7 @@ mod tests {
                 url3.clone(),
                 &meta_url_hash(&url3),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &loopback_policy(),
             )
             .await;
@@ -3487,7 +3460,7 @@ mod tests {
                 url4.clone(),
                 &meta_url_hash(&url4),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &oembed_policy,
             )
             .await;
@@ -3551,7 +3524,7 @@ mod tests {
             &candidates,
             &resolved,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &loopback_policy(),
         ));
@@ -3616,7 +3589,7 @@ mod tests {
             short_url.clone(),
             &short_hash,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             &loopback_policy(),
         ));
         server.join().unwrap();
@@ -3689,7 +3662,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("nami-link-preview-fav-{}", uuid::Uuid::new_v4()));
         let policy = loopback_policy();
-        let client = http_client(None, &policy).unwrap();
+        let client = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         let base = format!("http://127.0.0.1:{}", addr.port());
 
         tauri::async_runtime::block_on(async {
@@ -3704,9 +3677,14 @@ mod tests {
             assert_eq!(homepage_hits.load(Ordering::SeqCst), 0);
 
             let post = Url::parse(&format!("{base}/article")).unwrap();
-            let stage1 =
-                fetch_detail_stage1(post.clone(), &meta_url_hash(&post), &root, None, &policy)
-                    .await;
+            let stage1 = fetch_detail_stage1(
+                post.clone(),
+                &meta_url_hash(&post),
+                &root,
+                &SystemProxyConfig::default(),
+                &policy,
+            )
+            .await;
             assert_eq!(stage1.meta.title.as_deref(), Some("Fast Title"));
             assert_eq!(
                 stage1.meta.pending_image_candidates,
@@ -3887,7 +3865,7 @@ mod tests {
             page_url.clone(),
             &page_hash,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             &policy,
         ));
         assert_eq!(stage1.meta.title.as_deref(), Some("VS Code Title"));
@@ -3925,7 +3903,7 @@ mod tests {
             resume_candidates,
             &resume_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -3947,7 +3925,7 @@ mod tests {
             &persisted.pending_image_candidates,
             &retry_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -3982,7 +3960,7 @@ mod tests {
             &structural_meta.pending_image_candidates,
             &page_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -4105,7 +4083,7 @@ mod tests {
             wiki_url.clone(),
             &meta_url_hash(&wiki_url),
             &root,
-            None,
+            &SystemProxyConfig::default(),
             &policy,
         ));
         assert_eq!(wiki_stage1.meta.title.as_deref(), Some("Wikipedia Page"));
@@ -4119,7 +4097,7 @@ mod tests {
             &wiki_stage1.meta.pending_image_candidates,
             &wiki_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -4137,14 +4115,14 @@ mod tests {
             small_url.clone(),
             &meta_url_hash(&small_url),
             &root,
-            None,
+            &SystemProxyConfig::default(),
             &policy,
         ));
         let small_cover = tauri::async_runtime::block_on(fetch_and_store_cover_image(
             &small_stage1.meta.pending_image_candidates,
             &small_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -4159,7 +4137,7 @@ mod tests {
             &transient_candidates,
             &wiki_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -4174,7 +4152,7 @@ mod tests {
             &structural_candidates,
             &wiki_url,
             &root,
-            None,
+            &SystemProxyConfig::default(),
             None,
             &policy,
         ));
@@ -4205,7 +4183,7 @@ mod tests {
                 url,
                 origin_hash: origin_hash.clone(),
                 root: root.clone(),
-                proxy: None,
+                proxy: SystemProxyConfig::default(),
                 decode_semaphore: None,
                 policy: policy.clone(),
                 existing: None,
@@ -4246,7 +4224,7 @@ mod tests {
                     url: slow_url,
                     origin_hash: slow_hash_for_task,
                     root: root_for_task,
-                    proxy: None,
+                    proxy: SystemProxyConfig::default(),
                     decode_semaphore: None,
                     policy: policy_for_task,
                     existing: None,
@@ -4263,7 +4241,7 @@ mod tests {
         server.join().unwrap();
 
         // Case C: write sets dirty flag; clear_http_clients + clear_all_caches reclaim bytes and reset dirty.
-        let _ = http_client(None, &policy).unwrap();
+        let _ = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         assert!(!http_client_pool().lock().unwrap().is_empty());
         write_cached_meta(
             &root,
@@ -4298,7 +4276,7 @@ mod tests {
         assert!(http_client_pool().lock().unwrap().is_empty());
         assert!(!take_cache_dirty());
         // Recreating a client after clearing works cleanly.
-        assert!(http_client(None, &policy).is_ok());
+        assert!(http_client(&SystemProxyConfig::default(), &policy).is_ok());
         clear_http_clients();
 
         let _ = std::fs::remove_dir_all(root);
@@ -4462,7 +4440,7 @@ mod tests {
         };
 
         // Direct clients always pin SafePublicResolver.
-        let key = build_client_cache_key(None, &direct_policy);
+        let key = build_client_cache_key(&SystemProxyConfig::default(), &direct_policy);
         assert!(key.pinned_resolver);
         assert!(!key.allow_loopback);
 
@@ -4488,7 +4466,7 @@ mod tests {
             }
 
             // Direct requests reject private DNS targets via the pinned SafePublicResolver.
-            let client = http_client(None, &direct_policy).unwrap();
+            let client = http_client(&SystemProxyConfig::default(), &direct_policy).unwrap();
             let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
             for raw in [
                 "http://rebind-loopback.example.com/secret",
@@ -4509,7 +4487,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_proxy_blocks_private_ips_dns_rebind_and_private_redirects() {
+    fn system_proxy_blocks_private_ips_dns_rebind_and_private_redirects() {
         fn mock_dns(host: &str) -> Vec<IpAddr> {
             match host {
                 "public-start.example.com" => vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
@@ -4549,7 +4527,12 @@ mod tests {
             dns_override: Some(mock_dns),
             ..FetchPolicy::default()
         };
-        let client = http_client(Some(&proxy_url), &policy).unwrap();
+        let proxy_cfg = SystemProxyConfig {
+            http_proxy: Some(proxy_url.clone()),
+            https_proxy: Some(proxy_url),
+            ..Default::default()
+        };
+        let client = http_client(&proxy_cfg, &policy).unwrap();
         let opts = RedirectOptions::html(Duration::from_secs(3), SAFARI_USER_AGENT);
 
         tauri::async_runtime::block_on(async {
@@ -4696,7 +4679,7 @@ mod tests {
                 url,
                 &origin_hash,
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &policy,
             ));
             let cover = if let (Some(resolved), false) = (
@@ -4707,7 +4690,7 @@ mod tests {
                     &stage1.meta.pending_image_candidates,
                     resolved,
                     &root,
-                    None,
+                    &SystemProxyConfig::default(),
                     None,
                     &policy,
                 )))
@@ -4752,8 +4735,12 @@ mod tests {
             "www.bilibili.com",
             "code.visualstudio.com",
         ] {
-            let fav =
-                tauri::async_runtime::block_on(fetch_favicon_bytes(host, None, None, &policy));
+            let fav = tauri::async_runtime::block_on(fetch_favicon_bytes(
+                host,
+                &SystemProxyConfig::default(),
+                None,
+                &policy,
+            ));
             eprintln!(
                 "[LIVE FAVICON] {host} -> bytes={:?}",
                 fav.as_ref().map(Vec::len)
@@ -5079,7 +5066,7 @@ mod tests {
                 url: url1,
                 origin_hash: hash1.clone(),
                 root: root.clone(),
-                proxy: None,
+                proxy: SystemProxyConfig::default(),
                 decode_semaphore: None,
                 policy: policy.clone(),
                 existing: Some(existing1),
@@ -5109,7 +5096,7 @@ mod tests {
                 url: url2,
                 origin_hash: hash2,
                 root: root.clone(),
-                proxy: None,
+                proxy: SystemProxyConfig::default(),
                 decode_semaphore: None,
                 policy,
                 existing: Some(existing2),
@@ -5171,7 +5158,7 @@ mod tests {
                 url.clone(),
                 &meta_url_hash(&url),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 &loopback_policy(),
             ))
         };
@@ -5225,7 +5212,7 @@ mod tests {
                 std::slice::from_ref(&resource),
                 &Url::parse(&format!("http://{addr}/post")).unwrap(),
                 &root,
-                None,
+                &SystemProxyConfig::default(),
                 None,
                 &loopback_policy(),
             ));
@@ -5239,31 +5226,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         assert_eq!(server.join().unwrap(), 1);
         assert!(detect_raster_mime(&bytes).is_some());
-    }
-
-    #[test]
-    fn invalid_configured_link_proxy_refuses_direct_fallback() {
-        assert_eq!(resolve_configured_link_proxy("", false, true), Ok(None));
-        assert_eq!(
-            resolve_configured_link_proxy("http://not-valid:abc", false, false),
-            Ok(None)
-        );
-        assert_eq!(
-            resolve_configured_link_proxy("http://not-valid:abc", true, false),
-            Ok(None)
-        );
-        assert_eq!(
-            resolve_configured_link_proxy("http://not-valid:abc", true, true),
-            Err(())
-        );
-        assert_eq!(
-            resolve_configured_link_proxy("http://user:pass@127.0.0.1:7890", true, true),
-            Err(())
-        );
-        assert_eq!(
-            resolve_configured_link_proxy("socks5://127.0.0.1:1080", true, true),
-            Ok(Some("socks5://127.0.0.1:1080".into()))
-        );
-        assert!(http_client(Some("http://not-valid:abc"), &loopback_policy()).is_err());
     }
 }

@@ -1356,7 +1356,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(calls('clipboard_behavior_set').at(-1)?.[1]).toEqual({ hoverPreviewDelayMs: 300 }));
   });
 
-  it('combines Period and Count retention presets, handles proxy edit-then-checkbox atomically, and surfaces storageUnavailable across tabs', async () => {
+  it('combines Period and Count retention presets and surfaces storageUnavailable across tabs', async () => {
     await openStorageSettings();
     const retention = screen.getByRole('region', { name: 'Retention Rules' });
     fireEvent.click(within(retention).getByRole('button', { name: /^Period: Forever$/ }));
@@ -1372,21 +1372,6 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(applyBtn.getAttribute('aria-keyshortcuts')).toBeNull();
     fireEvent.click(cancelBtn);
     expect(screen.queryByRole('alertdialog')).toBeNull();
-
-    // Proxy (under General): typing address and clicking Microsoft Translate saves both atomically without premature blur save.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    const proxyAddress = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    const microsoftScope = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
-    expect(microsoftScope.disabled).toBe(true);
-    fireEvent.change(proxyAddress, { target: { value: '127.0.0.1:7890' } });
-    expect(microsoftScope.disabled).toBe(false);
-    fireEvent.blur(proxyAddress, { relatedTarget: microsoftScope });
-    expect(calls('translation_preferences_set')).toHaveLength(0);
-    fireEvent.click(microsoftScope);
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: '127.0.0.1:7890',
-      proxyScopes: { microsoft: true, google: false, linkPreview: false },
-    }));
 
     // When storageError is active, General, Translation, Clipboard, Ignore, and Storage show "Storage unavailable".
     await emit('storage_error', 'storage_unavailable');
@@ -1407,7 +1392,7 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
   });
 
-  it('handles WKWebView null-relatedTarget clicks on proxy checkbox, flushes proxy on settings_before_close, and handles inline ignore edits', async () => {
+  it('blocks settings_before_close during pending retention preview and handles inline ignore edits', async () => {
     await openStorageSettings();
     let resolveInFlightPreview!: (value: unknown) => void;
     const prevInvoke = bridge.invoke.getMockImplementation()!;
@@ -1430,33 +1415,6 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.keyDown(blockedDialog, { key: 'Enter', code: 'Enter', metaKey: true });
     expect(calls('records_cleanup_apply')).toHaveLength(0);
     fireEvent.click(within(blockedDialog).getByRole('button', { name: 'Cancel' }));
-
-    // Proxy (under General): filling address and toggling scope via WKWebView null-relatedTarget click saves atomically without proxy_probe.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    const proxyAddress = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    const microsoftScope = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
-    fireEvent.change(proxyAddress, { target: { value: '127.0.0.1:8088' } });
-    fireEvent.keyDown(proxyAddress, { key: 'Enter' });
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: '127.0.0.1:8088',
-    }));
-    fireEvent.change(proxyAddress, { target: { value: '127.0.0.1:8090' } });
-    const savesBeforeToggle = calls('translation_preferences_set').length;
-    fireEvent.mouseDown(microsoftScope);
-    fireEvent.blur(proxyAddress, { relatedTarget: null });
-    fireEvent.click(microsoftScope);
-    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(savesBeforeToggle + 1));
-    expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: '127.0.0.1:8090',
-      proxyScopes: { microsoft: true, google: false, linkPreview: false },
-    });
-
-    fireEvent.change(proxyAddress, { target: { value: '127.0.0.1:9099' } });
-    await emit('settings_before_close', undefined);
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: '127.0.0.1:9099',
-    }));
-    await waitFor(() => expect(calls('settings_close_complete').at(-1)?.[1]).toEqual({ allowClose: true }));
 
     // Ignore rule inline edit under Ignore -> Pasteboard Types.
     let pasteboardTypes = ['com.agilebits.onepassword', 'com.typeit4me.clipping'];
@@ -1695,12 +1653,7 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Preview Delay: 1500 ms' })).toBeTruthy());
   });
 
-  it('preserves proxy scopes across URL edits and preserves newer proxy drafts during async saves (S7/S9)', async () => {
-    bridge.snapshot.translationPreferences.proxyEnabled = true;
-    bridge.snapshot.translationPreferences.proxyUrl = 'http://127.0.0.1:7890';
-    bridge.snapshot.translationPreferences.proxyScopes = { microsoft: true, google: false, linkPreview: false };
-    const baseInvoke = bridge.invoke.getMockImplementation()!;
-
+  it('updates thumbnail height under Appearance settings', async () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const heightBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Thumbnail Height: 50 px' });
@@ -1708,48 +1661,6 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('option', { name: '100 px' }));
     await waitFor(() => expect(calls('records_image_height_set').at(-1)?.[1]).toEqual({ height: 100 }));
     await screen.findByRole('button', { name: 'Thumbnail Height: 100 px' });
-
-    // S9: Editing proxy address preserves existing scopes and saves atomically on scope toggle (no late save on page switch).
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    const proxyAddress = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    const proxyScopeToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Google Translate' });
-    const microsoftToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Microsoft Translate' });
-    expect(microsoftToggle.checked).toBe(true);
-    fireEvent.change(proxyAddress, { target: { value: '127.0.0.1:8888' } });
-    expect(microsoftToggle.checked).toBe(true);
-    fireEvent.mouseDown(proxyScopeToggle);
-    fireEvent.click(proxyScopeToggle);
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: '127.0.0.1:8888',
-      proxyScopes: { microsoft: true, google: true, linkPreview: false },
-    }));
-    const savesBeforeSwitch = calls('translation_preferences_set').length;
-    fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    await screen.findByRole('heading', { level: 1, name: 'Storage' });
-    expect(calls('translation_preferences_set')).toHaveLength(savesBeforeSwitch);
-
-    // S7/S9: Proxy async save completion preserves a newer in-progress draft edited while saving.
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    const savesBeforeAsyncEdit = calls('translation_preferences_set').length;
-    let resolveProxySave!: () => void;
-    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-      if (name === 'translation_preferences_set') {
-        return new Promise<void>((resolve) => {
-          resolveProxySave = () => {
-            void baseInvoke(name, args);
-            resolve();
-          };
-        });
-      }
-      return baseInvoke(name, args);
-    });
-    const proxyAddress2 = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    fireEvent.change(proxyAddress2, { target: { value: '127.0.0.1:7777' } });
-    fireEvent.submit(proxyAddress2.closest('form')!);
-    await waitFor(() => expect(calls('translation_preferences_set')).toHaveLength(savesBeforeAsyncEdit + 1));
-    fireEvent.change(proxyAddress2, { target: { value: '127.0.0.1:9999' } });
-    await act(async () => { resolveProxySave(); });
-    expect(proxyAddress2.value).toBe('127.0.0.1:9999');
   });
 
   it('blocks closing during row cleanup preview on Storage tab and preserves cleanup error feedback across tab switches (S5)', async () => {
@@ -2039,17 +1950,8 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(mainBeam()?.getAttribute('role') ?? null).toBeNull());
   });
 
-  it('accepts arbitrary non-empty proxy URLs without save-time format error and marks invalid Ignore rules with aria-invalid on submit (UX-06)', async () => {
+  it('marks invalid Ignore rules with aria-invalid on submit (UX-06)', async () => {
     await openSettings();
-    fireEvent.click(screen.getByRole('button', { name: 'General' }));
-    const proxyInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Server' });
-    fireEvent.change(proxyInput, { target: { value: 'socks5://127.0.0.1:1080' } });
-    expect(proxyInput.getAttribute('aria-invalid')).toBeNull();
-    fireEvent.keyDown(proxyInput, { key: 'Enter' });
-    await waitFor(() => expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({
-      proxyUrl: 'socks5://127.0.0.1:1080',
-    }));
-    expect(proxyInput.getAttribute('aria-invalid')).toBeNull();
 
     // Ignore -> Pasteboard Types composer marks invalid pasteboard types cleanly and clears on typing.
     const baseInvoke = bridge.invoke.getMockImplementation()!;

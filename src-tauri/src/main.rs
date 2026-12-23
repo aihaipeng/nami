@@ -929,7 +929,6 @@ fn main() {
             commands::translation_engine_set,
             commands::translation_language_settings_open,
             commands::translation_preferences_set,
-            commands::proxy_detect_system,
             commands::translation_shortcut_set,
             commands::translation_shortcuts_restore,
             commands::translation_shortcut_capture,
@@ -1108,7 +1107,7 @@ fn main() {
                         .map_err(|_| "storage_unavailable")?;
                 }
                 let db_path = directory.join("nami.sqlite3");
-                let mut database = database::HistoryDatabase::open(&db_path)?;
+                let database = database::HistoryDatabase::open(&db_path)?;
                 let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
                 let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
                 let menu_bar_icon =
@@ -1146,16 +1145,6 @@ fn main() {
                     |key| database.preference(key).ok().flatten(),
                     platform::capabilities().primary_modifier,
                 );
-                if database
-                    .preference("translation_proxy_url")
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    .is_some_and(translation::proxy_contains_credentials)
-                {
-                    database.preference_set("translation_proxy_url", "")?;
-                    database.preference_set("translation_proxy_enabled", "false")?;
-                }
                 let recording_types = database
                     .preference("clipboard_recording_types")?
                     .and_then(|value| serde_json::from_str::<RecordingTypes>(&value).ok())

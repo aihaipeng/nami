@@ -724,12 +724,12 @@ pub(super) fn validate_url_host(url: &Url, policy: &FetchPolicy) -> Result<(), &
 #[derive(Clone)]
 pub(super) struct SafeHttpClient {
     inner: Client,
-    explicit_proxy: bool,
+    uses_proxy: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClientCacheKey {
-    pub(super) proxy: String,
+    pub(super) proxy: nami::net_proxy::SystemProxyConfig,
     pub(super) pinned_resolver: bool,
     pub(super) allow_loopback: bool,
 }
@@ -743,16 +743,19 @@ pub(crate) fn clear_http_clients() {
     nami::lock_or_recover(http_client_pool()).clear();
 }
 
-pub(super) fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) -> ClientCacheKey {
+pub(super) fn build_client_cache_key(
+    proxy: &nami::net_proxy::SystemProxyConfig,
+    policy: &FetchPolicy,
+) -> ClientCacheKey {
     let allow_loopback = policy_allow_loopback(policy);
-    let explicit_proxy = proxy.is_some();
+    let uses_proxy = proxy.has_proxy();
     // Always pin SafePublicResolver for direct connections so DNS SSRF validation is enforced.
-    let pinned_resolver = allow_loopback || !explicit_proxy;
+    let pinned_resolver = allow_loopback || !uses_proxy;
     ClientCacheKey {
         proxy: if allow_loopback {
-            String::new()
+            nami::net_proxy::SystemProxyConfig::default()
         } else {
-            proxy.unwrap_or("").to_string()
+            proxy.clone()
         },
         pinned_resolver,
         allow_loopback,
@@ -760,17 +763,17 @@ pub(super) fn build_client_cache_key(proxy: Option<&str>, policy: &FetchPolicy) 
 }
 
 pub(super) fn http_client(
-    proxy: Option<&str>,
+    proxy: &nami::net_proxy::SystemProxyConfig,
     policy: &FetchPolicy,
 ) -> Result<SafeHttpClient, FetchErrorKind> {
     let pool = http_client_pool();
     let allow_loopback = policy_allow_loopback(policy);
-    let explicit_proxy = proxy.is_some();
+    let uses_proxy = proxy.has_proxy();
     let key = build_client_cache_key(proxy, policy);
     let pinned_resolver = key.pinned_resolver;
 
     #[cfg(test)]
-    let bypass_pool = policy.dns_override.is_some() || (allow_loopback && explicit_proxy);
+    let bypass_pool = policy.dns_override.is_some() || (allow_loopback && uses_proxy);
     #[cfg(not(test))]
     let bypass_pool = false;
 
@@ -782,7 +785,7 @@ pub(super) fn http_client(
             guard.push(entry);
             return Ok(SafeHttpClient {
                 inner: client,
-                explicit_proxy,
+                uses_proxy,
             });
         }
     }
@@ -798,9 +801,7 @@ pub(super) fn http_client(
     #[cfg(test)]
     let dns_override = policy.dns_override;
 
-    if let Some(proxy_url) = proxy {
-        let proxy_cfg = reqwest::Proxy::all(proxy_url)
-            .map_err(|_| FetchErrorKind::Transient("proxy_invalid"))?;
+    if let Some(proxy_cfg) = proxy.to_reqwest_proxy() {
         builder = builder.proxy(proxy_cfg);
     }
     if pinned_resolver {
@@ -825,7 +826,7 @@ pub(super) fn http_client(
     }
     Ok(SafeHttpClient {
         inner: client,
-        explicit_proxy,
+        uses_proxy,
     })
 }
 
@@ -879,7 +880,7 @@ pub(super) async fn get_following_safe_redirects(
         let mut seen_https = false;
 
         for hop in 0..=opts.max_redirects {
-            if !policy_allow_loopback(policy) && client.explicit_proxy {
+            if !policy_allow_loopback(policy) && client.uses_proxy {
                 verify_target_host_dns(&current, policy).await?;
             }
             seen_https |= current.scheme() == "https";

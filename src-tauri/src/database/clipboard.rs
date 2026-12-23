@@ -5913,9 +5913,6 @@ impl HistoryDatabase {
         "translation_source",
         "translation_primary",
         "translation_secondary",
-        "translation_proxy_url",
-        "translation_proxy_enabled",
-        "translation_proxy_scopes",
         "translation_selection_enabled",
         "translation_quick_translate_enabled",
         "translation_screenshot_translate_enabled",
@@ -6487,9 +6484,12 @@ pub(super) fn ensure_translation_preferences(
             ('translation_auto_fallback','true'),
             ('translation_source','auto'),
             ('translation_primary','en'),
-            ('translation_secondary','zh-CN'),
-            ('translation_proxy_url',''),
-            ('translation_proxy_enabled','false');",
+            ('translation_secondary','zh-CN');
+            DELETE FROM preferences WHERE key IN (
+                'translation_proxy_url',
+                'translation_proxy_enabled',
+                'translation_proxy_scopes'
+            );",
         )
         .map_err(storage_error)
 }
@@ -10322,12 +10322,6 @@ mod tests {
             .preference_set("translation_primary", "ja")
             .unwrap();
         database
-            .preference_set("translation_proxy_url", "http://127.0.0.1:7890")
-            .unwrap();
-        database
-            .preference_set("translation_proxy_enabled", "true")
-            .unwrap();
-        database
             .preference_set("translation_shortcuts", "{\"translate\":null}")
             .unwrap();
         assert_eq!(
@@ -10337,12 +10331,28 @@ mod tests {
                 .as_deref(),
             Some("ja")
         );
+        // Legacy proxy keys are rejected by preference_set and cleaned by ensure_translation_preferences.
+        assert!(database
+            .preference_set("translation_proxy_url", "http://127.0.0.1:7890")
+            .is_err());
+        database
+            .connection
+            .execute_batch(
+                "INSERT INTO preferences(key,value) VALUES
+                ('translation_proxy_url','http://127.0.0.1:7890'),
+                ('translation_proxy_enabled','true'),
+                ('translation_proxy_scopes','{\"microsoft\":true}');",
+            )
+            .unwrap();
+        ensure_translation_preferences(&database.connection).unwrap();
+        assert_eq!(database.preference("translation_proxy_url").unwrap(), None);
         assert_eq!(
-            database
-                .preference("translation_proxy_url")
-                .unwrap()
-                .as_deref(),
-            Some("http://127.0.0.1:7890")
+            database.preference("translation_proxy_enabled").unwrap(),
+            None
+        );
+        assert_eq!(
+            database.preference("translation_proxy_scopes").unwrap(),
+            None
         );
         assert!(database
             .preference_set("clipboard_capture", "false")
