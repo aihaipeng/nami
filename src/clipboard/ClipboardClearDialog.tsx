@@ -11,8 +11,6 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 
 const clearDialogOutsideSwallower = createOutsideInteractionSwallower();
 
-export type ClipboardClearScope = 'ordinary' | 'all';
-
 export interface ClipboardClearPreview {
   total: number;
   ordinary: number;
@@ -21,7 +19,7 @@ export interface ClipboardClearPreview {
 }
 
 export function clearHistoryDescription(t: Translate, preview: ClipboardClearPreview) {
-  if (preview.total <= 0) return t('clipboardClearEmpty');
+  if (preview.ordinary <= 0) return t('clipboardClearEmpty');
   return t('clipboardClearDescription');
 }
 
@@ -29,7 +27,6 @@ export function ClipboardClearDialog({
   preview,
   busy = false,
   native = false,
-  primaryModifier = 'meta',
   t,
   onCancel,
   onConfirm,
@@ -37,10 +34,9 @@ export function ClipboardClearDialog({
   preview: ClipboardClearPreview;
   busy?: boolean;
   native?: boolean;
-  primaryModifier?: 'meta' | 'control';
   t: Translate;
   onCancel: () => void;
-  onConfirm: (scope: ClipboardClearScope) => void;
+  onConfirm: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -49,17 +45,12 @@ export function ClipboardClearDialog({
   busyRef.current = busy;
   const previewRef = useRef(preview);
   previewRef.current = preview;
-  const primaryModifierRef = useRef(primaryModifier);
-  primaryModifierRef.current = primaryModifier;
   const cancelRef = useRef(onCancel);
   const confirmRef = useRef(onConfirm);
   cancelRef.current = onCancel;
   confirmRef.current = onConfirm;
 
-  const canClearOrdinary = !busy && preview.ordinary > 0;
-  const canClearAll = !busy && preview.total > 0;
-  const primaryModSymbol = primaryModifier === 'control' ? 'Ctrl' : '⌘';
-  const primaryAriaModifier = primaryModifier === 'control' ? 'Control' : 'Meta';
+  const canClear = !busy && preview.ordinary > 0;
 
   useEffect(() => {
     if (!native) return;
@@ -88,35 +79,19 @@ export function ClipboardClearDialog({
       if (event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
       if (handleDialogEscape(event, () => { if (!busyRef.current) cancelRef.current(); })) return;
-
-      const primary = primaryModifierRef.current === 'control'
-        ? event.ctrlKey && !event.metaKey
-        : event.metaKey && !event.ctrlKey;
-      if (primary && !event.altKey && !event.shiftKey && event.key === 'Enter') {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat && !busyRef.current && previewRef.current.total > 0) {
-          confirmRef.current('all');
-        }
-        return;
-      }
-
-      if (handleDialogActionArrows(event, element, '.clipboard-delete-confirm-actions button:not(:disabled)', true)) return;
+      if (handleDialogActionArrows(event, element)) return;
 
       if (isPlainDialogKey(event, 'Enter')) {
         event.preventDefault();
         event.stopPropagation();
         if (event.repeat || busyRef.current) return;
         const activeEl = document.activeElement;
-        if (activeEl instanceof HTMLButtonElement && element.contains(activeEl) && !activeEl.disabled) {
-          const action = activeEl.dataset.clearAction;
-          if (action === 'ordinary') confirmRef.current('ordinary');
-          else if (action === 'all') confirmRef.current('all');
-          else cancelRef.current();
+        if (activeEl instanceof HTMLButtonElement && element.contains(activeEl) && !activeEl.disabled && activeEl.dataset.clearAction === 'cancel') {
+          cancelRef.current();
           return;
         }
         if (previewRef.current.ordinary > 0) {
-          confirmRef.current('ordinary');
+          confirmRef.current();
         } else {
           cancelRef.current();
         }
@@ -164,10 +139,10 @@ export function ClipboardClearDialog({
         <span>{t('clipboardClearHistoryTitle')}</span>
       </strong>
       <p id={descriptionId}>{clearHistoryDescription(t, preview)}</p>
-      <div className="clipboard-delete-confirm-actions clipboard-clear-actions">
+      <div className="clipboard-delete-confirm-actions">
         <button
           type="button"
-          data-initial-focus={!canClearOrdinary ? '' : undefined}
+          data-initial-focus={!canClear ? '' : undefined}
           data-clear-action="cancel"
           disabled={busy}
           aria-keyshortcuts="Escape"
@@ -178,28 +153,15 @@ export function ClipboardClearDialog({
         </button>
         <button
           type="button"
-          data-clear-action="all"
-          disabled={!canClearAll}
+          data-initial-focus={canClear ? '' : undefined}
+          data-clear-action="confirm"
+          disabled={!canClear}
           className="clipboard-delete-confirm-action"
-          aria-keyshortcuts={canClearAll ? `${primaryAriaModifier}+Enter` : undefined}
-          onClick={() => onConfirm('all')}
+          aria-keyshortcuts={canClear ? 'Enter' : undefined}
+          onClick={onConfirm}
         >
-          {t('clipboardClearAll')}
-          {canClearAll && <span className="keycaps" aria-hidden="true">
-            <kbd data-single={primaryModSymbol.length === 1 ? 'true' : undefined}>{primaryModSymbol}</kbd>
-            <kbd data-single="true">↵</kbd>
-          </span>}
-        </button>
-        <button
-          type="button"
-          data-initial-focus={canClearOrdinary ? '' : undefined}
-          data-clear-action="ordinary"
-          disabled={!canClearOrdinary}
-          aria-keyshortcuts={canClearOrdinary ? 'Enter' : undefined}
-          onClick={() => onConfirm('ordinary')}
-        >
-          {t('clipboardClearKeepProtected')}
-          {canClearOrdinary && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
+          {t('clipboardClearConfirm')}
+          {canClear && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
         </button>
       </div>
     </dialog>,
