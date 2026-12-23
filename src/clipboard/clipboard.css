@@ -172,13 +172,6 @@
 .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { outline: none; }
 :where(:root:not([data-focus-modality=pointer])) .clipboard-delete-confirm .clipboard-delete-confirm-action:focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .clipboard-editor-actions .clipboard-editor-danger-action:focus-visible { background: hsl(var(--destructive) / .2); }
-.clipboard-clear-dialog { width: min(376px, calc(100vw - 20px)); }
-.clipboard-delete-confirm .clipboard-clear-actions { flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
-.clipboard-delete-confirm .clipboard-clear-actions button { gap: 4px; padding: 0 7px; white-space: nowrap; flex-shrink: 0; }
-@media (max-width: 364px) {
-  .clipboard-clear-dialog .clipboard-clear-actions { flex-direction: column-reverse; align-items: stretch; flex-wrap: nowrap; gap: 6px; }
-  .clipboard-clear-dialog .clipboard-clear-actions button { width: 100%; justify-content: space-between; padding: 0 10px; }
-}
 .bookmark-group-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-group-dialog { width: min(312px, 100%); }
 .clipboard-delete-confirm strong.bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }
@@ -241,9 +234,23 @@
 .clipboard-detail.history-panel:focus { outline: none; }
 .translation-panel[hidden] { display: none; }
 .clipboard-detail-toolbar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 10px 0; }
-.clipboard-detail-mode { margin-right: auto; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: hsl(var(--foreground) / .06); }
+.clipboard-detail-mode { position: relative; isolation: isolate; margin-right: auto; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; background: hsl(var(--foreground) / .06); }
 .clipboard-detail-toolbar > .clipboard-detail-mode { min-width: 0; max-width: 100%; overflow: hidden; }
-.clipboard-detail-mode button { height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; background: transparent; color: var(--history-secondary); transition: color 120ms ease-out; }
+.clipboard-detail-mode-thumb { position: absolute; top: 2px; bottom: 2px; left: 0; pointer-events: none; z-index: 0; will-change: transform, width; }
+.clipboard-detail-mode[data-animate="true"] .clipboard-detail-mode-thumb { transition: transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1), width 320ms cubic-bezier(0.22, 1.18, 0.36, 1); }
+.clipboard-detail-mode-thumb-body { display: block; width: 100%; height: 100%; border-radius: 5px; background: hsl(var(--foreground) / .13); transform-origin: center; }
+.clipboard-detail-mode-thumb-body.is-gliding { animation: clipboard-detail-mode-viscous 320ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes clipboard-detail-mode-viscous {
+  0% { transform: scaleX(1) scaleY(1); }
+  32% { transform: scaleX(1.09) scaleY(0.93); }
+  72% { transform: scaleX(0.975) scaleY(1.015); }
+  100% { transform: scaleX(1) scaleY(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .clipboard-detail-mode[data-animate="true"] .clipboard-detail-mode-thumb { transition: none; }
+  .clipboard-detail-mode-thumb-body.is-gliding { animation: none; }
+}
+.clipboard-detail-mode button { position: relative; z-index: 1; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 11px; background: transparent; color: var(--history-secondary); transition: color 180ms ease; }
 .clipboard-detail-toolbar > .clipboard-detail-mode button { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 400px) {
   .clipboard-detail-toolbar { gap: 6px; }
@@ -254,8 +261,13 @@
 .clipboard-detail-mode button:is([aria-pressed=true], [aria-selected=true]) { background: hsl(var(--foreground) / .13); color: var(--history-label); font-weight: 500; }
 :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-detail-mode button:is([aria-pressed=true], [aria-selected=true])[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .18); }
 .clipboard-detail-mode button:active:not(:disabled) { background: hsl(var(--foreground) / .22); }
+.clipboard-detail-mode[data-sliding="true"] button:is([aria-pressed=true], [aria-selected=true]) { background: transparent; }
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-detail-mode[data-sliding="true"] button[data-hovered=true]:not(:disabled):not([aria-pressed=true], [aria-selected=true]) { background: transparent; color: var(--history-label); }
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .clipboard-detail-mode[data-sliding="true"] button:is([aria-pressed=true], [aria-selected=true])[data-hovered=true]:not(:disabled) { background: transparent; }
+.clipboard-detail-mode[data-sliding="true"] button:active:not(:disabled) { background: transparent; }
 .clipboard-detail-mode button:focus-visible { outline: none; }
 :where(:root:not([data-focus-modality=pointer])) .clipboard-detail-mode button:focus-visible { background: hsl(var(--foreground) / .13); color: var(--history-label); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .22); }
+:where(:root:not([data-focus-modality=pointer])) .clipboard-detail-mode[data-sliding="true"] button:is([aria-pressed=true], [aria-selected=true]):focus-visible { background: transparent; }
 .clipboard-detail-toolbar .history-row-actions { position: relative; inset: auto; opacity: 1; visibility: visible; transform: none; }
 .clipboard-detail[data-switching=true] .clipboard-detail-toolbar .history-row-actions .icon-button:disabled { opacity: 1; }
 .clipboard-detail .history-viewport { position: relative; inset: auto; flex: 1; margin-top: 4px; }
