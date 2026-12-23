@@ -1,5 +1,25 @@
 use reqwest::Url;
 use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const SYSTEM_PROXY_CACHE_TTL: Duration = Duration::from_secs(3);
+
+struct CachedSystemProxy {
+    config: SystemProxyConfig,
+    fetched_at: Instant,
+}
+
+static SYSTEM_PROXY_CACHE: OnceLock<Mutex<Option<CachedSystemProxy>>> = OnceLock::new();
+
+fn system_proxy_cache() -> &'static Mutex<Option<CachedSystemProxy>> {
+    SYSTEM_PROXY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Clears the cached system proxy configuration so the next lookup re-reads live OS settings.
+pub fn invalidate_system_proxy_cache() {
+    *crate::lock_or_recover(system_proxy_cache()) = None;
+}
 
 const HTTPS_PROXY_ENV_KEYS: [&str; 2] = ["HTTPS_PROXY", "https_proxy"];
 const HTTP_PROXY_ENV_KEYS: [&str; 2] = ["HTTP_PROXY", "http_proxy"];
@@ -588,9 +608,7 @@ fn detect_windows_system_proxy() -> SystemProxyConfig {
     }
 }
 
-/// Reads the live OS system proxy configuration (falling back to standard process
-/// proxy environment variables when no OS static proxy is active).
-pub fn current_system_proxy() -> SystemProxyConfig {
+fn read_live_system_proxy() -> SystemProxyConfig {
     #[cfg(target_os = "macos")]
     {
         let macos = detect_macos_system_proxy();
@@ -606,6 +624,27 @@ pub fn current_system_proxy() -> SystemProxyConfig {
         }
     }
     detect_env_proxy()
+}
+
+/// Reads the live OS system proxy configuration (falling back to standard process
+/// proxy environment variables when no OS static proxy is active), cached for 3s
+/// and invalidated immediately on proxy/connect errors.
+pub fn current_system_proxy() -> SystemProxyConfig {
+    let now = Instant::now();
+    {
+        let guard = crate::lock_or_recover(system_proxy_cache());
+        if let Some(cached) = guard.as_ref() {
+            if now.duration_since(cached.fetched_at) < SYSTEM_PROXY_CACHE_TTL {
+                return cached.config.clone();
+            }
+        }
+    }
+    let config = read_live_system_proxy();
+    *crate::lock_or_recover(system_proxy_cache()) = Some(CachedSystemProxy {
+        config: config.clone(),
+        fetched_at: Instant::now(),
+    });
+    config
 }
 
 #[cfg(test)]
@@ -870,5 +909,35 @@ mod tests {
         direct_thread.join().unwrap();
         assert_eq!(proxy_hits.load(Ordering::SeqCst), 1);
         assert_eq!(direct_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn system_proxy_cache_reuses_within_ttl_and_invalidates_immediately() {
+        let sentinel = SystemProxyConfig {
+            http_proxy: Some("http://127.0.0.1:9999".into()),
+            ..SystemProxyConfig::default()
+        };
+        *crate::lock_or_recover(system_proxy_cache()) = Some(CachedSystemProxy {
+            config: sentinel.clone(),
+            fetched_at: Instant::now(),
+        });
+        assert_eq!(current_system_proxy(), sentinel);
+
+        // Once expired (>3s), the next lookup refreshes from live OS/env settings.
+        *crate::lock_or_recover(system_proxy_cache()) = Some(CachedSystemProxy {
+            config: sentinel.clone(),
+            fetched_at: Instant::now() - SYSTEM_PROXY_CACHE_TTL - Duration::from_millis(50),
+        });
+        let refreshed = current_system_proxy();
+        assert_ne!(refreshed, sentinel);
+
+        // Explicit invalidation clears the cached entry immediately.
+        *crate::lock_or_recover(system_proxy_cache()) = Some(CachedSystemProxy {
+            config: sentinel.clone(),
+            fetched_at: Instant::now(),
+        });
+        invalidate_system_proxy_cache();
+        assert!(crate::lock_or_recover(system_proxy_cache()).is_none());
+        assert_ne!(current_system_proxy(), sentinel);
     }
 }

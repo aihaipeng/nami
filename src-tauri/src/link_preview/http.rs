@@ -914,6 +914,9 @@ pub(super) async fn get_following_safe_redirects(
             }
 
             let response = req.send().await.map_err(|err| {
+                if err.is_connect() {
+                    nami::net_proxy::invalidate_system_proxy_cache();
+                }
                 if is_blocked_dns_error(&err) {
                     FetchErrorKind::Blocked("private_dns_target")
                 } else if err.is_timeout() {
