@@ -93,7 +93,7 @@ beforeEach(() => {
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
   bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, screenRecordingPermission: true, fullDiskAccessPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
-  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { microsoft: false, google: false, linkPreview: false }, quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
+  bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
   bridge.detailModes.clear();
   bridge.snapshot.window.standaloneTranslationVisible = true;
@@ -397,7 +397,6 @@ beforeEach(() => {
     if (name === 'settings_ready') return undefined;
     if (name === 'clipboard_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;
-    if (name === 'proxy_detect_system') return null;
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;
       const current = bridge.snapshot.translationPreferences;
@@ -408,8 +407,6 @@ beforeEach(() => {
         swapped.primaryLanguage = current.secondaryLanguage;
       }
       const next = { ...current, ...patch, ...swapped };
-      const effectiveScopes = next.proxyScopes ?? { microsoft: false, google: false, linkPreview: false };
-      next.proxyEnabled = Boolean(next.proxyUrl) && (effectiveScopes.microsoft || effectiveScopes.google || effectiveScopes.linkPreview);
       bridge.snapshot.translationPreferences = next;
       bridge.snapshot.translationEngine = next.engine;
       deliver('translation_preferences_changed', structuredClone(next));

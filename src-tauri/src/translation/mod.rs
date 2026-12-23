@@ -13,10 +13,7 @@ pub mod google;
 mod preferences;
 mod text;
 
-pub use preferences::{
-    configured_proxy, proxy_contains_credentials, reusable_results, PreferencePatch, Preferences,
-    ProxyScopes, TranslationResultItem,
-};
+pub use preferences::{reusable_results, PreferencePatch, Preferences, TranslationResultItem};
 pub use text::{validate_table_input, TableFormat, TableLayout, TableTranslationInput};
 
 pub const STRATEGY_VERSION: u32 = 1;
@@ -394,25 +391,19 @@ async fn with_translation_retries<T, F: Future<Output = Result<T, BatchError>>>(
     .map_err(|_| TRANSLATION_TIMEOUT.to_owned())?
 }
 
-type ClientCacheEntry = ((bool, String), Client);
+type ClientCacheEntry = (crate::net_proxy::SystemProxyConfig, Client);
 
 fn translation_client_cache() -> &'static Mutex<Vec<ClientCacheEntry>> {
     static CACHE: OnceLock<Mutex<Vec<ClientCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, String> {
-    let key = (
-        proxy_enabled,
-        if proxy_enabled {
-            proxy_url.trim().to_string()
-        } else {
-            String::new()
-        },
-    );
+fn translation_client_for_proxy(
+    proxy: &crate::net_proxy::SystemProxyConfig,
+) -> Result<Client, String> {
     {
         let mut cache = crate::lock_or_recover(translation_client_cache());
-        if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
+        if let Some(pos) = cache.iter().position(|(cached_key, _)| cached_key == proxy) {
             let entry = cache.remove(pos);
             let client = entry.1.clone();
             cache.push(entry);
@@ -426,14 +417,14 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
         .pool_idle_timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
-    if let Some(proxy) = configured_proxy(proxy_url, proxy_enabled)? {
-        builder = builder.proxy(proxy);
+    if let Some(proxy_cfg) = proxy.to_reqwest_proxy() {
+        builder = builder.proxy(proxy_cfg);
     }
     let client = builder
         .build()
         .map_err(|_| "Unable to initialize the translation service.".to_owned())?;
     let mut cache = crate::lock_or_recover(translation_client_cache());
-    if let Some(pos) = cache.iter().position(|(cached_key, _)| *cached_key == key) {
+    if let Some(pos) = cache.iter().position(|(cached_key, _)| cached_key == proxy) {
         let entry = cache.remove(pos);
         let existing = entry.1.clone();
         cache.push(entry);
@@ -442,8 +433,12 @@ fn translation_client(proxy_url: &str, proxy_enabled: bool) -> Result<Client, St
     if cache.len() >= MAX_CACHED_CLIENTS {
         cache.remove(0);
     }
-    cache.push((key, client.clone()));
+    cache.push((proxy.clone(), client.clone()));
     Ok(client)
+}
+
+fn translation_client() -> Result<Client, String> {
+    translation_client_for_proxy(&crate::net_proxy::current_system_proxy())
 }
 
 pub fn clear_idle_clients() {
@@ -710,8 +705,6 @@ pub async fn translate(
     input: &str,
     source: &str,
     targets: &[String],
-    proxy_url: &str,
-    proxy_enabled: bool,
 ) -> Result<TranslationResult, String> {
     let budget = budget_for_engine(engine);
     translate_with_policy(
@@ -719,47 +712,29 @@ pub async fn translate(
         input,
         source,
         targets,
-        proxy_url,
-        proxy_enabled,
         Instant::now() + budget,
         TRANSLATION_RETRY_LIMIT,
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn translate_with_policy(
     engine: &str,
     input: &str,
     source: &str,
     targets: &[String],
-    proxy_url: &str,
-    proxy_enabled: bool,
     deadline: Instant,
     retry_limit: usize,
 ) -> Result<TranslationResult, String> {
-    translate_with_policy_and_table(
-        engine,
-        input,
-        source,
-        targets,
-        proxy_url,
-        proxy_enabled,
-        deadline,
-        retry_limit,
-        None,
-    )
-    .await
+    translate_with_policy_and_table(engine, input, source, targets, deadline, retry_limit, None)
+        .await
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn translate_with_policy_and_table(
     engine: &str,
     input: &str,
     source: &str,
     targets: &[String],
-    proxy_url: &str,
-    proxy_enabled: bool,
     deadline: Instant,
     retry_limit: usize,
     table: Option<&TableTranslationInput>,
@@ -784,7 +759,7 @@ pub async fn translate_with_policy_and_table(
     }
     let client = profile
         .uses_http_client
-        .then(|| translation_client(proxy_url, proxy_enabled))
+        .then(translation_client)
         .transpose()?;
     Ok(match id {
         EngineId::Edge => {
@@ -1275,16 +1250,9 @@ mod tests {
                 "https://example.com",
                 "```rust\nlet x = 1;\n```\n",
             ] {
-                let result = translate(
-                    engine,
-                    input,
-                    "auto",
-                    &["en".into()],
-                    "not-a-valid-proxy",
-                    true,
-                )
-                .await
-                .unwrap();
+                let result = translate(engine, input, "auto", &["en".into()])
+                    .await
+                    .unwrap();
                 assert_eq!(result.translations, [input]);
                 assert_eq!(result.source_language, "und");
                 assert!(result.detections.is_empty());
@@ -1448,16 +1416,27 @@ mod tests {
 
     #[test]
     fn translation_client_caches_by_proxy_key_with_bounded_capacity() {
-        let _c1 = translation_client("", false).unwrap();
-        let _c2 = translation_client("http://127.0.0.1:8080", false).unwrap();
-        let _c3 = translation_client("http://127.0.0.1:8080", true).unwrap();
-        let _c4 = translation_client("http://127.0.0.1:8080", true).unwrap();
+        let direct = crate::net_proxy::SystemProxyConfig::default();
+        let proxy_a =
+            crate::net_proxy::SystemProxyConfig::from_single_url("http://127.0.0.1:8080").unwrap();
+        let proxy_b =
+            crate::net_proxy::SystemProxyConfig::from_single_url("http://127.0.0.1:9090").unwrap();
+        clear_idle_clients();
+        let _c1 = translation_client_for_proxy(&direct).unwrap();
+        let _c2 = translation_client_for_proxy(&proxy_a).unwrap();
+        let _c3 = translation_client_for_proxy(&proxy_a).unwrap();
         let cache = crate::lock_or_recover(translation_client_cache());
-        assert!(cache.iter().any(|(key, _)| *key == (false, String::new())));
-        assert!(cache
-            .iter()
-            .any(|(key, _)| *key == (true, "http://127.0.0.1:8080".to_string())));
-        assert!(cache.len() <= MAX_CACHED_CLIENTS);
+        assert!(cache.iter().any(|(key, _)| key == &direct));
+        assert!(cache.iter().any(|(key, _)| key == &proxy_a));
+        assert_eq!(cache.len(), 2);
+        drop(cache);
+
+        let _c4 = translation_client_for_proxy(&proxy_b).unwrap();
+        let cache = crate::lock_or_recover(translation_client_cache());
+        assert_eq!(cache.len(), MAX_CACHED_CLIENTS);
+        assert!(cache.iter().any(|(key, _)| key == &proxy_a));
+        assert!(cache.iter().any(|(key, _)| key == &proxy_b));
+        assert!(!cache.iter().any(|(key, _)| key == &direct));
     }
 
     #[tokio::test]
@@ -1630,12 +1609,12 @@ mod tests {
 
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     #[tokio::test]
-    async fn native_apple_uses_shared_protection_and_ignores_the_cloud_proxy() {
+    async fn native_apple_uses_shared_protection() {
         if !apple_available() {
             return;
         }
         let input = "Keep `git status` and https://example.test unchanged.\r\n  ";
-        let result = translate("apple", input, "en", &["en".into()], "invalid proxy", true)
+        let result = translate("apple", input, "en", &["en".into()])
             .await
             .unwrap();
         assert_eq!(result.errors, vec![None]);
@@ -1648,7 +1627,7 @@ mod tests {
         let input = "Nami synthetic test.\n\nHello & <world>\r\n";
         let targets = vec!["zh-CN".to_string(), "ja".to_string()];
         for engine in ["edge", "google"] {
-            let result = translate(engine, input, "auto", &targets, "", false)
+            let result = translate(engine, input, "auto", &targets)
                 .await
                 .unwrap_or_else(|error| panic!("{engine} synthetic smoke failed: {error}"));
             assert_eq!(result.translations.len(), targets.len());
@@ -1673,16 +1652,9 @@ mod tests {
     async fn live_services_mixed_text_and_protected_code() {
         let input = "今天的会议取消了。Please send the report tomorrow.\r\n请执行 `npm run build` 并访问 https://example.com/test?a=1&b=2 。\nPlease run `cargo test` and visit https://example.com/docs today.";
         for engine in ["google", "edge"] {
-            let result = translate(
-                engine,
-                input,
-                "auto",
-                &["en".into(), "zh-CN".into()],
-                "",
-                false,
-            )
-            .await
-            .unwrap_or_else(|error| panic!("{engine}: {error}"));
+            let result = translate(engine, input, "auto", &["en".into(), "zh-CN".into()])
+                .await
+                .unwrap_or_else(|error| panic!("{engine}: {error}"));
             assert_eq!(result.source_language, "mul");
             assert!(result.detections.iter().any(|d| d.language == "en"));
             assert!(result.detections.iter().any(|d| d.language == "zh-CN"));
@@ -1722,7 +1694,7 @@ mod tests {
     async fn live_services_technical_sentence_protects_bare_commands() {
         let input = "请检查 useEffect 的 dependency array，然后执行 npm run build。";
         for engine in ["google", "edge"] {
-            let result = translate(engine, input, "auto", &["en".into()], "", false)
+            let result = translate(engine, input, "auto", &["en".into()])
                 .await
                 .unwrap();
             assert!(
@@ -1745,8 +1717,6 @@ mod tests {
             "田中さんは新しい自転車を買いました。それで毎日学校に通っています。",
             "auto",
             &["en".into()],
-            "",
-            false,
         )
         .await
         .unwrap();
@@ -1765,7 +1735,7 @@ mod tests {
             "The observatory team reviewed archived measurements carefully. ".repeat(100);
         assert!(long_line.encode_utf16().count() > 6_000);
         for engine in ["edge", "google"] {
-            let result = translate(engine, &long_line, "en", &["zh-CN".into()], "", false)
+            let result = translate(engine, &long_line, "en", &["zh-CN".into()])
                 .await
                 .unwrap_or_else(|e| panic!("{engine}: {e}"));
             assert_eq!(result.errors, vec![None]);

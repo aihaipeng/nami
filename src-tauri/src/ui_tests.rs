@@ -2255,67 +2255,14 @@ fn run_translation_settings(app: &AppHandle) -> DomCase {
         wait_view_dom(
             app,
             "settings",
-            r#"const nav=document.querySelector('button[aria-label="Translation"]');if(!nav)return {ready:false};if(!nav.hasAttribute('aria-current'))nav.click();return {ready:!!document.querySelector('#translation-proxy-url')};"#,
+            r#"const nav=document.querySelector('button[aria-label="Translation"]');if(!nav)return {ready:false};if(!nav.hasAttribute('aria-current'))nav.click();return {ready:!!document.querySelector('.settings-dropdown')};"#,
         )?;
-        on_main(app, |app| {
-            create(app, "settings")?
-                .set_size(tauri::LogicalSize::new(460.0, 640.0))
-                .map_err(|_| "window_size".to_owned())
-        })?;
-        samples.push(wait_view_dom(app, "settings", r#"
-if(!matchMedia('(max-width: 480px)').matches)return {ready:false};
-const field=document.querySelector('#translation-proxy-url'), toggle=document.querySelector('#translation-proxy-enabled');
-const row=toggle.parentElement, page=document.querySelector('.settings-content');
-const box=node=>node.getBoundingClientRect(), address=box(field), checkbox=box(toggle);
-if(Math.abs(address.left+address.width/2-box(row).left-box(row).width/2)>.5||box(row.querySelector('.settings-field-content')).bottom>address.top||Math.abs(checkbox.top+checkbox.height/2-address.top-address.height/2)>.1||address.width<170||address.width>240||page.scrollWidth!==page.clientWidth)throw Error('narrow proxy layout crowds the address or spills outside its page');
-return {ready:true,narrowAddressWidth:address.width};
-"#)?);
         on_main(app, |app| {
             create(app, "settings")?
                 .set_size(tauri::LogicalSize::new(760.0, 640.0))
                 .map_err(|_| "window_size".to_owned())
         })?;
         wait_view_dom(app, "settings", "return {ready:innerWidth>700};")?;
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"document.querySelector('#translation-proxy-enabled').click();return true;"#,
-        )?;
-        samples.push(wait_view_dom(app, "settings", r#"const field=document.querySelector('#translation-proxy-url'), toggle=document.querySelector('#translation-proxy-enabled'), page=document.querySelector('.settings-content');return {ready:field.getAttribute('aria-invalid')==='true'&&!toggle.checked&&page.scrollWidth===page.clientWidth,rejectedEmpty:!toggle.checked,horizontalOverflow:page.scrollWidth-page.clientWidth};"#)?);
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"const field=document.querySelector('#translation-proxy-url');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'http://proxy.example.test:8080');field.dispatchEvent(new Event('input',{bubbles:true}));return true;"#,
-        )?;
-        samples.push(evaluate_view_dom(app, "settings", r#"
-const field=document.querySelector('#translation-proxy-url'), row=field.parentElement;
-const address=field.getBoundingClientRect(), bounds=row.getBoundingClientRect();
-const save=row.querySelector('button[type=submit]'), checkbox=row.querySelector('input[type=checkbox]');
-if(save||Math.abs(address.left+address.width/2-bounds.left-bounds.width/2)>.5||address.right>=checkbox.getBoundingClientRect().left)throw Error('editing proxy must not render a Save button, shift the input, or overlap the checkbox');
-return {centeredWhileEditing:true};
-"#)?);
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"document.querySelector('#translation-proxy-enabled').click();return true;"#,
-        )?;
-        samples.push(wait_view_dom(app, "settings", r#"const field=document.querySelector('#translation-proxy-url'), toggle=document.querySelector('#translation-proxy-enabled');return {ready:toggle.checked&&!field.readOnly&&field.getAttribute('aria-invalid')==='false',enabled:toggle.checked};"#)?);
-        let state = app.state::<AppState>();
-        if state.translation_preferences.lock().unwrap().proxy_url
-            != "http://proxy.example.test:8080"
-        {
-            return Err("proxy was enabled without the submitted address".into());
-        }
-        evaluate_view_dom(
-            app,
-            "settings",
-            r#"document.querySelector('#translation-proxy-enabled').click();return true;"#,
-        )?;
-        wait_view_dom(
-            app,
-            "settings",
-            r#"return {ready:!document.querySelector('#translation-proxy-enabled').checked&&!document.querySelector('#translation-proxy-url').readOnly};"#,
-        )?;
         let styles = evaluate_view_dom(
             app,
             "settings",
@@ -2331,31 +2278,18 @@ const groups=[...document.querySelectorAll('.settings-group')];
 if(groups.some(group=>getComputedStyle(group).borderTopWidth!=='0px'||getComputedStyle(group).backgroundColor===transparent))throw Error('settings groups must use fill without an enclosing line');
 const divider=getComputedStyle(document.querySelector('.settings-field + .settings-field')).borderTopWidth;
 if(divider!=='1px')throw Error('row separators were removed');
-const proxy=document.querySelector('#translation-proxy-url'), toggle=document.querySelector('#translation-proxy-enabled');
-const row=toggle.closest('.settings-field'), label=row.querySelector('.settings-field-content');
-const box=node=>node.getBoundingClientRect(), checkbox=box(toggle), address=box(proxy);
-if(row!==proxy.closest('.settings-field')||toggle.checked||proxy.readOnly||getComputedStyle(row).opacity!=='1')throw Error('the disabled proxy should retain an editable address in the same row');
-if(checkbox.width!==16||checkbox.height!==16||Math.abs(checkbox.right-box(row).right)>.1||box(label).right>=address.left||address.right>=checkbox.left||Math.abs(checkbox.top+checkbox.height/2-address.top-address.height/2)>.1)throw Error('proxy label, address and checkbox do not align in one row');
-if(address.width>240||address.width<200||Math.abs(address.left+address.width/2-box(row).left-box(row).width/2)>.5||getComputedStyle(proxy).textAlign!=='center')throw Error('proxy input and its text must be centered in the row');
 const sectionHeadings=[...document.querySelectorAll('.settings-section-heading')];
-if(sectionHeadings.length!==2||sectionHeadings.some(heading=>box(heading).height!==28))throw Error('translation must use the shared settings section heading');
-proxy.blur();
-const idleProxyBackground=getComputedStyle(proxy).backgroundColor;
-proxy.focus({preventScroll:true});
-const proxyStyle=getComputedStyle(proxy), proxyFocused=proxy.matches(':focus');
-if(document.activeElement!==proxy||proxyStyle.outlineStyle!=='none'||(proxyFocused&&proxyStyle.backgroundColor===idleProxyBackground))throw Error('proxy focus must use a tinted background without an outer outline');
+if(sectionHeadings.length!==2||sectionHeadings.some(heading=>heading.getBoundingClientRect().height!==28))throw Error('translation must use the shared settings section heading');
 const control=controls.find(item=>!item.matches(':hover'));
 control.focus({preventScroll:true});
 const focus=getComputedStyle(control);
 const focusVisible=control.matches(':focus-visible');
 if(document.activeElement!==control||focus.outlineStyle!=='none'||focus.borderTopColor!==transparent||focus.textDecorationLine!=='none'||(focusVisible&&focus.backgroundColor===transparent))throw Error('keyboard focus must use background without a frame or underline');
-return {title,headings,cards:groups.length,divider,proxyFocused,focusVisible,focusBackground:focus.backgroundColor};
+return {title,headings,cards:groups.length,divider,focusVisible,focusBackground:focus.backgroundColor};
 "#,
         )?;
-        if visible && (styles["proxyFocused"] != true || styles["focusVisible"] != true) {
-            return Err(format!(
-                "visible proxy input or dropdown did not show focus: {styles}"
-            ));
+        if visible && styles["focusVisible"] != true {
+            return Err(format!("visible dropdown did not show focus: {styles}"));
         }
         samples.push(styles);
         evaluate_view_dom(
@@ -2490,7 +2424,7 @@ const recorder=document.querySelector('[aria-label="Pin / Unpin Window shortcut"
         Ok::<(), String>(())
     })();
     DomCase {
-        name: "translation settings: proxy validation and shortcut capture in WKWebView",
+        name: "translation settings: dropdown focus and shortcut capture in WKWebView",
         passed: result.is_ok(),
         error: result.err(),
         samples,

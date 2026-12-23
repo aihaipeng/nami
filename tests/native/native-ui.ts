@@ -29,7 +29,7 @@ export const CASE_NAMES: Record<string, string> = {
   'apple-translate': 'Apple Translate through WKWebView IPC and the native framework',
   'translation-partial': 'translation partial columns and retry through WKWebView IPC',
   'clipboard-settings': 'clipboard settings: recording, shortcuts, storage and protected cleanup through real WebView IPC',
-  'translation-settings': 'translation settings: proxy validation and shortcut capture in WKWebView',
+  'translation-settings': 'translation settings: dropdown focus and shortcut capture in WKWebView',
   'clipboard-capture-burst': 'clipboard burst sampling and idle cost',
   'clipboard-image-index': 'clipboard local image indexing and performance',
   'clipboard-details': 'clipboard full details and hover navigation',

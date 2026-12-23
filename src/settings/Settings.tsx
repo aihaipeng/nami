@@ -31,7 +31,6 @@ import { ClipboardTabSettings } from './ClipboardSettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { GlobalShortcutsSection } from './HotKeySettings';
 import { IgnoreTabSettings, type IgnoreSubTab } from './IgnoreSettings';
-import { ProxySettingsSection } from './ProxySettingsSection';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { SettingsToastHost, SettingsToastProvider, useSettingsToast } from './SettingsToast';
@@ -118,8 +117,8 @@ function resolveSettingsTarget(candidate?: string): ResolvedSettingsTarget {
   if (candidate === 'permissions') {
     return { page: 'general', revealKey: 'system.accessibility' };
   }
-  if (candidate === 'network' || candidate === 'proxy' || candidate === 'advanced' || candidate === 'system') {
-    return { page: 'general', revealKey: 'system.proxyServer' };
+  if (candidate === 'advanced' || candidate === 'system') {
+    return { page: 'general' };
   }
   if (candidate === 'smartViews') {
     return { page: 'appearance', revealKey: 'smartViews' };
@@ -534,14 +533,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
           <GlobalShortcutsSection t={t} snapshot={snapshot} native={native} />
 
           <SystemPermissionsSection t={t} snapshot={snapshot} command={settingsCommand} native={native} />
-
-          <ProxySettingsSection
-            t={t}
-            preferences={snapshot.translationPreferences}
-            native={native}
-            command={command}
-            storageUnavailable={native && Boolean(snapshot.storageError)}
-          />
         </div>}
 
         {page === 'appearance' && <AppearanceSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} />}
