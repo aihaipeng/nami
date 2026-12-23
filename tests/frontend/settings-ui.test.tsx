@@ -588,13 +588,16 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
 
-    // Only Ignore -> Pasteboard Types keeps icon-only Restore Default Types (without title tooltip).
+    // Only Ignore -> Pasteboard Types keeps the bottom-right Restore Default text button (without title tooltip or icon).
     fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'Pasteboard Types' }));
-    const resetTypes = await screen.findByRole('button', { name: 'Restore default pasteboard types' });
+    const resetTypes = await screen.findByRole('button', { name: 'Restore Default' });
     expect(resetTypes.getAttribute('title')).toBeNull();
-    expect(resetTypes.classList.contains('settings-icon-only')).toBe(true);
+    expect(resetTypes.classList.contains('settings-rule-reset')).toBe(true);
+    expect(resetTypes.classList.contains('settings-icon-only')).toBe(false);
+    expect(resetTypes.querySelector('svg')).toBeNull();
+    expect(resetTypes.closest('.settings-rule-footer')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default|Reset order/i })).toBeNull();
@@ -1124,7 +1127,7 @@ describe('Settings', () => {
       expect(triggerSpanStyle.overflow).toBe('visible');
       expect(triggerSpanStyle.textOverflow).toBe('clip');
 
-      // Ignore segmented control & buttons are borderless, and click-to-edit trigger stays content-sized.
+      // Ignore segmented control, paired +/− toolbar, bottom-right text Reset button, and full-row highlight selection.
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
       expect(getComputedStyle(ignoreTabs).borderTopWidth).toBe('0px');
@@ -1135,8 +1138,59 @@ describe('Settings', () => {
       fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
       expect(ignoreTabs.style.getPropertyValue('--seg-index')).toBe('1');
       expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')?.classList.contains('is-gliding')).toBe(true);
-      const editRuleBtn = await screen.findByRole('button', { name: 'Edit com.agilebits.onepassword' });
-      expect(getComputedStyle(editRuleBtn).flexGrow).toBe('0');
+
+      const typesCard = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredTypes"]')!;
+      const ignoreToolbar = typesCard.querySelector<HTMLElement>('.settings-toolbar-actions')!;
+      expect(getComputedStyle(ignoreToolbar).display).toBe('flex');
+      expect(getComputedStyle(ignoreToolbar).height).toBe('22px');
+      expect(getComputedStyle(ignoreToolbar).borderRadius).toBe('6px');
+      const toolbarButtons = within(ignoreToolbar).getAllByRole<HTMLButtonElement>('button');
+      expect(toolbarButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
+        'Add Pasteboard Type',
+        'Remove Selected Pasteboard Type',
+      ]);
+      expect(getComputedStyle(toolbarButtons[0]).width).toBe('24px');
+      expect(getComputedStyle(toolbarButtons[1]).width).toBe('24px');
+      expect(getComputedStyle(toolbarButtons[1]).borderLeftWidth).toBe('1px');
+      expect(toolbarButtons[1].disabled).toBe(true);
+      expect(getComputedStyle(toolbarButtons[1]).opacity).toBe('0.35');
+
+      const resetFooter = typesCard.querySelector<HTMLElement>('.settings-rule-footer')!;
+      expect(getComputedStyle(resetFooter).display).toBe('flex');
+      expect(getComputedStyle(resetFooter).justifyContent).toBe('flex-end');
+      expect(getComputedStyle(resetFooter).minHeight).toBe('36px');
+      const resetFooterBtn = within(resetFooter).getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
+      expect(getComputedStyle(resetFooterBtn).marginInlineEnd).toBe('-8px');
+      expect(resetFooterBtn.querySelector('svg')).toBeNull();
+
+      expect(typesCard.querySelectorAll('.settings-rule-remove')).toHaveLength(0);
+      const ruleRowBtn = typesCard.querySelector<HTMLButtonElement>('.settings-rule-row-btn[data-rule-value="com.agilebits.onepassword"]')!;
+      expect(getComputedStyle(ruleRowBtn).flexGrow).toBe('1');
+      expect(getComputedStyle(ruleRowBtn).width).toBe('100%');
+
+      // 1st click selects and highlights the entire row (accent blue, resilient to hover cascade, neutral when unfocused).
+      fireEvent.click(ruleRowBtn);
+      expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
+      expect(ruleRowBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(toolbarButtons[1].disabled).toBe(false);
+      expect(getComputedStyle(ruleRowBtn).backgroundColor).toBe('rgb(41, 136, 245)');
+      ruleRowBtn.dataset.hovered = 'true';
+      expect(getComputedStyle(ruleRowBtn).backgroundColor).toBe('rgb(41, 136, 245)');
+      delete ruleRowBtn.dataset.hovered;
+      document.documentElement.dataset.appearance = 'light';
+      expect(getComputedStyle(ruleRowBtn).backgroundColor).toBe('rgb(0, 122, 255)');
+      document.documentElement.dataset.appearance = 'dark';
+      const settingsShell = document.querySelector<HTMLElement>('.settings-shell')!;
+      const prevFocused = settingsShell.dataset.windowFocused;
+      settingsShell.dataset.windowFocused = 'false';
+      expect(getComputedStyle(ruleRowBtn).backgroundColor).not.toBe('rgb(41, 136, 245)');
+      if (prevFocused === undefined) delete settingsShell.dataset.windowFocused;
+      else settingsShell.dataset.windowFocused = prevFocused;
+
+      // 2nd consecutive click enters inline edit mode.
+      fireEvent.click(ruleRowBtn);
+      expect(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeTruthy();
+      fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' }), { key: 'Escape' });
 
       // Storage Disk Usage bar height (12px), pre-line help tooltip, and 3-column location rows.
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
