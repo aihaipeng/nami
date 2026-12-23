@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AppWindow, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import type { ViewProps } from '../App';
+import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import {
   DEFAULT_IGNORED_PASTEBOARD_TYPES,
   type OptionsState,
@@ -629,6 +630,8 @@ export function IgnoreTabSettings({
     { id: 'regex', labelKey: 'ignoreTabRegex' },
   ];
   const segmentRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const subTabIndex = Math.max(0, segmentTabs.findIndex((tab) => tab.id === subTab));
+  const subTabGlide = useSegmentedGlide(subTabIndex);
   const switchSubTab = (next: IgnoreSubTab, focusTab = false) => {
     if (next === subTab) return;
     const result = flushSettingsBeforeClose('navigate');
@@ -715,7 +718,19 @@ export function IgnoreTabSettings({
     />}
 
     {canCapture ? <>
-      <div className="settings-segmented" role="tablist" aria-label={t('ignorePage')}>
+      <div
+        className="settings-segmented"
+        data-sliding="true"
+        role="tablist"
+        aria-label={t('ignorePage')}
+        style={{ '--seg-count': String(segmentTabs.length), '--seg-index': String(subTabIndex) } as CSSProperties}
+      >
+        <span className="settings-segmented-thumb" aria-hidden="true">
+          <span
+            key={subTabGlide}
+            className={subTabGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
+          />
+        </span>
         {segmentTabs.map((tab, index) => (
           <button
             key={tab.id}

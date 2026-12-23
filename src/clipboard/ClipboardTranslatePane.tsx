@@ -12,6 +12,7 @@ import { autoDetectOption, languageName, type TranslationEngine as Engine } from
 import { appleLanguagePackMissing, availableTranslationServices, localizeTranslationError, providerLanguagesWithFallback, supportsLanguageWithFallback, translationRecoveryServices, translationServices } from '../shared/translationServices';
 import { createTargetSlot } from '../shared/translationCache';
 import { useActionDone } from '../shared/useActionDone';
+import { useMeasuredSlidingThumb } from '../shared/useSegmentedGlide';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { dispatchLocalClipboardFeedback, type ClipboardFeedbackKind } from './clipboardFeedback';
 import { countUnicodeScalars } from './previewText';
@@ -314,6 +315,11 @@ export function ClipboardDetailTranslate({
   }
 
   const dropdownsDisabled = !entry || Boolean(snapshot.storageError);
+  const tabThumb = useMeasuredSlidingThumb(
+    tablistRef,
+    currentTab,
+    `${t('translateTabPrimary')}|${t('translateTabSecondary')}|${t('translateTabSource')}`,
+  );
 
   return <>
     <ActivityBeam label={t('working')} active={active && (coldLoading || anyTranslating || anyRetrying || busy)} delay={0} />
@@ -322,12 +328,26 @@ export function ClipboardDetailTranslate({
         key={recordId ?? ''}
         ref={tablistRef}
         className="clipboard-detail-mode clipboard-translate-tabs"
+        data-sliding={tabThumb.ready ? 'true' : undefined}
+        data-animate={tabThumb.animate ? 'true' : undefined}
         role="tablist"
         aria-label={t('translateViewTabs')}
         aria-orientation="horizontal"
         data-tauri-drag-region="false"
         onKeyDown={(event) => handleTablistKeyDown(event, TRANSLATE_TABS, currentTab, selectTab)}
       >
+        {tabThumb.ready && (
+          <span
+            className="clipboard-detail-mode-thumb"
+            aria-hidden="true"
+            style={{ transform: `translate3d(${tabThumb.left}px, 0, 0)`, width: `${tabThumb.width}px` }}
+          >
+            <span
+              key={tabThumb.glide}
+              className={tabThumb.glide > 0 ? 'clipboard-detail-mode-thumb-body is-gliding' : 'clipboard-detail-mode-thumb-body'}
+            />
+          </span>
+        )}
         <button key="primary" type="button" role="tab" data-tab="primary" aria-selected={currentTab === 'primary'} tabIndex={currentTab === 'primary' ? 0 : -1} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
         <button key="secondary" type="button" role="tab" data-tab="secondary" aria-selected={currentTab === 'secondary'} tabIndex={currentTab === 'secondary' ? 0 : -1} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>
         <button key="source" type="button" role="tab" data-tab="source" aria-selected={currentTab === 'source'} tabIndex={currentTab === 'source' ? 0 : -1} aria-description={sourceDisplayLabel} onClick={() => selectTab('source')}>{t('translateTabSource')}</button>
