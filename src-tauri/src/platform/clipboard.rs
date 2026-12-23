@@ -1698,6 +1698,14 @@ unsafe extern "C" {
     fn IOSurfaceLock(buffer: *const std::ffi::c_void, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceUnlock(buffer: *const std::ffi::c_void, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceGetBaseAddress(buffer: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn IOSurfaceGetBaseAddressOfPlane(
+        buffer: *const std::ffi::c_void,
+        plane_index: usize,
+    ) -> *mut u8;
+    fn IOSurfaceGetBytesPerRowOfPlane(buffer: *const std::ffi::c_void, plane_index: usize)
+        -> usize;
+    #[cfg(test)]
+    fn IOSurfaceGetAllocSize(buffer: *const std::ffi::c_void) -> usize;
     fn IOSurfaceSetValue(
         buffer: *const std::ffi::c_void,
         key: *const AnyObject,
@@ -1710,6 +1718,13 @@ unsafe extern "C" {
     static kIOSurfaceAllocSize: *const AnyObject;
     static kIOSurfacePixelFormat: *const AnyObject;
     static kIOSurfaceColorSpace: *const AnyObject;
+    static kIOSurfacePlaneInfo: *const AnyObject;
+    static kIOSurfacePlaneWidth: *const AnyObject;
+    static kIOSurfacePlaneHeight: *const AnyObject;
+    static kIOSurfacePlaneBytesPerRow: *const AnyObject;
+    static kIOSurfacePlaneBytesPerElement: *const AnyObject;
+    static kIOSurfacePlaneOffset: *const AnyObject;
+    static kIOSurfacePlaneSize: *const AnyObject;
 }
 
 unsafe extern "C" {
@@ -2707,6 +2722,449 @@ pub fn clipboard_image_enlarge_from_path(
     with_image_source_from_path(path, |source| unsafe {
         render_enlarged_from_source(source, effective_max_pixels)
     })
+}
+
+fn compute_cover_draw_rect(src_w: f64, src_h: f64, dst_w: f64, dst_h: f64) -> (f64, f64, f64, f64) {
+    if src_w <= 0.0 || src_h <= 0.0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        return (0.0, 0.0, dst_w.max(0.0), dst_h.max(0.0));
+    }
+    let scale = (dst_w / src_w).max(dst_h / src_h);
+    let draw_w = src_w * scale;
+    let draw_h = src_h * scale;
+    let draw_x = (dst_w - draw_w) * 0.5;
+    let draw_y = (dst_h - draw_h) * 0.5;
+    (draw_x, draw_y, draw_w, draw_h)
+}
+
+/// Computes the `CGContextDrawImage` rect (bottom-left origin) that maps a normalized
+/// top-left-origin crop rectangle `[0, 1] x [0, 1]` onto `(dst_w, dst_h)`.
+fn compute_crop_draw_rect(
+    crop_x: f64,
+    crop_y: f64,
+    crop_w: f64,
+    crop_h: f64,
+    dst_w: f64,
+    dst_h: f64,
+) -> (f64, f64, f64, f64) {
+    let cw = if crop_w.is_finite() {
+        crop_w.clamp(1e-4, 1.0)
+    } else {
+        1.0
+    };
+    let ch = if crop_h.is_finite() {
+        crop_h.clamp(1e-4, 1.0)
+    } else {
+        1.0
+    };
+    let cx = if crop_x.is_finite() {
+        crop_x.clamp(0.0, (1.0 - cw).max(0.0))
+    } else {
+        0.0
+    };
+    let cy = if crop_y.is_finite() {
+        crop_y.clamp(0.0, (1.0 - ch).max(0.0))
+    } else {
+        0.0
+    };
+    let draw_w = dst_w / cw;
+    let draw_h = dst_h / ch;
+    let draw_x = -cx * draw_w;
+    let draw_y = dst_h - (1.0 - cy) * draw_h;
+    (draw_x, draw_y, draw_w, draw_h)
+}
+
+fn compute_crop_read_edge(
+    orig_w: u32,
+    orig_h: u32,
+    crop_w: f64,
+    crop_h: f64,
+    target_w: usize,
+    target_h: usize,
+) -> u32 {
+    let orig_max = orig_w.max(orig_h).max(1);
+    let target_max = target_w.max(target_h) as u32;
+    let min_frac = if crop_w.is_finite() && crop_h.is_finite() {
+        crop_w.min(crop_h).clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+    let desired = ((target_max as f64 / min_frac) * 1.5).ceil() as u32;
+    desired.clamp(target_max, orig_max.min(5600).max(target_max))
+}
+
+unsafe fn create_wallpaper_color_space() -> Result<ImageHandle, &'static str> {
+    let srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if !srgb.is_null() {
+        return Ok(ImageHandle(srgb));
+    }
+    let fallback = CGColorSpaceCreateDeviceRGB();
+    if fallback.is_null() {
+        return Err("wallpaper_decode_failed");
+    }
+    Ok(ImageHandle(fallback))
+}
+
+fn rgba_to_nv12_bt709_full_range(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    y_dst: &mut [u8],
+    y_stride: usize,
+    uv_dst: &mut [u8],
+    uv_stride: usize,
+) {
+    for row in 0..height {
+        let src_row = row * width * 4;
+        let dst_row = row * y_stride;
+        for col in 0..width {
+            let p = src_row + col * 4;
+            let r = i32::from(rgba[p]);
+            let g = i32::from(rgba[p + 1]);
+            let b = i32::from(rgba[p + 2]);
+            y_dst[dst_row + col] = ((54 * r + 183 * g + 19 * b + 128) >> 8).clamp(0, 255) as u8;
+        }
+    }
+    let half_w = width / 2;
+    let half_h = height / 2;
+    for row2 in 0..half_h {
+        let r0 = (row2 * 2) * width * 4;
+        let r1 = (row2 * 2 + 1) * width * 4;
+        let dst_row = row2 * uv_stride;
+        for col2 in 0..half_w {
+            let c0 = col2 * 2 * 4;
+            let c1 = (col2 * 2 + 1) * 4;
+            let r = (i32::from(rgba[r0 + c0])
+                + i32::from(rgba[r0 + c1])
+                + i32::from(rgba[r1 + c0])
+                + i32::from(rgba[r1 + c1])
+                + 2)
+                >> 2;
+            let g = (i32::from(rgba[r0 + c0 + 1])
+                + i32::from(rgba[r0 + c1 + 1])
+                + i32::from(rgba[r1 + c0 + 1])
+                + i32::from(rgba[r1 + c1 + 1])
+                + 2)
+                >> 2;
+            let b = (i32::from(rgba[r0 + c0 + 2])
+                + i32::from(rgba[r0 + c1 + 2])
+                + i32::from(rgba[r1 + c0 + 2])
+                + i32::from(rgba[r1 + c1 + 2])
+                + 2)
+                >> 2;
+            uv_dst[dst_row + col2 * 2] =
+                (((-29 * r - 99 * g + 128 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+            uv_dst[dst_row + col2 * 2 + 1] =
+                (((128 * r - 116 * g - 12 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+        }
+    }
+}
+
+unsafe fn render_cover_rgba_buffer(
+    source: *const std::ffi::c_void,
+    target_w: usize,
+    target_h: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let max_read_edge = (target_w.max(target_h) as u32).saturating_mul(2);
+    let src_img = create_thumbnail_cg_image_at_index(source, 0, max_read_edge)
+        .map_err(|_| "wallpaper_decode_failed")?;
+    let src_w = CGImageGetWidth(src_img.0);
+    let src_h = CGImageGetHeight(src_img.0);
+    if src_w == 0 || src_h == 0 || target_w == 0 || target_h == 0 {
+        return Err("wallpaper_decode_failed");
+    }
+    let byte_len = target_w
+        .checked_mul(target_h)
+        .and_then(|v| v.checked_mul(4))
+        .ok_or("wallpaper_decode_failed")?;
+    let mut pixels = vec![0u8; byte_len];
+    // Fill with neutral dark matte (#181A1F) so transparent pixels never turn jagged black.
+    for px in pixels.as_chunks_mut::<4>().0 {
+        *px = [0x18, 0x1A, 0x1F, 0xFF];
+    }
+    let space = create_wallpaper_color_space()?;
+    let ctx = create_rgba_bitmap_context(&mut pixels, target_w, target_h, space.0)
+        .ok_or("wallpaper_decode_failed")?;
+    CGContextSetInterpolationQuality(ctx.0.cast_mut(), 3);
+    let (draw_x, draw_y, draw_w, draw_h) =
+        compute_cover_draw_rect(src_w as f64, src_h as f64, target_w as f64, target_h as f64);
+    let draw_rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(draw_x, draw_y),
+        objc2_foundation::NSSize::new(draw_w, draw_h),
+    );
+    CGContextDrawImage(ctx.0.cast_mut(), draw_rect, src_img.0);
+    Ok(pixels)
+}
+
+#[cfg(test)]
+unsafe fn encode_rgba_as_jpeg(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    quality: f64,
+) -> Result<Vec<u8>, &'static str> {
+    let space = create_wallpaper_color_space()?;
+    let ctx = create_rgba_bitmap_context(pixels, width, height, space.0)
+        .ok_or("wallpaper_decode_failed")?;
+    let cg_img = CGBitmapContextCreateImage(ctx.0.cast_mut());
+    if cg_img.is_null() {
+        return Err("wallpaper_decode_failed");
+    }
+    let cg_img = ImageHandle(cg_img);
+    encode_cg_image_jpeg(cg_img.0, quality).map_err(|_| "wallpaper_decode_failed")
+}
+
+pub(crate) fn decode_wallpaper_preview(
+    path: &std::path::Path,
+    max_edge: u32,
+    quality: f64,
+) -> Result<super::DecodedWallpaperPreview, &'static str> {
+    if path.to_str().is_none() {
+        return Err("wallpaper_unsupported_format");
+    }
+    let result = with_image_source_from_path(path, |source| unsafe {
+        let _ = ensure_image_source_frame_within_limit(source, 0).map_err(|err| {
+            if err == "clipboard_image_limit" {
+                "wallpaper_too_large"
+            } else {
+                "wallpaper_decode_failed"
+            }
+        })?;
+        let img = create_thumbnail_cg_image_at_index(source, 0, max_edge.max(2))
+            .map_err(|_| "wallpaper_decode_failed")?;
+        let w = CGImageGetWidth(img.0);
+        let h = CGImageGetHeight(img.0);
+        if w == 0 || h == 0 {
+            return Err("wallpaper_decode_failed");
+        }
+        let byte_len = w
+            .checked_mul(h)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or("wallpaper_decode_failed")?;
+        let mut pixels = vec![0u8; byte_len];
+        for px in pixels.as_chunks_mut::<4>().0 {
+            *px = [0x18, 0x1A, 0x1F, 0xFF];
+        }
+        let space = create_wallpaper_color_space()?;
+        let ctx = create_rgba_bitmap_context(&mut pixels, w, h, space.0)
+            .ok_or("wallpaper_decode_failed")?;
+        CGContextSetInterpolationQuality(ctx.0.cast_mut(), 3);
+        let rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(0.0, 0.0),
+            objc2_foundation::NSSize::new(w as f64, h as f64),
+        );
+        CGContextDrawImage(ctx.0.cast_mut(), rect, img.0);
+        let cg_img = CGBitmapContextCreateImage(ctx.0.cast_mut());
+        if cg_img.is_null() {
+            return Err("wallpaper_decode_failed");
+        }
+        let cg_img = ImageHandle(cg_img);
+        let preview_jpeg =
+            encode_cg_image_jpeg(cg_img.0, quality).map_err(|_| "wallpaper_decode_failed")?;
+        Ok(super::DecodedWallpaperPreview {
+            preview_jpeg,
+            width: w as u32,
+            height: h as u32,
+        })
+    });
+    release_allocator_memory();
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_wallpaper_pair(
+    path: &std::path::Path,
+    crop_x: f64,
+    crop_y: f64,
+    crop_w: f64,
+    crop_h: f64,
+    target_width: u32,
+    target_height: u32,
+    thumb_width: u32,
+    thumb_height: u32,
+    full_quality: f64,
+    thumb_quality: f64,
+) -> Result<super::DecodedWallpaperPair, &'static str> {
+    if path.to_str().is_none() {
+        return Err("wallpaper_unsupported_format");
+    }
+    let result = with_image_source_from_path(path, |source| unsafe {
+        let (orig_w, orig_h, _) =
+            ensure_image_source_frame_within_limit(source, 0).map_err(|err| {
+                if err == "clipboard_image_limit" {
+                    "wallpaper_too_large"
+                } else {
+                    "wallpaper_decode_failed"
+                }
+            })?;
+        let full_w = (target_width & !1).max(2) as usize;
+        let full_h = (target_height & !1).max(2) as usize;
+        let max_read_edge = compute_crop_read_edge(orig_w, orig_h, crop_w, crop_h, full_w, full_h);
+        let src_img = create_thumbnail_cg_image_at_index(source, 0, max_read_edge)
+            .map_err(|_| "wallpaper_decode_failed")?;
+        if CGImageGetWidth(src_img.0) == 0 || CGImageGetHeight(src_img.0) == 0 {
+            return Err("wallpaper_decode_failed");
+        }
+
+        let space = create_wallpaper_color_space()?;
+        let full_byte_len = full_w
+            .checked_mul(full_h)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or("wallpaper_decode_failed")?;
+        let mut full_rgba = vec![0u8; full_byte_len];
+        for px in full_rgba.as_chunks_mut::<4>().0 {
+            *px = [0x18, 0x1A, 0x1F, 0xFF];
+        }
+        let full_ctx = create_rgba_bitmap_context(&mut full_rgba, full_w, full_h, space.0)
+            .ok_or("wallpaper_decode_failed")?;
+        CGContextSetInterpolationQuality(full_ctx.0.cast_mut(), 3);
+        let (draw_x, draw_y, draw_w, draw_h) =
+            compute_crop_draw_rect(crop_x, crop_y, crop_w, crop_h, full_w as f64, full_h as f64);
+        let draw_rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(draw_x, draw_y),
+            objc2_foundation::NSSize::new(draw_w, draw_h),
+        );
+        CGContextDrawImage(full_ctx.0.cast_mut(), draw_rect, src_img.0);
+        let full_cg = CGBitmapContextCreateImage(full_ctx.0.cast_mut());
+        if full_cg.is_null() {
+            return Err("wallpaper_decode_failed");
+        }
+        let full_cg = ImageHandle(full_cg);
+        let full_jpeg =
+            encode_cg_image_jpeg(full_cg.0, full_quality).map_err(|_| "wallpaper_decode_failed")?;
+
+        let tw = (thumb_width & !1).max(2) as usize;
+        let th = (thumb_height & !1).max(2) as usize;
+        let thumb_byte_len = tw
+            .checked_mul(th)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or("wallpaper_decode_failed")?;
+        let mut thumb_rgba = vec![0u8; thumb_byte_len];
+        for px in thumb_rgba.as_chunks_mut::<4>().0 {
+            *px = [0x18, 0x1A, 0x1F, 0xFF];
+        }
+        let thumb_ctx = create_rgba_bitmap_context(&mut thumb_rgba, tw, th, space.0)
+            .ok_or("wallpaper_decode_failed")?;
+        CGContextSetInterpolationQuality(thumb_ctx.0.cast_mut(), 3);
+        let (tdx, tdy, tdw, tdh) =
+            compute_cover_draw_rect(full_w as f64, full_h as f64, tw as f64, th as f64);
+        let thumb_rect = objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(tdx, tdy),
+            objc2_foundation::NSSize::new(tdw, tdh),
+        );
+        CGContextDrawImage(thumb_ctx.0.cast_mut(), thumb_rect, full_cg.0);
+        let thumb_cg = CGBitmapContextCreateImage(thumb_ctx.0.cast_mut());
+        if thumb_cg.is_null() {
+            return Err("wallpaper_decode_failed");
+        }
+        let thumb_cg = ImageHandle(thumb_cg);
+        let thumb_jpeg = encode_cg_image_jpeg(thumb_cg.0, thumb_quality)
+            .map_err(|_| "wallpaper_decode_failed")?;
+
+        Ok(super::DecodedWallpaperPair {
+            full_jpeg,
+            thumb_jpeg,
+            width: full_w as u32,
+            height: full_h as u32,
+        })
+    });
+    release_allocator_memory();
+    result
+}
+
+/// Decodes and center-crops a wallpaper into a zero-copy `420f` (NV12 YCbCr 4:2:0 full-range)
+/// `IOSurfaceRef` (~1.22 MB for 1120x760), returning a `+1` retained handle owned by the caller.
+pub(crate) fn decode_wallpaper_iosurface(
+    path: &std::path::Path,
+    target_width: u32,
+    target_height: u32,
+) -> Option<*const std::ffi::c_void> {
+    path.to_str()?;
+    let w = (target_width & !1).max(2) as usize;
+    let h = (target_height & !1).max(2) as usize;
+    let surface_ptr = with_image_source_from_path(path, |source| unsafe {
+        let rgba = render_cover_rgba_buffer(source, w, h)?;
+        let y_stride = (w + 15) & !15;
+        let uv_stride = (w + 15) & !15;
+        let y_size = y_stride * h;
+        let uv_size = uv_stride * (h / 2);
+
+        let y_plane: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        let uv_plane: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        let num = |v: usize| -> Retained<AnyObject> {
+            msg_send![class!(NSNumber), numberWithUnsignedLong: v]
+        };
+        let _: () = msg_send![&*y_plane, setObject: &*num(w), forKey: kIOSurfacePlaneWidth];
+        let _: () = msg_send![&*y_plane, setObject: &*num(h), forKey: kIOSurfacePlaneHeight];
+        let _: () =
+            msg_send![&*y_plane, setObject: &*num(y_stride), forKey: kIOSurfacePlaneBytesPerRow];
+        let _: () =
+            msg_send![&*y_plane, setObject: &*num(1), forKey: kIOSurfacePlaneBytesPerElement];
+        let _: () = msg_send![&*y_plane, setObject: &*num(0), forKey: kIOSurfacePlaneOffset];
+        let _: () = msg_send![&*y_plane, setObject: &*num(y_size), forKey: kIOSurfacePlaneSize];
+
+        let _: () = msg_send![&*uv_plane, setObject: &*num(w / 2), forKey: kIOSurfacePlaneWidth];
+        let _: () = msg_send![&*uv_plane, setObject: &*num(h / 2), forKey: kIOSurfacePlaneHeight];
+        let _: () =
+            msg_send![&*uv_plane, setObject: &*num(uv_stride), forKey: kIOSurfacePlaneBytesPerRow];
+        let _: () =
+            msg_send![&*uv_plane, setObject: &*num(2), forKey: kIOSurfacePlaneBytesPerElement];
+        let _: () = msg_send![&*uv_plane, setObject: &*num(y_size), forKey: kIOSurfacePlaneOffset];
+        let _: () = msg_send![&*uv_plane, setObject: &*num(uv_size), forKey: kIOSurfacePlaneSize];
+
+        let planes: Retained<AnyObject> =
+            msg_send![class!(NSMutableArray), arrayWithCapacity: 2usize];
+        let _: () = msg_send![&*planes, addObject: &*y_plane];
+        let _: () = msg_send![&*planes, addObject: &*uv_plane];
+
+        // '420f' = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        let fmt_420f: Retained<AnyObject> =
+            msg_send![class!(NSNumber), numberWithUnsignedInt: 0x3432_3066u32];
+        let props: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        let _: () = msg_send![&*props, setObject: &*num(w), forKey: kIOSurfaceWidth];
+        let _: () = msg_send![&*props, setObject: &*num(h), forKey: kIOSurfaceHeight];
+        let _: () = msg_send![&*props, setObject: &*fmt_420f, forKey: kIOSurfacePixelFormat];
+        let _: () = msg_send![&*props, setObject: &*planes, forKey: kIOSurfacePlaneInfo];
+
+        let surface = IOSurfaceCreate((&*props as *const AnyObject).cast());
+        if surface.is_null() {
+            return Err("wallpaper_decode_failed");
+        }
+        IOSurfaceSetValue(
+            surface,
+            (ns_string!("IOSurfaceYCbCrMatrix") as *const NSString).cast(),
+            (ns_string!("ITU_R_709_2") as *const NSString).cast(),
+        );
+        if IOSurfaceLock(surface, 0, std::ptr::null_mut()) != 0 {
+            CFRelease(surface);
+            return Err("wallpaper_decode_failed");
+        }
+        let y_ptr = IOSurfaceGetBaseAddressOfPlane(surface, 0);
+        let uv_ptr = IOSurfaceGetBaseAddressOfPlane(surface, 1);
+        let actual_y_stride = IOSurfaceGetBytesPerRowOfPlane(surface, 0);
+        let actual_uv_stride = IOSurfaceGetBytesPerRowOfPlane(surface, 1);
+        if y_ptr.is_null() || uv_ptr.is_null() || actual_y_stride < w || actual_uv_stride < w {
+            let _ = IOSurfaceUnlock(surface, 0, std::ptr::null_mut());
+            CFRelease(surface);
+            return Err("wallpaper_decode_failed");
+        }
+        let y_slice = std::slice::from_raw_parts_mut(y_ptr, actual_y_stride * h);
+        let uv_slice = std::slice::from_raw_parts_mut(uv_ptr, actual_uv_stride * (h / 2));
+        rgba_to_nv12_bt709_full_range(
+            &rgba,
+            w,
+            h,
+            y_slice,
+            actual_y_stride,
+            uv_slice,
+            actual_uv_stride,
+        );
+        let _ = IOSurfaceUnlock(surface, 0, std::ptr::null_mut());
+        drop(rgba);
+        Ok(surface)
+    })
+    .ok();
+    release_allocator_memory();
+    surface_ptr
 }
 
 #[cfg(feature = "ui-tests")]
@@ -5321,5 +5779,128 @@ mod tests {
 
             let _: () = msg_send![board, releaseGlobally];
         }
+    }
+
+    #[test]
+    fn rgba_to_nv12_bt709_full_range_matches_expected_luma_and_chroma() {
+        let rgba: [u8; 16] = [
+            0, 0, 0, 255, // black
+            255, 255, 255, 255, // white
+            128, 128, 128, 255, // gray
+            255, 0, 0, 255, // red
+        ];
+        let mut y = [0u8; 4];
+        let mut uv = [0u8; 2];
+        rgba_to_nv12_bt709_full_range(&rgba, 2, 2, &mut y, 2, &mut uv, 2);
+        assert_eq!(y[0], 0);
+        assert_eq!(y[1], 255);
+        assert!(y[2].abs_diff(128) <= 1);
+        assert!(y[3].abs_diff(54) <= 1);
+        // Average of (0,255,128,255)=160, (0,255,128,0)=96, (0,255,128,0)=96 -> red-leaning chroma (Cr > 128).
+        assert!(uv[1] > 140, "expected red-leaning Cr > 140, got {}", uv[1]);
+        assert!(uv[0] < 128, "expected Cb < 128, got {}", uv[0]);
+
+        let blue_rgba = [0u8, 0, 255, 255].repeat(4);
+        rgba_to_nv12_bt709_full_range(&blue_rgba, 2, 2, &mut y, 2, &mut uv, 2);
+        assert!(uv[0] > 240, "expected pure blue Cb > 240, got {}", uv[0]);
+        assert!(uv[1] < 120, "expected pure blue Cr < 120, got {}", uv[1]);
+    }
+
+    #[test]
+    fn wallpaper_iosurface_420f_allocates_under_1_35_mb_and_releases_cleanly() {
+        let dir =
+            std::env::temp_dir().join(format!("nami-wallpaper-420f-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.jpg");
+        let mut pixels = vec![0x40u8; 64 * 64 * 4];
+        for px in pixels.as_chunks_mut::<4>().0 {
+            *px = [0x33, 0x66, 0xCC, 0xFF];
+        }
+        let jpeg = unsafe { encode_rgba_as_jpeg(&mut pixels, 64, 64, 0.84).unwrap() };
+        std::fs::write(&path, jpeg).unwrap();
+
+        let surface = decode_wallpaper_iosurface(&path, 1120, 760)
+            .expect("expected 420f IOSurface for valid JPEG");
+        let alloc_bytes = unsafe { IOSurfaceGetAllocSize(surface) };
+        assert!(
+            alloc_bytes > 0 && alloc_bytes <= 1_400_000,
+            "unexpected 420f IOSurface allocation: {alloc_bytes} bytes"
+        );
+        unsafe { CFRelease(surface) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wallpaper_crop_matches_top_left_origin_quadrants() {
+        let dir =
+            std::env::temp_dir().join(format!("nami-wallpaper-crop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("quadrants.jpg");
+
+        let w = 224usize;
+        let h = 152usize;
+        let mut pixels = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let top = y < h / 2;
+                let left = x < w / 2;
+                let rgb = match (top, left) {
+                    (true, true) => [230u8, 30, 30, 255],  // top-left: red
+                    (true, false) => [30, 220, 30, 255],   // top-right: green
+                    (false, true) => [30, 60, 230, 255],   // bottom-left: blue
+                    (false, false) => [235, 220, 30, 255], // bottom-right: yellow
+                };
+                let idx = (y * w + x) * 4;
+                pixels[idx..idx + 4].copy_from_slice(&rgb);
+            }
+        }
+        let jpeg = unsafe { encode_rgba_as_jpeg(&mut pixels, w, h, 0.96).unwrap() };
+        std::fs::write(&path, jpeg).unwrap();
+
+        let preview = decode_wallpaper_preview(&path, 1120, 0.85).expect("preview decode failed");
+        assert_eq!((preview.width, preview.height), (224, 152));
+
+        let center_rgb = |jpeg_bytes: &[u8]| -> (u8, u8, u8) {
+            with_image_source_from_bytes(jpeg_bytes, |source| unsafe {
+                let img = create_thumbnail_cg_image_at_index(source, 0, 512).unwrap();
+                let iw = CGImageGetWidth(img.0);
+                let ih = CGImageGetHeight(img.0);
+                let mut buf = vec![0u8; iw * ih * 4];
+                let space = create_wallpaper_color_space().unwrap();
+                let ctx = create_rgba_bitmap_context(&mut buf, iw, ih, space.0).unwrap();
+                let rect = objc2_foundation::NSRect::new(
+                    objc2_foundation::NSPoint::new(0.0, 0.0),
+                    objc2_foundation::NSSize::new(iw as f64, ih as f64),
+                );
+                CGContextDrawImage(ctx.0.cast_mut(), rect, img.0);
+                let idx = ((ih / 2) * iw + (iw / 2)) * 4;
+                Ok((buf[idx], buf[idx + 1], buf[idx + 2]))
+            })
+            .unwrap()
+        };
+
+        let cases = [
+            ((0.0, 0.0, 0.5, 0.5), "red"),
+            ((0.5, 0.0, 0.5, 0.5), "green"),
+            ((0.0, 0.5, 0.5, 0.5), "blue"),
+            ((0.5, 0.5, 0.5, 0.5), "yellow"),
+        ];
+        for ((cx, cy, cw, ch), label) in cases {
+            let pair =
+                decode_wallpaper_pair(&path, cx, cy, cw, ch, 112, 76, 48, 30, 0.92, 0.92).unwrap();
+            for (kind, bytes) in [("full", &pair.full_jpeg), ("thumb", &pair.thumb_jpeg)] {
+                let (r, g, b) = center_rgb(bytes);
+                let ok = match label {
+                    "red" => r > 180 && g < 80 && b < 80,
+                    "green" => g > 180 && r < 80 && b < 80,
+                    "blue" => b > 180 && r < 80 && g < 110,
+                    "yellow" => r > 180 && g > 180 && b < 80,
+                    _ => false,
+                };
+                assert!(ok, "{kind} quadrant {label} got rgb=({r},{g},{b})");
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

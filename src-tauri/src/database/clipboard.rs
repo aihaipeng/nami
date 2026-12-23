@@ -707,14 +707,6 @@ pub fn prepare_external_blobs(
     Ok(prepared)
 }
 
-pub(super) fn prepare_text_storage<'a>(
-    blob_root: Option<&std::path::Path>,
-    text: &'a str,
-) -> Result<(&'a str, Option<String>, i64), String> {
-    let (stored, blob, bytes, _) = prepare_text_storage_with_status(blob_root, text)?;
-    Ok((stored, blob, bytes))
-}
-
 fn prepare_text_storage_with_status<'a>(
     blob_root: Option<&std::path::Path>,
     text: &'a str,
@@ -5863,62 +5855,7 @@ impl HistoryDatabase {
     }
 
     pub fn preference_set(&mut self, key: &str, value: &str) -> Result<(), String> {
-        const KEYS: &[&str] = &[
-            "ui_locale",
-            "appearance",
-            "theme",
-            "window_opacity",
-            "window_position_mode",
-            "show_in_menu_bar",
-            "show_recent_copy_in_menu_bar",
-            "launch_at_login_initialized",
-            "clipboard_recording_types",
-            "clipboard_auto_image_ocr",
-            "clipboard_max_text_size_mb",
-            "clipboard_max_image_size_mb",
-            "clipboard_shortcut",
-            "clipboard_shortcut_enabled",
-            "clipboard_record_shortcuts",
-            "clipboard_excluded_apps",
-            "clipboard_ignored_pasteboard_types",
-            "clipboard_ignored_regexps",
-            "clipboard_ignore_secrets",
-            "clipboard_activation",
-            "clipboard_paste_as_plain_text",
-            "clipboard_left_click_action",
-            "clipboard_middle_click_action",
-            "clipboard_hover_preview_enabled",
-            "clipboard_hover_preview_delay_ms",
-            "clipboard_link_preview_enabled",
-            "clipboard_smart_views",
-            "clipboard_search_options",
-            "records_open_focus",
-            "clipboard_preview_lines",
-            "clipboard_image_height",
-            "clipboard_promote_on_paste",
-            "clipboard_delete_confirm_policy",
-            "clipboard_keep_search_on_hide",
-            "clipboard_keep_filter_on_hide",
-            "clipboard_clear_on_quit",
-            "clipboard_show_invisible_characters",
-            "translation_preview_lines",
-            "translation_engine",
-            "translation_auto_fallback",
-            "translation_source",
-            "translation_primary",
-            "translation_secondary",
-            "translation_proxy_url",
-            "translation_proxy_enabled",
-            "translation_proxy_scopes",
-            "translation_selection_enabled",
-            "translation_quick_translate_enabled",
-            "translation_screenshot_translate_enabled",
-            "translation_autofill_selected_text",
-            "translation_window_position_mode",
-            "translation_shortcuts",
-            "translation_disabled_shortcuts",
-        ];
-        if !KEYS.contains(&key) {
+        if !Self::PREFERENCE_KEYS.contains(&key) {
             return Err("invalid_argument".into());
         }
         self.connection
@@ -5930,70 +5867,72 @@ impl HistoryDatabase {
         Ok(())
     }
 
+    const PREFERENCE_KEYS: &[&str] = &[
+        "ui_locale",
+        "appearance",
+        "theme",
+        "theme_opacities",
+        "active_wallpaper",
+        "window_opacity",
+        "window_position_mode",
+        "show_in_menu_bar",
+        "show_recent_copy_in_menu_bar",
+        "launch_at_login_initialized",
+        "clipboard_recording_types",
+        "clipboard_auto_image_ocr",
+        "clipboard_max_text_size_mb",
+        "clipboard_max_image_size_mb",
+        "clipboard_shortcut",
+        "clipboard_shortcut_enabled",
+        "clipboard_record_shortcuts",
+        "clipboard_excluded_apps",
+        "clipboard_ignored_pasteboard_types",
+        "clipboard_ignored_regexps",
+        "clipboard_ignore_secrets",
+        "clipboard_activation",
+        "clipboard_paste_as_plain_text",
+        "clipboard_left_click_action",
+        "clipboard_middle_click_action",
+        "clipboard_hover_preview_enabled",
+        "clipboard_hover_preview_delay_ms",
+        "clipboard_link_preview_enabled",
+        "clipboard_smart_views",
+        "clipboard_search_options",
+        "records_open_focus",
+        "clipboard_preview_lines",
+        "clipboard_image_height",
+        "clipboard_promote_on_paste",
+        "clipboard_delete_confirm_policy",
+        "clipboard_keep_search_on_hide",
+        "clipboard_keep_filter_on_hide",
+        "clipboard_clear_on_quit",
+        "clipboard_show_invisible_characters",
+        "translation_preview_lines",
+        "translation_engine",
+        "translation_auto_fallback",
+        "translation_source",
+        "translation_primary",
+        "translation_secondary",
+        "translation_proxy_url",
+        "translation_proxy_enabled",
+        "translation_proxy_scopes",
+        "translation_selection_enabled",
+        "translation_quick_translate_enabled",
+        "translation_screenshot_translate_enabled",
+        "translation_autofill_selected_text",
+        "translation_window_position_mode",
+        "translation_shortcuts",
+        "translation_disabled_shortcuts",
+    ];
+
     pub fn preferences_set_batch(&mut self, entries: &[(&str, String)]) -> Result<(), String> {
         let tx = self.connection.transaction().map_err(storage_error)?;
         {
-            const KEYS: &[&str] = &[
-                "ui_locale",
-                "appearance",
-                "theme",
-                "window_opacity",
-                "window_position_mode",
-                "show_in_menu_bar",
-                "show_recent_copy_in_menu_bar",
-                "launch_at_login_initialized",
-                "clipboard_recording_types",
-                "clipboard_auto_image_ocr",
-                "clipboard_max_text_size_mb",
-                "clipboard_max_image_size_mb",
-                "clipboard_shortcut",
-                "clipboard_shortcut_enabled",
-                "clipboard_record_shortcuts",
-                "clipboard_excluded_apps",
-                "clipboard_ignored_pasteboard_types",
-                "clipboard_ignored_regexps",
-                "clipboard_ignore_secrets",
-                "clipboard_activation",
-                "clipboard_paste_as_plain_text",
-                "clipboard_left_click_action",
-                "clipboard_middle_click_action",
-                "clipboard_hover_preview_enabled",
-                "clipboard_hover_preview_delay_ms",
-                "clipboard_link_preview_enabled",
-                "clipboard_smart_views",
-                "clipboard_search_options",
-                "records_open_focus",
-                "clipboard_preview_lines",
-                "clipboard_image_height",
-                "clipboard_promote_on_paste",
-                "clipboard_delete_confirm_policy",
-                "clipboard_keep_search_on_hide",
-                "clipboard_keep_filter_on_hide",
-                "clipboard_clear_on_quit",
-                "clipboard_show_invisible_characters",
-                "translation_preview_lines",
-                "translation_engine",
-                "translation_auto_fallback",
-                "translation_source",
-                "translation_primary",
-                "translation_secondary",
-                "translation_proxy_url",
-                "translation_proxy_enabled",
-                "translation_proxy_scopes",
-                "translation_selection_enabled",
-                "translation_quick_translate_enabled",
-                "translation_screenshot_translate_enabled",
-                "translation_autofill_selected_text",
-                "translation_window_position_mode",
-                "translation_result_order",
-                "translation_shortcuts",
-                "translation_disabled_shortcuts",
-            ];
             let mut stmt = tx
                 .prepare("INSERT INTO preferences(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2")
                 .map_err(storage_error)?;
             for (key, value) in entries {
-                if !KEYS.contains(key) {
+                if !Self::PREFERENCE_KEYS.contains(key) && *key != "translation_result_order" {
                     return Err("invalid_argument".into());
                 }
                 stmt.execute(params![key, value]).map_err(storage_error)?;
@@ -12673,8 +12612,7 @@ mod tests {
     }
 
     #[test]
-    fn padded_external_search_survives_upgrade_backup_and_edit() {
-        use crate::database::{finalize_backup_snapshot, BackupImportMode};
+    fn padded_external_search_survives_upgrade_and_edit() {
         let root = std::env::temp_dir().join(format!("nami-pad-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("history.sqlite3");
@@ -12728,33 +12666,16 @@ mod tests {
             db.quick_check().unwrap();
         };
         check(&db);
-        let backup = root.join("archive.sqlite3");
-        db.vacuum_into(&backup).unwrap();
-        let images = root.join("resources/clipboard-images");
-        finalize_backup_snapshot(&backup, &images).unwrap();
-        let dest = root.join("restore");
-        std::fs::create_dir(&dest).unwrap();
-        let mut restored = HistoryDatabase::open(&dest.join("history.sqlite3")).unwrap();
-        restored
-            .import_backup(
-                &backup,
-                &dest.join("resources/clipboard-images"),
-                BackupImportMode::Replace,
-            )
-            .unwrap();
-        check(&restored);
-        restored.clipboard_edit("pad", "", Some("small")).unwrap();
-        restored.clipboard_edit("pad", "", Some(&text)).unwrap();
-        check(&restored);
-        restored.clipboard_update("pad", "delete").unwrap();
+        db.clipboard_edit("pad", "", Some("small")).unwrap();
+        db.clipboard_edit("pad", "", Some(&text)).unwrap();
+        check(&db);
+        db.clipboard_update("pad", "delete").unwrap();
         assert_eq!(
-            restored
-                .clipboard_page("hello", false, None, 10)
+            db.clipboard_page("hello", false, None, 10)
                 .unwrap()
                 .total_records,
             0
         );
-        drop(restored);
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

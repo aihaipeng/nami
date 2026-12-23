@@ -110,10 +110,13 @@ pub struct Snapshot {
     locale: String,
     appearance: nami::model::AppearanceMode,
     theme: nami::theme::ThemeId,
+    wallpapers: Vec<crate::wallpaper::WallpaperItem>,
+    active_wallpaper_id: Option<String>,
     window_opacity: u8,
     window_position_mode: nami::model::WindowPositionMode,
     launch_at_login: bool,
     show_in_menu_bar: bool,
+    menu_bar_icon: nami::model::MenuBarIcon,
     show_recent_copy_in_menu_bar: bool,
     accessibility: bool,
     screen_recording: bool,
@@ -157,6 +160,8 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
         locale: nami::lock_or_recover(&state.locale).clone(),
         appearance: *nami::lock_or_recover(&state.appearance),
         theme: *nami::lock_or_recover(&state.theme),
+        wallpapers: nami::lock_or_recover(&state.wallpapers).clone(),
+        active_wallpaper_id: nami::lock_or_recover(&state.active_wallpaper_id).clone(),
         window_opacity: state.window_opacity.load(Ordering::SeqCst),
         window_position_mode: *nami::lock_or_recover(&state.window_position_mode),
         launch_at_login: if window.label() == "settings" {
@@ -165,6 +170,7 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
             false
         },
         show_in_menu_bar: state.show_in_menu_bar.load(Ordering::SeqCst),
+        menu_bar_icon: *nami::lock_or_recover(&state.menu_bar_icon),
         show_recent_copy_in_menu_bar: state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst),
         accessibility: platform::accessibility(),
         screen_recording: platform::screen_recording(),
@@ -188,23 +194,25 @@ pub fn app_snapshot(window: Webview, app: AppHandle) -> Result<Snapshot, String>
 }
 
 #[tauri::command]
-pub async fn show_in_menu_bar_set(
+pub async fn menu_bar_icon_set(
     window: Webview,
     app: AppHandle,
-    visible: bool,
-) -> Result<bool, String> {
+    icon: nami::model::MenuBarIcon,
+) -> Result<nami::model::MenuBarIcon, String> {
     authorize(&window, &["settings"])?;
     if !platform::capabilities().menu_bar_toggle {
         return Err("platform_unavailable".into());
     }
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    let previous = state.show_in_menu_bar.load(Ordering::SeqCst);
-    let stored = visible.to_string();
+    let previous = *nami::lock_or_recover(&state.menu_bar_icon);
+    let stored = icon.as_str().to_owned();
     crate::clipboard_runtime::database(&app, move |database| {
         database.preference_set("show_in_menu_bar", &stored)
     })
     .await?;
+    let visible = icon.is_visible();
+    *nami::lock_or_recover(&state.menu_bar_icon) = icon;
     state.show_in_menu_bar.store(visible, Ordering::SeqCst);
     state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
     let recent_title = if visible && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst) {
@@ -220,7 +228,7 @@ pub async fn show_in_menu_bar_set(
         None
     };
     let applied = on_main(&app, move |app| {
-        crate::tray_menu::set_visible(&app, visible)?;
+        crate::tray_menu::apply_icon_mode(&app, icon)?;
         if visible {
             crate::tray_menu::apply_recent_copy_title(&app, recent_title.as_deref())?;
         }
@@ -229,8 +237,11 @@ pub async fn show_in_menu_bar_set(
     .await
     .and_then(|result| result);
     if let Err(error) = applied {
-        state.show_in_menu_bar.store(previous, Ordering::SeqCst);
-        let rollback = previous.to_string();
+        *nami::lock_or_recover(&state.menu_bar_icon) = previous;
+        state
+            .show_in_menu_bar
+            .store(previous.is_visible(), Ordering::SeqCst);
+        let rollback = previous.as_str().to_owned();
         let _ = crate::clipboard_runtime::database(&app, move |database| {
             database.preference_set("show_in_menu_bar", &rollback)
         })
@@ -239,11 +250,11 @@ pub async fn show_in_menu_bar_set(
     }
     for label in crate::ALL_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
-            view.emit("show_in_menu_bar_changed", visible)
+            view.emit("menu_bar_icon_changed", icon)
                 .map_err(|_| "event_emit")?;
         }
     }
-    Ok(visible)
+    Ok(icon)
 }
 
 #[tauri::command]
@@ -992,6 +1003,118 @@ pub async fn appearance_set(
     Ok(())
 }
 
+fn emit_wallpaper_state_to(
+    app: &AppHandle,
+    state: &AppState,
+    labels: &[&str],
+) -> Result<(), String> {
+    let payload = crate::wallpaper::WallpaperStatePayload {
+        wallpapers: nami::lock_or_recover(&state.wallpapers).clone(),
+        active_wallpaper_id: nami::lock_or_recover(&state.active_wallpaper_id).clone(),
+    };
+    for label in labels {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("wallpaper_state_changed", &payload)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
+fn emit_wallpaper_state(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    emit_wallpaper_state_to(app, state, crate::ALL_WEBVIEWS)
+}
+
+async fn activate_builtin_theme(
+    app: &AppHandle,
+    state: &AppState,
+    theme: nami::theme::ThemeId,
+) -> Result<(), String> {
+    let next_opacity = {
+        let map = nami::lock_or_recover(&state.theme_opacities);
+        nami::theme::opacity_for_builtin(&map, theme)
+    };
+    let stored = theme.as_str().to_owned();
+    crate::clipboard_runtime::database(app, move |database| {
+        database.preferences_set_batch(&[
+            ("theme", stored),
+            ("active_wallpaper", String::new()),
+            ("window_opacity", next_opacity.to_string()),
+        ])
+    })
+    .await?;
+    *nami::lock_or_recover(&state.theme) = theme;
+    *nami::lock_or_recover(&state.active_wallpaper_id) = None;
+    state.window_opacity.store(next_opacity, Ordering::SeqCst);
+    crate::wallpaper::set_active_wallpaper_path(None);
+    nami::theme::set_active_window_opacity(next_opacity);
+    let sync_app = app.clone();
+    on_main(app, move |_| {
+        platform::apply_app_theme(theme);
+        crate::windows::sync_theme(&sync_app);
+    })
+    .await?;
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("theme_changed", theme)
+                .map_err(|_| "event_emit")?;
+            view.emit("window_opacity_changed", next_opacity)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
+async fn activate_wallpaper_runtime(
+    app: &AppHandle,
+    state: &AppState,
+    id: String,
+    opacity: u8,
+    full_path: std::path::PathBuf,
+) -> Result<(), String> {
+    *nami::lock_or_recover(&state.active_wallpaper_id) = Some(id);
+    state.window_opacity.store(opacity, Ordering::SeqCst);
+    nami::theme::set_active_window_opacity(opacity);
+    crate::wallpaper::set_active_wallpaper_path(Some(full_path.clone()));
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crate::wallpaper::preload_active_wallpaper_surface(&full_path);
+    })
+    .await;
+    let effective_theme = nami::theme::ThemeId::default();
+    let sync_app = app.clone();
+    on_main(app, move |_| {
+        platform::apply_app_theme(effective_theme);
+        crate::windows::sync_theme(&sync_app);
+    })
+    .await?;
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            view.emit("window_opacity_changed", opacity)
+                .map_err(|_| "event_emit")?;
+        }
+    }
+    Ok(())
+}
+
+async fn stage_wallpaper_file(
+    state: &AppState,
+    file_path: std::path::PathBuf,
+) -> Result<crate::wallpaper::StagedWallpaperPreview, String> {
+    let generation = state
+        .wallpaper_drop_generation
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+    let (staged, preview) = tauri::async_runtime::spawn_blocking(move || {
+        crate::wallpaper::stage_wallpaper_from_path(&file_path)
+    })
+    .await
+    .map_err(|_| "wallpaper_decode_failed".to_owned())??;
+    if state.wallpaper_drop_generation.load(Ordering::SeqCst) == generation {
+        *nami::lock_or_recover(&state.staged_wallpaper) = Some(staged);
+    }
+    Ok(preview)
+}
+
 #[tauri::command]
 pub async fn theme_set(
     window: Webview,
@@ -1001,26 +1124,14 @@ pub async fn theme_set(
     authorize(&window, &["settings"])?;
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    if *nami::lock_or_recover(&state.theme) == theme {
+    let was_builtin = *nami::lock_or_recover(&state.theme);
+    let had_wallpaper = nami::lock_or_recover(&state.active_wallpaper_id).is_some();
+    if was_builtin == theme && !had_wallpaper {
         return Ok(());
     }
-    let stored = theme.as_str().to_owned();
-    crate::clipboard_runtime::database(&app, move |database| {
-        database.preference_set("theme", &stored)
-    })
-    .await?;
-    *nami::lock_or_recover(&state.theme) = theme;
-    let sync_app = app.clone();
-    on_main(&app, move |_| {
-        platform::apply_app_theme(theme);
-        crate::windows::sync_theme(&sync_app);
-    })
-    .await?;
-    for label in crate::ALL_WEBVIEWS {
-        if let Some(view) = app.get_webview(label) {
-            view.emit("theme_changed", theme)
-                .map_err(|_| "event_emit")?;
-        }
+    activate_builtin_theme(&app, &state, theme).await?;
+    if had_wallpaper {
+        emit_wallpaper_state(&app, &state)?;
     }
     Ok(())
 }
@@ -1070,34 +1181,408 @@ pub async fn window_opacity_set(
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
     let previous = state.window_opacity.load(Ordering::SeqCst);
-    if previous == opacity {
-        apply_window_opacity_live(&app, opacity).await?;
-        return Ok(());
+    let active_wp_id = nami::lock_or_recover(&state.active_wallpaper_id).clone();
+
+    let is_wallpaper = active_wp_id.is_some();
+    if let Some(wp_id) = active_wp_id {
+        let updated_manifest = {
+            let mut items = nami::lock_or_recover(&state.wallpapers);
+            let Some(item) = items.iter_mut().find(|item| item.id == wp_id) else {
+                return Err("not_found".into());
+            };
+            if item.opacity == opacity && previous == opacity {
+                None
+            } else {
+                item.opacity = opacity;
+                Some(items.clone())
+            }
+        };
+        let Some(updated_manifest) = updated_manifest else {
+            apply_window_opacity_live(&app, opacity).await?;
+            return Ok(());
+        };
+        let wp_dir = crate::wallpaper::wallpaper_dir(&app)?;
+        let save_result = tauri::async_runtime::spawn_blocking(move || {
+            crate::wallpaper::save_manifest(&wp_dir, &updated_manifest)
+        })
+        .await
+        .map_err(|_| "wallpaper_io_failed".to_owned())
+        .and_then(|res| res);
+        if let Err(err) = save_result {
+            {
+                let mut items = nami::lock_or_recover(&state.wallpapers);
+                if let Some(item) = items.iter_mut().find(|item| item.id == wp_id) {
+                    item.opacity = previous;
+                }
+            }
+            let _ = apply_window_opacity_live(&app, previous).await;
+            return Err(err);
+        }
+    } else {
+        let active_builtin = *nami::lock_or_recover(&state.theme);
+        let next_map_json = {
+            let mut map = nami::lock_or_recover(&state.theme_opacities).clone();
+            map.insert(active_builtin.as_str().to_owned(), opacity);
+            nami::theme::serialize_theme_opacities(&map)
+        };
+        let stored = opacity.to_string();
+        if let Err(error) = crate::clipboard_runtime::database(&app, move |database| {
+            database.preferences_set_batch(&[
+                ("theme_opacities", next_map_json),
+                ("window_opacity", stored),
+            ])
+        })
+        .await
+        {
+            let _ = apply_window_opacity_live(&app, previous).await;
+            return Err(error);
+        }
+        nami::lock_or_recover(&state.theme_opacities)
+            .insert(active_builtin.as_str().to_owned(), opacity);
     }
-    let stored = opacity.to_string();
-    if let Err(error) = crate::clipboard_runtime::database(&app, move |database| {
-        database.preference_set("window_opacity", &stored)
-    })
-    .await
-    {
-        let _ = apply_window_opacity_live(&app, previous).await;
-        return Err(error);
-    }
+
     state.window_opacity.store(opacity, Ordering::SeqCst);
     nami::theme::set_active_window_opacity(opacity);
-    if platform::capabilities().native_material {
+    let native_material = platform::capabilities().native_material;
+    if native_material {
         let sync_app = app.clone();
         on_main(&app, move |_| {
             crate::windows::sync_window_opacity(&sync_app);
         })
         .await?;
     }
-    for label in crate::ALL_WEBVIEWS {
+    let targets: &[&str] = if native_material {
+        &["settings"]
+    } else {
+        crate::ALL_WEBVIEWS
+    };
+    for label in targets {
         if let Some(view) = app.get_webview(label) {
             view.emit("window_opacity_changed", opacity)
                 .map_err(|_| "event_emit")?;
         }
     }
+    if is_wallpaper {
+        emit_wallpaper_state_to(&app, &state, targets)?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+pub(crate) fn emit_wallpaper_drop_event<T: serde::Serialize + Clone>(
+    app: &AppHandle,
+    event: &str,
+    payload: T,
+) {
+    if let Some(view) = app.get_webview("settings") {
+        let _ = view.emit(event, payload);
+    }
+}
+
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+pub(crate) fn finish_native_wallpaper_drop(
+    app: AppHandle,
+    generation: u64,
+    path: std::path::PathBuf,
+    owned_temp_dir: Option<std::path::PathBuf>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let cleanup = |dir: Option<std::path::PathBuf>| {
+            if let Some(dir) = dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        };
+        let state = app.state::<AppState>();
+        let is_current = || {
+            state.settings_wallpaper_drop_active.load(Ordering::SeqCst)
+                && state.wallpaper_drop_generation.load(Ordering::SeqCst) == generation
+        };
+        if !is_current() {
+            cleanup(owned_temp_dir);
+            return;
+        }
+        if nami::lock_or_recover(&state.wallpapers).len() >= crate::wallpaper::MAX_WALLPAPERS {
+            cleanup(owned_temp_dir);
+            emit_wallpaper_drop_event(&app, "wallpaper_drop_error", "wallpaper_limit");
+            return;
+        }
+        let temp_for_err = owned_temp_dir.clone();
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            crate::wallpaper::stage_wallpaper_from_path_with_temp(&path, owned_temp_dir)
+        })
+        .await;
+        match outcome {
+            Ok(Ok((staged, preview))) => {
+                if !is_current() {
+                    drop(staged);
+                    return;
+                }
+                *nami::lock_or_recover(&state.staged_wallpaper) = Some(staged);
+                emit_wallpaper_drop_event(&app, "wallpaper_drop_staged", preview);
+            }
+            Ok(Err(code)) => {
+                if is_current() {
+                    emit_wallpaper_drop_event(&app, "wallpaper_drop_error", code);
+                }
+            }
+            Err(_) => {
+                cleanup(temp_for_err);
+                if is_current() {
+                    emit_wallpaper_drop_event(
+                        &app,
+                        "wallpaper_drop_error",
+                        "wallpaper_decode_failed",
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+pub async fn wallpaper_drop_active_set(
+    window: Webview,
+    app: AppHandle,
+    active: bool,
+) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    state
+        .settings_wallpaper_drop_active
+        .store(active, Ordering::SeqCst);
+    if !active {
+        state
+            .wallpaper_drop_generation
+            .fetch_add(1, Ordering::SeqCst);
+        *nami::lock_or_recover(&state.staged_wallpaper) = None;
+        platform::release_allocator_memory();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn wallpaper_pick(
+    window: Webview,
+    app: AppHandle,
+) -> Result<Option<crate::wallpaper::StagedWallpaperPreview>, String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    if nami::lock_or_recover(&state.wallpapers).len() >= crate::wallpaper::MAX_WALLPAPERS {
+        return Err("wallpaper_limit".into());
+    }
+    let zh = nami::lock_or_recover(&state.locale).starts_with("zh");
+    let parent = window.window();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    on_main(&app, move |_| {
+        platform::pick_wallpaper_open_path(&parent, zh, move |result| {
+            let _ = sender.send(result);
+        })
+    })
+    .await??;
+    let Some(selected) = receiver.await.map_err(|_| "wallpaper_dialog_failed")?? else {
+        return Ok(None);
+    };
+    Ok(Some(stage_wallpaper_file(&state, selected).await?))
+}
+
+#[tauri::command]
+pub async fn wallpaper_stage_path(
+    window: Webview,
+    app: AppHandle,
+    path: String,
+) -> Result<crate::wallpaper::StagedWallpaperPreview, String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    if nami::lock_or_recover(&state.wallpapers).len() >= crate::wallpaper::MAX_WALLPAPERS {
+        return Err("wallpaper_limit".into());
+    }
+    stage_wallpaper_file(&state, std::path::PathBuf::from(path)).await
+}
+
+#[tauri::command]
+pub async fn wallpaper_stage_clear(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    state
+        .wallpaper_drop_generation
+        .fetch_add(1, Ordering::SeqCst);
+    *nami::lock_or_recover(&state.staged_wallpaper) = None;
+    platform::release_allocator_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn wallpaper_commit(
+    window: Webview,
+    app: AppHandle,
+    token: String,
+    crop: Option<crate::wallpaper::WallpaperCropRect>,
+) -> Result<crate::wallpaper::WallpaperItem, String> {
+    authorize(&window, &["settings"])?;
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    if nami::lock_or_recover(&state.wallpapers).len() >= crate::wallpaper::MAX_WALLPAPERS {
+        return Err("wallpaper_limit".into());
+    }
+    state
+        .wallpaper_drop_generation
+        .fetch_add(1, Ordering::SeqCst);
+    let staged = {
+        let mut slot = nami::lock_or_recover(&state.staged_wallpaper);
+        if slot.as_ref().is_none_or(|item| item.token != token) {
+            return Err("wallpaper_stage_missing".into());
+        }
+        slot.take().unwrap()
+    };
+    let wp_dir = crate::wallpaper::wallpaper_dir(&app)?;
+    let existing = nami::lock_or_recover(&state.wallpapers).clone();
+    let wp_dir_for_write = wp_dir.clone();
+    let (new_item, next_list, full_path) = tauri::async_runtime::spawn_blocking(move || {
+        let item = crate::wallpaper::commit_staged_wallpaper(&wp_dir_for_write, &staged, crop)?;
+        let mut list = existing;
+        list.push(item.clone());
+        if let Err(err) = crate::wallpaper::save_manifest(&wp_dir_for_write, &list) {
+            crate::wallpaper::delete_wallpaper_files(&wp_dir_for_write, &item.id);
+            return Err(err);
+        }
+        let full_path = crate::wallpaper::wallpaper_full_path(&wp_dir_for_write, &item.id);
+        Ok((item, list, full_path))
+    })
+    .await
+    .map_err(|_| "wallpaper_io_failed".to_owned())??;
+
+    let active_id = new_item.id.clone();
+    let next_opacity = new_item.opacity;
+    if let Err(err) = crate::clipboard_runtime::database(&app, move |database| {
+        database.preferences_set_batch(&[
+            ("active_wallpaper", active_id),
+            ("window_opacity", next_opacity.to_string()),
+        ])
+    })
+    .await
+    {
+        let cleanup_dir = wp_dir;
+        let cleanup_id = new_item.id.clone();
+        let prev_list = nami::lock_or_recover(&state.wallpapers).clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::wallpaper::delete_wallpaper_files(&cleanup_dir, &cleanup_id);
+            let _ = crate::wallpaper::save_manifest(&cleanup_dir, &prev_list);
+        })
+        .await;
+        return Err(err);
+    }
+
+    *nami::lock_or_recover(&state.wallpapers) = next_list;
+    activate_wallpaper_runtime(&app, &state, new_item.id.clone(), next_opacity, full_path).await?;
+    emit_wallpaper_state(&app, &state)?;
+    platform::release_allocator_memory();
+    Ok(new_item)
+}
+
+#[tauri::command]
+pub async fn wallpaper_select(window: Webview, app: AppHandle, id: String) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !crate::wallpaper::is_valid_wallpaper_id(&id) {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let target = nami::lock_or_recover(&state.wallpapers)
+        .iter()
+        .find(|item| item.id == id)
+        .cloned()
+        .ok_or("not_found")?;
+    if nami::lock_or_recover(&state.active_wallpaper_id).as_deref() == Some(id.as_str()) {
+        return Ok(());
+    }
+    let wp_dir = crate::wallpaper::wallpaper_dir(&app)?;
+    let full_path = crate::wallpaper::wallpaper_full_path(&wp_dir, &id);
+    if !full_path.is_file() {
+        return Err("not_found".into());
+    }
+    let next_opacity = target.opacity;
+    let stored_id = id.clone();
+    crate::clipboard_runtime::database(&app, move |database| {
+        database.preferences_set_batch(&[
+            ("active_wallpaper", stored_id),
+            ("window_opacity", next_opacity.to_string()),
+        ])
+    })
+    .await?;
+    activate_wallpaper_runtime(&app, &state, id, next_opacity, full_path).await?;
+    emit_wallpaper_state(&app, &state)?;
+    platform::release_allocator_memory();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn wallpaper_delete(window: Webview, app: AppHandle, id: String) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    if !crate::wallpaper::is_valid_wallpaper_id(&id) {
+        return Err("invalid_argument".into());
+    }
+    let state = app.state::<AppState>();
+    let _write = state.shortcut_writes.lock().await;
+    let (removed_index, next_list) = {
+        let items = nami::lock_or_recover(&state.wallpapers);
+        let Some(index) = items.iter().position(|item| item.id == id) else {
+            return Err("not_found".into());
+        };
+        let remaining = items
+            .iter()
+            .filter(|item| item.id != id)
+            .cloned()
+            .collect::<Vec<_>>();
+        (index, remaining)
+    };
+    let was_active =
+        nami::lock_or_recover(&state.active_wallpaper_id).as_deref() == Some(id.as_str());
+    let wp_dir = crate::wallpaper::wallpaper_dir(&app)?;
+    let list_for_save = next_list.clone();
+    let id_for_delete = id.clone();
+    let fallback_wallpaper = tauri::async_runtime::spawn_blocking(move || {
+        crate::wallpaper::save_manifest(&wp_dir, &list_for_save)?;
+        crate::wallpaper::delete_wallpaper_files(&wp_dir, &id_for_delete);
+        let fallback = if was_active {
+            crate::wallpaper::fallback_wallpaper_after_delete(&list_for_save, removed_index)
+                .and_then(|candidate| {
+                    let full_path = crate::wallpaper::wallpaper_full_path(&wp_dir, &candidate.id);
+                    full_path.is_file().then_some((candidate, full_path))
+                })
+        } else {
+            None
+        };
+        Ok::<Option<(crate::wallpaper::WallpaperItem, std::path::PathBuf)>, String>(fallback)
+    })
+    .await
+    .map_err(|_| "wallpaper_io_failed".to_owned())??;
+
+    *nami::lock_or_recover(&state.wallpapers) = next_list;
+    if was_active {
+        if let Some((next_wp, full_path)) = fallback_wallpaper {
+            let next_id = next_wp.id.clone();
+            let next_opacity = next_wp.opacity;
+            let stored_id = next_id.clone();
+            crate::clipboard_runtime::database(&app, move |database| {
+                database.preferences_set_batch(&[
+                    ("active_wallpaper", stored_id),
+                    ("window_opacity", next_opacity.to_string()),
+                ])
+            })
+            .await?;
+            activate_wallpaper_runtime(&app, &state, next_id, next_opacity, full_path).await?;
+        } else {
+            activate_builtin_theme(&app, &state, nami::theme::ThemeId::default()).await?;
+        }
+    }
+    emit_wallpaper_state(&app, &state)?;
+    platform::release_allocator_memory();
     Ok(())
 }
 

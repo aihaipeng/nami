@@ -252,6 +252,8 @@
   .app-surface { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--glass-surface); }
   html[data-native=true], html[data-native=true] body { background: transparent; }
   html[data-native=true][data-native-material=false] .app-surface:not(.settings) { background: var(--glass-surface); border-radius: 20px; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .13); }
+  html[data-has-wallpaper=true]:not([data-native-material=true]) .app-surface:not(.settings),
+  html[data-native=true][data-native-material=false][data-has-wallpaper=true] .app-surface:not(.settings) { background-image: var(--window-tint-gradient), var(--wallpaper-image); background-size: 100% 100%, cover; background-position: center, center; background-repeat: no-repeat, no-repeat; }
   html[data-native=true]:not([data-native-material=false]) .app-surface { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native-material=true] .app-surface.translation, html[data-native-material=true] .app-surface.history, html[data-native-material=true] .app-surface.clipboard, html[data-native-material=true] .app-surface.clipboard-detail, html[data-native-material=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }

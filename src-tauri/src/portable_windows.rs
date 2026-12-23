@@ -564,6 +564,7 @@ pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
 const SETTINGS_READY_FALLBACK_MS: u64 = 450;
 
 fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    let _ = blur_unpinned_windows(app);
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]
     if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {

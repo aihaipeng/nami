@@ -195,7 +195,7 @@ describe('record divider and visual tokens', () => {
     };
     const themeFiles = fs.readdirSync(path.join(ROOT, 'src/themes')).filter((f) => f.endsWith('.json'));
 
-    expect(themeFiles.length).toBeGreaterThanOrEqual(6);
+    expect(themeFiles.length).toBe(4);
     expect(nebula.id).toBe('nebula');
     expect(nebula.light.background).toBe('#FFF1F7');
     expect(nebula.light.backgroundSecondary).toBe('#D0C1FF');
@@ -235,9 +235,10 @@ describe('record divider and visual tokens', () => {
     expect(settings).toContain('html:root[data-window="settings"][data-appearance="dark"]');
     expect(settings).toContain('--s-page-bg: #161617;');
     expect(settings).toContain('--s-titlebar-bg: #161617;');
-    expect(settings).toContain('.appearance-theme-dot');
+    expect(settings).toContain('.theme-gallery-card');
     expect(settings).toContain('.settings-tabbar');
 
+    expect(windows).toContain('struct WallpaperSurface;');
     expect(windows).toContain('nami::theme::active_window_opacity()');
     expect(windows).toContain('pub fn sync_window_opacity(app: &AppHandle)');
     expect(windows).toContain('CAGradientLayer');

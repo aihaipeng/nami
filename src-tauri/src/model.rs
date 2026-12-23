@@ -77,6 +77,40 @@ impl AppearanceMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum MenuBarIcon {
+    #[default]
+    Hidden,
+    Default,
+    Shell,
+    Fin,
+}
+
+impl MenuBarIcon {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Default => "default",
+            Self::Shell => "shell",
+            Self::Fin => "fin",
+        }
+    }
+
+    pub fn is_visible(self) -> bool {
+        self != Self::Hidden
+    }
+
+    pub fn parse(value: Option<&str>) -> Self {
+        match value {
+            Some("true" | "default") => Self::Default,
+            Some("shell") => Self::Shell,
+            Some("fin") => Self::Fin,
+            _ => Self::Hidden,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum WindowPositionMode {
     LastPosition,
     Center,
@@ -1590,6 +1624,27 @@ mod tests {
         assert_eq!(AppearanceMode::System.as_str(), "system");
         assert_eq!(AppearanceMode::Light.as_str(), "light");
         assert_eq!(AppearanceMode::Dark.as_str(), "dark");
+    }
+
+    #[test]
+    fn menu_bar_icon_parses_legacy_and_icon_values() {
+        assert_eq!(MenuBarIcon::default(), MenuBarIcon::Hidden);
+        assert_eq!(MenuBarIcon::parse(None), MenuBarIcon::Hidden);
+        assert_eq!(MenuBarIcon::parse(Some("true")), MenuBarIcon::Default);
+        assert_eq!(MenuBarIcon::parse(Some("default")), MenuBarIcon::Default);
+        assert_eq!(MenuBarIcon::parse(Some("invalid")), MenuBarIcon::Hidden);
+        assert_eq!(MenuBarIcon::parse(Some("false")), MenuBarIcon::Hidden);
+        assert_eq!(MenuBarIcon::parse(Some("hidden")), MenuBarIcon::Hidden);
+        assert_eq!(MenuBarIcon::parse(Some("shell")), MenuBarIcon::Shell);
+        assert_eq!(MenuBarIcon::parse(Some("fin")), MenuBarIcon::Fin);
+        assert_eq!(MenuBarIcon::Hidden.as_str(), "hidden");
+        assert_eq!(MenuBarIcon::Default.as_str(), "default");
+        assert_eq!(MenuBarIcon::Shell.as_str(), "shell");
+        assert_eq!(MenuBarIcon::Fin.as_str(), "fin");
+        assert!(!MenuBarIcon::Hidden.is_visible());
+        assert!(MenuBarIcon::Default.is_visible());
+        assert!(MenuBarIcon::Shell.is_visible());
+        assert!(MenuBarIcon::Fin.is_visible());
     }
 
     #[test]

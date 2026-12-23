@@ -361,22 +361,39 @@ pub fn open_clipboard_target(_: nami::clipboard::open_target::OpenExecution) -> 
     Err("platform_unavailable".into())
 }
 
-pub(crate) fn pick_backup_save_path(
+#[allow(dead_code)]
+pub(crate) fn pick_wallpaper_open_path(
     _: &tauri::Window,
+    _: bool,
     _: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
 ) -> Result<(), String> {
     Err(UNAVAILABLE.into())
 }
 
-pub(crate) fn pick_backup_open_path(
-    _: &tauri::Window,
-    _: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
-) -> Result<(), String> {
-    Err(UNAVAILABLE.into())
+#[allow(dead_code)]
+pub(crate) fn decode_wallpaper_preview(
+    _: &std::path::Path,
+    _: u32,
+    _: f64,
+) -> Result<super::DecodedWallpaperPreview, &'static str> {
+    Err(UNAVAILABLE)
 }
 
-pub fn open_directory(_: &std::path::Path) -> Result<(), String> {
-    Err(UNAVAILABLE.into())
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) fn decode_wallpaper_pair(
+    _: &std::path::Path,
+    _: f64,
+    _: f64,
+    _: f64,
+    _: f64,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: u32,
+    _: f64,
+    _: f64,
+) -> Result<super::DecodedWallpaperPair, &'static str> {
+    Err(UNAVAILABLE)
 }
 
 #[allow(dead_code)]

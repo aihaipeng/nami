@@ -450,13 +450,35 @@ pub(crate) fn sync(app: &AppHandle) {
     let _ = menu.quit.set_accelerator(Some(quit_accelerator()));
 }
 
-pub(crate) fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
+#[cfg(target_os = "macos")]
+pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
+    match icon {
+        nami::model::MenuBarIcon::Shell => tauri::include_image!("icons/tray-icon-shell.png"),
+        nami::model::MenuBarIcon::Fin => tauri::include_image!("icons/tray-icon-fin.png"),
+        nami::model::MenuBarIcon::Default | nami::model::MenuBarIcon::Hidden => {
+            tauri::include_image!("icons/tray-icon.png")
+        }
+    }
+}
+
+pub(crate) fn apply_icon_mode(
+    app: &AppHandle,
+    icon: nami::model::MenuBarIcon,
+) -> Result<(), String> {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let visible = icon.is_visible();
         tray.set_visible(visible)
             .map_err(|_| "tray_visibility_failed".to_owned())?;
-    }
-    if visible {
-        sync(app);
+        if visible {
+            #[cfg(target_os = "macos")]
+            {
+                tray.set_icon(Some(icon_image(icon)))
+                    .map_err(|_| "tray_icon_failed".to_owned())?;
+                tray.set_icon_as_template(true)
+                    .map_err(|_| "tray_icon_failed".to_owned())?;
+            }
+            sync(app);
+        }
     }
     Ok(())
 }

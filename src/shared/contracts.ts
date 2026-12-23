@@ -9,9 +9,45 @@ import type { ThemeId } from '../themes/schema';
 export type { ThemeId, DeleteConfirmPolicy, SmartViewsOptions, SmartViewsPatch };
 export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
+export type MenuBarIcon = 'hidden' | 'default' | 'shell' | 'fin';
 export const DEFAULT_WINDOW_OPACITY = 72;
+export const DEFAULT_WALLPAPER_OPACITY = 45;
+export const MAX_WALLPAPERS = 12;
+export const WALLPAPER_CANVAS_WIDTH = 1120;
+export const WALLPAPER_CANVAS_HEIGHT = 760;
 export const MIN_WINDOW_OPACITY = 0;
 export const MAX_WINDOW_OPACITY = 100;
+
+export interface WallpaperCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface WallpaperItem {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  opacity: number;
+  createdAt: number;
+  thumbUrl: string;
+  imageUrl: string;
+}
+
+export interface WallpaperStatePayload {
+  wallpapers: WallpaperItem[];
+  activeWallpaperId: string | null;
+}
+
+export interface StagedWallpaperPreview {
+  token: string;
+  name: string;
+  width: number;
+  height: number;
+  previewDataUrl: string;
+}
 
 export function normalizeWindowOpacity(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -102,8 +138,6 @@ export interface PlatformCapabilities {
   autoPaste: boolean;
   clipboardOpenTarget: boolean;
   clipboardDrag: boolean;
-  localBackup: boolean;
-  storageLocations: boolean;
   launchAtLogin: boolean;
   menuBarToggle: boolean;
   accessibilityPermission: boolean;
@@ -193,10 +227,13 @@ export interface AppSnapshot {
   locale: Locale;
   appearance: AppearanceMode;
   theme: ThemeId;
+  wallpapers: WallpaperItem[];
+  activeWallpaperId: string | null;
   windowOpacity: number;
   windowPositionMode: WindowPositionMode;
   launchAtLogin: boolean;
   showInMenuBar: boolean;
+  menuBarIcon: MenuBarIcon;
   showRecentCopyInMenuBar: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
@@ -235,14 +272,17 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, localBackup: false, storageLocations: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
+  wallpapers: [],
+  activeWallpaperId: null,
   windowOpacity: DEFAULT_WINDOW_OPACITY,
   windowPositionMode: 'mouse',
   launchAtLogin: true,
-  showInMenuBar: true,
+  showInMenuBar: false,
+  menuBarIcon: 'hidden',
   showRecentCopyInMenuBar: false,
   shortcutsDisabled: false,
   translationEngine: 'edge',

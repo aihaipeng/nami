@@ -131,6 +131,596 @@ unsafe fn palette_ink_color(dark: bool, alpha: f64) -> *mut AnyObject {
     objc2::msg_send![objc2::class!(NSColor), colorWithSRGBRed: r, green: g, blue: b, alpha: alpha]
 }
 
+fn compute_wallpaper_image_frame(
+    bounds_width: f64,
+    bounds_height: f64,
+    full_canvas_width: f64,
+) -> NSRect {
+    let width = if full_canvas_width.is_finite() && full_canvas_width > 0.0 {
+        bounds_width.max(full_canvas_width)
+    } else {
+        bounds_width.max(0.0)
+    };
+    NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(width, bounds_height.max(0.0)),
+    )
+}
+
+#[derive(Default)]
+struct WallpaperSurfaceState {
+    image_layer: RefCell<Option<Retained<AnyObject>>>,
+    full_canvas_width: Cell<f64>,
+    surface_loaded: Cell<bool>,
+}
+
+#[derive(Default)]
+struct SettingsDropViewState {
+    app: RefCell<Option<AppHandle>>,
+    promise_queue: RefCell<Option<Retained<AnyObject>>>,
+}
+
+objc2::define_class!(
+    #[unsafe(super = objc2_app_kit::NSView)]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = SettingsDropViewState]
+    struct SettingsDropView;
+
+    impl SettingsDropView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _drag_info: *mut AnyObject) -> usize {
+            let Some(app) = self.ivars().app.borrow().clone() else {
+                return 0;
+            };
+            let active = app
+                .state::<AppState>()
+                .settings_wallpaper_drop_active
+                .load(Ordering::SeqCst);
+            if !active {
+                return 0;
+            }
+            crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_hover", true);
+            1 // NSDragOperationCopy
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, _drag_info: *mut AnyObject) -> usize {
+            let Some(app) = self.ivars().app.borrow().clone() else {
+                return 0;
+            };
+            if app
+                .state::<AppState>()
+                .settings_wallpaper_drop_active
+                .load(Ordering::SeqCst)
+            {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _drag_info: *mut AnyObject) {
+            if let Some(app) = self.ivars().app.borrow().clone() {
+                crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_hover", false);
+            }
+        }
+
+        #[unsafe(method(prepareForDragOperation:))]
+        fn prepare_for_drag_operation(&self, _drag_info: *mut AnyObject) -> objc2::runtime::Bool {
+            let active = self
+                .ivars()
+                .app
+                .borrow()
+                .as_ref()
+                .is_some_and(|app| {
+                    app.state::<AppState>()
+                        .settings_wallpaper_drop_active
+                        .load(Ordering::SeqCst)
+                });
+            objc2::runtime::Bool::new(active)
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _: NSPoint) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, drag_info: *mut AnyObject) -> objc2::runtime::Bool {
+            let Some(app) = self.ivars().app.borrow().clone() else {
+                return objc2::runtime::Bool::NO;
+            };
+            crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_hover", false);
+            let state = app.state::<AppState>();
+            if !state.settings_wallpaper_drop_active.load(Ordering::SeqCst) {
+                return objc2::runtime::Bool::NO;
+            }
+            if drag_info.is_null() {
+                crate::commands::emit_wallpaper_drop_event(
+                    &app,
+                    "wallpaper_drop_error",
+                    "wallpaper_unsupported_format",
+                );
+                return objc2::runtime::Bool::YES;
+            }
+            let generation = state
+                .wallpaper_drop_generation
+                .fetch_add(1, Ordering::SeqCst)
+                + 1;
+            let queue = self.ivars().promise_queue.borrow().clone();
+            unsafe {
+                handle_settings_wallpaper_drop(app, generation, drag_info, queue);
+            }
+            objc2::runtime::Bool::YES
+        }
+    }
+);
+
+unsafe fn ns_url_to_file_path(url: *mut AnyObject) -> Option<std::path::PathBuf> {
+    if url.is_null() {
+        return None;
+    }
+    let is_file: bool = objc2::msg_send![url, isFileURL];
+    if !is_file {
+        return None;
+    }
+    let file_path_url: *mut AnyObject = objc2::msg_send![url, filePathURL];
+    if file_path_url.is_null() {
+        return None;
+    }
+    let path_obj: *mut AnyObject = objc2::msg_send![file_path_url, path];
+    if path_obj.is_null() {
+        return None;
+    }
+    let utf8: *const std::ffi::c_char = objc2::msg_send![path_obj, UTF8String];
+    if utf8.is_null() {
+        return None;
+    }
+    let s = std::ffi::CStr::from_ptr(utf8)
+        .to_string_lossy()
+        .into_owned();
+    (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+}
+
+unsafe fn collect_drop_file_paths(pb: *mut AnyObject) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    let url_cls = objc2::class!(NSURL);
+    let classes: Retained<AnyObject> =
+        objc2::msg_send![objc2::class!(NSArray), arrayWithObject: url_cls];
+    let items: *mut AnyObject = objc2::msg_send![
+        pb,
+        readObjectsForClasses: &*classes,
+        options: std::ptr::null::<AnyObject>()
+    ];
+    if !items.is_null() {
+        let count: usize = objc2::msg_send![items, count];
+        for i in 0..count {
+            let item: *mut AnyObject = objc2::msg_send![items, objectAtIndex: i];
+            if let Some(path) = ns_url_to_file_path(item) {
+                paths.push(path);
+            }
+        }
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    let legacy_type = objc2_foundation::ns_string!("NSFilenamesPboardType");
+    let types: Retained<AnyObject> =
+        objc2::msg_send![objc2::class!(NSArray), arrayWithObject: legacy_type];
+    let avail: *mut AnyObject = objc2::msg_send![pb, availableTypeFromArray: &*types];
+    if !avail.is_null() {
+        let list: *mut AnyObject = objc2::msg_send![pb, propertyListForType: legacy_type];
+        if !list.is_null() {
+            let is_array: bool = objc2::msg_send![list, isKindOfClass: objc2::class!(NSArray)];
+            if is_array {
+                let count: usize = objc2::msg_send![list, count];
+                for i in 0..count {
+                    let item: *mut AnyObject = objc2::msg_send![list, objectAtIndex: i];
+                    if item.is_null() {
+                        continue;
+                    }
+                    let is_str: bool =
+                        objc2::msg_send![item, isKindOfClass: objc2::class!(NSString)];
+                    if !is_str {
+                        continue;
+                    }
+                    let utf8: *const std::ffi::c_char = objc2::msg_send![item, UTF8String];
+                    if !utf8.is_null() {
+                        let s = std::ffi::CStr::from_ptr(utf8)
+                            .to_string_lossy()
+                            .into_owned();
+                        if !s.is_empty() {
+                            paths.push(std::path::PathBuf::from(s));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn emit_wallpaper_drop_error(app: &AppHandle, code: &'static str) {
+    crate::commands::emit_wallpaper_drop_event(app, "wallpaper_drop_error", code);
+}
+
+unsafe fn receive_promised_wallpaper(
+    app: AppHandle,
+    generation: u64,
+    pb: *mut AnyObject,
+    queue: Option<Retained<AnyObject>>,
+) -> bool {
+    let Some(promise_cls) = objc2::runtime::AnyClass::get(c"NSFilePromiseReceiver") else {
+        return false;
+    };
+    let classes: Retained<AnyObject> =
+        objc2::msg_send![objc2::class!(NSArray), arrayWithObject: promise_cls];
+    let receivers: *mut AnyObject = objc2::msg_send![
+        pb,
+        readObjectsForClasses: &*classes,
+        options: std::ptr::null::<AnyObject>()
+    ];
+    if receivers.is_null() {
+        return false;
+    }
+    let count: usize = objc2::msg_send![receivers, count];
+    if count > 1 {
+        emit_wallpaper_drop_error(&app, "wallpaper_single_only");
+        return true;
+    }
+    if count != 1 {
+        return false;
+    }
+    let receiver: *mut AnyObject = objc2::msg_send![receivers, objectAtIndex: 0usize];
+    let file_names: *mut AnyObject = objc2::msg_send![receiver, fileNames];
+    if !file_names.is_null() {
+        let name_count: usize = objc2::msg_send![file_names, count];
+        if name_count > 1 {
+            emit_wallpaper_drop_error(&app, "wallpaper_single_only");
+            return true;
+        }
+    }
+    let Ok(temp_dir) = crate::wallpaper::create_wallpaper_drop_temp_dir() else {
+        emit_wallpaper_drop_error(&app, "wallpaper_io_failed");
+        return true;
+    };
+    let op_queue = queue.unwrap_or_else(|| {
+        let q: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSOperationQueue), new];
+        let _: () = objc2::msg_send![&*q, setMaxConcurrentOperationCount: 1isize];
+        q
+    });
+    let dest_ns = objc2_foundation::NSString::from_str(&temp_dir.to_string_lossy());
+    let dest_url: *mut AnyObject = objc2::msg_send![
+        objc2::class!(NSURL),
+        fileURLWithPath: &*dest_ns,
+        isDirectory: true
+    ];
+    if dest_url.is_null() {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        emit_wallpaper_drop_error(&app, "wallpaper_io_failed");
+        return true;
+    }
+    crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_busy", true);
+    let opts: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSDictionary), dictionary];
+    let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app_cb = app;
+    let temp_cb = temp_dir;
+    let reader = RcBlock::new(move |file_url: *mut AnyObject, error: *mut AnyObject| {
+        if handled.swap(1, Ordering::SeqCst) != 0 {
+            return;
+        }
+        if !error.is_null() {
+            let _ = std::fs::remove_dir_all(&temp_cb);
+            emit_wallpaper_drop_error(&app_cb, "wallpaper_read_failed");
+            return;
+        }
+        if let Some(path) = ns_url_to_file_path(file_url) {
+            crate::commands::finish_native_wallpaper_drop(
+                app_cb.clone(),
+                generation,
+                path,
+                Some(temp_cb.clone()),
+            );
+        } else {
+            let _ = std::fs::remove_dir_all(&temp_cb);
+            emit_wallpaper_drop_error(&app_cb, "wallpaper_read_failed");
+        }
+    });
+    let _: () = objc2::msg_send![
+        receiver,
+        receivePromisedFilesAtDestination: dest_url,
+        options: &*opts,
+        operationQueue: &*op_queue,
+        reader: &*reader
+    ];
+    true
+}
+
+unsafe fn receive_pasteboard_wallpaper_image(
+    app: AppHandle,
+    generation: u64,
+    pb: *mut AnyObject,
+) -> bool {
+    for (uti, ext) in [("public.png", "png"), ("public.jpeg", "jpg")] {
+        let uti_ns = objc2_foundation::NSString::from_str(uti);
+        let data: *mut AnyObject = objc2::msg_send![pb, dataForType: &*uti_ns];
+        if data.is_null() {
+            continue;
+        }
+        let len: usize = objc2::msg_send![data, length];
+        if len == 0 {
+            continue;
+        }
+        if len as u64 > crate::wallpaper::MAX_WALLPAPER_SOURCE_BYTES {
+            emit_wallpaper_drop_error(&app, "wallpaper_too_large");
+            return true;
+        }
+        let bytes_ptr: *const u8 = objc2::msg_send![data, bytes];
+        if bytes_ptr.is_null() {
+            continue;
+        }
+        let bytes = std::slice::from_raw_parts(bytes_ptr, len);
+        let Ok(temp_dir) = crate::wallpaper::create_wallpaper_drop_temp_dir() else {
+            emit_wallpaper_drop_error(&app, "wallpaper_io_failed");
+            return true;
+        };
+        let file_path = temp_dir.join(format!("dropped.{ext}"));
+        if std::fs::write(&file_path, bytes).is_err() {
+            let _ = std::fs::remove_dir_all(&temp_dir);
+            emit_wallpaper_drop_error(&app, "wallpaper_io_failed");
+            return true;
+        }
+        crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_busy", true);
+        crate::commands::finish_native_wallpaper_drop(app, generation, file_path, Some(temp_dir));
+        return true;
+    }
+    false
+}
+
+unsafe fn handle_settings_wallpaper_drop(
+    app: AppHandle,
+    generation: u64,
+    drag_info: *mut AnyObject,
+    queue: Option<Retained<AnyObject>>,
+) {
+    let pb: *mut AnyObject = objc2::msg_send![drag_info, draggingPasteboard];
+    if pb.is_null() {
+        emit_wallpaper_drop_error(&app, "wallpaper_unsupported_format");
+        return;
+    }
+
+    // Priority 1: Direct file URLs / legacy filenames (Finder, Desktop, etc.).
+    let mut paths = collect_drop_file_paths(pb);
+    if paths.len() > 1 {
+        emit_wallpaper_drop_error(&app, "wallpaper_single_only");
+        return;
+    }
+    if paths.len() == 1 {
+        crate::commands::emit_wallpaper_drop_event(&app, "wallpaper_drop_busy", true);
+        crate::commands::finish_native_wallpaper_drop(app, generation, paths.remove(0), None);
+        return;
+    }
+
+    // Priority 2: Modern file promises (Photos.app PNG/HEIC/edited/iCloud, Mail, etc.).
+    if receive_promised_wallpaper(app.clone(), generation, pb, queue) {
+        return;
+    }
+
+    // Priority 3: Raw pasteboard image bytes (browsers / screenshots / direct bitmap drags).
+    if receive_pasteboard_wallpaper_image(app.clone(), generation, pb) {
+        return;
+    }
+
+    // Priority 4: Unrecognized / unsupported drag payload.
+    emit_wallpaper_drop_error(&app, "wallpaper_unsupported_format");
+}
+
+unsafe fn install_settings_drop_host(app: &AppHandle, window: &Window, wk: *mut AnyObject) {
+    let Some(marker) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(native) = window.ns_window() else {
+        return;
+    };
+    let native = native.cast::<AnyObject>();
+    let content: *mut AnyObject = objc2::msg_send![native, contentView];
+    if content.is_null() || wk.is_null() {
+        return;
+    }
+
+    // Unregister WKWebView's own drag types so drags bubble to SettingsDropView.
+    let _: () = objc2::msg_send![wk, unregisterDraggedTypes];
+    let subviews: *mut AnyObject = objc2::msg_send![wk, subviews];
+    if !subviews.is_null() {
+        let count: usize = objc2::msg_send![subviews, count];
+        for i in 0..count {
+            let sub: *mut AnyObject = objc2::msg_send![subviews, objectAtIndex: i];
+            if !sub.is_null() {
+                let _: () = objc2::msg_send![sub, unregisterDraggedTypes];
+            }
+        }
+    }
+
+    let bounds: NSRect = objc2::msg_send![content, bounds];
+    let drop_view = SettingsDropView::alloc(marker).set_ivars(SettingsDropViewState::default());
+    let drop_view: Retained<SettingsDropView> =
+        objc2::msg_send![super(drop_view), initWithFrame: bounds];
+    let queue: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSOperationQueue), new];
+    let _: () = objc2::msg_send![&*queue, setMaxConcurrentOperationCount: 1isize];
+    *drop_view.ivars().app.borrow_mut() = Some(app.clone());
+    *drop_view.ivars().promise_queue.borrow_mut() = Some(queue);
+    let _: () = objc2::msg_send![&*drop_view, setAutoresizingMask: 18usize];
+
+    let types: Retained<AnyObject> = objc2::msg_send![objc2::class!(NSMutableArray), array];
+    for uti in [
+        "public.file-url",
+        "NSFilenamesPboardType",
+        "public.png",
+        "public.jpeg",
+        "public.tiff",
+    ] {
+        let s = objc2_foundation::NSString::from_str(uti);
+        let _: () = objc2::msg_send![&*types, addObject: &*s];
+    }
+    if let Some(promise_cls) = objc2::runtime::AnyClass::get(c"NSFilePromiseReceiver") {
+        let readable: *mut AnyObject = objc2::msg_send![promise_cls, readableDraggedTypes];
+        if !readable.is_null() {
+            let _: () = objc2::msg_send![&*types, addObjectsFromArray: readable];
+        }
+    }
+    let _: () = objc2::msg_send![
+        content,
+        addSubview: &*drop_view,
+        positioned: 1isize,
+        relativeTo: wk
+    ];
+    let _: () = objc2::msg_send![&*drop_view, registerForDraggedTypes: &*types];
+}
+
+objc2::define_class!(
+    #[unsafe(super = objc2_app_kit::NSView)]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[ivars = WallpaperSurfaceState]
+    struct WallpaperSurface;
+
+    impl WallpaperSurface {
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            unsafe {
+                let _: () = objc2::msg_send![super(self), layout];
+            }
+            self.layout_image_layer();
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: objc2_foundation::NSSize) {
+            unsafe {
+                let _: () = objc2::msg_send![super(self), setFrameSize: size];
+            }
+            self.layout_image_layer();
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _: objc2_foundation::NSPoint) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl WallpaperSurface {
+    unsafe fn setup_hosting_layers(&self, full_canvas_width: f64) {
+        self.ivars().full_canvas_width.set(full_canvas_width);
+        let Some(cls) = objc2::runtime::AnyClass::get(c"CALayer") else {
+            return;
+        };
+        let null: *mut AnyObject = objc2::msg_send![objc2::class!(NSNull), null];
+        let actions: Retained<AnyObject> =
+            objc2::msg_send![objc2::class!(NSMutableDictionary), new];
+        for key in [
+            objc2_foundation::ns_string!("bounds"),
+            objc2_foundation::ns_string!("position"),
+            objc2_foundation::ns_string!("frame"),
+            objc2_foundation::ns_string!("contents"),
+            objc2_foundation::ns_string!("hidden"),
+            objc2_foundation::ns_string!("sublayers"),
+        ] {
+            let _: () = objc2::msg_send![&*actions, setObject: null, forKey: key];
+        }
+        let root_layer: Retained<AnyObject> = objc2::msg_send![cls, new];
+        let _: () = objc2::msg_send![&*root_layer, setActions: &*actions];
+        let _: () = objc2::msg_send![&*root_layer, setMasksToBounds: true];
+        let _: () = objc2::msg_send![&*root_layer, setCornerRadius: 20.0_f64];
+        let _: () = objc2::msg_send![
+            &*root_layer,
+            setCornerCurve: objc2_foundation::ns_string!("continuous")
+        ];
+
+        let image_layer: Retained<AnyObject> = objc2::msg_send![cls, new];
+        let _: () = objc2::msg_send![&*image_layer, setActions: &*actions];
+        let _: () = objc2::msg_send![
+            &*image_layer,
+            setContentsGravity: objc2_foundation::ns_string!("resizeAspectFill")
+        ];
+        let _: () = objc2::msg_send![&*image_layer, setMasksToBounds: true];
+        let _: () = objc2::msg_send![&*root_layer, addSublayer: &*image_layer];
+
+        // Layer-hosting order: assign setLayer: BEFORE setWantsLayer: true.
+        let _: () = objc2::msg_send![self, setLayer: &*root_layer];
+        let _: () = objc2::msg_send![self, setWantsLayer: true];
+        let _: () = objc2::msg_send![self, setLayerContentsRedrawPolicy: 0isize];
+        *self.ivars().image_layer.borrow_mut() = Some(image_layer);
+        self.layout_image_layer();
+    }
+
+    fn set_full_canvas_width(&self, full_canvas_width: f64) {
+        if (self.ivars().full_canvas_width.get() - full_canvas_width).abs() < 0.5 {
+            return;
+        }
+        self.ivars().full_canvas_width.set(full_canvas_width);
+        self.layout_image_layer();
+    }
+
+    fn layout_image_layer(&self) {
+        let Some(image_layer) = self.ivars().image_layer.borrow().clone() else {
+            return;
+        };
+        unsafe {
+            let bounds: NSRect = objc2::msg_send![self, bounds];
+            let frame = compute_wallpaper_image_frame(
+                bounds.size.width,
+                bounds.size.height,
+                self.ivars().full_canvas_width.get(),
+            );
+            without_ca_actions(|| {
+                let _: () = objc2::msg_send![&*image_layer, setFrame: frame];
+            });
+        }
+    }
+
+    fn refresh_layer(&self) {
+        let Some(image_layer) = self.ivars().image_layer.borrow().clone() else {
+            return;
+        };
+        unsafe {
+            let surface = crate::wallpaper::active_wallpaper_surface();
+            without_ca_actions(|| {
+                if let Some(surface) = surface {
+                    let _: () = objc2::msg_send![self, setHidden: false];
+                    let _: () = objc2::msg_send![&*image_layer, setContents: surface.as_ptr().cast::<AnyObject>()];
+                    self.ivars().surface_loaded.set(true);
+                    self.layout_image_layer();
+                } else {
+                    let _: () =
+                        objc2::msg_send![&*image_layer, setContents: std::ptr::null::<AnyObject>()];
+                    let _: () = objc2::msg_send![self, setHidden: true];
+                    self.ivars().surface_loaded.set(false);
+                }
+            });
+        }
+    }
+
+    fn clear_surface(&self) {
+        let Some(image_layer) = self.ivars().image_layer.borrow().clone() else {
+            return;
+        };
+        unsafe {
+            without_ca_actions(|| {
+                let _: () =
+                    objc2::msg_send![&*image_layer, setContents: std::ptr::null::<AnyObject>()];
+                self.ivars().surface_loaded.set(false);
+            });
+        }
+    }
+
+    fn ensure_surface_loaded(&self) {
+        if self.ivars().surface_loaded.get() || !crate::wallpaper::has_active_wallpaper_path() {
+            return;
+        }
+        self.refresh_layer();
+    }
+}
+
 objc2::define_class!(
     #[unsafe(super = objc2_app_kit::NSView)]
     #[thread_kind = objc2::MainThreadOnly]
@@ -150,6 +740,11 @@ objc2::define_class!(
                             objc2_foundation::ns_string!("bounds"),
                             objc2_foundation::ns_string!("position"),
                             objc2_foundation::ns_string!("frame"),
+                            objc2_foundation::ns_string!("colors"),
+                            objc2_foundation::ns_string!("locations"),
+                            objc2_foundation::ns_string!("startPoint"),
+                            objc2_foundation::ns_string!("endPoint"),
+                            objc2_foundation::ns_string!("backgroundColor"),
                         ] {
                             let _: () = objc2::msg_send![&*actions, setObject: null, forKey: key];
                         }
@@ -174,13 +769,11 @@ objc2::define_class!(
         fn appearance_changed(&self) {
             unsafe { let _: () = objc2::msg_send![super(self), viewDidChangeEffectiveAppearance]; }
             self.refresh_layer();
-            self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(accessibilityChanged:))]
         fn accessibility_changed(&self, _: *mut objc2::runtime::AnyObject) {
             self.refresh_layer();
-            self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(hitTest:))]
@@ -1662,6 +2255,7 @@ fn trim_warm_idle_runtime_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
     crate::link_preview::clear_http_clients();
     platform::trim_icon_caches_idle();
+    crate::wallpaper::release_cached_surface();
     crate::clipboard_text::prune_expired_image_text_cache();
     state.link_preview.prune_expired_memory_status();
     if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
@@ -1687,6 +2281,7 @@ fn trim_deep_sleep_runtime_memory(state: &AppState) {
     crate::link_preview::clear_http_clients();
     platform::clear_icon_caches();
     crate::media::clear_runtime_media_caches();
+    crate::wallpaper::release_cached_surface();
     state.verified_image_cache.clear();
     nami::lock_or_recover(&state.clipboard_side_translation.cache).clear();
     nami::lock_or_recover(&state.standalone_translation.cache).clear();
@@ -1777,6 +2372,22 @@ fn schedule_main_thread_reopen(app: &AppHandle, action: impl FnOnce(AppHandle) +
     });
 }
 
+fn purge_surviving_webviews_memory_cache(app: &AppHandle, excluding: &str) {
+    for label in ["clipboard", "translation", "settings"] {
+        if label == excluding {
+            continue;
+        }
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.with_webview(|webview| unsafe {
+                platform::purge_webview_memory_cache(webview.inner().cast::<AnyObject>());
+            });
+            break;
+        }
+    }
+    platform::clear_url_cache();
+    platform::release_allocator_memory();
+}
+
 fn destroy_clipboard_detail_webview(app: &AppHandle) {
     let state = app.state::<AppState>();
     let can_destroy = {
@@ -1809,8 +2420,7 @@ fn destroy_clipboard_detail_webview(app: &AppHandle) {
     // Keep clipboard_detail_destroying armed until the view is recreated or the
     // clipboard window is destroyed, so an async WebKit termination callback for
     // this closed child view is never mistaken for an unexpected crash.
-    platform::clear_url_cache();
-    platform::release_allocator_memory();
+    purge_surviving_webviews_memory_cache(app, "clipboard-detail");
 }
 
 fn destroy_floating_window(app: &AppHandle, label: &str) {
@@ -2021,6 +2631,15 @@ fn schedule_idle_memory_reclaim(app: &AppHandle) {
                 destroy_floating_window(&purge_app, "translation");
             }
             destroy_clipboard_detail_webview(&purge_app);
+            for label in ["clipboard", "translation"] {
+                if let Some(window) = purge_app.get_window(label) {
+                    if let Ok(ns_window) = window.ns_window() {
+                        unsafe {
+                            clear_wallpaper_surfaces(ns_window.cast::<AnyObject>());
+                        }
+                    }
+                }
+            }
             if let Some(view) = purge_app.get_webview("clipboard") {
                 let _ = view.with_webview(|webview| unsafe {
                     platform::purge_webview_memory_cache(webview.inner().cast::<AnyObject>());
@@ -2046,13 +2665,25 @@ fn schedule_idle_memory_reclaim(app: &AppHandle) {
         .install(generation, handle);
 }
 
-unsafe fn install_glass_surface(content: *mut AnyObject, marker: objc2::MainThreadMarker) {
+unsafe fn install_glass_surface(
+    content: *mut AnyObject,
+    marker: objc2::MainThreadMarker,
+    full_canvas_width: f64,
+) {
     let bounds: objc2_foundation::NSRect = objc2::msg_send![content, bounds];
+    let wallpaper = WallpaperSurface::alloc(marker).set_ivars(WallpaperSurfaceState::default());
+    let wallpaper: Retained<WallpaperSurface> =
+        objc2::msg_send![super(wallpaper), initWithFrame: bounds];
+    wallpaper.setup_hosting_layers(full_canvas_width);
+    let _: () = objc2::msg_send![&*wallpaper, setAutoresizingMask: 18usize];
+    let _: () = objc2::msg_send![content, addSubview: &*wallpaper];
+    wallpaper.refresh_layer();
+
     let surface = TranslationSurface::alloc(marker).set_ivars(());
     let surface: Retained<TranslationSurface> =
         objc2::msg_send![super(surface), initWithFrame: bounds];
     let _: () = objc2::msg_send![&*surface, setWantsLayer: true];
-    let _: () = objc2::msg_send![&*surface, setLayerContentsRedrawPolicy: 1isize];
+    let _: () = objc2::msg_send![&*surface, setLayerContentsRedrawPolicy: 0isize];
     let _: () = objc2::msg_send![&*surface, setAutoresizingMask: 18usize];
     let workspace: *mut AnyObject = objc2::msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
     let center: *mut AnyObject = objc2::msg_send![workspace, notificationCenter];
@@ -2120,10 +2751,15 @@ fn install_clipboard_surface(window: &Window) -> Result<(), String> {
         .ns_window()
         .map_err(|_| "window_geometry")?
         .cast::<AnyObject>();
+    let full_canvas_width = {
+        let state = window.app_handle().state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        windows.clipboard_width + windows.clipboard_detail_width
+    };
     let stage = unsafe {
         let content: *mut AnyObject = objc2::msg_send![native, contentView];
         let bounds: objc2_foundation::NSRect = objc2::msg_send![content, bounds];
-        install_glass_surface(content, marker);
+        install_glass_surface(content, marker, full_canvas_width);
 
         let stage = TranslationStage::alloc(marker).set_ivars(StageState::default());
         let stage: Retained<TranslationStage> =
@@ -2223,7 +2859,7 @@ fn install_standalone_translation_surface(window: &Window) -> Result<(), String>
     let stage = unsafe {
         let content: *mut AnyObject = objc2::msg_send![native, contentView];
         let bounds: objc2_foundation::NSRect = objc2::msg_send![content, bounds];
-        install_glass_surface(content, marker);
+        install_glass_surface(content, marker, 0.0);
 
         let stage =
             StandaloneTranslationStage::alloc(marker).set_ivars(StandaloneStageState::default());
@@ -2568,7 +3204,6 @@ unsafe fn refresh_translation_surfaces(ns_window: *mut AnyObject) {
         if is_surface {
             let surface = &*view.cast::<TranslationSurface>();
             surface.refresh_layer();
-            surface.setNeedsDisplay(true);
         }
     }
 }
@@ -2585,11 +3220,91 @@ pub fn sync_window_opacity(app: &AppHandle) {
     }
 }
 
+unsafe fn without_ca_actions(f: impl FnOnce()) {
+    let tx_cls = objc2::runtime::AnyClass::get(c"CATransaction");
+    if let Some(tx) = tx_cls {
+        let _: () = objc2::msg_send![tx, begin];
+        let _: () = objc2::msg_send![tx, setDisableActions: true];
+    }
+    f();
+    if let Some(tx) = tx_cls {
+        let _: () = objc2::msg_send![tx, commit];
+    }
+}
+
+unsafe fn for_each_wallpaper_surface(
+    ns_window: *mut AnyObject,
+    mut f: impl FnMut(&WallpaperSurface),
+) {
+    let content: *mut AnyObject = objc2::msg_send![ns_window, contentView];
+    if content.is_null() {
+        return;
+    }
+    let subviews: *mut AnyObject = objc2::msg_send![content, subviews];
+    if subviews.is_null() {
+        return;
+    }
+    let count: usize = objc2::msg_send![subviews, count];
+    let wallpaper_cls = <WallpaperSurface as objc2::ClassType>::class();
+    for idx in 0..count {
+        let view: *mut AnyObject = objc2::msg_send![subviews, objectAtIndex: idx];
+        if view.is_null() {
+            continue;
+        }
+        let is_wallpaper: bool = objc2::msg_send![view, isKindOfClass: wallpaper_cls];
+        if is_wallpaper {
+            let wallpaper = &*view.cast::<WallpaperSurface>();
+            f(wallpaper);
+        }
+    }
+}
+
+unsafe fn sync_wallpaper_canvas_width(ns_window: *mut AnyObject, full_canvas_width: f64) {
+    for_each_wallpaper_surface(ns_window, |wallpaper| {
+        wallpaper.set_full_canvas_width(full_canvas_width);
+    });
+}
+
+unsafe fn clear_wallpaper_surfaces(ns_window: *mut AnyObject) {
+    for_each_wallpaper_surface(ns_window, |wallpaper| {
+        wallpaper.clear_surface();
+    });
+}
+
+fn ensure_wallpaper_surface_loaded(window: &Window) {
+    let Ok(ns_window) = window.ns_window() else {
+        return;
+    };
+    unsafe {
+        for_each_wallpaper_surface(ns_window.cast::<AnyObject>(), |wallpaper| {
+            wallpaper.ensure_surface_loaded();
+        });
+    }
+}
+
+unsafe fn refresh_wallpaper_surfaces(ns_window: *mut AnyObject) {
+    for_each_wallpaper_surface(ns_window, |wallpaper| {
+        wallpaper.refresh_layer();
+    });
+}
+
 pub fn sync_theme(app: &AppHandle) {
+    let clipboard_full_width = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        windows.clipboard_width + windows.clipboard_detail_width
+    };
     for label in ["clipboard", "translation"] {
         if let Some(window) = app.get_window(label) {
             if let Ok(ns_window) = window.ns_window() {
                 unsafe {
+                    if label == "clipboard" {
+                        sync_wallpaper_canvas_width(
+                            ns_window.cast::<AnyObject>(),
+                            clipboard_full_width,
+                        );
+                    }
+                    refresh_wallpaper_surfaces(ns_window.cast::<AnyObject>());
                     refresh_translation_surfaces(ns_window.cast::<AnyObject>());
                 }
             }
@@ -2729,6 +3444,7 @@ fn create_on_main(
     let builder = if label == "settings" {
         builder
             .center()
+            .disable_drag_drop_handler()
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(14.0, 26.0))
@@ -2759,12 +3475,14 @@ fn create_on_main(
         apply_settings_window_background(app, &window);
         if let Some(view) = app.get_webview("settings") {
             let track_app = app.clone();
+            let track_window = window.clone();
             let _ = view.with_webview(move |webview| unsafe {
                 let wk = webview.inner().cast::<AnyObject>();
                 track_app
                     .state::<AppState>()
                     .settings_wk_view
                     .store(wk as usize, Ordering::SeqCst);
+                install_settings_drop_host(&track_app, &track_window, wk);
                 let _: () = objc2::msg_send![wk, setFocusRingType: 1usize];
                 if objc2::msg_send![wk, respondsToSelector: objc2::sel!(_setCanUseCredentialStorage:)]
                 {
@@ -2786,6 +3504,10 @@ fn create_on_main(
             let native = native.cast::<objc2::runtime::AnyObject>();
             let content: *mut objc2::runtime::AnyObject = objc2::msg_send![native, contentView];
             let _: () = objc2::msg_send![content, setWantsLayer: true];
+            // Frameless floating windows have no traffic lights and do not subscribe to
+            // `RedrawRequested`; prevent AppKit from invoking `-[TaoView drawRect:]`
+            // synchronously or allocating a blank CABackingStore on resize.
+            let _: () = objc2::msg_send![content, setLayerContentsRedrawPolicy: 0isize];
             let layer: *mut objc2::runtime::AnyObject = objc2::msg_send![content, layer];
             // Match FinderX's outer clip around the glass, not just the glass radius.
             let _: () = objc2::msg_send![layer, setCornerRadius: 20.0_f64];
@@ -2833,6 +3555,13 @@ fn create_on_main(
                 .settings_close_generation
                 .fetch_add(1, Ordering::SeqCst);
             state.settings_closing.store(false, Ordering::SeqCst);
+            state
+                .settings_wallpaper_drop_active
+                .store(false, Ordering::SeqCst);
+            state
+                .wallpaper_drop_generation
+                .fetch_add(1, Ordering::SeqCst);
+            *nami::lock_or_recover(&state.staged_wallpaper) = None;
             crate::shortcut_capture::set_active(&handle, false);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(&handle);
@@ -3777,14 +4506,20 @@ fn set_native_frame(
             );
             let current: objc2_foundation::NSRect = objc2::msg_send![native, frame];
             if current != rect {
-                let origin_changed = (current.origin.x - rect.origin.x).abs() >= 0.5
-                    || (current.origin.y - rect.origin.y).abs() >= 0.5;
-                let _: () = objc2::msg_send![
-                    native,
-                    setFrame: rect,
-                    display: finished && origin_changed
-                ];
+                // Always pass `display: false`: synchronous `setFrame:display:YES` can
+                // invoke `-[TaoView drawRect:]` -> `tao::AppState::handle_redraw`, which
+                // self-deadlocks `HANDLER.callback` when called inside any `UserEvent`
+                // (`TrayIconEvent`, `MenuEvent`, or `run_on_main_thread` task).
+                let _: () = objc2::msg_send![native, setFrame: rect, display: false];
             }
+        }
+    }
+    if let Ok(native) = window.ns_window() {
+        unsafe {
+            sync_wallpaper_canvas_width(
+                native.cast::<AnyObject>(),
+                layout.clipboard_width + layout.clipboard_detail_width,
+            );
         }
     }
     // Lay out both WebViews in the same transaction as the window frame change. The
@@ -4214,9 +4949,8 @@ fn layout_standalone_translation_with_visibility(
         );
         let current: objc2_foundation::NSRect = objc2::msg_send![native, frame];
         if current != rect {
-            let origin_changed = (current.origin.x - rect.origin.x).abs() >= 0.5
-                || (current.origin.y - rect.origin.y).abs() >= 0.5;
-            let _: () = objc2::msg_send![native, setFrame: rect, display: origin_changed];
+            // Never synchronously display inside tao UserEvent callbacks (see `set_native_frame`).
+            let _: () = objc2::msg_send![native, setFrame: rect, display: false];
         }
     }
     if let Ok(stage) = standalone_translation_stage(&window) {
@@ -4850,6 +5584,7 @@ pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
 }
 
 fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    let _ = blur_unpinned_windows(app);
     window.show().map_err(|_| "window_show")?;
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
@@ -4937,6 +5672,7 @@ pub fn mark_settings_ready(app: &AppHandle) -> Result<(), String> {
 }
 
 fn present_clipboard_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    ensure_wallpaper_surface_loaded(window);
     window.show().map_err(|_| "window_show")?;
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
@@ -5123,6 +5859,9 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
     } else if target == "translation" {
         nami::lock_or_recover(&state.windows).summon_standalone_translation();
         layout_standalone_translation_with_visibility(app, !defer_unhide)?;
+    }
+    if target == "clipboard" || target == "translation" {
+        ensure_wallpaper_surface_loaded(&window);
     }
     window.show().map_err(|_| "window_show")?;
     window.set_focus().map_err(|_| "window_focus")?;
@@ -5330,6 +6069,7 @@ pub fn start_window_drag(window: &Window) -> Result<(), String> {
 }
 
 pub fn reveal_without_focus(window: &Window) -> Result<(), String> {
+    ensure_wallpaper_surface_loaded(window);
     let native = window.ns_window().map_err(|_| "window_show")?;
     unsafe {
         let native = native.cast::<objc2::runtime::AnyObject>();
@@ -5400,6 +6140,8 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 if !other_window_alive {
                     platform::clear_url_cache();
                     platform::release_allocator_memory();
+                } else {
+                    purge_surviving_webviews_memory_cache(app, "settings");
                 }
             } else {
                 state.settings_destroying.store(false, Ordering::SeqCst);
@@ -5434,7 +6176,7 @@ pub fn request_settings_close(app: &AppHandle) -> Result<(), String> {
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        // Never force-destroy the Settings window mid-flight while a heavy storage/backup/preview task is running.
+        // Never force-destroy the Settings window mid-flight while a heavy storage/preview task is running.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut idle_since: Option<tokio::time::Instant> = None;
         loop {
@@ -6176,5 +6918,25 @@ mod stage_layout_tests {
         assert!(!should_swallow_motion_cursor_event(0x1234, 0x5678));
         assert!(!should_swallow_motion_cursor_event(0, 0));
         assert!(!should_swallow_motion_cursor_event(0, 0x1234));
+    }
+
+    #[test]
+    fn wallpaper_image_frame_clips_left_when_collapsed_and_reveals_full_on_expand() {
+        assert_eq!(
+            compute_wallpaper_image_frame(380.0, 600.0, 880.0),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(880.0, 600.0))
+        );
+        assert_eq!(
+            compute_wallpaper_image_frame(880.0, 600.0, 880.0),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(880.0, 600.0))
+        );
+        assert_eq!(
+            compute_wallpaper_image_frame(960.0, 600.0, 880.0),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(960.0, 600.0))
+        );
+        assert_eq!(
+            compute_wallpaper_image_frame(500.0, 600.0, 0.0),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(500.0, 600.0))
+        );
     }
 }

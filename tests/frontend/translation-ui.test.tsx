@@ -1772,7 +1772,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
     const stylesCss = readFileSync('src/styles.css', 'utf8');
     const settingsReduced = settingsCss.split('@media (prefers-reduced-motion: reduce)').slice(1).join('\n');
-    expect(settingsReduced).toContain('.appearance-theme-dot');
+    expect(settingsReduced).toContain('.theme-gallery-card');
     expect(settingsReduced).toContain('transform: none;');
     const stylesReduced = stylesCss.split('@media (prefers-reduced-motion: reduce)')[1];
     expect(stylesReduced).toContain('animation: none !important;');

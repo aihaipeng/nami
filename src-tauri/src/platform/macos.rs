@@ -1191,30 +1191,6 @@ unsafe extern "C" fn reveal_in_finder(context: *mut c_void) {
     FINDER_REVEALS.fetch_add(1, Ordering::SeqCst);
 }
 
-pub fn open_directory(path: &std::path::Path) -> Result<(), String> {
-    if !path.is_dir() {
-        return Err("storage_path".into());
-    }
-    let path = path.to_str().ok_or("storage_path")?.to_owned();
-    unsafe {
-        dispatch_async_f(
-            std::ptr::from_ref(&_dispatch_main_q).cast_mut(),
-            Box::into_raw(Box::new(path)).cast(),
-            Some(open_directory_in_finder),
-        );
-    }
-    Ok(())
-}
-
-unsafe extern "C" fn open_directory_in_finder(context: *mut c_void) {
-    let path = Box::from_raw(context.cast::<String>());
-    objc2::rc::autoreleasepool(|_| {
-        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
-        let _: bool = msg_send![workspace, openURL: &*url];
-    });
-}
-
 #[cfg(feature = "ui-tests")]
 pub fn test_activate_fixture(pid: u32, bundle: &std::path::Path) -> Result<Target, &'static str> {
     let pid = i32::try_from(pid).map_err(|_| "invalid fixture PID")?;
@@ -1378,55 +1354,6 @@ unsafe fn bundle_identifier(application: &AnyObject) -> Option<String> {
 #[cfg(feature = "ui-tests")]
 pub(super) fn target_bundle_id(target: Target) -> Option<String> {
     unsafe { bundle_identifier(&*running(target)?) }
-}
-
-pub(crate) fn pick_backup_save_path(
-    window: &tauri::Window,
-    complete: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
-) -> Result<(), String> {
-    use std::cell::Cell;
-    unsafe {
-        let parent = window.ns_window().map_err(|_| "backup_dialog_failed")?;
-        let parent = parent.cast::<AnyObject>();
-        let visible: bool = msg_send![parent, isVisible];
-        let sheet: *mut AnyObject = msg_send![parent, attachedSheet];
-        if !visible || !sheet.is_null() {
-            return Err("backup_dialog_failed".into());
-        }
-        let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
-        let backup_type: Option<Retained<AnyObject>> =
-            msg_send![class!(UTType), typeWithFilenameExtension: ns_string!("namibak")];
-        if let Some(backup_type) = backup_type {
-            let types = NSArray::from_retained_slice(&[backup_type]);
-            let _: () = msg_send![&*panel, setAllowedContentTypes: &*types];
-        }
-        let _: () = msg_send![&*panel, setAllowsOtherFileTypes: false];
-        let _: () = msg_send![&*panel, setCanCreateDirectories: true];
-        let name = chrono::Local::now()
-            .format("Nami_Backup_%Y-%m-%d_%H-%M-%S.namibak")
-            .to_string();
-        let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(&name)];
-        let result_panel = panel.clone();
-        let complete = Cell::new(Some(complete));
-        let finish = RcBlock::new(move |response: isize| {
-            let Some(complete) = complete.take() else {
-                return;
-            };
-            complete(match response {
-                1 => {
-                    let url: Option<Retained<NSURL>> = msg_send![&*result_panel, URL];
-                    url.and_then(|url| url.path())
-                        .map(|path| Some(path.to_string().into()))
-                        .ok_or_else(|| "backup_dialog_failed".into())
-                }
-                0 => Ok(None),
-                _ => Err("backup_dialog_failed".into()),
-            });
-        });
-        let _: () =
-            msg_send![&*panel, beginSheetModalForWindow: parent, completionHandler: &*finish];
-    }
-    Ok(())
 }
 
 unsafe fn zoom_out_cursor() -> Option<Retained<AnyObject>> {
@@ -3226,29 +3153,58 @@ pub fn close_enlarged_qr() {
     }
 }
 
-pub(crate) fn pick_backup_open_path(
+pub(crate) fn pick_wallpaper_open_path(
     window: &tauri::Window,
+    zh: bool,
     complete: impl FnOnce(Result<Option<std::path::PathBuf>, String>) + 'static,
 ) -> Result<(), String> {
     use std::cell::Cell;
     unsafe {
-        let parent = window.ns_window().map_err(|_| "backup_dialog_failed")?;
+        let parent = window.ns_window().map_err(|_| "wallpaper_dialog_failed")?;
         let parent = parent.cast::<AnyObject>();
         let visible: bool = msg_send![parent, isVisible];
         let sheet: *mut AnyObject = msg_send![parent, attachedSheet];
         if !visible || !sheet.is_null() {
-            return Err("backup_dialog_failed".into());
+            return Err("wallpaper_dialog_failed".into());
         }
         let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
         let _: () = msg_send![&*panel, setCanChooseFiles: true];
         let _: () = msg_send![&*panel, setCanChooseDirectories: false];
         let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
-        let backup_type: Option<Retained<AnyObject>> =
-            msg_send![class!(UTType), typeWithFilenameExtension: ns_string!("namibak")];
-        if let Some(backup_type) = backup_type {
-            let types = NSArray::from_retained_slice(&[backup_type]);
+        let mut allowed_types: Vec<Retained<AnyObject>> = Vec::new();
+        for identifier in [
+            ns_string!("public.png"),
+            ns_string!("public.jpeg"),
+            ns_string!("org.webmproject.webp"),
+            ns_string!("public.heic"),
+            ns_string!("public.heif"),
+            ns_string!("public.avif"),
+        ] {
+            let ut: Option<Retained<AnyObject>> =
+                msg_send![class!(UTType), typeWithIdentifier: identifier];
+            if let Some(ut) = ut {
+                allowed_types.push(ut);
+            }
+        }
+        if !allowed_types.is_empty() {
+            let types = NSArray::from_retained_slice(&allowed_types);
             let _: () = msg_send![&*panel, setAllowedContentTypes: &*types];
         }
+        let (message, prompt) = if zh {
+            (
+                ns_string!("选择 1 张静态图片作为背景（PNG、JPG、WebP、HEIC，≤ 20 MB）。"),
+                ns_string!("选择"),
+            )
+        } else {
+            (
+                ns_string!(
+                    "Choose 1 static image as your background (PNG, JPG, WebP, HEIC, up to 20 MB)."
+                ),
+                ns_string!("Choose"),
+            )
+        };
+        let _: () = msg_send![&*panel, setMessage: message];
+        let _: () = msg_send![&*panel, setPrompt: prompt];
         let result_panel = panel.clone();
         let complete = Cell::new(Some(complete));
         let finish = RcBlock::new(move |response: isize| {
@@ -3260,10 +3216,10 @@ pub(crate) fn pick_backup_open_path(
                     let url: Option<Retained<NSURL>> = msg_send![&*result_panel, URL];
                     url.and_then(|url| url.path())
                         .map(|path| Some(path.to_string().into()))
-                        .ok_or_else(|| "backup_dialog_failed".into())
+                        .ok_or_else(|| "wallpaper_dialog_failed".into())
                 }
                 0 => Ok(None),
-                _ => Err("backup_dialog_failed".into()),
+                _ => Err("wallpaper_dialog_failed".into()),
             });
         });
         let _: () =

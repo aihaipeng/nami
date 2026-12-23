@@ -36,9 +36,9 @@ function parseCssAlpha(css: string, varName: string): { light: number; dark: num
 describe('theme catalog and compiler', () => {
   it('loads all theme JSON files with unique non-color names, default lunar, and full WCAG contrast', () => {
     const rawThemes = Object.values(rawThemeModules);
-    expect(rawThemes.length).toBeGreaterThanOrEqual(6);
+    expect(rawThemes.length).toBe(4);
     expect(DEFAULT_THEME_ID).toBe('lunar');
-    expect(THEME_PRESETS.map((theme) => theme.id)).toEqual(['lunar', 'nebula', 'fjord', 'moss', 'sakura', 'dune']);
+    expect(THEME_PRESETS.map((theme) => theme.id)).toEqual(['lunar', 'nebula', 'sakura', 'dune']);
     expect(new Set(THEME_PRESETS.map((theme) => theme.id)).size).toBe(THEME_PRESETS.length);
 
     const mutedAlphas = parseCssAlpha(stylesCss, '--muted-foreground');

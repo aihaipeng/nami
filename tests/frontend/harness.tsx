@@ -15,6 +15,9 @@ const bridge = vi.hoisted(() => ({
   snapshot: undefined as unknown as AppSnapshot,
   translationOutputs: { standalone: null as TranslationOutput | null, clipboard: null as TranslationOutput | null },
   detailModes: new Map<string, 'translate'>(),
+  themeOpacities: new Map<string, number>(),
+  stagedWallpaper: null as { token: string; name: string; width: number; height: number; previewDataUrl: string } | null,
+  lastCommittedCrop: null as { x: number; y: number; width: number; height: number } | null,
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   invoke: vi.fn(),
   listen: vi.fn(),
@@ -80,10 +83,15 @@ beforeEach(() => {
   resetRuntimeProviderLanguages();
   delete document.documentElement.dataset.appearance;
   delete document.documentElement.dataset.theme;
+  delete document.documentElement.dataset.hasWallpaper;
+  document.documentElement.style.removeProperty('--wallpaper-image');
   bridge.label = 'translation';
+  bridge.themeOpacities.clear();
+  bridge.stagedWallpaper = null;
+  bridge.lastCommittedCrop = null;
   bridge.snapshot = structuredClone(initialSnapshot);
   bridge.snapshot.clipboardControls.shortcuts = defaultClipboardShortcuts('meta');
-  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, localBackup: true, storageLocations: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, screenRecordingPermission: true, fullDiskAccessPermission: true, primaryModifier: 'meta' };
+  bridge.snapshot.capabilities = { platform: 'macos', nativeHistory: true, nativeChrome: true, nativeMaterial: true, selection: true, imageOcr: true, screenshotTranslation: true, appleTranslation: false, clipboardWrite: true, autoPaste: true, clipboardOpenTarget: true, clipboardDrag: true, launchAtLogin: true, menuBarToggle: true, accessibilityPermission: true, screenRecordingPermission: true, fullDiskAccessPermission: true, primaryModifier: 'meta' };
   bridge.snapshot.translationEngine = 'edge';
   bridge.snapshot.translationPreferences = { engine: 'edge', autoFallback: true, sourceLanguage: 'auto', primaryLanguage: 'en', secondaryLanguage: 'zh-CN', proxyUrl: '', proxyEnabled: false, proxyScopes: { microsoft: false, google: false, linkPreview: false }, quickTranslateEnabled: true, screenshotTranslateEnabled: true, autofillSelectedText: true, disabledShortcuts: [], shortcuts: defaultTranslationShortcuts('meta') };
   bridge.translationOutputs = { standalone: null, clipboard: null };
@@ -126,10 +134,12 @@ beforeEach(() => {
       deliver('launch_at_login_changed', bridge.snapshot.launchAtLogin);
       return bridge.snapshot.launchAtLogin;
     }
-    if (name === 'show_in_menu_bar_set') {
-      bridge.snapshot.showInMenuBar = Boolean((args as { visible: boolean }).visible);
-      deliver('show_in_menu_bar_changed', bridge.snapshot.showInMenuBar);
-      return bridge.snapshot.showInMenuBar;
+    if (name === 'menu_bar_icon_set') {
+      const icon = (args as { icon: typeof bridge.snapshot.menuBarIcon }).icon;
+      bridge.snapshot.menuBarIcon = icon;
+      bridge.snapshot.showInMenuBar = icon !== 'hidden';
+      deliver('menu_bar_icon_changed', icon);
+      return icon;
     }
     if (name === 'show_recent_copy_in_menu_bar_set') {
       bridge.snapshot.showRecentCopyInMenuBar = Boolean((args as { enabled: boolean }).enabled);
@@ -150,7 +160,12 @@ beforeEach(() => {
     if (name === 'theme_set') {
       const theme = (args as { theme: typeof bridge.snapshot.theme }).theme;
       bridge.snapshot.theme = theme;
+      bridge.snapshot.activeWallpaperId = null;
+      const nextOpacity = bridge.themeOpacities.get(theme) ?? 72;
+      bridge.snapshot.windowOpacity = nextOpacity;
       deliver('theme_changed', theme);
+      deliver('window_opacity_changed', nextOpacity);
+      deliver('wallpaper_state_changed', { wallpapers: bridge.snapshot.wallpapers, activeWallpaperId: null });
       return;
     }
     if (name === 'window_opacity_preview') {
@@ -159,8 +174,106 @@ beforeEach(() => {
     if (name === 'window_opacity_set') {
       const opacity = Number((args as { opacity: number }).opacity);
       bridge.snapshot.windowOpacity = opacity;
+      if (bridge.snapshot.activeWallpaperId) {
+        bridge.snapshot.wallpapers = bridge.snapshot.wallpapers.map((item) => (
+          item.id === bridge.snapshot.activeWallpaperId ? { ...item, opacity } : item
+        ));
+        deliver('wallpaper_state_changed', {
+          wallpapers: bridge.snapshot.wallpapers,
+          activeWallpaperId: bridge.snapshot.activeWallpaperId,
+        });
+      } else {
+        bridge.themeOpacities.set(bridge.snapshot.theme, opacity);
+      }
       deliver('window_opacity_changed', opacity);
       return;
+    }
+    if (name === 'wallpaper_pick' || name === 'wallpaper_stage_path') {
+      const staged = {
+        token: 'wp-token-1',
+        name: 'alpine-dusk',
+        width: 1920,
+        height: 1080,
+        previewDataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      };
+      bridge.stagedWallpaper = staged;
+      return staged;
+    }
+    if (name === 'wallpaper_stage_clear') {
+      bridge.stagedWallpaper = null;
+      return undefined;
+    }
+    if (name === 'wallpaper_drop_active_set') {
+      return undefined;
+    }
+    if (name === 'wallpaper_commit') {
+      const { token, crop } = args as {
+        token: string;
+        crop?: { x: number; y: number; width: number; height: number };
+      };
+      const staged = bridge.stagedWallpaper;
+      if (!staged || staged.token !== token) throw new Error('wallpaper_stage_missing');
+      bridge.stagedWallpaper = null;
+      bridge.lastCommittedCrop = crop ?? null;
+      const item = {
+        id: `wp-${bridge.snapshot.wallpapers.length + 1}`,
+        name: staged.name,
+        width: 1120,
+        height: 760,
+        opacity: 45,
+        createdAt: Date.now(),
+        thumbUrl: `nami-media://localhost/wallpaper/wp-${bridge.snapshot.wallpapers.length + 1}/thumb`,
+        imageUrl: `nami-media://localhost/wallpaper/wp-${bridge.snapshot.wallpapers.length + 1}/image`,
+      };
+      bridge.snapshot.wallpapers = [...bridge.snapshot.wallpapers, item];
+      bridge.snapshot.activeWallpaperId = item.id;
+      bridge.snapshot.windowOpacity = 45;
+      deliver('window_opacity_changed', 45);
+      deliver('wallpaper_state_changed', {
+        wallpapers: bridge.snapshot.wallpapers,
+        activeWallpaperId: item.id,
+      });
+      return item;
+    }
+    if (name === 'wallpaper_select') {
+      const id = (args as { id: string }).id;
+      const found = bridge.snapshot.wallpapers.find((item) => item.id === id);
+      if (!found) throw new Error('not_found');
+      bridge.snapshot.activeWallpaperId = id;
+      bridge.snapshot.windowOpacity = found.opacity;
+      deliver('window_opacity_changed', found.opacity);
+      deliver('wallpaper_state_changed', {
+        wallpapers: bridge.snapshot.wallpapers,
+        activeWallpaperId: id,
+      });
+      return undefined;
+    }
+    if (name === 'wallpaper_delete') {
+      const id = (args as { id: string }).id;
+      const removedIndex = bridge.snapshot.wallpapers.findIndex((item) => item.id === id);
+      const wasActive = bridge.snapshot.activeWallpaperId === id;
+      bridge.snapshot.wallpapers = bridge.snapshot.wallpapers.filter((item) => item.id !== id);
+      if (wasActive) {
+        if (bridge.snapshot.wallpapers.length > 0 && removedIndex >= 0) {
+          const fallbackIndex = Math.min(Math.max(0, removedIndex - 1), bridge.snapshot.wallpapers.length - 1);
+          const nextWallpaper = bridge.snapshot.wallpapers[fallbackIndex];
+          bridge.snapshot.activeWallpaperId = nextWallpaper.id;
+          bridge.snapshot.windowOpacity = nextWallpaper.opacity;
+          deliver('window_opacity_changed', nextWallpaper.opacity);
+        } else {
+          const fallbackOpacity = bridge.themeOpacities.get('lunar') ?? 72;
+          bridge.snapshot.theme = 'lunar';
+          bridge.snapshot.activeWallpaperId = null;
+          bridge.snapshot.windowOpacity = fallbackOpacity;
+          deliver('theme_changed', 'lunar');
+          deliver('window_opacity_changed', fallbackOpacity);
+        }
+      }
+      deliver('wallpaper_state_changed', {
+        wallpapers: bridge.snapshot.wallpapers,
+        activeWallpaperId: bridge.snapshot.activeWallpaperId,
+      });
+      return undefined;
     }
     if (name === 'window_position_mode_set') {
       const mode = (args as { mode: typeof bridge.snapshot.windowPositionMode }).mode;

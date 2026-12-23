@@ -90,6 +90,12 @@ export function handleDialogActionArrows(
   if (activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLSelectElement) {
     return false;
   }
+  if (
+    (activeEl instanceof Element && activeEl.closest('[data-dialog-arrow-owner="true"]'))
+    || (event.target instanceof Element && event.target.closest('[data-dialog-arrow-owner="true"]'))
+  ) {
+    return false;
+  }
   const buttons = [...container.querySelectorAll<HTMLButtonElement>(selector)]
     .filter((btn) => !btn.hidden && !btn.closest('[inert], [hidden]'));
   if (buttons.length < 2) return false;

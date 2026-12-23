@@ -88,6 +88,7 @@ impl<'de> Deserialize<'de> for ThemeId {
 static ACTIVE_THEME: AtomicU16 = AtomicU16::new(DEFAULT_THEME_INDEX);
 
 pub const DEFAULT_WINDOW_OPACITY: u8 = 72;
+pub const DEFAULT_WALLPAPER_OPACITY: u8 = 45;
 pub const MIN_WINDOW_OPACITY: u8 = 0;
 pub const MAX_WINDOW_OPACITY: u8 = 100;
 
@@ -120,6 +121,42 @@ pub fn set_active_window_opacity(opacity: u8) {
     WINDOW_OPACITY.store(normalize_window_opacity(opacity), Ordering::SeqCst);
 }
 
+pub fn parse_theme_opacities(
+    stored_map: Option<&str>,
+    legacy_opacity: Option<&str>,
+    active_builtin: ThemeId,
+) -> std::collections::BTreeMap<String, u8> {
+    let mut map = std::collections::BTreeMap::new();
+    if let Some(raw) = stored_map {
+        if let Ok(parsed) = serde_json::from_str::<std::collections::BTreeMap<String, u8>>(raw) {
+            for (key, value) in parsed {
+                if ThemeId::parse_exact(&key).is_some() && value <= MAX_WINDOW_OPACITY {
+                    map.insert(key, value);
+                }
+            }
+        }
+        return map;
+    }
+    if let Some(raw) = legacy_opacity {
+        let value = parse_window_opacity(Some(raw));
+        if value != DEFAULT_WINDOW_OPACITY {
+            map.insert(active_builtin.as_str().to_owned(), value);
+        }
+    }
+    map
+}
+
+pub fn opacity_for_builtin(map: &std::collections::BTreeMap<String, u8>, theme: ThemeId) -> u8 {
+    map.get(theme.as_str())
+        .copied()
+        .map(normalize_window_opacity)
+        .unwrap_or(DEFAULT_WINDOW_OPACITY)
+}
+
+pub fn serialize_theme_opacities(map: &std::collections::BTreeMap<String, u8>) -> String {
+    serde_json::to_string(map).unwrap_or_else(|_| "{}".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,8 +166,10 @@ mod tests {
         assert_eq!(ThemeId::default().as_str(), DEFAULT_THEME_ID);
         assert_eq!(ThemeId::parse(None), ThemeId::default());
         assert_eq!(ThemeId::parse(Some("unknown-theme")), ThemeId::default());
+        assert_eq!(ThemeId::parse(Some("fjord")), ThemeId::default());
+        assert_eq!(ThemeId::parse(Some("moss")), ThemeId::default());
 
-        for expected in ["nebula", "lunar", "fjord", "moss", "sakura", "dune"] {
+        for expected in ["nebula", "lunar", "sakura", "dune"] {
             let parsed = ThemeId::parse_exact(expected).expect("builtin theme should exist");
             assert_eq!(parsed.as_str(), expected);
             let encoded = serde_json::to_string(&parsed).unwrap();
@@ -140,7 +179,9 @@ mod tests {
         }
 
         assert!(serde_json::from_str::<ThemeId>("\"invalid\"").is_err());
-        assert!(ThemeId::all().len() >= 6);
+        assert!(serde_json::from_str::<ThemeId>("\"fjord\"").is_err());
+        assert!(serde_json::from_str::<ThemeId>("\"moss\"").is_err());
+        assert_eq!(ThemeId::all().len(), 4);
     }
 
     #[test]
@@ -189,5 +230,36 @@ mod tests {
         assert_eq!(active_window_opacity(), MAX_WINDOW_OPACITY);
         set_active_window_opacity(original);
         assert_eq!(active_window_opacity(), original);
+    }
+
+    #[test]
+    fn theme_opacities_parse_filter_and_migrate_legacy_value() {
+        let lunar = ThemeId::parse_exact("lunar").unwrap();
+        let nebula = ThemeId::parse_exact("nebula").unwrap();
+        let sakura = ThemeId::parse_exact("sakura").unwrap();
+
+        assert!(parse_theme_opacities(None, None, lunar).is_empty());
+        assert!(parse_theme_opacities(None, Some("72"), lunar).is_empty());
+
+        let migrated = parse_theme_opacities(None, Some("42"), nebula);
+        assert_eq!(opacity_for_builtin(&migrated, nebula), 42);
+        assert_eq!(
+            opacity_for_builtin(&migrated, lunar),
+            DEFAULT_WINDOW_OPACITY
+        );
+
+        let parsed = parse_theme_opacities(
+            Some(r#"{"lunar":55,"nebula":101,"fjord":30,"sakura":88}"#),
+            Some("42"),
+            nebula,
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(opacity_for_builtin(&parsed, lunar), 55);
+        assert_eq!(opacity_for_builtin(&parsed, sakura), 88);
+        assert_eq!(opacity_for_builtin(&parsed, nebula), DEFAULT_WINDOW_OPACITY);
+
+        let encoded = serialize_theme_opacities(&parsed);
+        let round_trip = parse_theme_opacities(Some(&encoded), None, lunar);
+        assert_eq!(round_trip, parsed);
     }
 }
