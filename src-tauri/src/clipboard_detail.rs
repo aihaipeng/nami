@@ -13,9 +13,8 @@ const MAX_VERIFIED_IMAGE_CACHE: usize = 64;
 // Classic racy-clean guard: only trust cached metadata once the file mtime is at least 1s in the past.
 const VERIFIED_IMAGE_RACY_GUARD: Duration = Duration::from_secs(1);
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct VerifiedFileStamp {
-    path: PathBuf,
     len: u64,
     mtime_secs: u64,
     mtime_nanos: u32,
@@ -44,9 +43,9 @@ pub(crate) struct ProbedLocalImage {
 }
 
 struct VerifiedImageCacheInner {
-    entries: SieveCache<VerifiedFileStamp, VerifiedImageMeta>,
-    local_probes: SieveCache<VerifiedFileStamp, Option<ProbedLocalImage>>,
-    text_probes: SieveCache<VerifiedFileStamp, bool>,
+    entries: SieveCache<PathBuf, (VerifiedFileStamp, VerifiedImageMeta)>,
+    local_probes: SieveCache<PathBuf, (VerifiedFileStamp, Option<ProbedLocalImage>)>,
+    text_probes: SieveCache<PathBuf, (VerifiedFileStamp, bool)>,
 }
 
 impl Default for VerifiedImageCacheInner {
@@ -94,7 +93,6 @@ impl VerifiedImageCache {
         let stamp = {
             use std::os::unix::fs::MetadataExt;
             VerifiedFileStamp {
-                path: path.to_path_buf(),
                 len: metadata.len(),
                 mtime_secs: since_epoch.as_secs(),
                 mtime_nanos: since_epoch.subsec_nanos(),
@@ -106,7 +104,6 @@ impl VerifiedImageCache {
         };
         #[cfg(not(unix))]
         let stamp = VerifiedFileStamp {
-            path: path.to_path_buf(),
             len: metadata.len(),
             mtime_secs: since_epoch.as_secs(),
             mtime_nanos: since_epoch.subsec_nanos(),
@@ -124,44 +121,34 @@ impl VerifiedImageCache {
             return None;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.entries.get(&stamp).copied()
+        let (cached_stamp, meta) = inner.entries.get(&path)?;
+        (cached_stamp == &stamp).then_some(*meta)
     }
 
-    #[cfg_attr(
-        any(not(target_os = "macos"), feature = "portable-ui"),
-        allow(dead_code)
-    )]
-    pub(crate) fn lookup_verified_path(&self, root: &Path, relative: &str) -> Option<PathBuf> {
-        self.lookup(root, relative)?;
-        Some(root.join(relative))
-    }
-
-    /// Returns the verified on-disk path for a stored clipboard image, populating
-    /// `VerifiedImageCache` (including probed dimensions) on cache miss so subsequent
-    /// thumbnail, enlarged-preview, detail, and OCR calls skip redundant SHA-256 reads.
+    /// Returns the verified on-disk path and cached image metadata for a stored clipboard
+    /// image, populating `VerifiedImageCache` (including probed dimensions) on cache miss so
+    /// subsequent thumbnail, enlarged-preview, detail, and OCR calls skip redundant SHA-256
+    /// and `CGImageSource` reads.
     pub(crate) fn verify_and_cache_path(
         &self,
         root: &Path,
         relative: &str,
-    ) -> Result<PathBuf, String> {
-        if let Some(path) = self.lookup_verified_path(root, relative) {
-            return Ok(path);
+    ) -> Result<(PathBuf, VerifiedImageMeta), String> {
+        if let Some(meta) = self.lookup(root, relative) {
+            return Ok((root.join(relative), meta));
         }
         let (file, size) = clipboard::open_verified_image(root, relative)?;
         let (width, height) = platform::image_dimensions_from_file(&file)
             .ok()
             .map_or((None, None), |(w, h)| (Some(w), Some(h)));
         drop(file);
-        self.insert(
-            root,
-            relative,
-            VerifiedImageMeta {
-                size,
-                width,
-                height,
-            },
-        );
-        Ok(root.join(relative))
+        let meta = VerifiedImageMeta {
+            size,
+            width,
+            height,
+        };
+        self.insert(root, relative, meta);
+        Ok((root.join(relative), meta))
     }
 
     pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
@@ -176,7 +163,16 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.entries.insert(stamp, meta, 0, None);
+        inner.entries.insert(path, (stamp, meta), 0, None);
+    }
+
+    pub(crate) fn remove(&self, root: &Path, relative: &str) {
+        if !clipboard::valid_image_name(relative) {
+            return;
+        }
+        let path = root.join(relative);
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.entries.remove(&path);
     }
 
     pub(crate) fn lookup_local_image(&self, path: &Path) -> Option<Option<ProbedLocalImage>> {
@@ -185,7 +181,8 @@ impl VerifiedImageCache {
             return None;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.local_probes.get(&stamp).copied()
+        let (cached_stamp, probed) = inner.local_probes.get(path)?;
+        (cached_stamp == &stamp).then_some(*probed)
     }
 
     pub(crate) fn insert_local_image(&self, path: &Path, probed: Option<ProbedLocalImage>) {
@@ -196,7 +193,9 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.local_probes.insert(stamp, probed, 0, None);
+        inner
+            .local_probes
+            .insert(path.to_path_buf(), (stamp, probed), 0, None);
     }
 
     pub(crate) fn clear_local_probes(&self) {
@@ -210,7 +209,8 @@ impl VerifiedImageCache {
             return None;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.text_probes.get(&stamp).copied()
+        let (cached_stamp, previewable) = inner.text_probes.get(path)?;
+        (cached_stamp == &stamp).then_some(*previewable)
     }
 
     pub(crate) fn insert_local_text(&self, path: &Path, text_previewable: bool) {
@@ -221,7 +221,20 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.text_probes.insert(stamp, text_previewable, 0, None);
+        inner
+            .text_probes
+            .insert(path.to_path_buf(), (stamp, text_previewable), 0, None);
+    }
+
+    pub(crate) fn remove_local_probes_for_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut inner = nami::lock_or_recover(&self.inner);
+        for path in paths {
+            inner.local_probes.remove(path);
+            inner.text_probes.remove(path);
+        }
     }
 
     pub(crate) fn clear_text_probes(&self) {
@@ -445,8 +458,8 @@ fn apply_initial_file_entries(
     detail: &mut ClipboardDetail,
     paths: &[String],
     directory_paths: &[String],
-) -> Result<usize, String> {
-    let page = clipboard::file_entries_page_from_paths(
+) -> Result<(usize, Vec<Option<std::fs::Metadata>>), String> {
+    let (page, metas) = clipboard::file_entries_page_from_paths_with_meta(
         paths,
         0,
         clipboard::DETAIL_FILES_PAGE_SIZE,
@@ -457,7 +470,7 @@ fn apply_initial_file_entries(
     detail.files = page.entries;
     detail.files_total_count = Some(page.total_count);
     detail.has_existing_file = Some(has_existing);
-    Ok(page.total_count)
+    Ok((page.total_count, metas))
 }
 
 #[cfg(test)]
@@ -483,9 +496,10 @@ pub(crate) fn enrich_with_options(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_with_preview_options(
-    mut detail: ClipboardDetail,
+    detail: ClipboardDetail,
     root: &Path,
     measure_files: bool,
     image_file_paths: Option<Vec<String>>,
@@ -494,10 +508,36 @@ pub(crate) fn enrich_with_preview_options(
     resolve_open_target: bool,
     preview_options: DetailPreviewOptions,
 ) -> Result<ClipboardDetail, String> {
+    enrich_with_preview_options_and_meta(
+        detail,
+        root,
+        measure_files,
+        image_file_paths,
+        directory_paths,
+        verified_cache,
+        resolve_open_target,
+        preview_options,
+    )
+    .map(|(detail, _)| detail)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enrich_with_preview_options_and_meta(
+    mut detail: ClipboardDetail,
+    root: &Path,
+    measure_files: bool,
+    image_file_paths: Option<Vec<String>>,
+    directory_paths: &[String],
+    verified_cache: Option<&VerifiedImageCache>,
+    resolve_open_target: bool,
+    preview_options: DetailPreviewOptions,
+) -> Result<(ClipboardDetail, Vec<Option<std::fs::Metadata>>), String> {
+    let mut file_metas = Vec::new();
     let image = match detail.kind.as_str() {
         "image" => {
             if let Some(paths) = image_file_paths {
-                apply_initial_file_entries(&mut detail, &paths, &[])?;
+                let (_, metas) = apply_initial_file_entries(&mut detail, &paths, &[])?;
+                file_metas = metas;
             }
             if let Some(relative) = detail.image_path.as_deref() {
                 if let Some(cached) = verified_cache.and_then(|cache| cache.lookup(root, relative))
@@ -520,15 +560,17 @@ pub(crate) fn enrich_with_preview_options(
         }
         "files" => {
             let paths = clipboard::parse_file_paths(&detail.text)?;
-            let total_count = apply_initial_file_entries(&mut detail, &paths, directory_paths)?;
+            let (total_count, metas) =
+                apply_initial_file_entries(&mut detail, &paths, directory_paths)?;
+            file_metas = metas;
             if total_count == 1 {
                 if let [entry] = detail.files.as_mut_slice() {
                     let path = Path::new(&entry.path);
-                    let metadata = (entry.exists && open_target::is_safe_local_file_path(path))
-                        .then(|| std::fs::metadata(path).ok())
-                        .flatten()
-                        .filter(|metadata| metadata.is_file());
-                    if let Some(metadata) = &metadata {
+                    let metadata = file_metas
+                        .first()
+                        .and_then(Option::as_ref)
+                        .filter(|metadata| entry.exists && metadata.is_file());
+                    if let Some(metadata) = metadata {
                         if measure_files {
                             detail.size = Some(metadata.len());
                         }
@@ -537,7 +579,7 @@ pub(crate) fn enrich_with_preview_options(
                         && entry.exists
                         && !entry.is_dir
                         && (entry.is_image || path.extension().is_none());
-                    let probed = metadata.as_ref().and_then(|metadata| {
+                    let probed = metadata.and_then(|metadata| {
                         if !should_probe_image {
                             return None;
                         }
@@ -565,7 +607,7 @@ pub(crate) fn enrich_with_preview_options(
                         && !entry.is_dir
                         && !entry.is_image
                     {
-                        if let Some(metadata) = metadata.as_ref() {
+                        if let Some(metadata) = metadata {
                             let text_previewable = verified_cache
                                 .and_then(|cache| cache.lookup_local_text(path))
                                 .unwrap_or_else(|| {
@@ -620,7 +662,7 @@ pub(crate) fn enrich_with_preview_options(
             );
         }
     }
-    Ok(detail)
+    Ok((detail, file_metas))
 }
 
 #[cfg(test)]
@@ -1374,13 +1416,15 @@ mod tests {
 
         let cache = VerifiedImageCache::default();
         assert!(cache.lookup(&root, &relative).is_none());
-        let verified = cache.verify_and_cache_path(&root, &relative).unwrap();
+        let (verified, meta) = cache.verify_and_cache_path(&root, &relative).unwrap();
         assert_eq!(verified, full);
-        let meta = cache
-            .lookup(&root, &relative)
-            .expect("verify_and_cache_path should populate VerifiedImageCache");
         assert_eq!(meta.size, png.len() as u64);
         assert!(meta.width.is_some() && meta.height.is_some());
+        let cached = cache
+            .lookup(&root, &relative)
+            .expect("verify_and_cache_path should populate VerifiedImageCache");
+        assert_eq!(cached.size, png.len() as u64);
+        assert!(cached.width.is_some() && cached.height.is_some());
 
         // Tampering with the file changes metadata/hash and must fail verification.
         std::fs::write(&full, b"corrupt-bytes").unwrap();
@@ -1575,6 +1619,50 @@ mod tests {
                 assert_eq!(full_err, "clipboard_file_denied");
             }
         }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_image_cache_scoped_remove_preserves_other_entries_and_handles_missing_files() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_verified_cache_scoped_remove_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let past = std::time::SystemTime::now() - Duration::from_secs(5);
+        let (rel_a, _) = clipboard::store_image_with_status(&root, WIDE_PNG, "png").unwrap();
+        let file_a = root.join("a.txt");
+        let file_b = root.join("b.txt");
+        std::fs::write(&file_a, b"alpha").unwrap();
+        std::fs::write(&file_b, b"beta").unwrap();
+        for p in [root.join(&rel_a), file_a.clone(), file_b.clone()] {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        }
+
+        let cache = VerifiedImageCache::default();
+        let _ = cache.verify_and_cache_path(&root, &rel_a).unwrap();
+        cache.insert_local_image(&file_a, None);
+        cache.insert_local_text(&file_a, true);
+        cache.insert_local_image(&file_b, None);
+        cache.insert_local_text(&file_b, true);
+
+        cache.remove(&root, &rel_a);
+        assert!(cache.lookup(&root, &rel_a).is_none());
+        assert!(cache.lookup_local_image(&file_a).is_some());
+        assert!(cache.lookup_local_text(&file_a).is_some());
+
+        // Scoped probe eviction works cleanly and leaves unrelated paths intact.
+        cache.remove_local_probes_for_paths(std::slice::from_ref(&file_a));
+        assert_eq!(cache.lookup_local_image(&file_a), None);
+        assert_eq!(cache.lookup_local_text(&file_a), None);
+        assert!(cache.lookup_local_image(&file_b).is_some());
+        assert_eq!(cache.lookup_local_text(&file_b), Some(true));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -10,11 +10,43 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use tauri::{AppHandle, Emitter, Manager};
 
+const DEFAULT_CAPTURE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+const ADAPTIVE_POLL_ACTIVE_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+const ADAPTIVE_POLL_WARM_INTERVAL: std::time::Duration = std::time::Duration::from_millis(400);
+const ADAPTIVE_POLL_DEEP_IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+const ADAPTIVE_POLL_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1000);
+
+fn adaptive_poll_interval(
+    base_interval: std::time::Duration,
+    hid_idle: Option<std::time::Duration>,
+    last_activity_elapsed: Option<std::time::Duration>,
+) -> std::time::Duration {
+    if base_interval != DEFAULT_CAPTURE_POLL_INTERVAL {
+        return base_interval;
+    }
+    if last_activity_elapsed.is_some_and(|elapsed| elapsed < ADAPTIVE_POLL_ACTIVE_WINDOW) {
+        return base_interval;
+    }
+    match hid_idle {
+        Some(idle) if idle >= ADAPTIVE_POLL_DEEP_IDLE_AFTER => ADAPTIVE_POLL_IDLE_INTERVAL,
+        Some(idle) if idle >= ADAPTIVE_POLL_ACTIVE_WINDOW => ADAPTIVE_POLL_WARM_INTERVAL,
+        _ => base_interval,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PollWakeReason {
+    Timeout,
+    Requested,
+    ResumedFromSleep,
+}
+
 /// Coordinates display/system sleep suspension for the 120ms clipboard capture loop.
 /// Eliminates periodic timer wakeups while suspended and probes immediately upon resume.
 #[derive(Default)]
 pub(crate) struct CaptureSuspendGate {
     suspended: AtomicBool,
+    poll_requested: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
@@ -38,23 +70,46 @@ impl CaptureSuspendGate {
     }
 
     // One consumer: repeated opens while a capture is in progress need only one follow-up.
-    #[cfg_attr(
-        any(not(target_os = "macos"), feature = "portable-ui"),
-        allow(dead_code)
-    )]
     pub(crate) fn request_poll(&self) {
         if !self.is_suspended() {
+            self.poll_requested.store(true, Ordering::SeqCst);
             self.wake.notify_one();
         }
     }
 
-    /// Waits for `interval` or a panel-open request when active, or parks with zero timer wakeups while suspended.
-    /// Returns `true` when woken from suspension so the caller can probe immediately.
-    pub(crate) async fn wait_next_poll(&self, interval: std::time::Duration) -> bool {
+    /// Parks with zero timer wakeups while `is_enabled()` is false.
+    /// Returns `true` when the loop had to wait so callers can reset transient state.
+    pub(crate) async fn wait_while_paused(&self, is_enabled: impl Fn() -> bool) -> bool {
+        if is_enabled() {
+            return false;
+        }
+        loop {
+            let notified = self.wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if is_enabled() {
+                self.poll_requested.store(false, Ordering::SeqCst);
+                return true;
+            }
+            notified.await;
+            if is_enabled() {
+                self.poll_requested.store(false, Ordering::SeqCst);
+                return true;
+            }
+        }
+    }
+
+    /// Waits for `interval` or a poll request when active, or parks with zero timer wakeups while suspended.
+    async fn wait_next_poll_outcome(&self, interval: std::time::Duration) -> PollWakeReason {
         if !self.is_suspended() {
-            let _ = tokio::time::timeout(interval, self.wake.notified()).await;
+            let outcome = tokio::time::timeout(interval, self.wake.notified()).await;
+            let requested = self.poll_requested.swap(false, Ordering::SeqCst);
             if !self.is_suspended() {
-                return false;
+                return if requested || outcome.is_ok() {
+                    PollWakeReason::Requested
+                } else {
+                    PollWakeReason::Timeout
+                };
             }
         }
         loop {
@@ -62,13 +117,25 @@ impl CaptureSuspendGate {
             tokio::pin!(notified);
             notified.as_mut().enable();
             if !self.is_suspended() {
-                return true;
+                self.poll_requested.store(false, Ordering::SeqCst);
+                return PollWakeReason::ResumedFromSleep;
             }
             notified.await;
             if !self.is_suspended() {
-                return true;
+                self.poll_requested.store(false, Ordering::SeqCst);
+                return PollWakeReason::ResumedFromSleep;
             }
         }
+    }
+
+    /// Waits for `interval` or a panel-open request when active, or parks with zero timer wakeups while suspended.
+    /// Returns `true` when woken from suspension so the caller can probe immediately.
+    #[cfg(test)]
+    pub(crate) async fn wait_next_poll(&self, interval: std::time::Duration) -> bool {
+        matches!(
+            self.wait_next_poll_outcome(interval).await,
+            PollWakeReason::ResumedFromSleep
+        )
     }
 }
 
@@ -893,6 +960,15 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
     state
         .clipboard_version
         .store(platform::clipboard_version(), Ordering::SeqCst);
+    let observer_app = app.clone();
+    platform::set_frontmost_clipboard_observer(move |version| {
+        let state = observer_app.state::<AppState>();
+        if state.clipboard_enabled.load(Ordering::SeqCst)
+            && version != state.clipboard_version.load(Ordering::SeqCst)
+        {
+            state.capture_suspend.request_poll();
+        }
+    });
     let maintenance = app.clone();
     tauri::async_runtime::spawn(async move {
         const INITIAL_MAINTENANCE_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
@@ -969,16 +1045,48 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                 let mut retry_state = CaptureRetryState::default();
                 let mut pending_rich: Option<RichSettleTracker> = None;
                 let mut delay = interval;
+                let mut last_activity: Option<std::time::Instant> = Some(std::time::Instant::now());
                 'poll: loop {
-                    let resumed_from_sleep = app
+                    let was_paused = app
                         .state::<AppState>()
                         .capture_suspend
-                        .wait_next_poll(delay)
+                        .wait_while_paused(|| {
+                            app.state::<AppState>()
+                                .clipboard_enabled
+                                .load(Ordering::SeqCst)
+                        })
                         .await;
-                    delay = interval;
-                    if resumed_from_sleep {
+                    if was_paused {
                         retry_state.reset();
                         pending_rich = None;
+                        last_activity = Some(std::time::Instant::now());
+                        delay = interval;
+                    } else {
+                        let wake_reason = app
+                            .state::<AppState>()
+                            .capture_suspend
+                            .wait_next_poll_outcome(delay)
+                            .await;
+                        let wake_now = std::time::Instant::now();
+                        match wake_reason {
+                            PollWakeReason::ResumedFromSleep => {
+                                retry_state.reset();
+                                pending_rich = None;
+                                last_activity = Some(wake_now);
+                            }
+                            PollWakeReason::Requested => {
+                                last_activity = Some(wake_now);
+                            }
+                            PollWakeReason::Timeout => {}
+                        }
+                        let active_elapsed =
+                            last_activity.map(|at| wake_now.saturating_duration_since(at));
+                        let hid_idle = (interval == DEFAULT_CAPTURE_POLL_INTERVAL
+                            && !active_elapsed
+                                .is_some_and(|elapsed| elapsed < ADAPTIVE_POLL_ACTIVE_WINDOW))
+                        .then(platform::hid_idle_duration)
+                        .flatten();
+                        delay = adaptive_poll_interval(interval, hid_idle, active_elapsed);
                     }
                     if !app
                         .state::<AppState>()
@@ -1010,6 +1118,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                     }
                     let settle_snapshot = pending_rich.clone();
                     let now = std::time::Instant::now();
+                    last_activity = Some(now);
+                    delay = interval;
                     let mut read = on_main(&app, move |app| {
                         let state = app.state::<AppState>();
                         if !state.clipboard_enabled.load(Ordering::SeqCst) {
@@ -3780,6 +3890,158 @@ mod tests {
         // Repeated resume calls are idempotent and harmless.
         gate.resume();
         assert!(!gate.is_suspended());
+    }
+
+    #[tokio::test]
+    async fn capture_suspend_gate_parks_while_paused_and_wakes_on_enable() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::{Duration, Instant};
+
+        let gate = Arc::new(CaptureSuspendGate::default());
+        let enabled = Arc::new(AtomicBool::new(false));
+        let woken = Arc::new(AtomicUsize::new(0));
+
+        // When already enabled, returns immediately without parking.
+        assert!(!gate.wait_while_paused(|| true).await);
+
+        let loop_gate = Arc::clone(&gate);
+        let loop_enabled = Arc::clone(&enabled);
+        let loop_woken = Arc::clone(&woken);
+        let handle = tokio::spawn(async move {
+            let waited = loop_gate
+                .wait_while_paused(|| loop_enabled.load(Ordering::SeqCst))
+                .await;
+            loop_woken.fetch_add(1, Ordering::SeqCst);
+            waited
+        });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+
+        // A spurious notify while still disabled must keep the loop parked.
+        gate.request_poll();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(woken.load(Ordering::SeqCst), 0);
+
+        let wake_at = Instant::now();
+        enabled.store(true, Ordering::SeqCst);
+        gate.request_poll();
+        let waited = tokio::time::timeout(Duration::from_millis(200), handle)
+            .await
+            .expect("capture loop did not wake when recording resumed")
+            .unwrap();
+        assert!(waited);
+        assert!(wake_at.elapsed() < Duration::from_millis(50));
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+
+        // The wake consumed the enable signal, so the next poll waits normally.
+        assert_eq!(
+            gate.wait_next_poll_outcome(Duration::from_millis(15)).await,
+            PollWakeReason::Timeout
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_suspend_gate_reports_poll_wake_reasons() {
+        use std::time::Duration;
+
+        let gate = std::sync::Arc::new(CaptureSuspendGate::default());
+        assert_eq!(
+            gate.wait_next_poll_outcome(Duration::from_millis(10)).await,
+            PollWakeReason::Timeout
+        );
+
+        gate.request_poll();
+        assert_eq!(
+            gate.wait_next_poll_outcome(Duration::from_secs(10)).await,
+            PollWakeReason::Requested
+        );
+        assert_eq!(
+            gate.wait_next_poll_outcome(Duration::from_millis(10)).await,
+            PollWakeReason::Timeout
+        );
+
+        gate.suspend();
+        let wake_gate = std::sync::Arc::clone(&gate);
+        let handle = tokio::spawn(async move {
+            wake_gate
+                .wait_next_poll_outcome(Duration::from_secs(10))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate.resume();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(200), handle)
+                .await
+                .expect("capture loop did not wake on resume")
+                .unwrap(),
+            PollWakeReason::ResumedFromSleep
+        );
+    }
+
+    #[test]
+    fn adaptive_poll_interval_backs_off_on_hid_idle_and_respects_activity_and_custom_intervals() {
+        use std::time::Duration;
+        let base = DEFAULT_CAPTURE_POLL_INTERVAL;
+
+        assert_eq!(adaptive_poll_interval(base, None, None), base);
+        assert_eq!(
+            adaptive_poll_interval(base, Some(Duration::from_millis(2999)), None),
+            base
+        );
+        assert_eq!(
+            adaptive_poll_interval(
+                base,
+                Some(Duration::from_secs(3)),
+                Some(Duration::from_secs(3))
+            ),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            adaptive_poll_interval(
+                base,
+                Some(Duration::from_millis(14_999)),
+                Some(Duration::from_secs(10))
+            ),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            adaptive_poll_interval(
+                base,
+                Some(Duration::from_secs(15)),
+                Some(Duration::from_secs(20))
+            ),
+            Duration::from_millis(1000)
+        );
+        // Recent clipboard activity or poll request keeps burst responsiveness at 120ms.
+        assert_eq!(
+            adaptive_poll_interval(
+                base,
+                Some(Duration::from_secs(60)),
+                Some(Duration::from_millis(2999))
+            ),
+            base
+        );
+        // Explicit custom intervals are preserved verbatim.
+        assert_eq!(
+            adaptive_poll_interval(
+                Duration::from_millis(10),
+                Some(Duration::from_secs(60)),
+                Some(Duration::from_secs(60))
+            ),
+            Duration::from_millis(10)
+        );
+        assert_eq!(
+            adaptive_poll_interval(
+                Duration::from_millis(350),
+                Some(Duration::from_secs(60)),
+                Some(Duration::from_secs(60))
+            ),
+            Duration::from_millis(350)
+        );
     }
 
     #[test]

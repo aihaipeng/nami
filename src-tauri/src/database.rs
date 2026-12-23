@@ -8,14 +8,15 @@ mod storage_shadow;
 pub use clipboard::{
     orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,
     unlink_orphan_clipboard_images, unlink_pending_clipboard_images, BookmarkStorageBucket,
-    ClipboardEditOutcome, ClipboardRecordMeta, ClipboardStorageBreakdown, DetailedTextBreakdown,
-    PreparedExternalBlobs, StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview,
-    StorageCleanupTarget, StorageStatusBucket,
+    ClipboardEditOutcome, ClipboardPreviewSource, ClipboardRecordMeta, ClipboardStorageBreakdown,
+    DetailedTextBreakdown, PreparedExternalBlobs, SourceAppMetaHooks, StatusStorageBreakdown,
+    StorageCategoryUsage, StorageCleanupPreview, StorageCleanupTarget, StorageStatusBucket,
 };
 
+use crate::sieve_cache::SieveCache;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -23,7 +24,37 @@ use std::{
 const APPLICATION_ID: i64 = 0x4E414D49;
 const VERSION: i64 = 27;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
+const PREPARED_STATEMENT_CACHE_CAPACITY: usize = 64;
+const COUNT_CACHE_CAPACITY: usize = 16;
 pub const PAGE_SIZE: usize = 50;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CountCacheKey {
+    pub(crate) favorites_only: bool,
+    pub(crate) bookmark_id: Option<String>,
+    pub(crate) kind: Option<String>,
+    pub(crate) pinned: Option<bool>,
+    pub(crate) query: String,
+    pub(crate) search_options: crate::clipboard::ClipboardSearchOptions,
+}
+
+impl CountCacheKey {
+    pub(crate) fn unfiltered() -> Self {
+        Self {
+            favorites_only: false,
+            bookmark_id: None,
+            kind: None,
+            pinned: None,
+            query: String::new(),
+            search_options: crate::clipboard::ClipboardSearchOptions {
+                mode: crate::clipboard::ClipboardSearchMode::Exact,
+                body: true,
+                note: true,
+                image_text: true,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct SchemaFlags {
@@ -44,8 +75,10 @@ pub(crate) struct SchemaFlags {
 pub struct HistoryDatabase {
     connection: Connection,
     clipboard_total_records: usize,
-    read_only_total_cache: Cell<Option<(i64, usize)>>,
+    count_cache_version: Cell<Option<i64>>,
+    count_cache: RefCell<SieveCache<CountCacheKey, usize>>,
     schema_flags: Cell<Option<SchemaFlags>>,
+    schema_flags_fixed: bool,
     blob_root: Option<PathBuf>,
     read_only: bool,
 }
@@ -340,6 +373,7 @@ impl HistoryDatabase {
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(storage_error)?;
+        connection.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(storage_error)?;
@@ -365,6 +399,41 @@ impl HistoryDatabase {
             if path != Path::new(":memory:") {
                 let _ = connection.pragma_update(None, "auto_vacuum", "INCREMENTAL");
             }
+        } else if application != APPLICATION_ID {
+            return Err("storage_schema".into());
+        } else {
+            let has_source_apps: bool = connection
+                .query_row(
+                    "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'source_apps'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)?;
+            if !has_source_apps {
+                return Err("storage_schema".into());
+            }
+        }
+        // Apply connection PRAGMAs immediately after validating user_version/application_id
+        // and before any writes or migrations.
+        connection
+            .pragma_update(None, "journal_mode", "WAL")
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "synchronous", "NORMAL")
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "temp_store", "MEMORY")
+            .map_err(storage_error)?;
+        connection
+            .pragma_update(None, "cache_size", -2_000)
+            .map_err(storage_error)?;
+        let _ =
+            connection.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES);
+        let _ = connection.pragma_update(None, "mmap_size", 0i64);
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .map_err(storage_error)?;
+        if version == 0 {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
@@ -380,19 +449,6 @@ impl HistoryDatabase {
                 .pragma_update(None, "user_version", 1)
                 .map_err(storage_error)?;
             transaction.commit().map_err(storage_error)?;
-        } else if application != APPLICATION_ID {
-            return Err("storage_schema".into());
-        } else {
-            let has_source_apps: bool = connection
-                .query_row(
-                    "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'source_apps'",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(storage_error)?;
-            if !has_source_apps {
-                return Err("storage_schema".into());
-            }
         }
         if version < 2 {
             clipboard::migrate(&mut connection)?;
@@ -491,39 +547,31 @@ impl HistoryDatabase {
         if version < 27 {
             clipboard::migrate_v27(&mut connection)?;
         }
-        ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
-        clipboard::ensure_filter_indexes(&connection)?;
-        clipboard::ensure_translation_preferences(&connection)?;
-        clipboard::migrate_legacy_bookmark_colors(&connection)?;
-        clipboard::sync_title_search_index(&mut connection)?;
+        if version < VERSION {
+            ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
+            clipboard::ensure_filter_indexes(&connection)?;
+            clipboard::ensure_translation_preferences(&connection)?;
+            clipboard::migrate_legacy_bookmark_colors(&connection)?;
+            clipboard::sync_title_search_index(&mut connection)?;
+        }
         let clipboard_total_records = connection
             .query_row("SELECT count(*) FROM clipboard_records", [], |row| {
                 row.get::<_, i64>(0)
             })
             .map_err(storage_error)? as usize;
-        connection
-            .pragma_update(None, "journal_mode", "WAL")
-            .map_err(storage_error)?;
-        connection
-            .pragma_update(None, "synchronous", "NORMAL")
-            .map_err(storage_error)?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(storage_error)?;
-        connection
-            .pragma_update(None, "temp_store", "MEMORY")
-            .map_err(storage_error)?;
-        connection
-            .pragma_update(None, "cache_size", -2_000)
-            .map_err(storage_error)?;
-        let _ =
-            connection.pragma_update(None, "journal_size_limit", SQLITE_JOURNAL_SIZE_LIMIT_BYTES);
-        let _ = connection.pragma_update(None, "mmap_size", 0i64);
+        let schema_flags = if version == VERSION {
+            Some(Self::load_schema_flags(&connection)?)
+        } else {
+            None
+        };
+        let total_changes = connection.total_changes() as i64;
         Ok(Self {
             connection,
             clipboard_total_records,
-            read_only_total_cache: Cell::new(None),
-            schema_flags: Cell::new(None),
+            count_cache_version: Cell::new(Some(total_changes)),
+            count_cache: RefCell::new(SieveCache::new(COUNT_CACHE_CAPACITY, None)),
+            schema_flags: Cell::new(schema_flags),
+            schema_flags_fixed: false,
             blob_root,
             read_only: false,
         })
@@ -542,6 +590,7 @@ impl HistoryDatabase {
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(storage_error)?;
+        connection.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
         connection
             .pragma_update(None, "query_only", true)
             .map_err(storage_error)?;
@@ -552,14 +601,100 @@ impl HistoryDatabase {
             .pragma_update(None, "cache_size", -2_000)
             .map_err(storage_error)?;
         let _ = connection.pragma_update(None, "mmap_size", 0i64);
+        let user_version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(storage_error)?;
+        let (schema_flags, schema_flags_fixed) = if user_version == VERSION {
+            (Some(Self::load_schema_flags(&connection)?), true)
+        } else {
+            (None, false)
+        };
         Ok(Self {
             connection,
             clipboard_total_records: 0,
-            read_only_total_cache: Cell::new(None),
-            schema_flags: Cell::new(None),
+            count_cache_version: Cell::new(None),
+            count_cache: RefCell::new(SieveCache::new(COUNT_CACHE_CAPACITY, None)),
+            schema_flags: Cell::new(schema_flags),
+            schema_flags_fixed,
             blob_root: resolve_blob_root_for_db(path),
             read_only: true,
         })
+    }
+
+    pub fn clipboard_total_records(&self) -> usize {
+        self.clipboard_total_records
+    }
+
+    /// Seeds the read-only count cache with the unfiltered total observed by the
+    /// write connection at startup, paired with the current `PRAGMA data_version`.
+    pub fn seed_read_only_total_cache(&self, total: usize) {
+        if !self.read_only {
+            return;
+        }
+        let Ok(data_version) = self.read_data_version() else {
+            return;
+        };
+        self.count_cache_version.set(Some(data_version));
+        let mut cache = self.count_cache.borrow_mut();
+        cache.clear();
+        cache.insert(CountCacheKey::unfiltered(), total, 0, None);
+    }
+
+    /// Runs multiple read-only queries against a single consistent WAL snapshot.
+    pub fn with_read_snapshot<T>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if !self.connection.is_autocommit() {
+            return work(self);
+        }
+        let _tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        work(self)
+    }
+
+    fn read_data_version(&self) -> Result<i64, String> {
+        self.connection
+            .prepare_cached("PRAGMA data_version")
+            .map_err(storage_error)?
+            .query_row([], |row| row.get(0))
+            .map_err(storage_error)
+    }
+
+    pub(crate) fn sync_count_cache(&self) -> Result<bool, String> {
+        if self.read_only {
+            let data_version = self.read_data_version()?;
+            if self.count_cache_version.get() != Some(data_version) {
+                self.count_cache.borrow_mut().clear();
+                self.count_cache_version.set(Some(data_version));
+            }
+            Ok(true)
+        } else {
+            if !self.connection.is_autocommit() {
+                return Ok(false);
+            }
+            let total_changes = self.connection.total_changes() as i64;
+            if self.count_cache_version.get() != Some(total_changes) {
+                self.count_cache.borrow_mut().clear();
+                self.count_cache_version.set(Some(total_changes));
+            }
+            Ok(true)
+        }
+    }
+
+    pub(crate) fn cached_count(&self, key: &CountCacheKey) -> Option<usize> {
+        self.count_cache.borrow_mut().get_cloned(key)
+    }
+
+    pub(crate) fn store_cached_count(&self, key: CountCacheKey, count: usize) {
+        self.count_cache.borrow_mut().insert(key, count, 0, None);
+    }
+
+    pub(crate) fn invalidate_count_cache(&self) {
+        self.count_cache.borrow_mut().clear();
+        self.count_cache_version.set(None);
     }
 
     pub fn blob_root(&self) -> Option<&Path> {
@@ -695,68 +830,75 @@ impl HistoryDatabase {
         }
     }
 
+    fn load_schema_flags(connection: &Connection) -> Result<SchemaFlags, String> {
+        let version: i64 = connection
+            .prepare_cached("PRAGMA schema_version")
+            .map_err(storage_error)?
+            .query_row([], |row| row.get(0))
+            .map_err(storage_error)?;
+        Ok(SchemaFlags {
+            version,
+            has_file_representations: clipboard::has_table(
+                connection,
+                "clipboard_file_representations",
+            )?,
+            has_text_formatting: clipboard::has_table(connection, "clipboard_text_formatting")?,
+            has_ocr_original: clipboard::has_column(connection, "clipboard_ocr", "original_text")?,
+            has_directory_paths: clipboard::has_column(
+                connection,
+                "clipboard_contents",
+                "directory_paths",
+            )?,
+            has_text_subtype: clipboard::has_column(
+                connection,
+                "clipboard_records",
+                "text_subtype",
+            )?,
+            has_is_image_file: clipboard::has_column(
+                connection,
+                "clipboard_records",
+                "is_image_file",
+            )?,
+            has_favorite_order: clipboard::has_column(
+                connection,
+                "clipboard_records",
+                "favorite_order",
+            )?,
+            has_bookmark_groups: clipboard::has_table(connection, "bookmark_groups")?
+                && clipboard::has_column(connection, "clipboard_records", "bookmark_id")?,
+            has_record_bookmarks: clipboard::has_table(connection, "clipboard_record_bookmarks")?,
+            has_padded_folded: clipboard::has_column(
+                connection,
+                "clipboard_contents",
+                "padded_folded",
+            )?,
+            has_external_blobs: clipboard::has_column(
+                connection,
+                "clipboard_contents",
+                "text_blob_path",
+            )?,
+        })
+    }
+
     pub(crate) fn schema_flags(&self) -> Result<SchemaFlags, String> {
+        if self.schema_flags_fixed {
+            if let Some(cached) = self.schema_flags.get() {
+                return Ok(cached);
+            }
+        }
         let version: i64 = self
             .connection
-            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .prepare_cached("PRAGMA schema_version")
+            .map_err(storage_error)?
+            .query_row([], |row| row.get(0))
             .map_err(storage_error)?;
         if let Some(cached) = self.schema_flags.get() {
             if cached.version == version {
                 return Ok(cached);
             }
         }
-        let flags = SchemaFlags {
-            version,
-            has_file_representations: clipboard::has_table(
-                &self.connection,
-                "clipboard_file_representations",
-            )?,
-            has_text_formatting: clipboard::has_table(
-                &self.connection,
-                "clipboard_text_formatting",
-            )?,
-            has_ocr_original: clipboard::has_column(
-                &self.connection,
-                "clipboard_ocr",
-                "original_text",
-            )?,
-            has_directory_paths: clipboard::has_column(
-                &self.connection,
-                "clipboard_contents",
-                "directory_paths",
-            )?,
-            has_text_subtype: clipboard::has_column(
-                &self.connection,
-                "clipboard_records",
-                "text_subtype",
-            )?,
-            has_is_image_file: clipboard::has_column(
-                &self.connection,
-                "clipboard_records",
-                "is_image_file",
-            )?,
-            has_favorite_order: clipboard::has_column(
-                &self.connection,
-                "clipboard_records",
-                "favorite_order",
-            )?,
-            has_bookmark_groups: clipboard::has_table(&self.connection, "bookmark_groups")?
-                && clipboard::has_column(&self.connection, "clipboard_records", "bookmark_id")?,
-            has_record_bookmarks: clipboard::has_table(
-                &self.connection,
-                "clipboard_record_bookmarks",
-            )?,
-            has_padded_folded: clipboard::has_column(
-                &self.connection,
-                "clipboard_contents",
-                "padded_folded",
-            )?,
-            has_external_blobs: clipboard::has_column(
-                &self.connection,
-                "clipboard_contents",
-                "text_blob_path",
-            )?,
-        };
+        let mut flags = Self::load_schema_flags(&self.connection)?;
+        flags.version = version;
         self.schema_flags.set(Some(flags));
         Ok(flags)
     }
@@ -2020,6 +2162,174 @@ mod tests {
             !db.clipboard_detail("single-txt-file")
                 .unwrap()
                 .is_image_file
+        );
+    }
+
+    #[test]
+    fn count_cache_seeds_tracks_filters_and_invalidates_on_writes_and_data_version() {
+        let fixture = Fixture::new();
+        let mut writer = HistoryDatabase::open(&fixture.0).unwrap();
+        let make_text =
+            |id: &str, text: &str, pinned: bool, fav: bool| crate::clipboard::ClipboardRecord {
+                id: id.into(),
+                kind: "text".into(),
+                text: text.into(),
+                date: "2026-12-20T00:00:00.000Z".into(),
+                is_favorite: fav,
+                is_pinned: pinned,
+                source_app: None,
+                image_path: None,
+                fingerprint: crate::clipboard::fingerprint("text", text.as_bytes()),
+            };
+        writer
+            .clipboard_insert(&make_text("pin-1", "alpha needle pinned", true, false))
+            .unwrap();
+        writer
+            .clipboard_insert(&make_text("ord-1", "alpha needle 1", false, true))
+            .unwrap();
+        writer
+            .clipboard_insert(&make_text("ord-2", "alpha needle 2", false, false))
+            .unwrap();
+        writer
+            .clipboard_insert(&make_text("ord-3", "alpha needle 3", false, false))
+            .unwrap();
+
+        let reader = HistoryDatabase::open_read_only(&fixture.0).unwrap();
+        reader.seed_read_only_total_cache(writer.clipboard_total_records());
+        assert_eq!(reader.cached_count(&CountCacheKey::unfiltered()), Some(4));
+
+        // Filtered tab total is cached and bounded to 16 entries.
+        let fav_page = reader
+            .clipboard_page_filtered("", true, None, None, 10)
+            .unwrap();
+        assert_eq!(fav_page.total_records, 1);
+        let fav_key = CountCacheKey {
+            favorites_only: true,
+            ..CountCacheKey::unfiltered()
+        };
+        assert_eq!(reader.cached_count(&fav_key), Some(1));
+        for idx in 0..20 {
+            reader.store_cached_count(
+                CountCacheKey {
+                    query: format!("q-{idx}"),
+                    ..CountCacheKey::unfiltered()
+                },
+                idx,
+            );
+        }
+        assert!(reader.count_cache.borrow().len() <= COUNT_CACHE_CAPACITY);
+
+        // Mixed-mode pagination past pinned records skips pinned rows and keeps exact total.
+        let page1 = reader
+            .clipboard_keyset_page(
+                "alpha needle",
+                false,
+                None,
+                None,
+                None,
+                2,
+                crate::clipboard::ClipboardSearchOptions::default(),
+                crate::clipboard::ClipboardPageDirection::Older,
+            )
+            .unwrap();
+        assert_eq!(page1.page.total_records, 4);
+        assert_eq!(page1.page.records.len(), 2);
+        assert!(page1.page.records[0].is_pinned);
+        assert!(!page1.page.records[1].is_pinned);
+        let page2 = reader
+            .clipboard_keyset_page(
+                "alpha needle",
+                false,
+                None,
+                None,
+                page1.page.cursor.as_ref(),
+                2,
+                crate::clipboard::ClipboardSearchOptions::default(),
+                crate::clipboard::ClipboardPageDirection::Older,
+            )
+            .unwrap();
+        assert_eq!(page2.page.total_records, 4);
+        assert_eq!(page2.page.records.len(), 2);
+        assert!(page2.page.records.iter().all(|rec| !rec.is_pinned));
+
+        // Writer mutation bumps data_version and invalidates reader cache on next sync.
+        writer
+            .clipboard_insert(&make_text("ord-4", "alpha needle 4", false, true))
+            .unwrap();
+        let fav_after = reader
+            .clipboard_page_filtered("", true, None, None, 10)
+            .unwrap();
+        assert_eq!(fav_after.total_records, 2);
+        assert_eq!(
+            reader
+                .clipboard_page("", false, None, 10)
+                .unwrap()
+                .total_records,
+            5
+        );
+    }
+
+    #[test]
+    fn all_preferences_preview_source_and_detail_subtype_work() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.preference_set("ui_locale", "zh-CN").unwrap();
+        let prefs = db.all_preferences().unwrap();
+        assert_eq!(prefs.get("ui_locale").map(String::as_str), Some("zh-CN"));
+        assert!(prefs.contains_key("translation_engine"));
+
+        // Corrupt source_apps JSON does not break lightweight preview_source lookup.
+        let sample_path = std::env::temp_dir()
+            .join("sample.png")
+            .to_string_lossy()
+            .into_owned();
+        let sample_paths_json = serde_json::to_string(&vec![sample_path.clone()]).unwrap();
+        let file_rec = crate::clipboard::ClipboardRecord {
+            id: "file-preview".into(),
+            kind: "files".into(),
+            text: sample_paths_json.clone(),
+            date: "2026-12-20T00:00:00.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: Some(serde_json::json!({"name": "Finder"})),
+            image_path: None,
+            fingerprint: crate::clipboard::fingerprint("files", sample_paths_json.as_bytes()),
+        };
+        db.clipboard_insert(&file_rec).unwrap();
+        db.connection
+            .execute("UPDATE source_apps SET payload='{broken-json'", [])
+            .unwrap();
+        assert_eq!(
+            db.clipboard_preview_source("file-preview").unwrap(),
+            ClipboardPreviewSource::LocalFiles {
+                paths: vec![sample_path],
+            }
+        );
+
+        // clipboard_detail reads stored text_subtype column directly.
+        let text_rec = crate::clipboard::ClipboardRecord {
+            id: "link-rec".into(),
+            kind: "text".into(),
+            text: "https://example.com".into(),
+            date: "2026-12-20T00:00:01.000Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: crate::clipboard::fingerprint("text", b"https://example.com"),
+        };
+        db.clipboard_insert(&text_rec).unwrap();
+        db.connection
+            .execute(
+                "UPDATE clipboard_records SET text_subtype='email' WHERE id='link-rec'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            db.clipboard_detail("link-rec")
+                .unwrap()
+                .text_subtype
+                .as_deref(),
+            Some("email")
         );
     }
 }

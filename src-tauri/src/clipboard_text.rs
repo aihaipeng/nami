@@ -119,6 +119,12 @@ pub(crate) fn clear_image_text_cache() {
     nami::lock_or_recover(&IMAGE_TEXT_CACHE).clear();
 }
 
+pub(crate) fn remove_image_text_cache_key(key: &str) {
+    let mut cache = nami::lock_or_recover(&IMAGE_TEXT_CACHE);
+    cache.ocr.remove(key);
+    cache.qr.remove(key);
+}
+
 pub(crate) fn clear_qr_cache() {
     nami::lock_or_recover(&IMAGE_TEXT_CACHE).qr.clear();
 }
@@ -190,7 +196,7 @@ fn verified_image_path_and_fingerprint(
         return Err("invalid_argument".into());
     }
     let relative = record.image_path.as_deref().ok_or("storage_corrupt")?;
-    let path = verified_cache.verify_and_cache_path(root, relative)?;
+    let (path, _meta) = verified_cache.verify_and_cache_path(root, relative)?;
     let filename = relative.rsplit('/').next().ok_or("storage_path")?;
     let fingerprint = filename.split('.').next().ok_or("storage_path")?.to_owned();
     Ok((path, fingerprint))

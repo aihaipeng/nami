@@ -1,5 +1,7 @@
 use crate::{clipboard_runtime, platform, AppState};
-use nami::clipboard::{ClipboardPage, MAX_IMAGE_BYTES};
+#[cfg(test)]
+use nami::clipboard::ClipboardPage;
+use nami::clipboard::MAX_IMAGE_BYTES;
 use nami::sieve_cache::SieveCache;
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 use sha2::{Digest, Sha256};
@@ -39,6 +41,17 @@ const SVG_PREVIEW_CSP: &str =
 const MAX_PREVIEW_SOURCE_CACHE_ENTRIES: usize = 256;
 const MAX_SOURCE_ICON_CACHE_ENTRIES: usize = 32;
 const MAX_SOURCE_ICON_CACHE_BYTES: usize = 512 * 1024;
+const MAX_SOURCE_APP_META_CACHE_ENTRIES: usize = 64;
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+const MAX_FILE_ICON_MEDIA_CACHE_ENTRIES: usize = 128;
+#[cfg_attr(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    allow(dead_code)
+)]
+const MAX_FILE_ICON_MEDIA_CACHE_BYTES: usize = 2 * 1024 * 1024;
 
 static IMAGE_PREVIEW_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
@@ -47,6 +60,10 @@ static NON_IMAGE_MEDIA_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
 static PREVIEW_SOURCE_CACHE: std::sync::OnceLock<Mutex<SieveCache<String, PreviewSource>>> =
     std::sync::OnceLock::new();
 static SOURCE_ICON_PNG_CACHE: std::sync::OnceLock<Mutex<SieveCache<i64, Vec<u8>>>> =
+    std::sync::OnceLock::new();
+static SOURCE_APP_META_CACHE: std::sync::OnceLock<Mutex<SieveCache<i64, serde_json::Value>>> =
+    std::sync::OnceLock::new();
+static FILE_ICON_MEDIA_CACHE: std::sync::OnceLock<Mutex<SieveCache<String, Vec<u8>>>> =
     std::sync::OnceLock::new();
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
 static THUMB_PRUNE_RUNNING: std::sync::atomic::AtomicBool =
@@ -74,9 +91,25 @@ fn source_icon_png_cache() -> &'static Mutex<SieveCache<i64, Vec<u8>>> {
     })
 }
 
+fn source_app_meta_cache() -> &'static Mutex<SieveCache<i64, serde_json::Value>> {
+    SOURCE_APP_META_CACHE
+        .get_or_init(|| Mutex::new(SieveCache::new(MAX_SOURCE_APP_META_CACHE_ENTRIES, None)))
+}
+
+fn file_icon_media_cache() -> &'static Mutex<SieveCache<String, Vec<u8>>> {
+    FILE_ICON_MEDIA_CACHE.get_or_init(|| {
+        Mutex::new(SieveCache::new(
+            MAX_FILE_ICON_MEDIA_CACHE_ENTRIES,
+            Some(MAX_FILE_ICON_MEDIA_CACHE_BYTES),
+        ))
+    })
+}
+
 pub(crate) fn clear_runtime_media_caches() {
     nami::lock_or_recover(preview_source_cache()).clear();
     nami::lock_or_recover(source_icon_png_cache()).clear();
+    nami::lock_or_recover(source_app_meta_cache()).clear();
+    nami::lock_or_recover(file_icon_media_cache()).clear();
 }
 
 pub(crate) fn clear_preview_source_cache() {
@@ -85,6 +118,97 @@ pub(crate) fn clear_preview_source_cache() {
 
 pub(crate) fn clear_source_icon_cache() {
     nami::lock_or_recover(source_icon_png_cache()).clear();
+    nami::lock_or_recover(source_app_meta_cache()).clear();
+}
+
+pub(crate) fn lookup_cached_source_app_meta(id: i64) -> Option<serde_json::Value> {
+    nami::lock_or_recover(source_app_meta_cache()).get_cloned(&id)
+}
+
+pub(crate) fn cache_rewritten_source_app_meta(
+    id: i64,
+    mut value: serde_json::Value,
+) -> serde_json::Value {
+    rewrite_source_app_icon(id, &mut value);
+    nami::lock_or_recover(source_app_meta_cache()).insert(id, value.clone(), 0, None);
+    value
+}
+
+#[cfg_attr(
+    not(all(target_os = "macos", not(feature = "portable-ui"))),
+    allow(dead_code)
+)]
+pub(crate) fn is_safe_file_icon_ext(ext: &str) -> bool {
+    !ext.is_empty()
+        && ext.len() <= 32
+        && ext.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'+')
+        })
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn file_icon_dir_media_url() -> String {
+    media_url("/file-icon/dir")
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn file_icon_ext_media_url(ext: &str) -> Option<String> {
+    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return Some(media_url("/file-icon/data"));
+    }
+    is_safe_file_icon_ext(&normalized).then(|| media_url(&format!("/file-icon/ext/{normalized}")))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn file_icon_item_media_url(key: &str) -> String {
+    media_url(&format!("/file-icon/item/{key}"))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn file_icon_media_key(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"file-icon\0");
+    hasher.update(path.as_bytes());
+    hasher.update([u8::from(exists), u8::from(is_dir)]);
+    if exists {
+        let meta_owned;
+        let meta_ref = match metadata {
+            Some(meta) => Some(meta),
+            None => {
+                meta_owned = std::fs::metadata(path).ok();
+                meta_owned.as_ref()
+            }
+        };
+        if let Some(meta) = meta_ref {
+            hasher.update(meta.len().to_be_bytes());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(duration) = modified.duration_since(SystemTime::UNIX_EPOCH) {
+                    hasher.update(duration.as_secs().to_be_bytes());
+                    hasher.update(duration.subsec_nanos().to_be_bytes());
+                }
+            }
+        }
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn has_file_icon_png(key: &str) -> bool {
+    nami::lock_or_recover(file_icon_media_cache())
+        .get(key)
+        .is_some()
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub(crate) fn store_file_icon_png(key: String, bytes: Vec<u8>) {
+    let len = bytes.len();
+    nami::lock_or_recover(file_icon_media_cache()).insert(key, bytes, len, None);
 }
 
 pub(crate) fn invalidate_preview_source(record_id: &str) {
@@ -109,27 +233,32 @@ pub(crate) fn media_url(path: &str) -> String {
     }
 }
 
-pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
+pub(crate) fn rewrite_source_app_icon(id: i64, value: &mut serde_json::Value) {
     let dynamic_bundle_icons = platform::capabilities().native_history;
-    for (id, value) in &mut page.sources {
-        let Some(object) = value.as_object_mut() else {
-            continue;
-        };
-        let has_inline_png = object
-            .get("iconDataUrl")
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let has_inline_png = object
+        .get("iconDataUrl")
+        .and_then(|value| value.as_str())
+        .is_some_and(|url| url.starts_with("data:image/png;base64,"));
+    let has_bundle_id = dynamic_bundle_icons
+        && object
+            .get("bundleId")
             .and_then(|value| value.as_str())
-            .is_some_and(|url| url.starts_with("data:image/png;base64,"));
-        let has_bundle_id = dynamic_bundle_icons
-            && object
-                .get("bundleId")
-                .and_then(|value| value.as_str())
-                .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != "dev.local.nami");
-        if has_inline_png || has_bundle_id {
-            object.insert(
-                "iconDataUrl".into(),
-                serde_json::Value::String(media_url(&format!("/icon/{id}"))),
-            );
-        }
+            .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != "dev.local.nami");
+    if has_inline_png || has_bundle_id {
+        object.insert(
+            "iconDataUrl".into(),
+            serde_json::Value::String(media_url(&format!("/icon/{id}"))),
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
+    for (id, value) in &mut page.sources {
+        rewrite_source_app_icon(*id, value);
     }
 }
 
@@ -210,13 +339,7 @@ fn stored_image_cache_key(
 }
 
 #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
-fn file_image_cache_key(
-    path: &Path,
-    metadata: &std::fs::Metadata,
-    max_w: u32,
-    max_h: Option<u32>,
-    fit: ImagePreviewFit,
-) -> String {
+fn file_thumb_hash(path: &Path, metadata: &std::fs::Metadata) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"file-thumb\0");
     hasher.update(path.to_string_lossy().as_bytes());
@@ -228,7 +351,18 @@ fn file_image_cache_key(
             hasher.update(duration.subsec_nanos().to_be_bytes());
         }
     }
-    let hash = format!("{:x}", hasher.finalize());
+    format!("{:x}", hasher.finalize())
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+fn file_image_cache_key(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+    max_w: u32,
+    max_h: Option<u32>,
+    fit: ImagePreviewFit,
+) -> String {
+    let hash = file_thumb_hash(path, metadata);
     let dims = cache_dim_suffix(max_w, max_h, fit);
     format!("file_{hash}_{dims}.png")
 }
@@ -433,6 +567,48 @@ pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths:
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+pub(crate) fn remove_file_thumbs_for_paths_in(directory: &Path, paths: &[PathBuf]) {
+    let hashes: std::collections::HashSet<String> = paths
+        .iter()
+        .filter_map(|path| {
+            let meta = std::fs::metadata(path).ok()?;
+            meta.is_file().then(|| file_thumb_hash(path, &meta))
+        })
+        .collect();
+    if hashes.is_empty() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name
+            .strip_prefix("file_")
+            .and_then(|rest| rest.split('_').next())
+            .is_some_and(|hash| hashes.contains(hash))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub(crate) fn remove_file_thumbs_for_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+    if let Some(directory) = thumb_cache_dir(app) {
+        drop(tauri::async_runtime::spawn_blocking(move || {
+            remove_file_thumbs_for_paths_in(&directory, &paths);
+        }));
+    }
+    #[cfg(all(any(not(target_os = "macos"), feature = "portable-ui"), not(test)))]
+    let _ = (app, paths);
 }
 
 pub(crate) fn remove_file_thumbs(app: &AppHandle) {
@@ -679,28 +855,15 @@ async fn resolve_preview_source(
         return Ok(hit);
     }
     let lookup_id = record_id.clone();
-    let (record, representation) = clipboard_runtime::database_read(app, move |database| {
-        let record = database.clipboard_record(&lookup_id)?;
-        if record.kind != "image" && record.kind != "files" {
-            return Err("invalid_argument".into());
-        }
-        let representation = database.clipboard_file_representation(&lookup_id)?;
-        Ok((record, representation))
+    let source = clipboard_runtime::database_read(app, move |database| {
+        database.clipboard_preview_source(&lookup_id)
     })
     .await?;
-    let source = match record.kind.as_str() {
-        "image" => {
-            let relative = representation
-                .map(|item| item.image_path)
-                .or(record.image_path)
-                .ok_or("storage_corrupt")?;
+    let source = match source {
+        nami::database::ClipboardPreviewSource::StoredImage { relative } => {
             PreviewSource::StoredImage { relative }
         }
-        "files" => {
-            let paths: Vec<String> = match representation {
-                Some(item) => item.paths,
-                None => serde_json::from_str(&record.text).map_err(|_| "storage_corrupt")?,
-            };
+        nami::database::ClipboardPreviewSource::LocalFiles { paths } => {
             if paths.len() != 1 {
                 return Err("invalid_argument".into());
             }
@@ -713,7 +876,6 @@ async fn resolve_preview_source(
             }
             PreviewSource::LocalFile { path }
         }
-        _ => return Err("invalid_argument".into()),
     };
     nami::lock_or_recover(preview_source_cache()).insert(record_id, source.clone(), 0, None);
     Ok(source)
@@ -784,7 +946,7 @@ pub(crate) async fn load_enlarged_image(
     }
     tauri::async_runtime::spawn_blocking(move || match source {
         PreviewSource::StoredImage { relative } => {
-            let path = verified_cache.verify_and_cache_path(&root, &relative)?;
+            let (path, _meta) = verified_cache.verify_and_cache_path(&root, &relative)?;
             platform::clipboard_image_enlarge_from_path(&path, budget).map_err(str::to_owned)
         }
         PreviewSource::LocalFile { path } => {
@@ -859,7 +1021,7 @@ pub(crate) async fn load_image_preview_payload(
     // Fast path: serve warm disk thumbnail hits under the 8-permit non-image semaphore so
     // two slow uncached ImageIO decodes never stall cached cards in the viewport.
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-    if let Some(dir) = cache_dir.clone() {
+    let precomputed = if let Some(dir) = cache_dir.clone() {
         let fast_source = source.clone();
         let fast_permit = non_image_media_semaphore()
             .acquire()
@@ -871,16 +1033,19 @@ pub(crate) async fn load_image_preview_payload(
         if is_local_file && !effective_image_file_preview_enabled(app) {
             return Err("clipboard_file_unavailable".into());
         }
-        let cached_hit = tauri::async_runtime::spawn_blocking(move || {
+        let lookup = tauri::async_runtime::spawn_blocking(move || {
             try_read_cached_preview_fast(&dir, &fast_source, max_pixels, max_height, fit)
         })
         .await
         .map_err(|_| "storage_worker")?;
         drop(fast_permit);
-        if let Some(payload) = cached_hit {
-            return Ok(payload);
+        match lookup {
+            FastPreviewLookup::Hit(payload) => return Ok(payload),
+            FastPreviewLookup::Miss(precomputed) => precomputed,
         }
-    }
+    } else {
+        PrecomputedPreviewLookup::default()
+    };
     let _permit = image_preview_semaphore()
         .acquire()
         .await
@@ -892,15 +1057,31 @@ pub(crate) async fn load_image_preview_payload(
         return Err("clipboard_file_unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        load_preview_payload_with_cache(
-            &root,
-            cache_dir.as_deref(),
-            Some(&verified_cache),
-            source,
-            max_pixels,
-            max_height,
-            fit,
-        )
+        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        {
+            load_preview_payload_with_cache_and_precomputed(
+                &root,
+                cache_dir.as_deref(),
+                Some(&verified_cache),
+                source,
+                max_pixels,
+                max_height,
+                fit,
+                precomputed,
+            )
+        }
+        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+        {
+            load_preview_payload_with_cache(
+                &root,
+                cache_dir.as_deref(),
+                Some(&verified_cache),
+                source,
+                max_pixels,
+                max_height,
+                fit,
+            )
+        }
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -939,35 +1120,61 @@ fn passthrough_web_raster(bytes: Vec<u8>) -> Result<PreviewPayload, String> {
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[derive(Default)]
+struct PrecomputedPreviewLookup {
+    cache_key: Option<String>,
+    local_metadata: Option<std::fs::Metadata>,
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+enum FastPreviewLookup {
+    Hit(PreviewPayload),
+    Miss(PrecomputedPreviewLookup),
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 fn try_read_cached_preview_fast(
     cache_dir: &Path,
     source: &PreviewSource,
     max_pixels: u32,
     max_height: Option<u32>,
     fit: ImagePreviewFit,
-) -> Option<PreviewPayload> {
-    let key = match source {
-        PreviewSource::StoredImage { relative } => {
-            stored_image_cache_key(relative, max_pixels, max_height, fit)?
-        }
+) -> FastPreviewLookup {
+    let precomputed = match source {
+        PreviewSource::StoredImage { relative } => PrecomputedPreviewLookup {
+            cache_key: stored_image_cache_key(relative, max_pixels, max_height, fit),
+            local_metadata: None,
+        },
         PreviewSource::LocalFile { path } => {
             if nami::clipboard::is_svg_path(path) {
-                return None;
+                return FastPreviewLookup::Miss(PrecomputedPreviewLookup::default());
             }
-            let metadata = probe_local_media_metadata(path)
+            let Some(metadata) = probe_local_media_metadata(path)
                 .ok()
-                .filter(|metadata| metadata.len() <= MAX_IMAGE_BYTES as u64)?;
-            file_image_cache_key(path, &metadata, max_pixels, max_height, fit)
+                .filter(|metadata| metadata.len() <= MAX_IMAGE_BYTES as u64)
+            else {
+                return FastPreviewLookup::Miss(PrecomputedPreviewLookup::default());
+            };
+            let key = file_image_cache_key(path, &metadata, max_pixels, max_height, fit);
+            PrecomputedPreviewLookup {
+                cache_key: Some(key),
+                local_metadata: Some(metadata),
+            }
         }
     };
-    let (bytes, mime) = read_cached_preview(cache_dir, &key)?;
-    Some(PreviewPayload {
-        bytes,
-        mime,
-        is_svg: false,
-    })
+    if let Some(key) = precomputed.cache_key.as_deref() {
+        if let Some((bytes, mime)) = read_cached_preview(cache_dir, key) {
+            return FastPreviewLookup::Hit(PreviewPayload {
+                bytes,
+                mime,
+                is_svg: false,
+            });
+        }
+    }
+    FastPreviewLookup::Miss(precomputed)
 }
 
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui", test))]
 fn load_preview_payload_with_cache(
     root: &Path,
     cache_dir: Option<&Path>,
@@ -979,91 +1186,16 @@ fn load_preview_payload_with_cache(
 ) -> Result<PreviewPayload, String> {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     {
-        let render_and_cache = |path: &Path,
-                                cache_key: Option<&str>,
-                                known_dims: Option<(u32, u32)>|
-         -> Result<PreviewPayload, String> {
-            let preview = match fit {
-                ImagePreviewFit::Cover { trim_transparent } => {
-                    platform::clipboard_square_icon_thumb_from_path(
-                        path,
-                        max_pixels,
-                        trim_transparent,
-                    )
-                }
-                ImagePreviewFit::Contain => {
-                    let effective = match max_height {
-                        Some(max_h) => match known_dims
-                            .or_else(|| platform::image_dimensions_from_path(path).ok())
-                        {
-                            Some((w, h)) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
-                            None => max_pixels,
-                        },
-                        None => max_pixels,
-                    };
-                    platform::clipboard_image_preview_encoded_from_path(path, effective)
-                }
-            }
-            .map_err(str::to_owned)?;
-            if let (Some(dir), Some(key)) = (cache_dir, cache_key) {
-                write_cached_preview(dir, key, &preview.bytes, preview.mime);
-            }
-            // Return temporary CoreGraphics/ImageIO raster pages back to the OS right after
-            // generating an uncached thumbnail so fast scrolling does not balloon Host RAM.
-            platform::release_allocator_memory();
-            Ok(PreviewPayload {
-                bytes: preview.bytes,
-                mime: preview.mime,
-                is_svg: false,
-            })
-        };
-        match source {
-            PreviewSource::StoredImage { relative } => {
-                let cache_key = stored_image_cache_key(&relative, max_pixels, max_height, fit);
-                if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
-                    if let Some((bytes, mime)) = read_cached_preview(dir, key) {
-                        return Ok(PreviewPayload {
-                            bytes,
-                            mime,
-                            is_svg: false,
-                        });
-                    }
-                }
-                let path = match verified_cache {
-                    Some(cache) => cache.verify_and_cache_path(root, &relative)?,
-                    None => nami::clipboard::verified_image_path(root, &relative)?,
-                };
-                let (w, h) = platform::image_dimensions_from_path(&path)?;
-                if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
-                    return Err("clipboard_image_limit".into());
-                }
-                render_and_cache(&path, cache_key.as_deref(), Some((w, h)))
-            }
-            PreviewSource::LocalFile { path } => {
-                let metadata = probe_local_media_metadata(&path)?;
-                if let Some(svg) = try_load_local_svg(&path)? {
-                    return Ok(svg);
-                }
-                if metadata.len() > MAX_IMAGE_BYTES as u64 {
-                    return Err("clipboard_image_limit".into());
-                }
-                let cache_key = file_image_cache_key(&path, &metadata, max_pixels, max_height, fit);
-                if let Some(dir) = cache_dir {
-                    if let Some((bytes, mime)) = read_cached_preview(dir, &cache_key) {
-                        return Ok(PreviewPayload {
-                            bytes,
-                            mime,
-                            is_svg: false,
-                        });
-                    }
-                }
-                let (w, h) = platform::image_dimensions_from_path(&path)?;
-                if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
-                    return Err("clipboard_image_limit".into());
-                }
-                render_and_cache(&path, Some(&cache_key), Some((w, h)))
-            }
-        }
+        load_preview_payload_with_cache_and_precomputed(
+            root,
+            cache_dir,
+            verified_cache,
+            source,
+            max_pixels,
+            max_height,
+            fit,
+            PrecomputedPreviewLookup::default(),
+        )
     }
     #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
     {
@@ -1088,6 +1220,120 @@ fn load_preview_payload_with_cache(
                 let bytes = nami::clipboard::read_file_preview_bounded(&path, limit)?;
                 passthrough_web_raster(bytes)
             }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[allow(clippy::too_many_arguments)]
+fn load_preview_payload_with_cache_and_precomputed(
+    root: &Path,
+    cache_dir: Option<&Path>,
+    verified_cache: Option<&crate::clipboard_detail::VerifiedImageCache>,
+    source: PreviewSource,
+    max_pixels: u32,
+    max_height: Option<u32>,
+    fit: ImagePreviewFit,
+    precomputed: PrecomputedPreviewLookup,
+) -> Result<PreviewPayload, String> {
+    let render_and_cache = |path: &Path,
+                            cache_key: Option<&str>,
+                            known_dims: Option<(u32, u32)>|
+     -> Result<PreviewPayload, String> {
+        let preview = match fit {
+            ImagePreviewFit::Cover { trim_transparent } => {
+                platform::clipboard_square_icon_thumb_from_path(path, max_pixels, trim_transparent)
+            }
+            ImagePreviewFit::Contain => {
+                let effective = match max_height {
+                    Some(max_h) => match known_dims
+                        .or_else(|| platform::image_dimensions_from_path(path).ok())
+                    {
+                        Some((w, h)) => fit_box_max_pixels(w, h, max_pixels, Some(max_h)),
+                        None => max_pixels,
+                    },
+                    None => max_pixels,
+                };
+                platform::clipboard_image_preview_encoded_from_path(path, effective)
+            }
+        }
+        .map_err(str::to_owned)?;
+        if let (Some(dir), Some(key)) = (cache_dir, cache_key) {
+            write_cached_preview(dir, key, &preview.bytes, preview.mime);
+        }
+        // Return temporary CoreGraphics/ImageIO raster pages back to the OS right after
+        // generating an uncached thumbnail so fast scrolling does not balloon Host RAM.
+        platform::release_allocator_memory();
+        Ok(PreviewPayload {
+            bytes: preview.bytes,
+            mime: preview.mime,
+            is_svg: false,
+        })
+    };
+    match source {
+        PreviewSource::StoredImage { relative } => {
+            let cache_key = precomputed
+                .cache_key
+                .or_else(|| stored_image_cache_key(&relative, max_pixels, max_height, fit));
+            if let (Some(dir), Some(key)) = (cache_dir, cache_key.as_deref()) {
+                if let Some((bytes, mime)) = read_cached_preview(dir, key) {
+                    return Ok(PreviewPayload {
+                        bytes,
+                        mime,
+                        is_svg: false,
+                    });
+                }
+            }
+            let (path, dims) = match verified_cache {
+                Some(cache) => {
+                    let (path, meta) = cache.verify_and_cache_path(root, &relative)?;
+                    let dims = match (meta.width, meta.height) {
+                        (Some(w), Some(h)) => (w, h),
+                        _ => platform::image_dimensions_from_path(&path)?,
+                    };
+                    (path, dims)
+                }
+                None => {
+                    let path = nami::clipboard::verified_image_path(root, &relative)?;
+                    let dims = platform::image_dimensions_from_path(&path)?;
+                    (path, dims)
+                }
+            };
+            if u64::from(dims.0) * u64::from(dims.1) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
+                return Err("clipboard_image_limit".into());
+            }
+            render_and_cache(&path, cache_key.as_deref(), Some(dims))
+        }
+        PreviewSource::LocalFile { path } => {
+            let cache_key = match precomputed.local_metadata {
+                Some(metadata) => precomputed.cache_key.unwrap_or_else(|| {
+                    file_image_cache_key(&path, &metadata, max_pixels, max_height, fit)
+                }),
+                None => {
+                    let metadata = probe_local_media_metadata(&path)?;
+                    if let Some(svg) = try_load_local_svg(&path)? {
+                        return Ok(svg);
+                    }
+                    if metadata.len() > MAX_IMAGE_BYTES as u64 {
+                        return Err("clipboard_image_limit".into());
+                    }
+                    file_image_cache_key(&path, &metadata, max_pixels, max_height, fit)
+                }
+            };
+            if let Some(dir) = cache_dir {
+                if let Some((bytes, mime)) = read_cached_preview(dir, &cache_key) {
+                    return Ok(PreviewPayload {
+                        bytes,
+                        mime,
+                        is_svg: false,
+                    });
+                }
+            }
+            let (w, h) = platform::image_dimensions_from_path(&path)?;
+            if u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS {
+                return Err("clipboard_image_limit".into());
+            }
+            render_and_cache(&path, Some(&cache_key), Some((w, h)))
         }
     }
 }
@@ -1287,6 +1533,13 @@ pub(crate) async fn load_source_icon(
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum FileIconRoute {
+    Dir,
+    Ext(String),
+    Item(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum MediaRoute {
     Image {
         record_id: String,
@@ -1298,6 +1551,7 @@ enum MediaRoute {
     Icon {
         source_app_id: i64,
     },
+    FileIcon(FileIconRoute),
     Favicon {
         host: String,
     },
@@ -1411,6 +1665,27 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
         }
         return Ok(MediaRoute::Icon { source_app_id });
     }
+    if let Some(rest) = path.strip_prefix("/file-icon/") {
+        if rest == "dir" {
+            return Ok(MediaRoute::FileIcon(FileIconRoute::Dir));
+        }
+        if rest == "data" {
+            return Ok(MediaRoute::FileIcon(FileIconRoute::Ext(String::new())));
+        }
+        if let Some(ext) = rest.strip_prefix("ext/") {
+            if !is_safe_file_icon_ext(ext) {
+                return Err(400);
+            }
+            return Ok(MediaRoute::FileIcon(FileIconRoute::Ext(ext.to_owned())));
+        }
+        if let Some(hash) = rest.strip_prefix("item/") {
+            if !crate::link_preview::is_valid_hex_hash(hash) {
+                return Err(400);
+            }
+            return Ok(MediaRoute::FileIcon(FileIconRoute::Item(hash.to_owned())));
+        }
+        return Err(400);
+    }
     if let Some(raw_host) = path.strip_prefix("/favicon/") {
         if raw_host.is_empty() || raw_host.contains('/') {
             return Err(400);
@@ -1462,7 +1737,10 @@ fn parse_media_route(uri: &tauri::http::Uri) -> Result<MediaRoute, u16> {
 
 fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
     match route {
-        MediaRoute::Image { .. } | MediaRoute::Favicon { .. } | MediaRoute::LinkPreview { .. } => {
+        MediaRoute::Image { .. }
+        | MediaRoute::FileIcon(_)
+        | MediaRoute::Favicon { .. }
+        | MediaRoute::LinkPreview { .. } => {
             matches!(webview_label, "clipboard" | "clipboard-detail")
         }
         MediaRoute::Icon { .. } => {
@@ -1596,6 +1874,38 @@ pub(crate) fn handle_uri_scheme_request(
                     "not_found" => 404,
                     _ => 500,
                 }),
+            },
+            MediaRoute::FileIcon(icon_route) => match icon_route {
+                FileIconRoute::Item(hash) => {
+                    match nami::lock_or_recover(file_icon_media_cache()).get_cloned(&hash) {
+                        Some(bytes) => png_response(bytes, "private, max-age=86400, immutable"),
+                        None => empty_response(404),
+                    }
+                }
+                FileIconRoute::Dir | FileIconRoute::Ext(_) => {
+                    match non_image_media_semaphore().acquire().await {
+                        Ok(_permit) => {
+                            let (ext, is_dir) = match icon_route {
+                                FileIconRoute::Dir => (String::new(), true),
+                                FileIconRoute::Ext(ext) => (ext, false),
+                                FileIconRoute::Item(_) => unreachable!(),
+                            };
+                            let bytes = tauri::async_runtime::spawn_blocking(move || {
+                                platform::file_icon_png_for_extension(&ext, is_dir)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            match bytes {
+                                Some(bytes) => {
+                                    png_response(bytes, "private, max-age=86400, immutable")
+                                }
+                                None => empty_response(404),
+                            }
+                        }
+                        Err(_) => empty_response(500),
+                    }
+                }
             },
             MediaRoute::Favicon { host } => {
                 if !effective_link_preview_enabled(&app) {
@@ -2762,5 +3072,105 @@ mod tests {
             Some(PreviewSource::StoredImage { relative }) if relative == "b.png"
         ));
         cache.remove(&key_b);
+    }
+
+    #[test]
+    fn file_icon_routes_validate_and_authorize_correctly() {
+        let hash = "a".repeat(64);
+        assert_eq!(
+            parse_media_route(&"nami-media://localhost/file-icon/dir".parse().unwrap()),
+            Ok(MediaRoute::FileIcon(FileIconRoute::Dir))
+        );
+        assert_eq!(
+            parse_media_route(&"nami-media://localhost/file-icon/data".parse().unwrap()),
+            Ok(MediaRoute::FileIcon(FileIconRoute::Ext(String::new())))
+        );
+        assert_eq!(
+            parse_media_route(&"nami-media://localhost/file-icon/ext/pdf".parse().unwrap()),
+            Ok(MediaRoute::FileIcon(FileIconRoute::Ext("pdf".into())))
+        );
+        assert_eq!(
+            parse_media_route(
+                &format!("nami-media://localhost/file-icon/item/{hash}")
+                    .parse()
+                    .unwrap()
+            ),
+            Ok(MediaRoute::FileIcon(FileIconRoute::Item(hash)))
+        );
+        for bad in [
+            "nami-media://localhost/file-icon/",
+            "nami-media://localhost/file-icon/ext/",
+            "nami-media://localhost/file-icon/ext/PDF",
+            "nami-media://localhost/file-icon/ext/..",
+            "nami-media://localhost/file-icon/item/not-a-hash",
+            "nami-media://localhost/file-icon/other",
+        ] {
+            assert_eq!(
+                parse_media_route(&bad.parse().unwrap()),
+                Err(400),
+                "must reject {bad}"
+            );
+        }
+        let route = MediaRoute::FileIcon(FileIconRoute::Ext("pdf".into()));
+        assert!(authorize_media_request("clipboard", &route));
+        assert!(authorize_media_request("clipboard-detail", &route));
+        assert!(!authorize_media_request("settings", &route));
+        assert!(!authorize_media_request("translation", &route));
+    }
+
+    #[test]
+    fn source_app_meta_cache_rewrites_and_clears_with_source_icon_cache() {
+        let id = 987_654;
+        let stored = serde_json::json!({
+            "bundleId": "com.example.Test",
+            "name": "Test App",
+            "iconDataUrl": "data:image/png;base64,iVBORw0KGgo="
+        });
+        let cached = cache_rewritten_source_app_meta(id, stored);
+        assert_eq!(
+            cached["iconDataUrl"].as_str(),
+            Some(media_url(&format!("/icon/{id}")).as_str())
+        );
+        assert_eq!(lookup_cached_source_app_meta(id), Some(cached));
+
+        clear_source_icon_cache();
+        assert_eq!(lookup_cached_source_app_meta(id), None);
+    }
+
+    #[test]
+    fn remove_file_thumbs_for_paths_only_deletes_matching_file_hashes() {
+        let root =
+            std::env::temp_dir().join(format!("nami-file-thumb-scope-{}", uuid::Uuid::new_v4()));
+        let thumbs = root.join("thumbs");
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let target = root.join("a.png");
+        let survivor = root.join("b.png");
+        std::fs::write(&target, b"target-bytes").unwrap();
+        std::fs::write(&survivor, b"survivor-bytes").unwrap();
+
+        let target_meta = std::fs::metadata(&target).unwrap();
+        let survivor_meta = std::fs::metadata(&survivor).unwrap();
+        let target_thumb = thumbs.join(file_image_cache_key(
+            &target,
+            &target_meta,
+            256,
+            None,
+            ImagePreviewFit::Contain,
+        ));
+        let survivor_thumb = thumbs.join(file_image_cache_key(
+            &survivor,
+            &survivor_meta,
+            256,
+            None,
+            ImagePreviewFit::Contain,
+        ));
+        std::fs::write(&target_thumb, b"t").unwrap();
+        std::fs::write(&survivor_thumb, b"s").unwrap();
+
+        remove_file_thumbs_for_paths_in(&thumbs, &[target]);
+        assert!(!target_thumb.exists());
+        assert!(survivor_thumb.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

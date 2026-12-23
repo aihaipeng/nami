@@ -637,25 +637,23 @@ pub(crate) fn load_clipboard_binding(
     binding.and_then(|binding| shortcuts::validate_clipboard_binding(binding, translation).ok())
 }
 
-pub(crate) fn load_clipboard_shortcut(
-    database: &nami::database::HistoryDatabase,
+pub(crate) fn load_clipboard_shortcut_from_preferences(
+    prefs: &std::collections::HashMap<String, String>,
     translation: &shortcuts::TranslationShortcuts,
-) -> Result<ClipboardShortcut, String> {
-    let legacy_clipboard_disabled = database
-        .preference("clipboard_shortcut_enabled")?
-        .as_deref()
-        == Some("false");
-    Ok(ClipboardShortcut {
+) -> ClipboardShortcut {
+    let legacy_clipboard_disabled =
+        prefs.get("clipboard_shortcut_enabled").map(String::as_str) == Some("false");
+    ClipboardShortcut {
         binding: if legacy_clipboard_disabled {
             None
         } else {
             load_clipboard_binding(
-                database.preference("clipboard_shortcut")?.as_deref(),
+                prefs.get("clipboard_shortcut").map(String::as_str),
                 translation,
             )
         },
         enabled: true,
-    })
+    }
 }
 
 fn same_shortcut(left: &Shortcut, right: &Shortcut) -> bool {
@@ -1110,14 +1108,15 @@ fn main() {
                 let db_path = directory.join("nami.sqlite3");
                 let database = database::HistoryDatabase::open(&db_path)?;
                 let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
-                let ui_locale = parse_ui_locale(database.preference("ui_locale")?.as_deref());
-                let menu_bar_icon =
-                    model::MenuBarIcon::parse(database.preference("show_in_menu_bar")?.as_deref());
-                let show_recent_copy_in_menu_bar = parse_show_recent_copy_in_menu_bar(
-                    database
-                        .preference("show_recent_copy_in_menu_bar")?
-                        .as_deref(),
-                );
+                if let Some(ro) = read_database.as_ref() {
+                    ro.seed_read_only_total_cache(database.clipboard_total_records());
+                }
+                let prefs = database.all_preferences()?;
+                let pref = |key: &str| prefs.get(key).map(String::as_str);
+                let ui_locale = parse_ui_locale(pref("ui_locale"));
+                let menu_bar_icon = model::MenuBarIcon::parse(pref("show_in_menu_bar"));
+                let show_recent_copy_in_menu_bar =
+                    parse_show_recent_copy_in_menu_bar(pref("show_recent_copy_in_menu_bar"));
                 let initial_recent_copy_title = if platform::capabilities().menu_bar_toggle
                     && menu_bar_icon.is_visible()
                     && show_recent_copy_in_menu_bar
@@ -1129,32 +1128,29 @@ fn main() {
                 } else {
                     None
                 };
-                let appearance =
-                    model::AppearanceMode::parse(database.preference("appearance")?.as_deref());
-                let theme = nami::theme::ThemeId::parse(database.preference("theme")?.as_deref());
+                let appearance = model::AppearanceMode::parse(pref("appearance"));
+                let theme = nami::theme::ThemeId::parse(pref("theme"));
                 let theme_opacities = nami::theme::parse_theme_opacities(
-                    database.preference("theme_opacities")?.as_deref(),
-                    database.preference("window_opacity")?.as_deref(),
+                    pref("theme_opacities"),
+                    pref("window_opacity"),
                     theme,
                 );
-                let stored_active_wallpaper = database.preference("active_wallpaper")?;
+                let stored_active_wallpaper = prefs.get("active_wallpaper").cloned();
                 let window_opacity = nami::theme::opacity_for_builtin(&theme_opacities, theme);
-                let window_position_mode = model::WindowPositionMode::parse(
-                    database.preference("window_position_mode")?.as_deref(),
-                );
+                let window_position_mode =
+                    model::WindowPositionMode::parse(pref("window_position_mode"));
                 let mut preferences = translation::Preferences::from_store(
-                    |key| database.preference(key).ok().flatten(),
+                    |key| prefs.get(key).cloned(),
                     platform::capabilities().primary_modifier,
                 );
-                let recording_types = database
-                    .preference("clipboard_recording_types")?
-                    .and_then(|value| serde_json::from_str::<RecordingTypes>(&value).ok())
+                let recording_types = pref("clipboard_recording_types")
+                    .and_then(|value| serde_json::from_str::<RecordingTypes>(value).ok())
                     .unwrap_or_default();
                 let mut clipboard_options =
-                    clipboard_preferences::ClipboardOptions::load(&database)?;
+                    clipboard_preferences::ClipboardOptions::load_from_preferences(&prefs);
                 let bookmark_groups = database.bookmark_groups()?;
                 let mut clipboard_shortcut =
-                    load_clipboard_shortcut(&database, &preferences.shortcuts)?;
+                    load_clipboard_shortcut_from_preferences(&prefs, &preferences.shortcuts);
                 shortcuts::upgrade_legacy_translate_defaults(
                     &mut clipboard_options.record_shortcuts,
                     &mut preferences.shortcuts,
