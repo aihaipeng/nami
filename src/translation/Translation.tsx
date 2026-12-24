@@ -45,6 +45,7 @@ import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from 
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import {
   DEFAULT_TRANSLATION_RESULT_ORDER,
+  hasEnlargedPreview,
   hasGlobalShortcuts,
   translationShortcutEnabled,
   visibleTranslationResultOrder,
@@ -1695,7 +1696,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   async function enlargeScreenshot(): Promise<boolean> {
     const current = screenshotRef.current;
-    if (!current || !native || !capabilities.nativeChrome || enlargingScreenshotRef.current) return false;
+    if (!current || !native || !hasEnlargedPreview(capabilities) || enlargingScreenshotRef.current) return false;
     enlargingScreenshotRef.current = true;
     setEnlargingScreenshot(true);
     const revision = copyPasteRevision.current;
@@ -1797,7 +1798,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             disabled: !canCopy,
           },
         ],
-        ...(capabilities.nativeChrome ? [[{
+        ...(hasEnlargedPreview(capabilities) ? [[{
           action: 'enlarge' as const,
           label: t('translationScreenshotZoom'),
           icon: <Maximize2 aria-hidden="true" />,
@@ -2331,7 +2332,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           { key: 'switch-service', label: t('switchTranslationService'), chords: [labels({ code: 'Tab', modifiers: ['shift'] })] },
           { key: 'switch-language', label: t('switchLanguage'), chords: [labels({ code: 'Tab', modifiers: [] })] },
           { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, mac ? '⌫' : 'Backspace']] },
-          ...(isScreenshotMode && capabilities.nativeChrome
+          ...(isScreenshotMode && hasEnlargedPreview(capabilities)
             ? [{ key: 'zoom-screenshot', label: t('translationScreenshotZoom'), chords: [['Space']] }]
             : []),
         ],
@@ -2616,7 +2617,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   )}
                 </div>
                 <div className="translation-detail-toolbar-right" role="group" aria-label={t('actions')} data-tauri-drag-region="false">
-                  {activeItem === 'image' && capabilities.nativeChrome && (
+                  {activeItem === 'image' && hasEnlargedPreview(capabilities) && (
                     <button
                       type="button"
                       tabIndex={-1}
@@ -2681,7 +2682,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   {activeItem === 'image' && screenshot ? (
                     <TranslationScreenshotStage
                       screenshot={screenshot}
-                      nativeChrome={capabilities.nativeChrome}
+                      nativeChrome={hasEnlargedPreview(capabilities)}
                       t={t}
                       onEnlarge={() => { void enlargeScreenshot(); }}
                     />
