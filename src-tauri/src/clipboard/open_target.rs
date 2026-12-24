@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +142,7 @@ fn has_reveal_fallback_extension(path: &Path) -> bool {
         .any(|blocked| ext.eq_ignore_ascii_case(blocked))
 }
 
+#[cfg(unix)]
 fn has_executable_binary_magic(path: &Path) -> bool {
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;

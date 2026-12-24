@@ -1,4 +1,8 @@
 // Ordinary translation/history windows work before OS integrations are implemented.
+#![cfg_attr(
+    all(target_os = "windows", not(feature = "portable-ui")),
+    allow(dead_code)
+)]
 const UNAVAILABLE: &str = "platform_unavailable";
 
 #[derive(Clone, Copy, Debug)]

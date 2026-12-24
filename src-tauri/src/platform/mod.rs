@@ -245,9 +245,14 @@ mod selection_copy;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use selection_copy::*;
 mod image_metadata;
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[allow(unused_imports)]
+pub use image_metadata::image_dimensions;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub use image_metadata::image_dimensions_from_path;
-pub use image_metadata::{image_dimensions, image_dimensions_from_file, svg_dimensions_from_bytes};
+pub use image_metadata::{image_dimensions_from_file, svg_dimensions_from_bytes};
 mod ocr;
 #[cfg(all(
     feature = "ui-tests",
@@ -281,6 +286,7 @@ pub struct Capabilities {
     pub native_history: bool,
     pub native_chrome: bool,
     pub native_material: bool,
+    pub global_shortcuts: bool,
     pub selection: bool,
     pub image_ocr: bool,
     pub screenshot_translation: bool,
@@ -300,37 +306,41 @@ pub struct Capabilities {
 pub fn capabilities() -> Capabilities {
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
     {
-        return windows::windows_capabilities();
+        windows::windows_capabilities()
     }
-    let macos = cfg!(target_os = "macos");
-    let native = macos && !cfg!(feature = "portable-ui");
-    Capabilities {
-        platform: if macos {
-            "macos"
-        } else if cfg!(target_os = "windows") {
-            "windows"
-        } else if cfg!(target_os = "linux") {
-            "linux"
-        } else {
-            "other"
-        },
-        native_history: native,
-        native_chrome: native,
-        native_material: native,
-        selection: native,
-        image_ocr: native,
-        screenshot_translation: native,
-        apple_translation: crate::translation::apple_available(),
-        clipboard_write: native,
-        auto_paste: native,
-        clipboard_open_target: native,
-        clipboard_drag: native,
-        launch_at_login: native,
-        menu_bar_toggle: native,
-        accessibility_permission: native,
-        screen_recording_permission: native,
-        full_disk_access_permission: native,
-        primary_modifier: if macos { "meta" } else { "control" },
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    {
+        let macos = cfg!(target_os = "macos");
+        let native = macos && !cfg!(feature = "portable-ui");
+        Capabilities {
+            platform: if macos {
+                "macos"
+            } else if cfg!(target_os = "windows") {
+                "windows"
+            } else if cfg!(target_os = "linux") {
+                "linux"
+            } else {
+                "other"
+            },
+            native_history: native,
+            native_chrome: native,
+            native_material: native,
+            global_shortcuts: native,
+            selection: native,
+            image_ocr: native,
+            screenshot_translation: native,
+            apple_translation: crate::translation::apple_available(),
+            clipboard_write: native,
+            auto_paste: native,
+            clipboard_open_target: native,
+            clipboard_drag: native,
+            launch_at_login: native,
+            menu_bar_toggle: native,
+            accessibility_permission: native,
+            screen_recording_permission: native,
+            full_disk_access_permission: native,
+            primary_modifier: if macos { "meta" } else { "control" },
+        }
     }
 }
 
@@ -339,9 +349,16 @@ mod tests {
     #[test]
     fn capabilities_gate_native_features_by_platform_and_portable_feature() {
         let caps = super::capabilities();
-        let expected_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
-        assert_eq!(caps.menu_bar_toggle, expected_native);
-        assert_eq!(caps.clipboard_write, expected_native);
-        assert_eq!(caps.full_disk_access_permission, expected_native);
+        let expected_macos_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
+        let expected_desktop_native =
+            cfg!(any(target_os = "macos", target_os = "windows")) && !cfg!(feature = "portable-ui");
+        assert_eq!(caps.menu_bar_toggle, expected_macos_native);
+        assert_eq!(caps.global_shortcuts, expected_desktop_native);
+        assert_eq!(caps.image_ocr, expected_desktop_native);
+        assert_eq!(caps.clipboard_write, expected_desktop_native);
+        assert_eq!(caps.auto_paste, expected_desktop_native);
+        assert_eq!(caps.clipboard_open_target, expected_desktop_native);
+        assert_eq!(caps.launch_at_login, expected_desktop_native);
+        assert_eq!(caps.full_disk_access_permission, expected_macos_native);
     }
 }

@@ -512,14 +512,23 @@ pub fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), St
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[allow(dead_code)]
 pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     portable_image_dimensions(bytes)
 }
 
-#[cfg(all(any(not(target_os = "macos"), feature = "portable-ui"), test))]
+#[cfg(all(
+    any(not(target_os = "macos"), feature = "portable-ui"),
+    any(test, all(target_os = "windows", not(feature = "portable-ui")))
+))]
 pub fn image_dimensions_from_path(path: &std::path::Path) -> Result<(u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|_| "clipboard_image_invalid")?;
-    image_dimensions_from_file(&file)
+    let header_result = image_dimensions_from_file(&file);
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if header_result.is_err() && !nami::clipboard::is_svg_path(path) {
+        return super::wic_image_dimensions_from_path(path);
+    }
+    header_result
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]

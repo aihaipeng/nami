@@ -13,6 +13,40 @@ pub fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Atomically replaces `to` with `from`, overwriting any existing file at `to` on all platforms.
+pub fn replace_file_atomic(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let from_w: Vec<u16> = from
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to_w: Vec<u16> = to
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from_w.as_ptr()),
+                PCWSTR(to_w.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|_| std::io::Error::last_os_error())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(from, to)
+    }
+}
+
 /// Restricts WebView navigations to Nami's bundled app origins and `about:blank`
 /// (plus the local Vite dev server in debug builds).
 pub fn is_allowed_app_navigation(url: &tauri::Url) -> bool {
@@ -52,6 +86,20 @@ mod tests {
         assert!(mutex.is_poisoned());
         let guard = lock_or_recover(&mutex);
         assert_eq!(*guard, 42);
+    }
+
+    #[test]
+    fn replace_file_atomic_overwrites_existing_target() {
+        let dir = std::env::temp_dir().join(format!("nami-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("temp.txt");
+        let dst = dir.join("target.txt");
+        std::fs::write(&dst, b"old").unwrap();
+        std::fs::write(&src, b"new").unwrap();
+        super::replace_file_atomic(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        assert!(!src.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

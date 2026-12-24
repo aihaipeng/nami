@@ -361,17 +361,21 @@ pub(crate) struct ClipboardOptions {
 impl Default for ClipboardOptions {
     fn default() -> Self {
         Self {
-            excluded_apps: [
-                ("com.apple.Passwords", "Passwords"),
-                ("com.apple.keychainaccess", "Keychain Access"),
-            ]
-            .into_iter()
-            .map(|(bundle_id, name)| ExcludedApp {
-                bundle_id: bundle_id.into(),
-                name: name.into(),
-                icon_data_url: None,
-            })
-            .collect(),
+            excluded_apps: if cfg!(target_os = "macos") {
+                [
+                    ("com.apple.Passwords", "Passwords"),
+                    ("com.apple.keychainaccess", "Keychain Access"),
+                ]
+                .into_iter()
+                .map(|(bundle_id, name)| ExcludedApp {
+                    bundle_id: bundle_id.into(),
+                    name: name.into(),
+                    icon_data_url: None,
+                })
+                .collect()
+            } else {
+                Vec::new()
+            },
             ignored_pasteboard_types: nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
                 .into_iter()
                 .map(str::to_owned)
