@@ -3,7 +3,13 @@ use crate::{clipboard_runtime, platform, AppState};
 use nami::clipboard::ClipboardPage;
 use nami::clipboard::MAX_IMAGE_BYTES;
 use nami::sieve_cache::SieveCache;
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -25,15 +31,36 @@ pub(crate) enum ImagePreviewFit {
     Contain,
     Cover { trim_transparent: bool },
 }
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 const MAX_THUMB_CACHE_FILES: usize = 512;
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 const PORTABLE_THUMB_PASSTHROUGH_MAX_BYTES: usize = 16 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 const JPEG_SIGNATURE: &[u8; 3] = &[0xFF, 0xD8, 0xFF];
 const SVG_PREVIEW_CSP: &str =
     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
@@ -65,7 +92,13 @@ static SOURCE_APP_META_CACHE: std::sync::OnceLock<Mutex<SieveCache<i64, serde_js
     std::sync::OnceLock::new();
 static FILE_ICON_MEDIA_CACHE: std::sync::OnceLock<Mutex<SieveCache<String, Vec<u8>>>> =
     std::sync::OnceLock::new();
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 static THUMB_PRUNE_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -269,7 +302,13 @@ pub(crate) fn thumb_cache_dir(app: &AppHandle) -> Option<PathBuf> {
         .map(|root| root.join("clipboard-thumbs"))
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn ensure_thumb_dir(directory: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(directory)?;
     #[cfg(unix)]
@@ -294,7 +333,13 @@ fn extract_stored_image_hash(relative: &str) -> Option<&str> {
     }
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn fit_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) -> u32 {
     let Some(max_h) = max_h else {
         return max_w;
@@ -310,7 +355,13 @@ fn fit_box_max_pixels(orig_w: u32, orig_h: u32, max_w: u32, max_h: Option<u32>) 
     target_w.max(target_h).clamp(1, max_w)
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn cache_dim_suffix(max_w: u32, max_h: Option<u32>, fit: ImagePreviewFit) -> String {
     match fit {
         ImagePreviewFit::Cover {
@@ -326,7 +377,13 @@ fn cache_dim_suffix(max_w: u32, max_h: Option<u32>, fit: ImagePreviewFit) -> Str
     }
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn stored_image_cache_key(
     relative: &str,
     max_w: u32,
@@ -338,7 +395,13 @@ fn stored_image_cache_key(
     Some(format!("img_{hash}_{dims}.png"))
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn file_thumb_hash(path: &Path, metadata: &std::fs::Metadata) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"file-thumb\0");
@@ -354,7 +417,13 @@ fn file_thumb_hash(path: &Path, metadata: &std::fs::Metadata) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn file_image_cache_key(
     path: &Path,
     metadata: &std::fs::Metadata,
@@ -367,14 +436,26 @@ fn file_image_cache_key(
     format!("file_{hash}_{dims}.png")
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn cache_key_stem(key: &str) -> &str {
     key.strip_suffix(".png")
         .or_else(|| key.strip_suffix(".jpg"))
         .unwrap_or(key)
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn read_cached_image_file(directory: &Path, filename: &str, signature: &[u8]) -> Option<Vec<u8>> {
     let path = directory.join(filename);
     let metadata = std::fs::symlink_metadata(&path).ok()?;
@@ -385,7 +466,10 @@ fn read_cached_image_file(directory: &Path, filename: &str, signature: &[u8]) ->
     bytes.starts_with(signature).then_some(bytes)
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 fn read_cached_preview(directory: &Path, key: &str) -> Option<(Vec<u8>, &'static str)> {
     let stem = cache_key_stem(key);
     if let Some(bytes) = read_cached_image_file(directory, &format!("{stem}.jpg"), JPEG_SIGNATURE) {
@@ -400,14 +484,38 @@ fn read_cached_png(directory: &Path, key: &str) -> Option<Vec<u8>> {
     read_cached_image_file(directory, key, PNG_SIGNATURE)
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 const THUMB_PRUNE_INTERVAL: usize = 16;
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 const THUMB_PRUNE_LARGE_WRITE_BYTES: usize = 1024 * 1024;
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 static THUMB_CACHE_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn write_cached_preview(directory: &Path, key: &str, bytes: &[u8], mime: &str) {
     let (ext, valid) = match mime {
         "image/jpeg" => ("jpg", bytes.starts_with(JPEG_SIGNATURE)),
@@ -424,7 +532,7 @@ fn write_cached_preview(directory: &Path, key: &str, bytes: &[u8], mime: &str) {
     let target = directory.join(&filename);
     let temp = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
     if std::fs::write(&temp, bytes).is_ok() {
-        if std::fs::rename(&temp, &target).is_err() {
+        if nami::replace_file_atomic(&temp, &target).is_err() {
             let _ = std::fs::remove_file(&temp);
         } else {
             let count = THUMB_CACHE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -439,7 +547,13 @@ fn write_cached_preview(directory: &Path, key: &str, bytes: &[u8], mime: &str) {
     }
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn schedule_thumb_cache_prune(directory: &Path) {
     struct ThumbPruneGuard;
     impl Drop for ThumbPruneGuard {
@@ -467,7 +581,13 @@ fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     write_cached_preview(directory, key, bytes, "image/png");
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
@@ -569,7 +689,13 @@ pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths:
     }
 }
 
-#[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
 pub(crate) fn remove_file_thumbs_for_paths_in(directory: &Path, paths: &[PathBuf]) {
     let hashes: std::collections::HashSet<String> = paths
         .iter()
@@ -601,13 +727,25 @@ pub(crate) fn remove_file_thumbs_for_paths(app: &AppHandle, paths: Vec<PathBuf>)
     if paths.is_empty() {
         return;
     }
-    #[cfg(any(all(target_os = "macos", not(feature = "portable-ui")), test))]
+    #[cfg(any(
+        all(
+            any(target_os = "macos", target_os = "windows"),
+            not(feature = "portable-ui")
+        ),
+        test
+    ))]
     if let Some(directory) = thumb_cache_dir(app) {
         drop(tauri::async_runtime::spawn_blocking(move || {
             remove_file_thumbs_for_paths_in(&directory, &paths);
         }));
     }
-    #[cfg(all(any(not(target_os = "macos"), feature = "portable-ui"), not(test)))]
+    #[cfg(all(
+        any(
+            not(any(target_os = "macos", target_os = "windows")),
+            feature = "portable-ui"
+        ),
+        not(test)
+    ))]
     let _ = (app, paths);
 }
 
@@ -1020,7 +1158,10 @@ pub(crate) async fn load_image_preview_payload(
     }
     // Fast path: serve warm disk thumbnail hits under the 8-permit non-image semaphore so
     // two slow uncached ImageIO decodes never stall cached cards in the viewport.
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     let precomputed = if let Some(dir) = cache_dir.clone() {
         let fast_source = source.clone();
         let fast_permit = non_image_media_semaphore()
@@ -1057,7 +1198,10 @@ pub(crate) async fn load_image_preview_payload(
         return Err("clipboard_file_unavailable".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows"),
+            not(feature = "portable-ui")
+        ))]
         {
             load_preview_payload_with_cache_and_precomputed(
                 &root,
@@ -1070,7 +1214,10 @@ pub(crate) async fn load_image_preview_payload(
                 precomputed,
             )
         }
-        #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+        #[cfg(any(
+            not(any(target_os = "macos", target_os = "windows")),
+            feature = "portable-ui"
+        ))]
         {
             load_preview_payload_with_cache(
                 &root,
@@ -1105,7 +1252,10 @@ pub(crate) async fn load_image_preview(
     .map(|payload| payload.bytes)
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 fn passthrough_web_raster(bytes: Vec<u8>) -> Result<PreviewPayload, String> {
     let mime = nami::clipboard::detect_web_raster_mime(&bytes).ok_or("clipboard_image_invalid")?;
     let (w, h) = platform::image_dimensions(&bytes)?;
@@ -1119,20 +1269,29 @@ fn passthrough_web_raster(bytes: Vec<u8>) -> Result<PreviewPayload, String> {
     })
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 #[derive(Default)]
 struct PrecomputedPreviewLookup {
     cache_key: Option<String>,
     local_metadata: Option<std::fs::Metadata>,
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 enum FastPreviewLookup {
     Hit(PreviewPayload),
     Miss(PrecomputedPreviewLookup),
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 fn try_read_cached_preview_fast(
     cache_dir: &Path,
     source: &PreviewSource,
@@ -1174,7 +1333,11 @@ fn try_read_cached_preview_fast(
     FastPreviewLookup::Miss(precomputed)
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui", test))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui",
+    test
+))]
 fn load_preview_payload_with_cache(
     root: &Path,
     cache_dir: Option<&Path>,
@@ -1184,7 +1347,10 @@ fn load_preview_payload_with_cache(
     max_height: Option<u32>,
     fit: ImagePreviewFit,
 ) -> Result<PreviewPayload, String> {
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     {
         load_preview_payload_with_cache_and_precomputed(
             root,
@@ -1197,7 +1363,10 @@ fn load_preview_payload_with_cache(
             PrecomputedPreviewLookup::default(),
         )
     }
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     {
         let _ = (verified_cache, cache_dir, max_pixels, fit);
         match source {
@@ -1224,7 +1393,10 @@ fn load_preview_payload_with_cache(
     }
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 #[allow(clippy::too_many_arguments)]
 fn load_preview_payload_with_cache_and_precomputed(
     root: &Path,

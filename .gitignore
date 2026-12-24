@@ -44,3 +44,6 @@ __pycache__/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+
+# Large offline OCR model bundle (generated via tools/prepare-ocr-models.ts)
+/src-tauri/resources/ocr-models/
