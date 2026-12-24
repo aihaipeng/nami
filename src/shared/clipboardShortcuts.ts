@@ -220,6 +220,11 @@ export function isClipboardClearHistoryKey(event: KeyboardEvent, primaryModifier
     && (event.code === 'Backspace' || event.key === 'Backspace');
 }
 
+export function isQuickPasteModifier(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
+  const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return primary && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+}
+
 export function isClipboardCopyKey(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
   const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return primary && !event.altKey && !event.shiftKey

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeftRight, ChevronDown, CircleCheck, ClipboardPaste, Globe, Maximize2, X } from 'lucide-react';
-import type { MessageKey, Translate } from '../shared/i18n';
+import type { MessageKey } from '../shared/i18n';
 import type { ViewProps } from '../App';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
 import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
@@ -50,148 +50,34 @@ import {
   type ClipboardResult,
   type TranslationLane,
   type TranslationPreferences,
-  type TranslationResultItem,
 } from '../shared/contracts';
 import { HistoryIcon } from './HistoryIcon';
-
-const EMPTY_PICKER_ITEMS: readonly { code: string; name: string; hint?: string; searchText?: string }[] = Object.freeze([]);
-const EMPTY_SHORTCUT_GROUPS: readonly ShortcutGroup[] = Object.freeze([]);
-
-type Popup = 'detailLanguage' | 'engine';
-type TextResultItem = 'primary' | 'secondary' | 'source';
-type ResultItem = TranslationResultItem;
-type ScreenshotOcrStatus = 'pending' | 'ready' | 'empty' | 'failed';
-type ScreenshotSession = {
-  id: string;
-  width: number;
-  height: number;
-  sizeBytes?: number;
-  capturedAtMs: number;
-  ocrStatus: ScreenshotOcrStatus;
-  ocrError?: string | null;
-};
-type SelectionTakeContext = {
-  text: string;
-  error: string | null;
-  presentationId?: number;
-  screenshot?: {
-    id: string;
-    width: number;
-    height: number;
-    sizeBytes?: number;
-    capturedAtMs?: number;
-    ocrStatus: ScreenshotOcrStatus;
-  } | null;
-};
-type ScreenshotOcrReadyPayload = {
-  id: string;
-  status: 'ready' | 'empty' | 'failed';
-  text?: string | null;
-  error?: string | null;
-};
-
-function firstVisibleResultItem(order: readonly ResultItem[], isScreenshotMode: boolean): ResultItem {
-  return visibleTranslationResultOrder(order, isScreenshotMode)[0];
-}
-
-function selectionErrorMessage(error: string | null | undefined, t: Translate): string | null {
-  if (!error) return null;
-  if (error === 'permission_required') return t('selectionPermissionRequired');
-  if (error === 'screen_recording_permission_required') return t('screenshotPermissionRequired');
-  if (error === 'selection_copy_no_change') return t('selectionCopyDisabled');
-  return t('selectionUnavailable');
-}
-const CONTEXT_MENU_LABEL_KEYS: Record<TextResultItem, { paste: MessageKey; copy: MessageKey; switchLanguage: MessageKey }> = {
-  primary: {
-    paste: 'translationMenuPastePrimary',
-    copy: 'translationMenuCopyPrimary',
-    switchLanguage: 'translationMenuSwitchPrimaryLanguage',
-  },
-  secondary: {
-    paste: 'translationMenuPasteSecondary',
-    copy: 'translationMenuCopySecondary',
-    switchLanguage: 'translationMenuSwitchSecondaryLanguage',
-  },
-  source: {
-    paste: 'translationMenuPasteSource',
-    copy: 'translationMenuCopySource',
-    switchLanguage: 'translationMenuSwitchSourceLanguage',
-  },
-};
-const ROW_DBLCLICK_SUPPRESS_MS = 600;
-const SHORTCUTS_CLOSE_MS = 120;
-const SOURCE_DRAG_MOVE_THRESHOLD = 3;
-const SOURCE_DRAG_MEASURE_MAX_CHARS = 4_000;
-const AUTO_TRANSLATE_DELAY_MS = 450;
-let sourceMeasure: CanvasRenderingContext2D | null | undefined;
-
-function sourcePrefixWidth(font: string, prefix: string) {
-  if (sourceMeasure === undefined) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1;
-    canvas.height = 1;
-    sourceMeasure = canvas.getContext('2d');
-  }
-  if (!sourceMeasure) return prefix.length;
-  sourceMeasure.font = font;
-  return sourceMeasure.measureText(prefix).width;
-}
-
-const PREVIEW_SINGLE_LINE_MAX_CHARS = 256;
-
-function previewSingleLine(text: string): string {
-  const sample = text.length > PREVIEW_SINGLE_LINE_MAX_CHARS
-    ? text.slice(0, PREVIEW_SINGLE_LINE_MAX_CHARS)
-    : text;
-  return sample.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
-}
-
-function resolveTargetRowPreview(
-  showOcrEmpty: boolean,
-  errored: boolean,
-  pending: boolean,
-  visible: boolean,
-  text: string,
-  failedLabel: string,
-  loadingLabel: string,
-): string {
-  if (showOcrEmpty) return '—';
-  if (errored) return failedLabel;
-  if (pending) return loadingLabel;
-  return visible ? previewSingleLine(text) : '';
-}
-
-function formatScreenshotTime(epochMs: number): string {
-  const date = new Date(epochMs);
-  if (Number.isNaN(date.getTime())) return '';
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-function formatScreenshotSize(bytes?: number): string {
-  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
-  if (bytes < 1024) return `${Math.round(bytes).toLocaleString('en')} B`;
-  return bytes < 1024 * 1024
-    ? `${(bytes / 1024).toLocaleString('en', { maximumFractionDigits: 1 })} KB`
-    : `${(bytes / (1024 * 1024)).toLocaleString('en', { maximumFractionDigits: 1 })} MB`;
-}
-
-function formatScreenshotMeta(shot: ScreenshotSession): string {
-  const parts: string[] = [];
-  if (shot.width > 0 && shot.height > 0) parts.push(`${shot.width}×${shot.height}`);
-  const size = formatScreenshotSize(shot.sizeBytes);
-  if (size) parts.push(size);
-  return parts.join(' · ');
-}
-
-function screenshotMediaUrl(id: string): string {
-  const base = typeof window !== 'undefined'
-    && window.location.protocol === 'http:'
-    && window.location.hostname.endsWith('.localhost')
-    ? 'http://nami-media.localhost'
-    : 'nami-media://localhost';
-  return `${base}/translation-screenshot/${encodeURIComponent(id)}`;
-}
+import { TranslationEmptyArt } from './TranslationEmptyArt';
+import { TranslationLanguageSummary, TranslationScreenshotStage } from './TranslationSubviews';
+import {
+  AUTO_TRANSLATE_DELAY_MS,
+  CONTEXT_MENU_LABEL_KEYS,
+  EMPTY_PICKER_ITEMS,
+  EMPTY_SHORTCUT_GROUPS,
+  formatScreenshotMeta,
+  formatScreenshotTime,
+  firstVisibleResultItem,
+  previewSingleLine,
+  resolveTargetRowPreview,
+  ROW_DBLCLICK_SUPPRESS_MS,
+  selectionErrorMessage,
+  SHORTCUTS_CLOSE_MS,
+  SOURCE_DRAG_MEASURE_MAX_CHARS,
+  SOURCE_DRAG_MOVE_THRESHOLD,
+  sourcePrefixWidth,
+  type Popup,
+  type ResultItem,
+  type ScreenshotOcrReadyPayload,
+  type ScreenshotOcrStatus,
+  type ScreenshotSession,
+  type SelectionTakeContext,
+  type TextResultItem,
+} from './translationHelpers';
 
 export function Translation({ t, snapshot, command, native, activity }: ViewProps) {
   const [draft, setDraft] = useState('');
@@ -2654,62 +2540,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                   </button>
                 ))}
               </div>
-              <div className="translation-language-summary" aria-label={t('settingsLanguages')} data-tauri-drag-region="deep">
-                <div className="translation-language-summary-row" data-side="source">
-                  <span className="translation-language-summary-label">{t('translateMetaSource')}</span>
-                  <span className="translation-language-summary-pills">
-                    {source === 'auto' ? (
-                      <>
-                        <span className="translation-language-pill" data-tone="auto">{t('autoDetect')}</span>
-                        {detectedSource && (
-                          <span
-                            className="translation-language-pill"
-                            data-tone="detected"
-                            data-tooltip={languageName(detectedSource, t)}
-                            data-tooltip-side="top"
-                            data-tooltip-overflow="true"
-                          >{languageName(detectedSource, t)}</span>
-                        )}
-                      </>
-                    ) : (
-                      <span
-                        className="translation-language-pill"
-                        data-tone="detected"
-                        data-unavailable={!sourceSupported || undefined}
-                        data-tooltip={sourceLabel}
-                        data-tooltip-side="top"
-                        data-tooltip-overflow="true"
-                      >{sourceLabel}</span>
-                    )}
-                  </span>
-                </div>
-                <div className="translation-language-summary-row" data-side="primary">
-                  <span className="translation-language-summary-label">{t('primaryLanguage')}</span>
-                  <span className="translation-language-summary-pills">
-                    <span
-                      className="translation-language-pill"
-                      data-tone="primary"
-                      data-unavailable={!primarySupported || undefined}
-                      data-tooltip={primaryLabel}
-                      data-tooltip-side="top"
-                      data-tooltip-overflow="true"
-                    >{primaryLabel}</span>
-                  </span>
-                </div>
-                <div className="translation-language-summary-row" data-side="secondary">
-                  <span className="translation-language-summary-label">{t('secondaryLanguage')}</span>
-                  <span className="translation-language-summary-pills">
-                    <span
-                      className="translation-language-pill"
-                      data-tone="secondary"
-                      data-unavailable={!secondarySupported || undefined}
-                      data-tooltip={secondaryLabel}
-                      data-tooltip-side="top"
-                      data-tooltip-overflow="true"
-                    >{secondaryLabel}</span>
-                  </span>
-                </div>
-              </div>
+              <TranslationLanguageSummary
+                t={t}
+                source={source}
+                detectedSource={detectedSource}
+                sourceSupported={sourceSupported}
+                sourceLabel={sourceLabel}
+                primarySupported={primarySupported}
+                primaryLabel={primaryLabel}
+                secondarySupported={secondarySupported}
+                secondaryLabel={secondaryLabel}
+              />
             </aside>
             <div className="translation-detail history-panel" data-translate-view="true">
               <header className="translation-detail-toolbar" data-tauri-drag-region>
@@ -2836,37 +2677,14 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                 onNearEnd={() => {}}
               >
                 <div className="clipboard-translate-result" role="region" aria-busy={activeColumnPending || undefined} aria-label={activeItem === 'image' ? t('clipboardImage') : activeItem === 'source' ? t('sourceLabel') : activeItem === 'secondary' ? t('secondaryLanguage') : t('primaryLanguage')}>
-                  {activeItem === 'image' && screenshot ? (() => {
-                    const screenshotImg = (
-                      <img
-                        src={screenshotMediaUrl(screenshot.id)}
-                        width={screenshot.width}
-                        height={screenshot.height}
-                        decoding="async"
-                        draggable={false}
-                        alt={t('clipboardImage')}
-                      />
-                    );
-                    return (
-                      <div className="translation-screenshot-stage">
-                        {capabilities.nativeChrome ? (
-                          <button
-                            type="button"
-                            className="translation-screenshot-trigger"
-                            data-tauri-drag-region="false"
-                            aria-label={t('translationScreenshotZoom')}
-                            onClick={() => { void enlargeScreenshot(); }}
-                          >
-                            {screenshotImg}
-                          </button>
-                        ) : (
-                          <div className="translation-screenshot-frame" data-tauri-drag-region="false">
-                            {screenshotImg}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })() : (
+                  {activeItem === 'image' && screenshot ? (
+                    <TranslationScreenshotStage
+                      screenshot={screenshot}
+                      nativeChrome={capabilities.nativeChrome}
+                      t={t}
+                      onEnlarge={() => { void enlargeScreenshot(); }}
+                    />
+                  ) : (
                     <>
                       {displayedText && <div className="clipboard-detail-text" data-tauri-drag-region="false">{displayedText}</div>}
                       {activeColumnPending && <div className="translation-detail-skeleton" aria-label={t(ocrPending ? 'clipboardImageOcrLoading' : 'translationLoading')} data-state="loading" data-tauri-drag-region="false">
@@ -2993,13 +2811,4 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       </section>
     </div>
   </div>;
-}
-
-function TranslationEmptyArt() {
-  return <svg className="translation-empty-art" viewBox="0 0 78 60" fill="none" aria-hidden="true">
-    <rect x="10" y="9" width="38" height="30" rx="6" fill="hsl(var(--foreground) / .06)" stroke="hsl(var(--foreground) / .14)" strokeWidth="1.2" />
-    <path d="M18 19H38M18 25H32M18 31H26" stroke="hsl(var(--foreground) / .28)" strokeWidth="2" strokeLinecap="round" />
-    <rect x="30" y="21" width="38" height="30" rx="6" fill="hsl(var(--background) / .72)" stroke="hsl(var(--foreground) / .24)" strokeWidth="1.3" />
-    <path d="M40 31H56M48 27.5V31M43 31C43.5 36.5 47.5 40.5 53 42.5M53 31C52 36.5 48 40.5 42.5 42.5" stroke="hsl(var(--foreground) / .48)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>;
 }
