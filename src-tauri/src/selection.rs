@@ -509,6 +509,7 @@ async fn capture_text(
 pub fn show_blank(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     nami::lock_or_recover(&state.selection_origin).take();
+    state.capture_pending_window_anchor(app, nami::model::WindowKind::Translation, true);
     state.standalone_translation.clear();
     let revision = state.selection_revision.fetch_add(1, Ordering::SeqCst) + 1;
     queue_input(

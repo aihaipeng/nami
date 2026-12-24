@@ -3,7 +3,7 @@ import { Settings } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { bookmarkColorVar, type BookmarkGroup } from './bookmarks';
 import { clipboardClearHistoryBinding, clipboardPanelShortcuts, clipboardShortcutAvailable, clipboardShortcutLabels, isClipboardCopyBindingTaken, sharedRecordActions, type ClipboardRecordAction } from './clipboardShortcuts';
-import { translationShortcutEnabled } from './contracts';
+import { hasGlobalShortcuts, translationShortcutEnabled } from './contracts';
 import { ariaKeyShortcuts, editsText, globalTranslationActions, keycapLabels, matchesBinding, recordWindowActions, sameBinding, shortcutTitles, type ShortcutAction } from './shortcuts';
 import type { ClipboardKind } from '../clipboard/useClipboard';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -454,16 +454,18 @@ export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command,
       return binding && translationShortcutEnabled(preferences, action) && !local.some((item) => item.binding && sameBinding(item.binding, binding))
         ? [{ action, binding }] : [];
     });
+    const canGlobalShortcuts = hasGlobalShortcuts(capabilities);
     const contextual = clipboard
-      ? snapshot.clipboardShortcutEnabled && snapshot.clipboardBinding && capabilities.selection && native && !snapshot.storageError
+      ? snapshot.clipboardShortcutEnabled && snapshot.clipboardBinding && canGlobalShortcuts && native && !snapshot.storageError
         ? [{ label: 'clipboardOpenHistory' as const, binding: snapshot.clipboardBinding }] : []
-      : (capabilities.selection ? globalTranslationActions : []).flatMap((action) => {
+      : (canGlobalShortcuts ? globalTranslationActions : []).flatMap((action) => {
+        if (action === 'screenshotTranslation' && !capabilities.screenshotTranslation) return [];
         const binding = preferences.shortcuts[action];
         return binding && translationShortcutEnabled(preferences, action)
           ? [{ label: shortcutTitles[action], binding }] : [];
       });
     return { panelShortcuts: allPanelShortcuts, localShortcuts: local, shortcuts: windowShortcuts, contextualShortcuts: contextual };
-  }, [snapshot, native, clipboard, preferences, capabilities.selection]);
+  }, [snapshot, native, clipboard, preferences, capabilities]);
   const keyLabels = (binding: Parameters<typeof keycapLabels>[0]) => keycapLabels(binding, capabilities.platform === 'macos', t);
   // Registered once per activation. Holding Command re-renders the panel during the same key dispatch, and a
   // listener removed mid-dispatch never runs for that key in WebKit.

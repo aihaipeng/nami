@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+use crate::model::PanelFrame;
 use crate::{
     model::{
         compute_clipboard_detail_side, ClipboardDetailSide, ScreenRect, WindowState,
@@ -7,10 +9,59 @@ use crate::{
     platform, AppState,
 };
 use std::sync::atomic::Ordering;
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64},
+    Mutex, OnceLock,
+};
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
     Window, WindowEvent,
 };
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+static CLIPBOARD_MOTION_REV: AtomicU64 = AtomicU64::new(0);
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+static CLIPBOARD_ANIMATING: AtomicBool = AtomicBool::new(false);
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+static CLIPBOARD_MOTION_STATE: OnceLock<Mutex<Option<(PanelFrame, PanelFrame)>>> = OnceLock::new();
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+fn clipboard_motion_state() -> &'static Mutex<Option<(PanelFrame, PanelFrame)>> {
+    CLIPBOARD_MOTION_STATE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+fn cancel_clipboard_motion() {
+    CLIPBOARD_MOTION_REV.fetch_add(1, Ordering::SeqCst);
+    CLIPBOARD_ANIMATING.store(false, Ordering::SeqCst);
+    *nami::lock_or_recover(clipboard_motion_state()) = None;
+}
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+pub fn install_windows_startup(app: &AppHandle) {
+    let reopen_app = app.clone();
+    platform::set_reopen_observer(move || {
+        let main_app = reopen_app.clone();
+        let _ = reopen_app.run_on_main_thread(move || {
+            if let Err(code) = show(&main_app, "clipboard") {
+                eprintln!("Nami reopen clipboard: {code}");
+            }
+        });
+    });
+    let start_hidden = std::env::args().any(|arg| arg == "--background");
+    if !start_hidden {
+        let startup_app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let main_app = startup_app.clone();
+            let _ = startup_app.run_on_main_thread(move || {
+                if let Err(code) = show(&main_app, "clipboard") {
+                    eprintln!("Nami startup show clipboard: {code}");
+                }
+            });
+        });
+    }
+}
 
 #[allow(dead_code)]
 pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
@@ -39,7 +90,22 @@ pub fn sync_settings_title(app: &AppHandle) {
     }
 }
 
-pub fn sync_settings_background(_app: &AppHandle) {}
+pub fn sync_settings_background(app: &AppHandle) {
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        let mode = *nami::lock_or_recover(&app.state::<AppState>().appearance);
+        for label in ["clipboard", "translation"] {
+            if let Some(window) = app.get_window(label) {
+                platform::apply_floating_window_chrome(&window, mode);
+            }
+        }
+        if let Some(window) = app.get_window("settings") {
+            platform::apply_settings_window_chrome(&window, mode);
+        }
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = app;
+}
 
 pub fn sync_theme(_app: &AppHandle) {}
 
@@ -129,6 +195,11 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         }
         _ => return Err("invalid_argument".into()),
     };
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    let frameless_floating = label != "settings";
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let frameless_floating = false;
+
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .on_navigation(crate::is_allowed_app_navigation)
         .title(if label == "settings" {
@@ -138,8 +209,10 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         })
         .inner_size(width, height)
         .min_inner_size(min_w, min_h)
-        .decorations(true)
-        .transparent(false)
+        .decorations(!frameless_floating)
+        .transparent(frameless_floating)
+        .shadow(true)
+        .skip_taskbar(frameless_floating)
         .visible(false)
         .focused(false)
         .center();
@@ -150,6 +223,15 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     };
     let window = builder.build().map_err(|_| "window_create")?;
     let window = window.as_ref().window();
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        let mode = *nami::lock_or_recover(&app.state::<AppState>().appearance);
+        if frameless_floating {
+            platform::apply_floating_window_chrome(&window, mode);
+        } else {
+            platform::apply_settings_window_chrome(&window, mode);
+        }
+    }
     if label == "settings" {
         app.state::<AppState>()
             .settings_ready
@@ -192,14 +274,31 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 Ok(())
             }
             WindowEvent::Resized(size) if label == "clipboard" => {
+                #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+                if CLIPBOARD_ANIMATING.load(Ordering::SeqCst) {
+                    return;
+                }
                 if let Some(window) = handle.get_window("clipboard") {
                     let scale = window.scale_factor().unwrap_or(1.0);
                     let logical = size.to_logical::<f64>(scale);
                     let state = handle.state::<AppState>();
-                    let mut windows = nami::lock_or_recover(&state.windows);
-                    windows.resize_clipboard_width(logical.width);
-                    windows.resize_clipboard_height(logical.height);
-                    drop(windows);
+                    let (saved_w, saved_detail, saved_h) = {
+                        let mut windows = nami::lock_or_recover(&state.windows);
+                        windows.resize_clipboard_width(logical.width);
+                        windows.resize_clipboard_height(logical.height);
+                        (
+                            windows.clipboard_width,
+                            windows
+                                .right_visible()
+                                .then_some(windows.clipboard_detail_width),
+                            windows.clipboard_target_height(),
+                        )
+                    };
+                    platform::save_history_width(saved_w);
+                    if let Some(detail_w) = saved_detail {
+                        platform::save_clipboard_detail_width(detail_w);
+                    }
+                    platform::save_clipboard_height(saved_h);
                     emit_state(&handle)
                 } else {
                     Ok(())
@@ -210,11 +309,22 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                     let scale = window.scale_factor().unwrap_or(1.0);
                     let logical = size.to_logical::<f64>(scale);
                     let state = handle.state::<AppState>();
-                    let mut windows = nami::lock_or_recover(&state.windows);
-                    if windows.standalone_translation_visible {
-                        windows.resize_translation_size(logical.width, logical.height);
+                    let saved = {
+                        let mut windows = nami::lock_or_recover(&state.windows);
+                        if windows.standalone_translation_visible {
+                            windows.resize_translation_size(logical.width, logical.height);
+                            Some((
+                                windows.translation_width,
+                                windows.translation_target_height(),
+                            ))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((w, h)) = saved {
+                        platform::save_translation_width(w);
+                        platform::save_translation_height(h);
                     }
-                    drop(windows);
                     emit_state(&handle)
                 } else {
                     Ok(())
@@ -274,19 +384,125 @@ fn visible_clipboard_width(state: &WindowState) -> f64 {
     }
 }
 
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+#[allow(clippy::too_many_arguments)]
+fn start_windows_clipboard_spring(
+    app: &AppHandle,
+    window: &Window,
+    start_frame: PanelFrame,
+    start_velocity: PanelFrame,
+    target_frame: PanelFrame,
+    left_detail: bool,
+    closing: bool,
+    origin_y_phys: i32,
+    height_logical: f64,
+    extra_w_phys: i32,
+    extra_h_phys: i32,
+    scale: f64,
+    final_min_width: f64,
+    final_min_height: f64,
+    final_max_width: Option<f64>,
+) -> Result<(), String> {
+    window
+        .set_min_size(Some(LogicalSize::new(
+            CLIPBOARD_MIN_WIDTH,
+            final_min_height,
+        )))
+        .map_err(|_| "window_geometry")?;
+    window
+        .set_max_size::<LogicalSize<f64>>(None)
+        .map_err(|_| "window_geometry")?;
+
+    let rev = CLIPBOARD_MOTION_REV.fetch_add(1, Ordering::SeqCst) + 1;
+    CLIPBOARD_ANIMATING.store(true, Ordering::SeqCst);
+    *nami::lock_or_recover(clipboard_motion_state()) = Some((start_frame, start_velocity));
+
+    let app_handle = app.clone();
+    std::thread::Builder::new()
+        .name("nami-clipboard-spring".into())
+        .spawn(move || {
+            let began = std::time::Instant::now();
+            loop {
+                platform::wait_vsync_frame();
+                if CLIPBOARD_MOTION_REV.load(Ordering::SeqCst) != rev {
+                    return;
+                }
+                let elapsed = began.elapsed().as_secs_f64();
+                let (sample, speed) =
+                    start_frame.spring_for_side(target_frame, start_velocity, elapsed, left_detail);
+                let settled = sample.settled(target_frame, speed) || elapsed >= 0.45;
+                let frame = if settled { target_frame } else { sample };
+                *nami::lock_or_recover(clipboard_motion_state()) =
+                    if settled { None } else { Some((frame, speed)) };
+
+                let phys_x = (frame.left * scale).round() as i32;
+                let phys_w =
+                    ((frame.clipboard + frame.right) * scale).round() as i32 + extra_w_phys;
+                let phys_h = (height_logical * scale).round() as i32 + extra_h_phys;
+
+                let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel::<()>(1);
+                let main_app = app_handle.clone();
+                if app_handle
+                    .run_on_main_thread(move || {
+                        if CLIPBOARD_MOTION_REV.load(Ordering::SeqCst) == rev {
+                            if let Some(win) = main_app.get_window("clipboard") {
+                                platform::set_window_frame_atomic(
+                                    &win,
+                                    phys_x,
+                                    origin_y_phys,
+                                    phys_w,
+                                    phys_h,
+                                );
+                                if settled {
+                                    let _ = win.set_min_size(Some(LogicalSize::new(
+                                        final_min_width,
+                                        final_min_height,
+                                    )));
+                                    let _ = win.set_max_size(
+                                        final_max_width
+                                            .map(|max_w| LogicalSize::new(max_w, 100_000.0)),
+                                    );
+                                }
+                            }
+                            if settled {
+                                CLIPBOARD_ANIMATING.store(false, Ordering::SeqCst);
+                                if closing {
+                                    let state = main_app.state::<AppState>();
+                                    nami::lock_or_recover(&state.windows).right_extent = 0.0;
+                                    let _ = emit_state(&main_app);
+                                }
+                            }
+                        }
+                        let _ = ack_tx.send(());
+                    })
+                    .is_err()
+                {
+                    if CLIPBOARD_MOTION_REV.load(Ordering::SeqCst) == rev {
+                        CLIPBOARD_ANIMATING.store(false, Ordering::SeqCst);
+                        *nami::lock_or_recover(clipboard_motion_state()) = None;
+                    }
+                    return;
+                }
+                let _ = ack_rx.recv_timeout(std::time::Duration::from_millis(120));
+                if settled {
+                    return;
+                }
+            }
+        })
+        .map_err(|_| "window_geometry".to_owned())?;
+    Ok(())
+}
+
 fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
     let Some(window) = app.get_window("clipboard") else {
         return emit_state(app);
     };
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
-    let position = window
-        .outer_position()
-        .ok()
-        .map(|pos| pos.to_logical::<f64>(scale));
-    let size = window
-        .inner_size()
-        .map_err(|_| "window_geometry")?
-        .to_logical::<f64>(scale);
+    let outer_pos_phys = window.outer_position().ok();
+    let position = outer_pos_phys.map(|pos| pos.to_logical::<f64>(scale));
+    let inner_size_phys = window.inner_size().map_err(|_| "window_geometry")?;
+    let outer_size_phys = window.outer_size().unwrap_or(inner_size_phys);
+    let size = inner_size_phys.to_logical::<f64>(scale);
     let work_rect = window.current_monitor().ok().flatten().map(|monitor| {
         let work = monitor.work_area();
         let origin = work.position.to_logical::<f64>(scale);
@@ -298,9 +514,11 @@ fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
             height: size.height,
         }
     });
-    let (state, anchor_right) = {
+    let was_visible = window.is_visible().ok() == Some(true);
+    let (state, anchor_right, prev_right_extent, left_detail) = {
         let state = app.state::<AppState>();
         let mut state = nami::lock_or_recover(&state.windows);
+        let prev_right_extent = state.right_extent;
         if let Some(work) = work_rect {
             state.clamp_clipboard_detail_to_available(work.width);
             if let Some(pos) = position {
@@ -335,10 +553,24 @@ fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
             };
             state.update_predicted_detail_side(list_left, work);
         }
-        (state.clone(), anchor_right)
+        (state.clone(), anchor_right, prev_right_extent, left_detail)
     };
     if !state.clipboard_visible {
-        if window.is_visible().ok() == Some(true) {
+        #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+        cancel_clipboard_motion();
+        if was_visible {
+            #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+            if let Some(pos_phys) = outer_pos_phys {
+                let app_state = app.state::<AppState>();
+                nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                    nami::model::WindowKind::Clipboard,
+                    nami::model::ScreenPoint {
+                        x: f64::from(pos_phys.x),
+                        y: f64::from(pos_phys.y),
+                    },
+                );
+            }
+            #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
             if let Some(pos) = position {
                 let app_state = app.state::<AppState>();
                 nami::lock_or_recover(&app_state.window_position_memory).record_origin(
@@ -359,6 +591,82 @@ fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
     } else {
         CLIPBOARD_MIN_WIDTH
     };
+
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        let detail_toggled = (prev_right_extent > 0.5) != right_visible
+            || CLIPBOARD_ANIMATING.load(Ordering::SeqCst);
+        if was_visible && detail_toggled && (size.width - width).abs() > 0.5 {
+            if let (Some(pos), Some(pos_phys)) = (position, outer_pos_phys) {
+                let (start_frame, start_velocity) = nami::lock_or_recover(clipboard_motion_state())
+                    .unwrap_or_else(|| {
+                        (
+                            PanelFrame {
+                                left: pos.x,
+                                clipboard: state.clipboard_width,
+                                right: (size.width - state.clipboard_width).max(0.0),
+                            },
+                            PanelFrame::default(),
+                        )
+                    });
+                let target_right = state.right_target_width();
+                let mut target_left = if left_detail {
+                    (start_frame.left + start_frame.right) - target_right
+                } else {
+                    start_frame.left
+                };
+                if let Some(work) = work_rect {
+                    let max_left =
+                        (work.x + work.width - (state.clipboard_width + target_right)).max(work.x);
+                    target_left = target_left.clamp(work.x, max_left);
+                }
+                let target_frame = PanelFrame {
+                    left: target_left,
+                    clipboard: state.clipboard_width,
+                    right: target_right,
+                };
+                let closing = !right_visible;
+                if closing {
+                    // Keep right pane mounted until the shrink animation settles.
+                    let app_state = app.state::<AppState>();
+                    nami::lock_or_recover(&app_state.windows).right_extent =
+                        start_frame.right.max(1.0);
+                }
+                window
+                    .set_always_on_top(state.clipboard_pinned)
+                    .map_err(|_| "window_pin")?;
+                emit_state(app)?;
+                let extra_w = outer_size_phys.width as i32 - inner_size_phys.width as i32;
+                let extra_h = outer_size_phys.height as i32 - inner_size_phys.height as i32;
+                return start_windows_clipboard_spring(
+                    app,
+                    &window,
+                    start_frame,
+                    start_velocity,
+                    target_frame,
+                    left_detail,
+                    closing,
+                    pos_phys.y,
+                    height,
+                    extra_w,
+                    extra_h,
+                    scale,
+                    minimum,
+                    min_height,
+                    (!right_visible).then_some(CLIPBOARD_MAX_WIDTH),
+                );
+            }
+        }
+        cancel_clipboard_motion();
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = (
+        prev_right_extent,
+        left_detail,
+        outer_pos_phys,
+        outer_size_phys,
+    );
+
     window
         .set_min_size(Some(LogicalSize::new(minimum, min_height)))
         .map_err(|_| "window_geometry")?;
@@ -398,10 +706,9 @@ fn layout_standalone_translation(app: &AppHandle) -> Result<(), String> {
         return emit_state(app);
     };
     let scale = window.scale_factor().map_err(|_| "window_geometry")?;
-    let position = window
-        .outer_position()
-        .ok()
-        .map(|pos| pos.to_logical::<f64>(scale));
+    let outer_pos_phys = window.outer_position().ok();
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let position = outer_pos_phys.map(|pos| pos.to_logical::<f64>(scale));
     let size = window
         .inner_size()
         .map_err(|_| "window_geometry")?
@@ -427,6 +734,18 @@ fn layout_standalone_translation(app: &AppHandle) -> Result<(), String> {
     };
     if !state.standalone_translation_visible {
         if window.is_visible().ok() == Some(true) {
+            #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+            if let Some(pos_phys) = outer_pos_phys {
+                let app_state = app.state::<AppState>();
+                nami::lock_or_recover(&app_state.window_position_memory).record_origin(
+                    nami::model::WindowKind::Translation,
+                    nami::model::ScreenPoint {
+                        x: f64::from(pos_phys.x),
+                        y: f64::from(pos_phys.y),
+                    },
+                );
+            }
+            #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
             if let Some(pos) = position {
                 let app_state = app.state::<AppState>();
                 nami::lock_or_recover(&app_state.window_position_memory).record_origin(
@@ -756,20 +1075,60 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         nami::model::WindowKind::Clipboard
     };
     let app_state = app.state::<AppState>();
-    {
+    let (target_logical_w, target_logical_h) = {
         let mut regions = nami::lock_or_recover(&app_state.windows);
         if target == "translation" {
             regions.summon_standalone_translation();
+            (
+                regions.translation_width,
+                regions.translation_target_height(),
+            )
         } else {
             regions.show_clipboard();
             regions.records_focus += 1;
+            (
+                visible_clipboard_width(&regions),
+                regions.clipboard_target_height(),
+            )
+        }
+    };
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if was_hidden {
+        let mode = app_state.window_position_mode_for(target_kind);
+        let pending_anchor =
+            nami::lock_or_recover(&app_state.pending_window_anchor).take(target_kind, mode);
+        let saved = nami::lock_or_recover(&app_state.window_position_memory).origin(target_kind);
+        let saved_frame = saved.and_then(platform::visible_frame_for_point);
+        let anchor = pending_anchor.or_else(|| platform::capture_window_anchor(mode));
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let width_phys = (target_logical_w * scale).round();
+        let height_phys = (target_logical_h * scale).round();
+        if let Some(origin) = platform::compute_windows_top_left_origin(
+            mode,
+            width_phys,
+            height_phys,
+            scale,
+            anchor,
+            saved,
+            saved_frame,
+        ) {
+            let _ = window.set_position(tauri::PhysicalPosition::new(
+                origin.x.round() as i32,
+                origin.y.round() as i32,
+            ));
+        } else {
+            let _ = window.center();
         }
     }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = (target_logical_w, target_logical_h);
+
     if target == "translation" {
         layout_standalone_translation(app)?;
     } else {
         layout_clipboard(app, true)?;
     }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
     if was_hidden {
         let mode = app_state.window_position_mode_for(target_kind);
         if mode == nami::model::WindowPositionMode::LastPosition {

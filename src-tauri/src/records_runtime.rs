@@ -128,7 +128,10 @@ pub(crate) fn toggle_clipboard_window(app: &AppHandle) -> Result<(), String> {
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
     match clipboard_shortcut_action(clipboard_visible, window_visible, dragging) {
-        ClipboardShortcutAction::Show => windows::show(app, "clipboard"),
+        ClipboardShortcutAction::Show => {
+            state.capture_pending_window_anchor(app, nami::model::WindowKind::Clipboard, true);
+            windows::show(app, "clipboard")
+        }
         ClipboardShortcutAction::Dismiss => dismiss_records_window(app, "clipboard"),
         ClipboardShortcutAction::Ignore => Ok(()),
     }

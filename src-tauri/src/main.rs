@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod clipboard_detail;
 mod clipboard_preferences;
 mod clipboard_runtime;
@@ -663,7 +665,7 @@ fn same_shortcut(left: &Shortcut, right: &Shortcut) -> bool {
 
 pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     tray_menu::sync(app);
-    if !platform::capabilities().selection {
+    if !platform::capabilities().global_shortcuts {
         return;
     }
     let state = app.state::<AppState>();
@@ -752,6 +754,11 @@ fn main() {
     if let Some(code) = platform::maybe_run_vision_worker() {
         std::process::exit(code);
     }
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if !platform::ensure_single_instance_or_activate() {
+        return;
+    }
+
     // Use a bounded, low-thread Tokio runtime instead of spawning one worker per CPU core;
     // Nami's async workload is bursty desktop IPC/HTTP and benefits from lower thread/allocator overhead.
     let _async_runtime = tokio::runtime::Builder::new_multi_thread()
@@ -768,7 +775,7 @@ fn main() {
             media::MEDIA_SCHEME,
             media::handle_uri_scheme_request,
         );
-    let builder = if platform::capabilities().selection {
+    let builder = if platform::capabilities().global_shortcuts {
         builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -824,7 +831,8 @@ fn main() {
                                 Ok(())
                             }
                         } else if quick_translate {
-                            match (autofill, pressed) {
+                            let can_autofill = autofill && platform::capabilities().selection;
+                            match (can_autofill, pressed) {
                                 (true, true) => {
                                     selection::prepare_selected(&owned);
                                     Ok(())
@@ -1321,13 +1329,29 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle().clone();
-                        // Dispatch on the GCD main queue outside both tao's `HANDLER.callback`
-                        // mutex and tauri's `TrayManager::event_listeners` mutex.
-                        platform::defer_on_main(move || {
-                            if let Err(code) = records_runtime::toggle_clipboard_window(&app) {
-                                eprintln!("Nami tray toggle clipboard: {code}");
-                            }
-                        });
+                        #[cfg(target_os = "macos")]
+                        {
+                            // Dispatch on the GCD main queue outside both tao's `HANDLER.callback`
+                            // mutex and tauri's `TrayManager::event_listeners` mutex.
+                            platform::defer_on_main(move || {
+                                if let Err(code) = records_runtime::toggle_clipboard_window(&app) {
+                                    eprintln!("Nami tray toggle clipboard: {code}");
+                                }
+                            });
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            tauri::async_runtime::spawn(async move {
+                                let main_app = app.clone();
+                                let _ = app.run_on_main_thread(move || {
+                                    if let Err(code) =
+                                        records_runtime::toggle_clipboard_window(&main_app)
+                                    {
+                                        eprintln!("Nami tray toggle clipboard: {code}");
+                                    }
+                                });
+                            });
+                        }
                     }
                 })
                 .on_menu_event(|app, event| {
@@ -1353,9 +1377,7 @@ fn main() {
                     } else {
                         let app = app.clone();
                         let id = id.to_owned();
-                        // Dispatch UI/window actions outside tao's `HANDLER.callback` mutex
-                        // and tauri's `MenuManager::global_event_listeners` mutex.
-                        platform::defer_on_main(move || {
+                        let run_menu_action = move |app: &tauri::AppHandle| {
                             if id == "quick_translate" {
                                 let state = app.state::<AppState>();
                                 let (enabled, autofill) = {
@@ -1365,11 +1387,11 @@ fn main() {
                                 };
                                 if enabled {
                                     if autofill && platform::capabilities().selection {
-                                        selection::prepare_selected(&app);
-                                        if let Err(code) = selection::show_selected(&app, true) {
+                                        selection::prepare_selected(app);
+                                        if let Err(code) = selection::show_selected(app, true) {
                                             eprintln!("Nami tray quick translate: {code}");
                                         }
-                                    } else if let Err(code) = selection::show_blank(&app) {
+                                    } else if let Err(code) = selection::show_blank(app) {
                                         eprintln!("Nami tray quick translate: {code}");
                                     }
                                 }
@@ -1379,18 +1401,31 @@ fn main() {
                                 )
                                 .screenshot_translate_active();
                                 if enabled && platform::capabilities().screenshot_translation {
-                                    if let Err(code) = selection::start_screenshot_translate(&app) {
+                                    if let Err(code) = selection::start_screenshot_translate(app) {
                                         eprintln!("Nami tray screenshot translate: {code}");
                                     }
                                 }
                             } else if id == "settings" {
-                                if let Err(code) = records_runtime::open_settings_window(&app) {
+                                if let Err(code) = records_runtime::open_settings_window(app) {
                                     eprintln!("Nami tray settings: {code}");
                                 }
-                            } else if let Err(code) = windows::show(&app, &id) {
+                            } else if let Err(code) = windows::show(app, &id) {
                                 eprintln!("Nami tray show {id}: {code}");
                             }
-                        });
+                        };
+                        #[cfg(target_os = "macos")]
+                        {
+                            // Dispatch UI/window actions outside tao's `HANDLER.callback` mutex
+                            // and tauri's `MenuManager::global_event_listeners` mutex.
+                            platform::defer_on_main(move || run_menu_action(&app));
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            tauri::async_runtime::spawn(async move {
+                                let main_app = app.clone();
+                                let _ = app.run_on_main_thread(move || run_menu_action(&main_app));
+                            });
+                        }
                     }
                 });
             let startup_icon = *nami::lock_or_recover(&app.state::<AppState>().menu_bar_icon);
@@ -1398,7 +1433,9 @@ fn main() {
             let tray = tray
                 .icon(tray_menu::icon_image(startup_icon))
                 .icon_as_template(true);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            let tray = tray.icon(app.default_window_icon().ok_or("missing app icon")?.clone());
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let tray = tray
                 .title("N")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
@@ -1417,6 +1454,8 @@ fn main() {
             }
             sync_global_shortcuts(app.handle());
             clipboard_runtime::start(app.handle());
+            #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+            windows::install_windows_startup(app.handle());
             let trim_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = trim_app.state::<AppState>();
