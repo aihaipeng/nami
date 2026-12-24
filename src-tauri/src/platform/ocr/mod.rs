@@ -5,6 +5,8 @@ use objc2_vision as _;
 use ocrblaze as _;
 #[cfg(all(target_os = "windows", feature = "portable-ui"))]
 use ort as _;
+#[cfg(all(target_os = "windows", feature = "portable-ui"))]
+use rxing as _;
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod macos;
