@@ -229,6 +229,8 @@ pub struct ScreenFrame {
     pub height: f64,
 }
 
+mod clipboard_common;
+
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod clipboard;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
@@ -261,8 +263,15 @@ pub use ocr::{
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 mod unsupported;
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+mod windows;
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 pub use unsupported::*;
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+pub use windows::*;
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,6 +298,10 @@ pub struct Capabilities {
 }
 
 pub fn capabilities() -> Capabilities {
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        return windows::windows_capabilities();
+    }
     let macos = cfg!(target_os = "macos");
     let native = macos && !cfg!(feature = "portable-ui");
     Capabilities {
