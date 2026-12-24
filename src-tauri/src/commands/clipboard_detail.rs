@@ -229,7 +229,10 @@ pub async fn clipboard_record_detail(
     Ok(detail)
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 fn resolve_file_icon_ext_url(ext: &str) -> (Option<String>, bool) {
     if let Some(url) = crate::media::file_icon_ext_media_url(ext) {
         return (Some(url), false);
@@ -261,7 +264,10 @@ pub(super) fn resolve_file_icon_url(
     metadata: Option<&std::fs::Metadata>,
     extension_only: bool,
 ) -> (Option<String>, bool) {
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     {
         if extension_only {
             if is_dir {
@@ -291,7 +297,10 @@ pub(super) fn resolve_file_icon_url(
             None => (None, false),
         }
     }
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     {
         let _ = (path, exists, is_dir, metadata, extension_only);
         (None, false)
@@ -831,7 +840,7 @@ pub async fn clipboard_image_enlarge(
     record_id: String,
 ) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    if !platform::capabilities().native_chrome {
+    if !platform::capabilities().enlarged_preview {
         return Err("platform_unavailable".into());
     }
     if record_id.is_empty() || record_id.len() > 160 {
@@ -876,7 +885,7 @@ pub async fn clipboard_data_image_enlarge(
     vector: bool,
 ) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    if !platform::capabilities().native_chrome {
+    if !platform::capabilities().enlarged_preview {
         return Err("platform_unavailable".into());
     }
     if image_base64.is_empty() {
@@ -942,7 +951,7 @@ pub async fn translation_screenshot_enlarge(
     screenshot_id: String,
 ) -> Result<(), String> {
     authorize(&window, &["translation"])?;
-    if !platform::capabilities().native_chrome {
+    if !platform::capabilities().enlarged_preview {
         return Err("platform_unavailable".into());
     }
     if screenshot_id.is_empty() || screenshot_id.len() > 64 {

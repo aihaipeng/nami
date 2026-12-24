@@ -3,6 +3,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayout
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
+import { hasEnlargedPreview } from '../shared/contracts';
 import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -897,7 +898,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
   }, []);
   async function runEnlarge(task: (revision: number) => Promise<void>): Promise<boolean> {
-    if (!native || !current || loading || enlargingRef.current || !snapshot.capabilities.nativeChrome) return false;
+    if (!native || !current || loading || enlargingRef.current || !hasEnlargedPreview(snapshot.capabilities)) return false;
     const revision = operation.current;
     const targetRecordId = current.id;
     enlargingRef.current = true;
@@ -1718,7 +1719,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       vector={isCurrentLocalSvg}
       t={t}
       enlargeLabel={t('clipboardImageEnlarge')}
-      onEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome ? handleImageEnlarge : undefined}
+      onEnlarge={enlargeInteractive && hasEnlargedPreview(snapshot.capabilities) ? handleImageEnlarge : undefined}
       onImageLoad={handlePreviewImageLoad}
       onImageError={current.kind === 'files' ? handleLocalImageError : undefined}
     />
@@ -1748,7 +1749,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       return <ClipboardImageDataPreview
         imageData={smart}
         src={imageDataSrc}
-        canEnlarge={enlargeInteractive && snapshot.capabilities.nativeChrome}
+        canEnlarge={enlargeInteractive && hasEnlargedPreview(snapshot.capabilities)}
         onEnlarge={handleSmartImageEnlarge}
         onImageReady={handleSmartImageReady}
         onLoadStateChange={setImageDataPreviewState}
