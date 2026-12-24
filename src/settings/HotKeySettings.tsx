@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
-import { translationShortcutEnabled } from '../shared/contracts';
+import { hasGlobalShortcuts, translationShortcutEnabled } from '../shared/contracts';
 import { formatShortcutErrorList, shortcutTitles } from '../shared/shortcuts';
 import { SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
@@ -36,7 +36,7 @@ export function GlobalShortcutsSection({
   const toast = useSettingsToast();
   const [enablingShortcuts, setEnablingShortcuts] = useState(false);
   const preferences = snapshot.translationPreferences;
-  const canUseSelection = snapshot.capabilities.selection;
+  const canUseQuickTranslateShortcut = hasGlobalShortcuts(snapshot.capabilities);
   const canUseScreenshotTranslation = snapshot.capabilities.screenshotTranslation;
   const { macos, canRecordClipboard } = recorder;
   const shortcutsDisabled = snapshot.shortcutsDisabled;
@@ -132,7 +132,7 @@ export function GlobalShortcutsSection({
           t={t}
         />
       </div>
-      {translationGlobalRow('openTranslation', canUseSelection)}
+      {translationGlobalRow('openTranslation', canUseQuickTranslateShortcut)}
       {translationGlobalRow('screenshotTranslation', canUseScreenshotTranslation)}
     </div>
 

@@ -45,6 +45,7 @@ import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from 
 import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import {
   DEFAULT_TRANSLATION_RESULT_ORDER,
+  hasGlobalShortcuts,
   translationShortcutEnabled,
   visibleTranslationResultOrder,
   type ClipboardResult,
@@ -502,11 +503,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       if (context.presentationId !== undefined) await invoke('selection_present', { presentationId: context.presentationId });
     };
     const remove = listen('selection_ready', () => { void take().catch(() => { if (!disposed) setServiceError(t('selectionReadError')); }); });
-    if (capabilities.selection || capabilities.screenshotTranslation) {
+    if (hasGlobalShortcuts(capabilities) || capabilities.selection || capabilities.screenshotTranslation) {
       void remove.then(take).catch(() => { if (!disposed) setServiceError(t('selectionReadError')); });
     }
     return () => { disposed = true; void remove.then((unlisten) => unlisten()).catch(() => {}); };
-  }, [native, capabilities.selection, capabilities.screenshotTranslation]);
+  }, [native, capabilities]);
 
   useEffect(() => {
     if (!native) return;
@@ -2306,7 +2307,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       return binding ? [{ key: action, label: t(shortcutTitles[action]), chords: [labels(binding)] }] : [];
     };
     const globals: ShortcutEntry[] = globalTranslationActions.flatMap((action) => {
-      if (action === 'openTranslation' && !capabilities.selection) return [];
+      if (action === 'openTranslation' && !hasGlobalShortcuts(capabilities)) return [];
       if (action === 'screenshotTranslation' && !capabilities.screenshotTranslation) return [];
       return entry(action);
     });

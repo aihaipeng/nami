@@ -61,9 +61,11 @@ export function ClipboardDetailHost({
     native,
   });
 
+  const detailRevealed = clipboardRightVisible || state.rightExtent > 0;
+
   const panes = (
-    <div hidden={!clipboardRightVisible} className="clipboard-right-panes">
-      <div hidden={!state.clipboardDetailVisible} className="clipboard-detail-slot">
+    <div hidden={!detailRevealed} className="clipboard-right-panes">
+      <div hidden={!state.clipboardDetailVisible && state.rightExtent === 0} className="clipboard-detail-slot">
         {detailEverOpened && (
           <Suspense fallback={null}>
             <LazyClipboardDetail

@@ -142,24 +142,27 @@ pub async fn launch_at_login_set(
 }
 
 #[tauri::command]
-pub fn window_show(
+pub async fn window_show(
     window: Webview,
     app: AppHandle,
     target: String,
     page: Option<String>,
 ) -> Result<(), String> {
     authorize(&window, crate::ALL_WEBVIEWS)?;
-    if target == "settings" {
-        return crate::records_runtime::open_settings_page(&app, page.as_deref());
-    }
-    windows::show(&app, &target)
+    on_main(&app, move |app| {
+        if target == "settings" {
+            return crate::records_runtime::open_settings_page(&app, page.as_deref());
+        }
+        windows::show(&app, &target)
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<(), String> {
+pub async fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<(), String> {
     if region == "settings" {
         authorize(&window, &["settings"])?;
-        return windows::request_settings_close(&app);
+        return on_main(&app, move |app| windows::request_settings_close(&app)).await?;
     } else if region == "translation" {
         authorize(&window, &["translation"])?;
     } else if region == "clipboard" {
@@ -167,12 +170,15 @@ pub fn window_hide(window: Webview, app: AppHandle, region: String) -> Result<()
     } else {
         return Err("invalid_argument".into());
     }
-    let state = app.state::<AppState>();
-    if region == "clipboard" {
-        state.image_text_operation.fetch_add(1, Ordering::SeqCst);
-        state.operation.fetch_add(1, Ordering::SeqCst);
-    }
-    windows::hide(&app, &region)
+    on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        if region == "clipboard" {
+            state.image_text_operation.fetch_add(1, Ordering::SeqCst);
+            state.operation.fetch_add(1, Ordering::SeqCst);
+        }
+        windows::hide(&app, &region)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -194,21 +200,24 @@ pub fn clipboard_ready(window: Webview, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn settings_close_complete(
+pub async fn settings_close_complete(
     window: Webview,
     app: AppHandle,
     allow_close: bool,
 ) -> Result<(), String> {
     authorize(&window, &["settings"])?;
-    let state = app.state::<AppState>();
-    let was_closing = state.settings_closing.swap(false, Ordering::SeqCst);
-    state
-        .settings_close_generation
-        .fetch_add(1, Ordering::SeqCst);
-    if allow_close && was_closing {
-        windows::hide(&app, "settings")?;
-    }
-    Ok(())
+    on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        let was_closing = state.settings_closing.swap(false, Ordering::SeqCst);
+        state
+            .settings_close_generation
+            .fetch_add(1, Ordering::SeqCst);
+        if allow_close && was_closing {
+            windows::hide(&app, "settings")?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -303,9 +312,10 @@ pub(super) fn translation_copy_part<'a>(
 }
 
 #[tauri::command]
-pub fn window_start_drag(window: Webview) -> Result<(), String> {
+pub async fn window_start_drag(window: Webview, app: AppHandle) -> Result<(), String> {
     authorize(&window, crate::ALL_WEBVIEWS)?;
-    windows::start_window_drag(&window.window())
+    let target_window = window.window();
+    on_main(&app, move |_| windows::start_window_drag(&target_window)).await?
 }
 
 #[tauri::command]
@@ -543,13 +553,16 @@ pub fn records_editor_set(
 }
 
 #[tauri::command]
-pub fn records_navigation_resolve(
+pub async fn records_navigation_resolve(
     window: Webview,
     app: AppHandle,
     proceed: bool,
 ) -> Result<(), String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    crate::records_runtime::resolve_navigation(&app, proceed)
+    on_main(&app, move |app| {
+        crate::records_runtime::resolve_navigation(&app, proceed)
+    })
+    .await?
 }
 
 #[tauri::command]

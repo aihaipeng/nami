@@ -269,6 +269,7 @@ export default function App() {
             : (data.activeWallpaperId ?? null);
           const resolvedWindowOpacity = normalizeWindowOpacity(latestWindowOpacity ?? data.windowOpacity);
           setRuntimeProviderLanguages('apple', data.appleLanguages);
+          document.documentElement.dataset.platform = data.capabilities.platform;
           document.documentElement.dataset.nativeMaterial = String(data.capabilities.nativeMaterial);
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
           document.documentElement.dataset.appearance = resolvedAppearance ?? 'system';
@@ -289,6 +290,7 @@ export default function App() {
 
   useEffect(() => {
     if (connected) {
+      document.documentElement.dataset.platform = snapshot.capabilities.platform;
       document.documentElement.dataset.nativeMaterial = String(snapshot.capabilities.nativeMaterial);
       document.documentElement.dataset.nativeHistory = String(snapshot.capabilities.nativeHistory);
     }

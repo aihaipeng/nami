@@ -1096,7 +1096,7 @@ pub async fn clipboard_shortcut_set(
     use crate::shortcuts::{clipboard_binding, validate_clipboard_binding};
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().selection {
+    if !platform::capabilities().global_shortcuts {
         return Err("platform_unavailable".into());
     }
     let state = app.state::<AppState>();

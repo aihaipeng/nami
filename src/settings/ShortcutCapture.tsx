@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { X } from 'lucide-react';
-import type { AppSnapshot } from '../shared/contracts';
+import { hasGlobalShortcuts, type AppSnapshot } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
 import { bindingFromEvent, keycapLabels, modifierKey, shortcutActions, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import { SettingsHelpTip } from './SettingsField';
@@ -52,7 +52,7 @@ export function useGlobalShortcutRecorder({
   const pendingClipboard = useRef(false);
   const pendingTranslation = useRef(false);
   const canManageClipboard = native && !snapshot.storageError;
-  const canRecordClipboard = canManageClipboard && snapshot.capabilities.selection;
+  const canRecordClipboard = canManageClipboard && hasGlobalShortcuts(snapshot.capabilities);
   const macos = snapshot.capabilities.platform === 'macos';
 
   useEffect(() => { setRecording(null); }, [snapshot.locale]);

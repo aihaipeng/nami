@@ -47,7 +47,7 @@ export function ClipboardHost(props: ViewProps) {
       >
         <ClipboardDetailHost {...props} embedded />
       </div>
-      {clipboardRightVisible && <HistoryDivider />}
+      {(clipboardRightVisible || state.rightExtent > 0) && <HistoryDivider />}
     </div>
   );
 }

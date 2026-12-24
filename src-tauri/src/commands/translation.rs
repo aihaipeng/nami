@@ -12,13 +12,16 @@ pub fn selection_take(
 }
 
 #[tauri::command]
-pub fn selection_present(
+pub async fn selection_present(
     window: Webview,
     app: AppHandle,
     presentation_id: u64,
 ) -> Result<(), String> {
     authorize(&window, &["translation"])?;
-    crate::selection::present(&app, presentation_id)
+    on_main(&app, move |app| {
+        crate::selection::present(&app, presentation_id)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -206,7 +209,7 @@ pub async fn translation_shortcut_set(
         binding,
         clipboard.as_ref(),
     )?;
-    if !shortcut_action.is_global() || !platform::capabilities().selection {
+    if !shortcut_action.is_global() || !platform::capabilities().global_shortcuts {
         commit_preferences(&app, preferences, false, false).await?;
         return Ok(());
     }
@@ -265,7 +268,7 @@ pub async fn translation_shortcuts_restore(
 
     let next_preferences = match group {
         Some(ShortcutRestoreGroup::Global) => {
-            if !platform::capabilities().selection {
+            if !platform::capabilities().global_shortcuts {
                 return Err("platform_unavailable".into());
             }
             let default_clipboard = clipboard_binding();
@@ -336,7 +339,7 @@ pub async fn translation_shortcuts_restore(
             {
                 return Err("shortcut_clipboard_panel".into());
             }
-            if !general && platform::capabilities().selection {
+            if !general && platform::capabilities().global_shortcuts {
                 if let Some(binding) = preferences.global_binding(ShortcutAction::OpenTranslation) {
                     stage_bindings.push(crate::binding_shortcut(binding)?);
                 }

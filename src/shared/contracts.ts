@@ -130,6 +130,7 @@ export interface PlatformCapabilities {
   nativeHistory: boolean;
   nativeChrome: boolean;
   nativeMaterial: boolean;
+  globalShortcuts?: boolean;
   selection: boolean;
   imageOcr: boolean;
   screenshotTranslation: boolean;
@@ -144,6 +145,10 @@ export interface PlatformCapabilities {
   screenRecordingPermission: boolean;
   fullDiskAccessPermission: boolean;
   primaryModifier: 'meta' | 'control';
+}
+
+export function hasGlobalShortcuts(capabilities: PlatformCapabilities): boolean {
+  return capabilities.globalShortcuts ?? capabilities.selection;
 }
 
 export const DEFAULT_TRANSLATION_RESULT_ORDER = ['primary', 'secondary', 'source', 'image'] as const;
@@ -255,7 +260,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,
