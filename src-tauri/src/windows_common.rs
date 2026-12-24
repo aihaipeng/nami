@@ -15,12 +15,24 @@ pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
 
 pub(crate) fn settings_initial_height_for_page(page: Option<&str>) -> f64 {
     match page {
-        Some("appearance" | "smartViews") => 832.0,
+        Some("appearance" | "smartViews") => {
+            if cfg!(target_os = "windows") {
+                784.0
+            } else {
+                832.0
+            }
+        }
         Some("clipboard" | "capture" | "interaction") => 818.0,
         Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 560.0,
         Some("translation" | "translationPage") => 570.0,
         Some("data" | "storage") => 487.0,
         Some("about") => 500.0,
-        _ => 571.0,
+        _ => {
+            if cfg!(target_os = "windows") {
+                478.0
+            } else {
+                571.0
+            }
+        }
     }
 }

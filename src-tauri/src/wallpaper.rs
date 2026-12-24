@@ -144,7 +144,10 @@ impl Drop for StagedWallpaper {
 }
 
 #[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ),
     allow(dead_code)
 )]
 pub(crate) fn create_wallpaper_drop_temp_dir() -> Result<PathBuf, String> {
@@ -874,25 +877,81 @@ pub(crate) use cache::{
     preload_active_wallpaper_surface, release_cached_surface, set_active_wallpaper_path,
 };
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+mod windows_cache {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    static ACTIVE_PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+    fn path_slot() -> &'static Mutex<Option<PathBuf>> {
+        ACTIVE_PATH.get_or_init(|| Mutex::new(None))
+    }
+
+    pub(crate) fn set_active_wallpaper_path(path: Option<PathBuf>) {
+        *nami::lock_or_recover(path_slot()) = path;
+    }
+
+    pub(crate) fn active_wallpaper_path() -> Option<PathBuf> {
+        nami::lock_or_recover(path_slot()).clone()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn has_active_wallpaper_path() -> bool {
+        nami::lock_or_recover(path_slot()).is_some()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn mark_cached_surface_volatile() {}
+
+    #[allow(dead_code)]
+    pub(crate) fn preload_active_wallpaper_surface(_path: &Path) {}
+
+    #[allow(dead_code)]
+    pub(crate) fn release_cached_surface() {}
+}
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+#[allow(unused_imports)]
+pub(crate) use windows_cache::{
+    active_wallpaper_path, has_active_wallpaper_path, mark_cached_surface_volatile,
+    preload_active_wallpaper_surface, release_cached_surface, set_active_wallpaper_path,
+};
+
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[allow(dead_code)]
 pub(crate) fn set_active_wallpaper_path(_path: Option<PathBuf>) {}
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[allow(dead_code)]
 pub(crate) fn has_active_wallpaper_path() -> bool {
     false
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[allow(dead_code)]
 pub(crate) fn mark_cached_surface_volatile() {}
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[allow(dead_code)]
 pub(crate) fn preload_active_wallpaper_surface(_path: &Path) {}
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[allow(dead_code)]
 pub(crate) fn release_cached_surface() {}
 

@@ -200,6 +200,14 @@ async fn apply_window_opacity_live(app: &AppHandle, opacity: u8) -> Result<(), S
         })
         .await?;
     } else {
+        #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+        {
+            let sync_app = app.clone();
+            let _ = on_main(app, move |_| {
+                crate::windows::sync_window_opacity(&sync_app);
+            })
+            .await;
+        }
         for label in ["clipboard", "translation"] {
             if let Some(view) = app.get_webview(label) {
                 view.emit("window_opacity_changed", opacity)
@@ -306,6 +314,14 @@ pub async fn window_opacity_set(
         })
         .await?;
     }
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if !native_material {
+        let sync_app = app.clone();
+        let _ = on_main(&app, move |_| {
+            crate::windows::sync_window_opacity(&sync_app);
+        })
+        .await;
+    }
     let targets: &[&str] = if native_material {
         &["settings"]
     } else {
@@ -324,7 +340,10 @@ pub async fn window_opacity_set(
 }
 
 #[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ),
     allow(dead_code)
 )]
 pub(crate) fn emit_wallpaper_drop_event<T: serde::Serialize + Clone>(
@@ -338,7 +357,10 @@ pub(crate) fn emit_wallpaper_drop_event<T: serde::Serialize + Clone>(
 }
 
 #[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ),
     allow(dead_code)
 )]
 pub(crate) fn finish_native_wallpaper_drop(
@@ -411,6 +433,14 @@ pub async fn wallpaper_drop_active_set(
     state
         .settings_wallpaper_drop_active
         .store(active, Ordering::SeqCst);
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if active {
+        let sync_app = app.clone();
+        let _ = on_main(&app, move |_| {
+            crate::windows::sync_settings_wallpaper_drop(&sync_app);
+        })
+        .await;
+    }
     if !active {
         state
             .wallpaper_drop_generation
