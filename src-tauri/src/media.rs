@@ -168,7 +168,10 @@ pub(crate) fn cache_rewritten_source_app_meta(
 }
 
 #[cfg_attr(
-    not(all(target_os = "macos", not(feature = "portable-ui"))),
+    not(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    )),
     allow(dead_code)
 )]
 pub(crate) fn is_safe_file_icon_ext(ext: &str) -> bool {
@@ -179,12 +182,18 @@ pub(crate) fn is_safe_file_icon_ext(ext: &str) -> bool {
         })
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn file_icon_dir_media_url() -> String {
     media_url("/file-icon/dir")
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn file_icon_ext_media_url(ext: &str) -> Option<String> {
     let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     if normalized.is_empty() {
@@ -193,12 +202,18 @@ pub(crate) fn file_icon_ext_media_url(ext: &str) -> Option<String> {
     is_safe_file_icon_ext(&normalized).then(|| media_url(&format!("/file-icon/ext/{normalized}")))
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn file_icon_item_media_url(key: &str) -> String {
     media_url(&format!("/file-icon/item/{key}"))
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn file_icon_media_key(
     path: &str,
     exists: bool,
@@ -231,14 +246,20 @@ pub(crate) fn file_icon_media_key(
     format!("{:x}", hasher.finalize())
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn has_file_icon_png(key: &str) -> bool {
     nami::lock_or_recover(file_icon_media_cache())
         .get(key)
         .is_some()
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 pub(crate) fn store_file_icon_png(key: String, bytes: Vec<u8>) {
     let len = bytes.len();
     nami::lock_or_recover(file_icon_media_cache()).insert(key, bytes, len, None);

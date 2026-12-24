@@ -20,9 +20,16 @@ use windows::Win32::UI::Shell::{
 };
 
 use super::super::clipboard_common::{
-    centered_square_crop, find_non_transparent_bounds, trimmed_corners_opaque,
+    centered_square_crop, enlarged_decode_max_pixels, find_non_transparent_bounds,
+    fit_preview_box_max_pixels, trimmed_corners_opaque,
 };
-use super::super::{DecodedWallpaperPair, DecodedWallpaperPreview, EncodedPreviewImage};
+use super::super::{
+    DecodedEnlargedImage, DecodedWallpaperPair, DecodedWallpaperPreview, EncodedPreviewImage,
+    EnlargedDecodeBudget, EnlargedImageData, LinkPreviewImageKind, NormalizedPreviewImage,
+};
+
+const MIN_COVER_PREVIEW_DIM: u32 = 32;
+const MAX_COVER_ASPECT_RATIO: u32 = 12;
 
 const WALLPAPER_BG_R: u32 = 0x18;
 const WALLPAPER_BG_G: u32 = 0x1a;
@@ -225,6 +232,19 @@ fn encode_bgra_as_png(
     };
     let source: IWICBitmapSource = bitmap.cast()?;
     encode_bitmap_source(factory, &source, &GUID_ContainerFormatPng)
+}
+
+pub(super) fn encode_bgra_png_bytes(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Result<Vec<u8>, &'static str> {
+    if width == 0 || height == 0 {
+        return Err("clipboard_image_invalid");
+    }
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().map_err(|_| "clipboard_image_invalid")?;
+    encode_bgra_as_png(&factory, width, height, bgra).map_err(|_| "clipboard_image_invalid")
 }
 
 /// Composites BGRA pixels onto a solid `#181a1f` matte into 24bpp BGR and encodes as JPEG.
@@ -773,6 +793,314 @@ pub(crate) fn decode_wallpaper_pair(
     })
 }
 
+fn bgra_has_transparency(bgra: &[u8]) -> bool {
+    bgra.as_chunks::<4>().0.iter().any(|px| px[3] < 250)
+}
+
+fn select_link_preview_frame(
+    decoder: &IWICBitmapDecoder,
+    max_w: u32,
+    kind: LinkPreviewImageKind,
+) -> Result<(u32, u32, u32), &'static str> {
+    let count = unsafe { decoder.GetFrameCount() }.map_err(|_| "clipboard_image_invalid")?;
+    if count == 0 {
+        return Err("clipboard_image_invalid");
+    }
+    match kind {
+        LinkPreviewImageKind::Cover => {
+            let frame = unsafe { decoder.GetFrame(0) }.map_err(|_| "clipboard_image_invalid")?;
+            let (mut w, mut h) = (0u32, 0u32);
+            unsafe { frame.GetSize(&mut w, &mut h) }.map_err(|_| "clipboard_image_invalid")?;
+            if w < MIN_COVER_PREVIEW_DIM
+                || h < MIN_COVER_PREVIEW_DIM
+                || u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS
+                || w.max(h) > w.min(h).saturating_mul(MAX_COVER_ASPECT_RATIO)
+            {
+                return Err("clipboard_image_limit");
+            }
+            Ok((0, w, h))
+        }
+        LinkPreviewImageKind::Favicon => {
+            let mut best: Option<(u32, u32, u32, u32)> = None;
+            for index in 0..count.min(32) {
+                let Ok(frame) = (unsafe { decoder.GetFrame(index) }) else {
+                    continue;
+                };
+                let (mut w, mut h) = (0u32, 0u32);
+                if unsafe { frame.GetSize(&mut w, &mut h) }.is_err()
+                    || w == 0
+                    || h == 0
+                    || u64::from(w) * u64::from(h) > nami::clipboard::MAX_LOCAL_IMAGE_PIXELS
+                {
+                    continue;
+                }
+                let dim = w.max(h);
+                let is_better = match best {
+                    None => true,
+                    Some((_, _, _, best_dim)) => match (dim >= max_w, best_dim >= max_w) {
+                        (true, false) => true,
+                        (false, true) => false,
+                        (true, true) => dim <= best_dim,
+                        (false, false) => dim >= best_dim,
+                    },
+                };
+                if is_better {
+                    best = Some((index, w, h, dim));
+                }
+            }
+            let (idx, w, h, _) = best.ok_or("clipboard_image_invalid")?;
+            Ok((idx, w, h))
+        }
+    }
+}
+
+pub fn normalize_link_preview_image(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: Option<u32>,
+    kind: LinkPreviewImageKind,
+) -> Result<NormalizedPreviewImage, &'static str> {
+    if bytes.is_empty() || bytes.len() > MAX_ENCODED_IMAGE_BYTES || max_w == 0 {
+        return Err("clipboard_image_invalid");
+    }
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().map_err(|_| "clipboard_image_invalid")?;
+    let decoder =
+        open_decoder_from_bytes(&factory, bytes).map_err(|_| "clipboard_image_invalid")?;
+    let (frame_index, orig_w, orig_h) = select_link_preview_frame(&decoder, max_w, kind)?;
+    let frame = unsafe { decoder.GetFrame(frame_index) }.map_err(|_| "clipboard_image_invalid")?;
+    let source: IWICBitmapSource = frame.cast().map_err(|_| "clipboard_image_invalid")?;
+
+    if matches!(kind, LinkPreviewImageKind::Favicon) {
+        let probe_edge = max_w.saturating_mul(2).clamp(64, 192);
+        let (pw, ph) = fit_dimensions(orig_w, orig_h, probe_edge);
+        let probe_source = if pw != orig_w || ph != orig_h {
+            scale_source_to(&factory, &source, pw, ph).map_err(|_| "clipboard_image_invalid")?
+        } else {
+            source
+        };
+        let (w, h, probe_bgra) =
+            source_to_bgra(&factory, &probe_source).map_err(|_| "clipboard_image_invalid")?;
+        let has_alpha = bgra_has_transparency(&probe_bgra);
+        let (trim_x, trim_y, trim_w, trim_h) = if has_alpha {
+            let bounds = find_non_transparent_bounds(&probe_bgra, w as usize, h as usize)
+                .unwrap_or((0, 0, w as usize, h as usize));
+            if trimmed_corners_opaque(
+                &probe_bgra,
+                w as usize,
+                bounds.0,
+                bounds.1,
+                bounds.2,
+                bounds.3,
+            ) {
+                bounds
+            } else {
+                (0, 0, w as usize, h as usize)
+            }
+        } else {
+            (0, 0, w as usize, h as usize)
+        };
+        let (crop_x, crop_y, side) = centered_square_crop(trim_x, trim_y, trim_w, trim_h);
+        let cropped = if crop_x == 0 && crop_y == 0 && side == w as usize && side == h as usize {
+            probe_source
+        } else {
+            clip_source_to(
+                &factory,
+                &probe_source,
+                crop_x as i32,
+                crop_y as i32,
+                side as i32,
+                side as i32,
+            )
+            .map_err(|_| "clipboard_image_invalid")?
+        };
+        let final_source = if side as u32 != max_w {
+            scale_source_to(&factory, &cropped, max_w, max_w)
+                .map_err(|_| "clipboard_image_invalid")?
+        } else {
+            cropped
+        };
+        let (out_w, out_h, out_bgra) =
+            source_to_bgra(&factory, &final_source).map_err(|_| "clipboard_image_invalid")?;
+        let encoded = if bgra_has_transparency(&out_bgra) {
+            encode_bgra_as_png(&factory, out_w, out_h, &out_bgra)
+                .map_err(|_| "clipboard_image_invalid")?
+        } else {
+            encode_bgra_as_jpeg(&factory, out_w, out_h, &out_bgra)
+                .or_else(|_| encode_bgra_as_png(&factory, out_w, out_h, &out_bgra))
+                .map_err(|_| "clipboard_image_invalid")?
+        };
+        return Ok(NormalizedPreviewImage {
+            bytes: encoded,
+            source_max_dim: orig_w.max(orig_h),
+            width: out_w,
+            height: out_h,
+        });
+    }
+
+    let thumb_max = fit_preview_box_max_pixels(orig_w, orig_h, max_w, max_h);
+    let (target_w, target_h) = fit_dimensions(orig_w, orig_h, thumb_max);
+    let scaled = if target_w != orig_w || target_h != orig_h {
+        scale_source_to(&factory, &source, target_w, target_h)
+            .map_err(|_| "clipboard_image_invalid")?
+    } else {
+        source
+    };
+    let (out_w, out_h, out_bgra) =
+        source_to_bgra(&factory, &scaled).map_err(|_| "clipboard_image_invalid")?;
+    let encoded = if bgra_has_transparency(&out_bgra) {
+        encode_bgra_as_png(&factory, out_w, out_h, &out_bgra)
+            .map_err(|_| "clipboard_image_invalid")?
+    } else {
+        encode_bgra_as_jpeg(&factory, out_w, out_h, &out_bgra)
+            .or_else(|_| encode_bgra_as_png(&factory, out_w, out_h, &out_bgra))
+            .map_err(|_| "clipboard_image_invalid")?
+    };
+    Ok(NormalizedPreviewImage {
+        bytes: encoded,
+        source_max_dim: orig_w.max(orig_h),
+        width: out_w,
+        height: out_h,
+    })
+}
+
+pub(crate) fn decode_wallpaper_cover_bgra(
+    path: &Path,
+    target_w: u32,
+    target_h: u32,
+) -> Option<Vec<u8>> {
+    if target_w == 0 || target_h == 0 || target_w > 4096 || target_h > 4096 {
+        return None;
+    }
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().ok()?;
+    let decoder = open_decoder_from_path(&factory, path).ok()?;
+    let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+    let (mut src_w, mut src_h) = (0u32, 0u32);
+    unsafe { frame.GetSize(&mut src_w, &mut src_h) }.ok()?;
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let source: IWICBitmapSource = frame.cast().ok()?;
+    let target_aspect = f64::from(target_w) / f64::from(target_h);
+    let src_aspect = f64::from(src_w) / f64::from(src_h);
+    let (crop_x, crop_y, crop_w, crop_h) = if src_aspect > target_aspect {
+        let cw = (f64::from(src_h) * target_aspect)
+            .round()
+            .clamp(1.0, f64::from(src_w)) as u32;
+        ((src_w.saturating_sub(cw)) / 2, 0, cw, src_h)
+    } else {
+        let ch = (f64::from(src_w) / target_aspect)
+            .round()
+            .clamp(1.0, f64::from(src_h)) as u32;
+        (0, (src_h.saturating_sub(ch)) / 2, src_w, ch)
+    };
+    let clipped = if crop_w < src_w || crop_h < src_h {
+        let clipper = unsafe { factory.CreateBitmapClipper() }.ok()?;
+        let rect = WICRect {
+            X: crop_x as i32,
+            Y: crop_y as i32,
+            Width: crop_w as i32,
+            Height: crop_h as i32,
+        };
+        unsafe { clipper.Initialize(&source, &rect) }.ok()?;
+        clipper.cast().ok()?
+    } else {
+        source
+    };
+    let scaled = if crop_w != target_w || crop_h != target_h {
+        scale_source_to(&factory, &clipped, target_w, target_h).ok()?
+    } else {
+        clipped
+    };
+    let (out_w, out_h, mut bgra) = source_to_bgra(&factory, &scaled).ok()?;
+    if out_w != target_w || out_h != target_h {
+        return None;
+    }
+    // Force full opacity (A = 0xFF) so DWM composites the wallpaper DIB cleanly
+    // behind transparent WebView2 even with DwmExtendFrameIntoClientArea(-1).
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 0xFF;
+    }
+    Some(bgra)
+}
+
+pub fn enlarged_preview_decode_budget(
+    host_window: Option<&tauri::Window>,
+    max_edge: u32,
+) -> EnlargedDecodeBudget {
+    if let Some(window) = host_window {
+        if let Ok(Some(monitor)) = window.current_monitor() {
+            let work = monitor.work_area();
+            let vw = ((f64::from(work.size.width) * 0.88).round() as u32).clamp(320, max_edge);
+            let vh = ((f64::from(work.size.height) * 0.88).round() as u32).clamp(320, max_edge);
+            return EnlargedDecodeBudget {
+                max_edge,
+                viewport_max_width: vw,
+                viewport_max_height: vh,
+            };
+        }
+    }
+    EnlargedDecodeBudget::edge_only(max_edge)
+}
+
+fn decode_enlarged_from_decoder(
+    factory: &IWICImagingFactory,
+    decoder: &IWICBitmapDecoder,
+    budget: EnlargedDecodeBudget,
+) -> Result<DecodedEnlargedImage, &'static str> {
+    let frame = unsafe { decoder.GetFrame(0) }.map_err(|_| "clipboard_image_invalid")?;
+    let (mut orig_w, mut orig_h) = (0u32, 0u32);
+    unsafe { frame.GetSize(&mut orig_w, &mut orig_h) }.map_err(|_| "clipboard_image_invalid")?;
+    check_dimensions(orig_w, orig_h)?;
+
+    let max_pixels = enlarged_decode_max_pixels(orig_w, orig_h, budget);
+    let (target_w, target_h) = fit_dimensions(orig_w, orig_h, max_pixels);
+    let source: IWICBitmapSource = frame.cast().map_err(|_| "clipboard_image_invalid")?;
+    let scaled = if target_w != orig_w || target_h != orig_h {
+        scale_source_to(factory, &source, target_w, target_h)
+            .map_err(|_| "clipboard_image_invalid")?
+    } else {
+        source
+    };
+    let (w, h, bgra) = source_to_bgra(factory, &scaled).map_err(|_| "clipboard_image_invalid")?;
+    let has_transparency = bgra_has_transparency(&bgra);
+    Ok(DecodedEnlargedImage {
+        image: EnlargedImageData {
+            bgra,
+            width: w,
+            height: h,
+        },
+        pixel_width: w,
+        pixel_height: h,
+        has_transparency,
+    })
+}
+
+pub fn clipboard_image_enlarge_from_bytes(
+    bytes: &[u8],
+    budget: EnlargedDecodeBudget,
+) -> Result<DecodedEnlargedImage, &'static str> {
+    if bytes.is_empty() || bytes.len() > MAX_ENCODED_IMAGE_BYTES {
+        return Err("clipboard_capture_limit");
+    }
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().map_err(|_| "clipboard_image_invalid")?;
+    let decoder =
+        open_decoder_from_bytes(&factory, bytes).map_err(|_| "clipboard_image_invalid")?;
+    decode_enlarged_from_decoder(&factory, &decoder, budget)
+}
+
+pub fn clipboard_image_enlarge_from_path(
+    path: &Path,
+    budget: EnlargedDecodeBudget,
+) -> Result<DecodedEnlargedImage, &'static str> {
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().map_err(|_| "clipboard_image_invalid")?;
+    let decoder = open_decoder_from_path(&factory, path).map_err(|_| "clipboard_image_invalid")?;
+    decode_enlarged_from_decoder(&factory, &decoder, budget)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,5 +1152,40 @@ mod tests {
         assert!(encoded.bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_link_preview_image_handles_favicon_cover_transparency_and_beacon() {
+        let opaque_cover = synthetic_png_bytes(800, 1600, 255);
+        let norm = normalize_link_preview_image(
+            &opaque_cover,
+            960,
+            Some(480),
+            LinkPreviewImageKind::Cover,
+        )
+        .expect("portrait cover");
+        assert_eq!((norm.width, norm.height), (240, 480));
+        assert_eq!(norm.source_max_dim, 1600);
+        assert!(norm.bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+
+        let alpha_cover = synthetic_png_bytes(128, 128, 128);
+        let norm_alpha =
+            normalize_link_preview_image(&alpha_cover, 960, Some(480), LinkPreviewImageKind::Cover)
+                .expect("transparent cover");
+        assert!(norm_alpha.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let beacon = synthetic_png_bytes(1, 1, 255);
+        assert!(
+            normalize_link_preview_image(&beacon, 960, Some(480), LinkPreviewImageKind::Cover,)
+                .is_err()
+        );
+
+        let fav_src = synthetic_png_bytes(64, 64, 180);
+        let fav =
+            normalize_link_preview_image(&fav_src, 44, Some(44), LinkPreviewImageKind::Favicon)
+                .expect("alpha favicon");
+        assert_eq!((fav.width, fav.height), (44, 44));
+        assert_eq!(fav.source_max_dim, 64);
+        assert!(fav.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

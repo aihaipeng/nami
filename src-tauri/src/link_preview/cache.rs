@@ -7,7 +7,10 @@ use super::{
     MAX_META_CACHE_FILES, MAX_PER_LINK_CACHE_PURGE, MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES,
     META_CACHE_VERSION, ORPHAN_IMAGE_MIN_AGE, PRUNE_WRITE_INTERVAL,
 };
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 use super::{FAVICON_TARGET_PIXELS, MAX_PORTABLE_IMAGE_BYTES};
 use crate::{media, platform::LinkPreviewImageKind};
 use reqwest::Url;
@@ -182,7 +185,10 @@ pub(crate) fn detect_raster_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 fn detect_raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() >= 24 {
         let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
@@ -263,7 +269,10 @@ pub(super) fn normalize_downloaded_image(
     if bytes.is_empty() {
         return None;
     }
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     {
         let normalized =
             crate::platform::normalize_link_preview_image(&bytes, max_w, max_h, kind).ok()?;
@@ -274,7 +283,10 @@ pub(super) fn normalize_downloaded_image(
             height: normalized.height,
         })
     }
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     {
         let _ = (max_w, max_h);
         if bytes.len() > MAX_PORTABLE_IMAGE_BYTES {

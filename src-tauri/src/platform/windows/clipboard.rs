@@ -1,10 +1,11 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, GUID, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
 };
@@ -25,12 +26,18 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING,
+};
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetForegroundWindow,
-    GetMessageW, PostMessageW, RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WM_APP,
-    WM_CLIPBOARDUPDATE, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetForegroundWindow,
+    GetMessageW, PostMessageW, RegisterClassW, TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, REGISTER_NOTIFICATION_FLAGS,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLIPBOARDUPDATE, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    WNDCLASSW,
 };
 
 use super::super::{ClipboardCapture, ClipboardPayload, ClipboardRichSettleProbe};
@@ -41,14 +48,37 @@ const OPEN_CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(12);
 const MAX_CLIPBOARD_HTML_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CLIPBOARD_RTF_BYTES: usize = 4 * 1024 * 1024;
 const WM_APP_REOPEN: u32 = WM_APP + 1;
+// Windows GUID_CONSOLE_DISPLAY_STATE ({6FE69556-704A-47A0-8F24-C28D936FDA47})
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe6_9556_704a_47a0_8f24_c28d_936f_da47);
 
 type ClipboardObserver = Box<dyn Fn(i64) + Send + Sync + 'static>;
 type ReopenObserver = Box<dyn Fn() + Send + Sync + 'static>;
+type SimpleObserver = Box<dyn Fn() + Send + Sync + 'static>;
 
 static CLIPBOARD_OBSERVER: OnceLock<Mutex<Option<ClipboardObserver>>> = OnceLock::new();
 static REOPEN_OBSERVER: OnceLock<Mutex<Option<ReopenObserver>>> = OnceLock::new();
+static THEME_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
+static SLEEP_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
+static WAKE_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static LISTENER_STARTED: OnceLock<()> = OnceLock::new();
 static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
+static ACTIVATION_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub fn activation_epoch() -> u64 {
+    ACTIVATION_EPOCH.load(Ordering::Acquire)
+}
+
+unsafe extern "system" fn foreground_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    ACTIVATION_EPOCH.fetch_add(1, Ordering::Release);
+}
 
 fn observer_slot() -> &'static Mutex<Option<ClipboardObserver>> {
     CLIPBOARD_OBSERVER.get_or_init(|| Mutex::new(None))
@@ -56,6 +86,32 @@ fn observer_slot() -> &'static Mutex<Option<ClipboardObserver>> {
 
 fn reopen_slot() -> &'static Mutex<Option<ReopenObserver>> {
     REOPEN_OBSERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn theme_slot() -> &'static Mutex<Option<SimpleObserver>> {
+    THEME_OBSERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn sleep_slot() -> &'static Mutex<Option<SimpleObserver>> {
+    SLEEP_OBSERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn wake_slot() -> &'static Mutex<Option<SimpleObserver>> {
+    WAKE_OBSERVER.get_or_init(|| Mutex::new(None))
+}
+
+pub(crate) fn set_system_theme_observer(observer: impl Fn() + Send + Sync + 'static) {
+    *nami::lock_or_recover(theme_slot()) = Some(Box::new(observer));
+    ensure_listener_started();
+}
+
+pub(crate) fn install_display_sleep_observer(
+    on_sleep: impl Fn() + Send + Sync + 'static,
+    on_wake: impl Fn() + Send + Sync + 'static,
+) {
+    *nami::lock_or_recover(sleep_slot()) = Some(Box::new(on_sleep));
+    *nami::lock_or_recover(wake_slot()) = Some(Box::new(on_wake));
+    ensure_listener_started();
 }
 
 /// Ensures only one Nami instance runs per Windows user session.
@@ -68,12 +124,7 @@ pub(crate) fn ensure_single_instance_or_activate() -> bool {
         };
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = windows::Win32::Foundation::CloseHandle(mutex);
-            if let Ok(hwnd) = FindWindowExW(
-                Some(HWND_MESSAGE),
-                None,
-                w!("NamiClipboardListenerWindow"),
-                None,
-            ) {
+            if let Ok(hwnd) = FindWindowW(w!("NamiClipboardListenerWindow"), PCWSTR::null()) {
                 if !hwnd.0.is_null() {
                     let _ = PostMessageW(Some(hwnd), WM_APP_REOPEN, WPARAM(0), LPARAM(0));
                 }
@@ -126,6 +177,50 @@ unsafe extern "system" fn clipboard_listener_wndproc(
         }
         return LRESULT(0);
     }
+    if msg == WM_SETTINGCHANGE {
+        if lparam.0 != 0 {
+            let ptr = lparam.0 as *const u16;
+            let mut len = 0usize;
+            while len < 64 && unsafe { *ptr.add(len) } != 0 {
+                len += 1;
+            }
+            let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+            if String::from_utf16_lossy(slice).eq_ignore_ascii_case("ImmersiveColorSet") {
+                if let Some(observer) = nami::lock_or_recover(theme_slot()).as_ref() {
+                    observer();
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_POWERBROADCAST {
+        let event = wparam.0 as u32;
+        if event == PBT_APMSUSPEND {
+            if let Some(observer) = nami::lock_or_recover(sleep_slot()).as_ref() {
+                observer();
+            }
+        } else if event == PBT_APMRESUMEAUTOMATIC {
+            if let Some(observer) = nami::lock_or_recover(wake_slot()).as_ref() {
+                observer();
+            }
+        } else if event == PBT_POWERSETTINGCHANGE && lparam.0 != 0 {
+            let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+            if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE && setting.DataLength >= 4 {
+                let state_val = u32::from_ne_bytes(unsafe {
+                    let ptr = setting.Data.as_ptr();
+                    [*ptr, *ptr.add(1), *ptr.add(2), *ptr.add(3)]
+                });
+                if state_val == 0 {
+                    if let Some(observer) = nami::lock_or_recover(sleep_slot()).as_ref() {
+                        observer();
+                    }
+                } else if let Some(observer) = nami::lock_or_recover(wake_slot()).as_ref() {
+                    observer();
+                }
+            }
+        }
+        return LRESULT(1);
+    }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
@@ -149,7 +244,7 @@ fn run_clipboard_listener_loop() {
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            None,
             None,
             Some(hinstance.into()),
             None,
@@ -159,10 +254,31 @@ fn run_clipboard_listener_loop() {
         if AddClipboardFormatListener(hwnd).is_err() {
             return;
         }
+        let fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        let power_notify = RegisterPowerSettingNotification(
+            HANDLE(hwnd.0),
+            &GUID_CONSOLE_DISPLAY_STATE,
+            REGISTER_NOTIFICATION_FLAGS(0),
+        )
+        .ok();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        if let Some(handle) = power_notify {
+            let _ = UnregisterPowerSettingNotification(handle);
+        }
+        if !fg_hook.0.is_null() {
+            let _ = UnhookWinEvent(fg_hook);
         }
     }
 }
