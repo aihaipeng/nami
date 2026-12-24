@@ -1,4 +1,4 @@
-/** Build/install the local app with a certificate-pinned identity. */
+/** Build/install the local app with a certificate-pinned identity on macOS, or local install + shortcut on Windows. */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,6 +9,13 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const PRODUCT = path.join(ROOT, 'src-tauri/target/release/bundle/macos/Nami.app');
 export const INSTALLED = '/Applications/Nami.app';
+export const WINDOWS_PRODUCT = path.join(ROOT, 'src-tauri/target/release/nami.exe');
+export const WINDOWS_INSTALLED = path.join(
+  process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'),
+  'Programs',
+  'Nami',
+  'Nami.exe',
+);
 export const BUNDLE_ID = 'dev.local.nami';
 
 export interface RunResult {
@@ -40,9 +47,11 @@ export function run(
   options: { cwd?: string; capture?: boolean } = {},
 ): RunResult {
   const capture = options.capture ?? false;
-  const result: SpawnSyncReturns<string> = spawnSync(command, [...args], {
+  const resolvedCommand = process.platform === 'win32' && command === 'npm' ? 'npm.cmd' : command;
+  const result: SpawnSyncReturns<string> = spawnSync(resolvedCommand, [...args], {
     cwd: options.cwd,
     encoding: 'utf8',
+    shell: process.platform === 'win32' && resolvedCommand.endsWith('.cmd'),
     stdio: capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
   });
   if (result.error) throw result.error;
@@ -275,6 +284,96 @@ export function install(fingerprint: string, deps: LocalAppDeps = {}): void {
   exec('open', [installed]);
 }
 
+export function buildWindows(deps: LocalAppDeps = {}): void {
+  const root = deps.root ?? ROOT;
+  const product = deps.product ?? WINDOWS_PRODUCT;
+  const exec = deps.run ?? run;
+  exec('npm', ['run', 'tauri', '--', 'build', '--no-bundle'], { cwd: root });
+  if (!fs.existsSync(product)) {
+    throw new Error(`Expected Windows release binary not found: ${product}`);
+  }
+}
+
+export function installWindows(deps: LocalAppDeps = {}): void {
+  const root = deps.root ?? ROOT;
+  const product = deps.product ?? WINDOWS_PRODUCT;
+  const installed = deps.installed ?? WINDOWS_INSTALLED;
+  const exec = deps.run ?? run;
+  const spawnRaw = deps.spawnRaw ?? defaultSpawnRaw;
+  const sleepMs = deps.sleepMs ?? defaultSleepMs;
+  const log = deps.log ?? ((msg: string) => console.log(msg));
+
+  if (!fs.existsSync(product)) {
+    throw new Error(`Build Nami first (missing ${product})`);
+  }
+
+  // Stop any running Nami instance so the installed executable can be replaced cleanly.
+  spawnRaw('taskkill', ['/F', '/IM', path.basename(installed)]);
+  spawnRaw('taskkill', ['/F', '/IM', path.basename(product)]);
+  sleepMs(350);
+
+  const installDir = path.dirname(installed);
+  fs.mkdirSync(installDir, { recursive: true });
+  fs.copyFileSync(product, installed);
+
+  // Copy any sidecar ONNX Runtime DLLs if present next to the built executable.
+  const productDir = path.dirname(product);
+  if (fs.existsSync(productDir)) {
+    for (const entry of fs.readdirSync(productDir)) {
+      if (/^onnxruntime.*\.dll$/i.test(entry)) {
+        fs.copyFileSync(path.join(productDir, entry), path.join(installDir, entry));
+      }
+    }
+  }
+
+  // Sync offline PP-OCRv5 models so installed Nami.exe uses accuracy-first OCR immediately.
+  const ocrModelsSrc = path.join(root, 'src-tauri', 'resources', 'ocr-models');
+  if (fs.existsSync(ocrModelsSrc)) {
+    const ocrModelsDst = path.join(installDir, 'models', 'ocr');
+    fs.mkdirSync(ocrModelsDst, { recursive: true });
+    let synced = 0;
+    for (const entry of fs.readdirSync(ocrModelsSrc)) {
+      const srcPath = path.join(ocrModelsSrc, entry);
+      if (fs.statSync(srcPath).isFile()) {
+        fs.copyFileSync(srcPath, path.join(ocrModelsDst, entry));
+        synced += 1;
+      }
+    }
+    if (synced > 0) {
+      log(`OCR models synced (${synced} files): ${ocrModelsDst}`);
+    }
+  }
+
+  const digest = createHash('sha256').update(fs.readFileSync(installed)).digest('hex');
+  log(`${digest} ${installed}`);
+
+  const desktopDir = path.join(os.homedir(), 'Desktop');
+  if (fs.existsSync(desktopDir)) {
+    const shortcutPath = path.join(desktopDir, 'Nami.lnk');
+    const psEscape = (value: string) => value.replaceAll("'", "''");
+    const script = [
+      "$ws = New-Object -ComObject WScript.Shell;",
+      `$s = $ws.CreateShortcut('${psEscape(shortcutPath)}');`,
+      `$s.TargetPath = '${psEscape(installed)}';`,
+      `$s.WorkingDirectory = '${psEscape(path.dirname(installed))}';`,
+      `$s.IconLocation = '${psEscape(installed)},0';`,
+      "$s.Description = 'Nami';",
+      '$s.Save();',
+    ].join(' ');
+    exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { capture: true });
+    log(`Shortcut updated: ${shortcutPath}`);
+  }
+
+  if (deps.run) {
+    exec('cmd', ['/c', 'start', '', installed]);
+  } else {
+    // Launch via explorer.exe so Windows attaches Nami to the desktop session rather than
+    // terminating it when the invoking shell/job exits.
+    spawnRaw('explorer.exe', [installed]);
+  }
+  log(`Launched: ${installed}`);
+}
+
 export class CliExit extends Error {
   readonly code: number | string;
   constructor(code: number | string) {
@@ -287,6 +386,17 @@ export function main(args: readonly string[] = process.argv.slice(2), deps: Loca
   const platform = deps.platform ?? process.platform;
   if (args.length !== 1 || !['setup', 'build', 'install'].includes(args[0])) {
     throw new CliExit('Usage: node tools/local-app.ts setup|build|install');
+  }
+  if (platform === 'win32') {
+    if (args[0] === 'setup') {
+      throw new CliExit('Local certificate signing setup is macOS-only.');
+    }
+    if (args[0] === 'build') {
+      buildWindows(deps);
+    } else {
+      installWindows(deps);
+    }
+    return;
   }
   if (platform !== 'darwin') {
     throw new CliExit(

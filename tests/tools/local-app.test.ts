@@ -106,12 +106,12 @@ describe('tools/local-app.ts', () => {
     });
   });
 
-  it.each(['win32', 'linux'] as const)('CLI refuses non-macOS platform %s', (platform) => {
+  it('CLI refuses linux platform', () => {
     for (const mode of ['setup', 'build', 'install']) {
       let message = '';
       try {
         main([mode], {
-          platform,
+          platform: 'linux',
           identityFn: () => {
             throw new Error('Must not access local signing on another platform');
           },
@@ -122,6 +122,59 @@ describe('tools/local-app.ts', () => {
       }
       expect(message).toContain('require macOS');
     }
+  });
+
+  it('CLI supports build on win32 without macOS signing', () => {
+    withTempDir((tmpDir) => {
+      const product = path.join(tmpDir, 'nami.exe');
+      const calls: Array<{ command: string; args: readonly string[] }> = [];
+      main(['build'], {
+        platform: 'win32',
+        root: tmpDir,
+        product,
+        identityFn: () => {
+          throw new Error('Must not access macOS signing on win32');
+        },
+        run: (command, args) => {
+          calls.push({ command, args });
+          fs.writeFileSync(product, 'exe');
+          return { status: 0, stdout: '', stderr: '' };
+        },
+      });
+      expect(calls).toEqual([
+        { command: 'npm', args: ['run', 'tauri', '--', 'build', '--no-bundle'] },
+      ]);
+    });
+  });
+
+  it('CLI install on win32 syncs OCR models alongside installed Nami.exe', () => {
+    withTempDir((tmpDir) => {
+      const product = path.join(tmpDir, 'target', 'nami.exe');
+      const installed = path.join(tmpDir, 'Programs', 'Nami', 'Nami.exe');
+      const modelsDir = path.join(tmpDir, 'src-tauri', 'resources', 'ocr-models');
+      fs.mkdirSync(path.dirname(product), { recursive: true });
+      fs.mkdirSync(modelsDir, { recursive: true });
+      fs.writeFileSync(product, 'exe');
+      fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_mobile_det.onnx'), 'det');
+      fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_server_rec_fp16.onnx'), 'rec');
+      fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_server_rec_fp16.keys.txt'), 'a\n');
+
+      main(['install'], {
+        platform: 'win32',
+        root: tmpDir,
+        product,
+        installed,
+        sleepMs: () => {},
+        spawnRaw: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+        run: () => ({ status: 0, stdout: '', stderr: '' }),
+        log: () => {},
+      });
+
+      const dstModels = path.join(path.dirname(installed), 'models', 'ocr');
+      expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_mobile_det.onnx'), 'utf8')).toBe('det');
+      expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_server_rec_fp16.onnx'), 'utf8')).toBe('rec');
+      expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_server_rec_fp16.keys.txt'), 'utf8')).toBe('a\n');
+    });
   });
 
   it('repository name is lowercase and app name is preserved', () => {
