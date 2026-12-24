@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -242,5 +244,57 @@ describe('shared clipboard host and platform capabilities', () => {
     );
     expect(mediaView.container.firstElementChild).toBe(firstNode);
     mediaView.unmount();
+  });
+
+  it('keeps Windows detail pane at full target width over unlayered clipboard.css and publishes fixed wallpaper canvas & viewport bounds', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${clipboardCss}`;
+    document.head.appendChild(style);
+    try {
+      portableClipboard('windows');
+      await mount('clipboard');
+      const shell = document.querySelector<HTMLElement>('.translation-shell')!;
+      const panes = document.querySelector<HTMLElement>('.clipboard-right-panes')!;
+      const computedPanes = getComputedStyle(panes);
+      expect(computedPanes.width).toBe('500px');
+      expect(computedPanes.minWidth).toBe('500px');
+      expect(computedPanes.flexGrow).toBe('0');
+      expect(computedPanes.flexShrink).toBe('0');
+      expect(document.documentElement.style.getPropertyValue('--wallpaper-canvas-width')).toBe('880px');
+      expect(shell.dataset.viewportLeft).toBe('0');
+      expect(shell.dataset.viewportWidth).toBe('880');
+
+      await windowState({ clipboardDetailVisible: false, rightExtent: 0, clipboardDetailSide: 'left' });
+      // Collapsed Windows full-canvas stage stays pinned at x=0 (`detailSide="right"`) so
+      // dragging across the screen never shifts wallpaper or desyncs child_x.
+      expect(document.documentElement.dataset.detailSide).toBe('right');
+      expect(shell.dataset.viewportLeft).toBe('0');
+      expect(shell.dataset.viewportWidth).toBe('380');
+      expect(document.documentElement.style.getPropertyValue('--viewport-left')).toBe('0px');
+      expect(document.documentElement.style.getPropertyValue('--viewport-width')).toBe('380px');
+      expect(document.title).toBe('Nami');
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('hides macOS-only system permissions and recent-copy menu bar toggle on Windows while exposing System Tray icon control', async () => {
+    portable('windows');
+    bridge.snapshot.capabilities.menuBarToggle = true;
+    bridge.snapshot.capabilities.menuBarRecentCopy = false;
+    bridge.snapshot.showInMenuBar = true;
+    bridge.snapshot.menuBarIcon = 'default';
+    await mount('settings');
+
+    expect(document.title).toBe('Nami');
+    expect(screen.queryByRole('region', { name: 'System Permissions' })).toBeNull();
+    expect(screen.queryByText(/System permissions aren’t available/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+    const traySection = await screen.findByRole('region', { name: 'System Tray' });
+    expect(within(traySection).getByRole('radiogroup', { name: 'Show in System Tray' })).toBeTruthy();
+    expect(within(traySection).queryByRole('checkbox', { name: /Recent Copy/i })).toBeNull();
   });
 });

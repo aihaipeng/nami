@@ -23,7 +23,10 @@ pub async fn menu_bar_icon_set(
     *nami::lock_or_recover(&state.menu_bar_icon) = icon;
     state.show_in_menu_bar.store(visible, Ordering::SeqCst);
     state.tray_title_generation.fetch_add(1, Ordering::SeqCst);
-    let recent_title = if visible && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst) {
+    let recent_title = if visible
+        && platform::capabilities().menu_bar_recent_copy
+        && state.show_recent_copy_in_menu_bar.load(Ordering::SeqCst)
+    {
         crate::clipboard_runtime::database_read(&app, |db| {
             db.clipboard_latest_unpinned_text_summary()
         })
@@ -72,7 +75,7 @@ pub async fn show_recent_copy_in_menu_bar_set(
     enabled: bool,
 ) -> Result<bool, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().menu_bar_toggle {
+    if !platform::capabilities().menu_bar_recent_copy {
         return Err("platform_unavailable".into());
     }
     let state = app.state::<AppState>();

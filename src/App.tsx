@@ -305,8 +305,10 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = resolveLanguage(snapshot.locale);
-    document.title = `Nami · ${t(target === 'clipboard-detail' ? 'clipboard' : target)}`;
-  }, [snapshot.locale, target, t]);
+    document.title = snapshot.capabilities.platform === 'windows'
+      ? 'Nami'
+      : `Nami · ${t(target === 'clipboard-detail' ? 'clipboard' : target)}`;
+  }, [snapshot.locale, snapshot.capabilities.platform, target, t]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.appearance = snapshot.appearance ?? 'system';

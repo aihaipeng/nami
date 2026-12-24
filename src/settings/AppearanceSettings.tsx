@@ -253,17 +253,23 @@ export function AppearanceSettings({
   const appearanceGlide = useSegmentedGlide(appearanceIndex);
   const menuBarGlide = useSegmentedGlide(menuBarIndex);
 
+  const isWindows = snapshot.capabilities.platform === 'windows';
+  const showRecentCopyRow = snapshot.capabilities.menuBarRecentCopy ?? !isWindows;
+  const menuBarHeadingText = t(isWindows ? 'settingsSystemTrayHeading' : 'settingsMenuBarHeading');
+  const showInMenuBarLabel = t(isWindows ? 'showInSystemTray' : 'showInMenuBar');
+  const showInMenuBarFailedText = t(isWindows ? 'showInSystemTrayFailed' : 'showInMenuBarFailed');
+
   async function saveMenuBarIcon(icon: MenuBarIcon) {
     if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || savingMenuBar) return;
     if (icon === activeMenuBarIcon) return;
     setSavingMenuBar(true);
     try { await invoke('menu_bar_icon_set', { icon }); }
-    catch { toast.error(t('showInMenuBarFailed')); }
+    catch { toast.error(showInMenuBarFailedText); }
     finally { setSavingMenuBar(false); }
   }
 
   async function saveShowRecentCopyInMenuBar(enabled: boolean) {
-    if (!native || !snapshot.capabilities.menuBarToggle || snapshot.storageError || !snapshot.showInMenuBar || savingRecentCopyMenuBar) return;
+    if (!native || !snapshot.capabilities.menuBarToggle || !showRecentCopyRow || snapshot.storageError || !snapshot.showInMenuBar || savingRecentCopyMenuBar) return;
     setSavingRecentCopyMenuBar(true);
     try { await invoke('show_recent_copy_in_menu_bar_set', { enabled }); }
     catch { toast.error(t('showRecentCopyInMenuBarFailed')); }
@@ -298,7 +304,7 @@ export function AppearanceSettings({
         className="settings-segmented settings-menubar-segmented"
         data-sliding="true"
         role="radiogroup"
-        aria-label={t('showInMenuBar')}
+        aria-label={showInMenuBarLabel}
         style={{ '--seg-count': String(menuBarIconItems.length), '--seg-index': String(menuBarIndex) } as CSSProperties}
       >
         <span className="settings-segmented-thumb" aria-hidden="true">
@@ -653,23 +659,25 @@ export function AppearanceSettings({
 
     <section aria-labelledby="settings-menu-bar-heading">
       <div className="settings-section-heading">
-        <h2 id="settings-menu-bar-heading">{t('settingsMenuBarHeading')}</h2>
+        <h2 id="settings-menu-bar-heading">{menuBarHeadingText}</h2>
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="appearance.showInMenuBar">
-          <SettingsField label={t('showInMenuBar')}>
+          <SettingsField label={showInMenuBarLabel}>
             {renderShowInMenuBarControl()}
           </SettingsField>
         </div>
-        <div className="settings-search-row" data-setting-key="appearance.showRecentCopyInMenuBar">
-          <SettingsField
-            htmlFor={showInMenuBarInteractive ? 'show-recent-copy-in-menu-bar' : undefined}
-            label={t('showRecentCopyInMenuBar')}
-            dimmed={showInMenuBarInteractive && !snapshot.showInMenuBar}
-          >
-            {renderShowRecentCopyInMenuBarControl()}
-          </SettingsField>
-        </div>
+        {showRecentCopyRow && (
+          <div className="settings-search-row" data-setting-key="appearance.showRecentCopyInMenuBar">
+            <SettingsField
+              htmlFor={showInMenuBarInteractive ? 'show-recent-copy-in-menu-bar' : undefined}
+              label={t('showRecentCopyInMenuBar')}
+              dimmed={showInMenuBarInteractive && !snapshot.showInMenuBar}
+            >
+              {renderShowRecentCopyInMenuBarControl()}
+            </SettingsField>
+          </div>
+        )}
       </div>
     </section>
 

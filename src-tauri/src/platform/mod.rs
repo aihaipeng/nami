@@ -157,13 +157,27 @@ impl std::fmt::Debug for EnlargedImageData {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+#[derive(Debug)]
+pub struct EnlargedImageData {
+    pub(crate) bgra: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 #[derive(Debug)]
 #[allow(dead_code)]
 pub struct EnlargedImageData;
 
 #[cfg_attr(
-    any(not(target_os = "macos"), feature = "portable-ui"),
+    any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ),
     allow(dead_code)
 )]
 #[derive(Debug)]
@@ -286,6 +300,7 @@ pub struct Capabilities {
     pub native_history: bool,
     pub native_chrome: bool,
     pub native_material: bool,
+    pub enlarged_preview: bool,
     pub global_shortcuts: bool,
     pub selection: bool,
     pub image_ocr: bool,
@@ -297,6 +312,7 @@ pub struct Capabilities {
     pub clipboard_drag: bool,
     pub launch_at_login: bool,
     pub menu_bar_toggle: bool,
+    pub menu_bar_recent_copy: bool,
     pub accessibility_permission: bool,
     pub screen_recording_permission: bool,
     pub full_disk_access_permission: bool,
@@ -325,6 +341,7 @@ pub fn capabilities() -> Capabilities {
             native_history: native,
             native_chrome: native,
             native_material: native,
+            enlarged_preview: native,
             global_shortcuts: native,
             selection: native,
             image_ocr: native,
@@ -336,6 +353,7 @@ pub fn capabilities() -> Capabilities {
             clipboard_drag: native,
             launch_at_login: native,
             menu_bar_toggle: native,
+            menu_bar_recent_copy: native,
             accessibility_permission: native,
             screen_recording_permission: native,
             full_disk_access_permission: native,
@@ -352,8 +370,13 @@ mod tests {
         let expected_macos_native = cfg!(target_os = "macos") && !cfg!(feature = "portable-ui");
         let expected_desktop_native =
             cfg!(any(target_os = "macos", target_os = "windows")) && !cfg!(feature = "portable-ui");
-        assert_eq!(caps.menu_bar_toggle, expected_macos_native);
+        assert_eq!(caps.menu_bar_toggle, expected_desktop_native);
+        assert_eq!(caps.menu_bar_recent_copy, expected_macos_native);
+        assert_eq!(caps.enlarged_preview, expected_desktop_native);
         assert_eq!(caps.global_shortcuts, expected_desktop_native);
+        assert_eq!(caps.selection, expected_desktop_native);
+        assert_eq!(caps.screenshot_translation, expected_desktop_native);
+        assert_eq!(caps.clipboard_drag, expected_desktop_native);
         assert_eq!(caps.image_ocr, expected_desktop_native);
         assert_eq!(caps.clipboard_write, expected_desktop_native);
         assert_eq!(caps.auto_paste, expected_desktop_native);
