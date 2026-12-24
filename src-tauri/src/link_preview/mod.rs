@@ -55,7 +55,10 @@ const MAX_FAVICON_DOWNLOAD_BYTES: usize = 512 * 1024;
 pub(super) const MAX_PREVIEW_IMAGE_DOWNLOAD_BYTES: usize = 5 * 1024 * 1024;
 pub(super) const INITIAL_BODY_CAP: usize = 8 * 1024;
 pub(super) const MAX_PREALLOC_BODY_CAP: usize = 256 * 1024;
-#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+#[cfg(any(
+    not(any(target_os = "macos", target_os = "windows")),
+    feature = "portable-ui"
+))]
 pub(super) const MAX_PORTABLE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const FAVICON_TARGET_PIXELS: u32 = 44;
 const DIRECT_FAVICON_CRISP_MIN_DIM: u32 = 32;
@@ -626,9 +629,15 @@ async fn fetch_and_normalize_image(
     if content_type.contains("svg") || content_type.contains("text/html") {
         return Err(FetchErrorKind::Structural("non_raster_image"));
     }
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     let limit = spec.max_download_bytes.min(MAX_PORTABLE_IMAGE_BYTES);
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     let limit = spec.max_download_bytes;
     let raw = read_bounded_bytes(response, limit).await?;
 
@@ -2570,7 +2579,10 @@ mod tests {
         assert!(matches!(result, CoverFetchOutcome::Saved(_)));
     }
 
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     #[test]
     fn portable_rejects_pixel_bombs_before_webview_decode() {
         let mut image = make_rgba_png(128, 128, 255);
@@ -3699,7 +3711,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     #[test]
     fn macos_image_normalization_selects_best_ico_frame_fits_cover_box_and_encodes_jpeg() {
         fn build_two_frame_ico(small_png: &[u8], large_png: &[u8]) -> Vec<u8> {

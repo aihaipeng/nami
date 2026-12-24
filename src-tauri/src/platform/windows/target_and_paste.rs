@@ -1,12 +1,15 @@
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use windows::core::{w, PWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -168,7 +171,7 @@ fn process_is_elevated(process_handle: windows::Win32::Foundation::HANDLE) -> Op
     }
 }
 
-fn target_blocked_by_uipi(target: Target) -> bool {
+pub(super) fn target_blocked_by_uipi(target: Target) -> bool {
     unsafe {
         let self_elevated = process_is_elevated(GetCurrentProcess()).unwrap_or(false);
         if self_elevated {
@@ -183,7 +186,7 @@ fn target_blocked_by_uipi(target: Target) -> bool {
     }
 }
 
-fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+pub(super) fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -202,7 +205,7 @@ fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
-fn key_is_down(vk: VIRTUAL_KEY) -> bool {
+pub(super) fn key_is_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
 }
 
@@ -264,9 +267,104 @@ fn process_exe_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+fn wide_path_nul(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn wide_str_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn query_pe_version_string(buf: &[u8], sub_block: &str) -> Option<String> {
+    let query = wide_str_nul(sub_block);
+    let mut ptr: *mut c_void = std::ptr::null_mut();
+    let mut len: u32 = 0;
+    let ok = unsafe {
+        VerQueryValueW(
+            buf.as_ptr().cast(),
+            PCWSTR(query.as_ptr()),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
+    };
+    if !ok || ptr.is_null() || len == 0 {
+        return None;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u16>(), len as usize) };
+    let nul_pos = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let text = String::from_utf16_lossy(&slice[..nul_pos])
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn read_pe_friendly_name(path: &Path) -> Option<String> {
+    let wide_path = wide_path_nul(path);
+    let mut handle = 0u32;
+    let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), Some(&mut handle)) };
+    if size == 0 || size > 4 * 1024 * 1024 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        GetFileVersionInfoW(
+            PCWSTR(wide_path.as_ptr()),
+            Some(0),
+            size,
+            buf.as_mut_ptr().cast(),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    let mut langs: Vec<(u16, u16)> = Vec::new();
+    let mut trans_ptr: *mut c_void = std::ptr::null_mut();
+    let mut trans_len: u32 = 0;
+    let trans_query = wide_str_nul(r"\VarFileInfo\Translation");
+    if unsafe {
+        VerQueryValueW(
+            buf.as_ptr().cast(),
+            PCWSTR(trans_query.as_ptr()),
+            &mut trans_ptr,
+            &mut trans_len,
+        )
+        .as_bool()
+    } && !trans_ptr.is_null()
+        && trans_len >= 4
+    {
+        let pairs = (trans_len as usize) / 4;
+        let words = unsafe { std::slice::from_raw_parts(trans_ptr.cast::<u16>(), pairs * 2) };
+        for pair in words.as_chunks::<2>().0.iter().take(4) {
+            langs.push((pair[0], pair[1]));
+        }
+    }
+    for fallback in [(0x0409, 0x04B0), (0x0804, 0x04B0), (0x0409, 0x04E4)] {
+        if !langs.contains(&fallback) {
+            langs.push(fallback);
+        }
+    }
+    for (lang, codepage) in langs {
+        for field in ["FileDescription", "ProductName"] {
+            let key = format!(r"\StringFileInfo\{lang:04x}{codepage:04x}\{field}");
+            if let Some(name) = query_pe_version_string(&buf, &key) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 fn exe_identity_and_name(path: &Path) -> Option<(String, String)> {
     let file_name = path.file_name()?.to_str()?;
     let bundle_id = file_name.to_ascii_lowercase();
+    if let Some(friendly) = read_pe_friendly_name(path) {
+        return Some((bundle_id, friendly));
+    }
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -306,33 +404,6 @@ pub fn target_app_info(target: Target) -> Option<serde_json::Value> {
         return None;
     }
     source_app_for_hwnd(HWND(target.hwnd as *mut _)).1
-}
-
-// Phase 2 (P1) selection stubs taking Windows `Target`.
-const UNAVAILABLE: &str = "platform_unavailable";
-
-pub fn resend_selection_copy(_: Option<Target>) -> Result<(), &'static str> {
-    Err(UNAVAILABLE)
-}
-
-pub fn begin_selection_copy(
-    _: Option<Target>,
-) -> Result<super::super::unsupported::CopySnapshot, &'static str> {
-    Err(UNAVAILABLE)
-}
-
-pub fn selected_text(_: Option<Target>) -> Result<String, &'static str> {
-    Err(UNAVAILABLE)
-}
-
-pub fn enable_selection_accessibility(
-    _: Target,
-) -> Result<super::super::unsupported::ManualAccessibility, &'static str> {
-    Err(UNAVAILABLE)
-}
-
-pub fn wait_for_ax_ready(_: Target) -> bool {
-    false
 }
 
 pub(crate) fn pick_excluded_app(

@@ -49,6 +49,19 @@ struct AppMetaEntry {
 static APP_META_CACHE: OnceLock<Mutex<Option<HashMap<String, AppMetaEntry>>>> = OnceLock::new();
 static ICON_PNG_CACHE: OnceLock<Mutex<SieveCache<String, Vec<u8>>>> = OnceLock::new();
 static WINDOW_SIZES_CACHE: OnceLock<Mutex<Option<SavedWindowSizes>>> = OnceLock::new();
+static MAIN_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+pub(crate) fn set_main_app_handle(app: tauri::AppHandle) {
+    let _ = MAIN_APP_HANDLE.set(app);
+}
+
+pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
+    if let Some(app) = MAIN_APP_HANDLE.get() {
+        let _ = app.run_on_main_thread(work);
+    } else {
+        work();
+    }
+}
 
 fn app_meta_cache() -> &'static Mutex<Option<HashMap<String, AppMetaEntry>>> {
     APP_META_CACHE.get_or_init(|| Mutex::new(None))
@@ -120,6 +133,11 @@ fn wide_path_nul(path: &Path) -> Vec<u16> {
 
 /// Windows does not require macOS Accessibility permission for auto-paste.
 pub fn accessibility() -> bool {
+    true
+}
+
+/// Windows does not require macOS Screen Recording TCC permission for desktop capture.
+pub fn screen_recording() -> bool {
     true
 }
 
@@ -718,6 +736,40 @@ pub fn file_icon_png_for_extension(extension: &str, is_dir: bool) -> Option<Vec<
     cached_icon_png(&key, || sh_icon_png(&sample, true, false))
 }
 
+/// Returns `Some(None)` for generic folder icon, `Some(Some(ext))` for extension-cached icon,
+/// or `None` when a per-file icon lookup (e.g. `.exe`/`.ico`/`.lnk`) is required.
+pub fn file_icon_ext_route(
+    path: &str,
+    exists: bool,
+    is_dir: bool,
+    metadata: Option<&std::fs::Metadata>,
+) -> Option<Option<String>> {
+    if is_dir {
+        return Some(None);
+    }
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !exists {
+        return Some(Some(ext));
+    }
+    let is_dataless = match metadata {
+        Some(meta) => nami::clipboard::is_dataless_file(meta),
+        None => std::fs::symlink_metadata(path)
+            .ok()
+            .is_some_and(|meta| nami::clipboard::is_dataless_file(&meta)),
+    };
+    if is_dataless {
+        return Some(Some(ext));
+    }
+    if matches!(ext.as_str(), "exe" | "ico" | "lnk" | "cur" | "url") {
+        return None;
+    }
+    Some(Some(ext))
+}
+
 #[allow(dead_code)]
 pub fn file_icon_png_with_metadata(
     path: &str,
@@ -766,3 +818,28 @@ pub(crate) fn trim_icon_caches_idle() {
 
 #[allow(dead_code)]
 pub(crate) fn set_hwnd_unused_marker(_: HWND) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_icon_ext_route_routes_regular_files_and_preserves_per_file_binaries() {
+        assert_eq!(
+            file_icon_ext_route(r"C:\Temp", true, true, None),
+            Some(None)
+        );
+        assert_eq!(
+            file_icon_ext_route(r"C:\Temp\report.PDF", true, false, None),
+            Some(Some("pdf".into()))
+        );
+        assert_eq!(
+            file_icon_ext_route(r"C:\Temp\app.exe", true, false, None),
+            None
+        );
+        assert_eq!(
+            file_icon_ext_route(r"C:\Temp\missing.exe", false, false, None),
+            Some(Some("exe".into()))
+        );
+    }
+}

@@ -1333,7 +1333,24 @@ pub fn is_dataless_file(metadata: &std::fs::Metadata) -> bool {
     metadata.st_flags() & SF_DATALESS != 0
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn is_dataless_file(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    is_windows_dataless_attributes(metadata.file_attributes())
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_dataless_attributes(attrs: u32) -> bool {
+    const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+    const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+    const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const MASK: u32 = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    attrs & MASK != 0
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn is_dataless_file(_metadata: &std::fs::Metadata) -> bool {
     false
 }
@@ -3449,5 +3466,14 @@ mod file_display_tests {
             extract_plain_text_from_html(html.as_bytes()),
             Some("&aaaaaaaaaaaaaa中文\n&中文".into())
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_dataless_attributes_detect_onedrive_cloud_placeholders() {
+        assert!(!is_windows_dataless_attributes(0x0000_0020)); // FILE_ATTRIBUTE_ARCHIVE
+        assert!(is_windows_dataless_attributes(0x0000_1000)); // FILE_ATTRIBUTE_OFFLINE
+        assert!(is_windows_dataless_attributes(0x0004_0000)); // FILE_ATTRIBUTE_RECALL_ON_OPEN
+        assert!(is_windows_dataless_attributes(0x0040_0000)); // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     }
 }

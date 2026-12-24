@@ -2211,7 +2211,9 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tokio",
  "uuid",
+ "webview2-com-sys",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
