@@ -21,11 +21,20 @@ function read(rel: string): string {
   return fs.readFileSync(path.join(ROOT, rel), 'utf8').replaceAll('\r\n', '\n');
 }
 
+function readDirRs(relDir: string): string {
+  const dir = path.join(ROOT, relDir);
+  return fs.readdirSync(dir)
+    .filter((f) => f.endsWith('.rs'))
+    .sort()
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8').replaceAll('\r\n', '\n'))
+    .join('\n');
+}
+
 describe('record divider and visual tokens', () => {
   it('detail metadata and pane seams match the pinned divider', () => {
     const styles = read('src/styles.css');
     const clipboard = read('src/clipboard/clipboard.css');
-    const native = read('src-tauri/src/windows.rs');
+    const native = readDirRs('src-tauri/src/windows');
     expect(styles).toContain('--hairline: 1px;');
     expect(styles).toContain('--hairline: .5px;');
     expect(styles).toContain('--divider-thickness: 1px;');
@@ -185,8 +194,8 @@ describe('record divider and visual tokens', () => {
     const styles = read('src/styles.css');
     const clipboard = read('src/clipboard/clipboard.css');
     const settings = read('src/settings/settings.css');
-    const windows = read('src-tauri/src/windows.rs');
-    const macos = read('src-tauri/src/platform/macos.rs');
+    const windows = readDirRs('src-tauri/src/windows');
+    const macos = readDirRs('src-tauri/src/platform/macos');
     const rustTheme = read('src-tauri/src/theme.rs');
     const nebula = JSON.parse(read('src/themes/nebula.json')) as {
       id: string;
