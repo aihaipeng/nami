@@ -24,6 +24,7 @@ mod windows;
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
 #[path = "portable_windows.rs"]
 mod windows;
+mod windows_common;
 
 pub(crate) use nami::is_allowed_app_navigation;
 

@@ -580,7 +580,12 @@ describe('repository invariants', () => {
   });
 
   it('Tauri commands enforce webview authorization', () => {
-    const cmdsTxt = fs.readFileSync(path.join(ROOT, 'src-tauri/src/commands.rs'), 'utf8').replaceAll('\r\n', '\n');
+    const cmdsDir = path.join(ROOT, 'src-tauri/src/commands');
+    const cmdsTxt = fs.readdirSync(cmdsDir)
+      .filter((f) => f.endsWith('.rs') && f !== 'tests.rs')
+      .sort()
+      .map((f) => fs.readFileSync(path.join(cmdsDir, f), 'utf8').replaceAll('\r\n', '\n'))
+      .join('\n');
     const missing: string[] = [];
     const pattern =
       /#\[tauri::command\]\s*pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)\s*\([\s\S]*?\)\s*->[^{]*\{([\s\S]*?)(?=\n#\[tauri::command\]|\n#\[cfg\(test\)\]|\s*$)/g;

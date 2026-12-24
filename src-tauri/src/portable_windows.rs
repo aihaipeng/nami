@@ -25,14 +25,7 @@ pub fn ensure_translation_window(app: &AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-pub(crate) fn settings_title(app: &AppHandle) -> &'static str {
-    let locale = nami::lock_or_recover(&app.state::<AppState>().locale).clone();
-    if crate::tray_menu::is_zh_locale(&locale) {
-        "Nami · 设置"
-    } else {
-        "Nami · Settings"
-    }
-}
+pub(crate) use crate::windows_common::settings_title;
 
 pub fn sync_settings_title(app: &AppHandle) {
     if !app
@@ -52,17 +45,7 @@ pub fn sync_theme(_app: &AppHandle) {}
 
 pub fn sync_window_opacity(_app: &AppHandle) {}
 
-fn settings_initial_height_for_page(page: Option<&str>) -> f64 {
-    match page {
-        Some("appearance" | "smartViews") => 832.0,
-        Some("clipboard" | "capture" | "interaction") => 818.0,
-        Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 560.0,
-        Some("translation" | "translationPage") => 570.0,
-        Some("data" | "storage") => 487.0,
-        Some("about") => 500.0,
-        _ => 571.0,
-    }
-}
+use crate::windows_common::settings_initial_height_for_page;
 
 fn any_nami_window_focused(app: &AppHandle) -> bool {
     ["clipboard", "translation", "settings"]
