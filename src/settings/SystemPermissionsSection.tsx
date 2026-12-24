@@ -40,6 +40,10 @@ export function SystemPermissionsSection({
     },
   ].filter((row) => row.available);
 
+  if (rows.length === 0 && snapshot.capabilities.platform === 'windows') {
+    return null;
+  }
+
   const request = (permission: SystemPermissionId) => {
     void command('permission_request', { permission });
   };

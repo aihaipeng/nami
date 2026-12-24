@@ -10,73 +10,89 @@
 //! - Window sizes persistence (`%LOCALAPPDATA%\dev.local.nami\window-sizes.json`)
 
 mod clipboard;
+mod drag_drop;
 mod dwm;
+mod enlarged_preview;
 mod imaging;
+mod screenshot;
+mod selection;
+mod settings_drop;
 mod system;
 mod target_and_paste;
 
-// Fallback stubs for surfaces not yet implemented on Windows (selection,
-// screenshot, enlarged preview, drag-out).
+// Fallback stubs for macOS-only surfaces not applicable on Windows.
 #[allow(unused_imports)]
 pub use super::unsupported::{
-    activation_epoch, apply_app_appearance, apply_app_theme, cancel_interactive_screenshot,
-    capture_interactive_screenshot, clipboard_image_enlarge_from_bytes,
-    clipboard_image_enlarge_from_path, close_enlarged_qr, close_enlarged_qr_if_hidden,
-    enlarged_preview_decode_budget, enlarged_qr_visible, file_icon_ext_route,
-    finish_selection_copy, full_disk_access, hide_enlarged_qr, is_main_thread,
-    normalize_link_preview_image, open_translation_language_settings, read_selection_payload,
-    read_selection_payload_if_changed, release_allocator_memory, request_accessibility,
-    request_full_disk_access, request_screen_recording, restore_selection_copy_if_changed,
-    screen_recording, secure_input, show_enlarged_image, CopySnapshot, ManualAccessibility,
-    SelectionRead,
+    apply_app_appearance, apply_app_theme, full_disk_access, is_main_thread,
+    open_translation_language_settings, release_allocator_memory, request_accessibility,
+    request_full_disk_access, request_screen_recording, ManualAccessibility,
 };
 #[allow(unused_imports)]
-pub(crate) use super::unsupported::{
-    clear_url_cache, defer_on_main, install_display_sleep_observer,
-    install_memory_pressure_handler, start_clipboard_drag,
-};
+pub(crate) use super::unsupported::{clear_url_cache, install_memory_pressure_handler};
 
-// Phase 1 (P0) native Windows implementations.
+// Native Windows implementations.
 #[allow(unused_imports)]
 pub use clipboard::{
-    clipboard_version, prepare_image_paste, probe_clipboard_rich_settle, read_clipboard,
-    read_clipboard_filtered, write_clipboard, write_clipboard_preverified, write_text,
-    RemainingFiles, RichTextSample,
+    activation_epoch, clipboard_version, prepare_image_paste, probe_clipboard_rich_settle,
+    read_clipboard, read_clipboard_filtered, write_clipboard, write_clipboard_preverified,
+    write_text, RemainingFiles, RichTextSample,
 };
 pub(crate) use clipboard::{
-    ensure_single_instance_or_activate, set_frontmost_clipboard_observer, set_reopen_observer,
+    ensure_single_instance_or_activate, install_display_sleep_observer,
+    set_frontmost_clipboard_observer, set_reopen_observer, set_system_theme_observer,
 };
+pub(crate) use drag_drop::start_clipboard_drag;
 pub(crate) use dwm::{
-    apply_floating_window_chrome, apply_settings_window_chrome, compute_windows_top_left_origin,
-    set_window_frame_atomic, wait_vsync_frame,
+    apply_floating_window_chrome, apply_settings_window_chrome, attach_child_webview_host_subclass,
+    clear_host_wallpaper_surface, compute_windows_top_left_origin, cursor_inside_window_subrect,
+    find_child_webview_hwnd, is_window_foreground, set_child_stage_bounds_sync,
+    set_host_left_motion, set_webview_controller_size, set_webview_low_memory,
+    set_window_and_child_stage_pos, set_window_frame_atomic, should_use_acrylic_backdrop,
+    suspend_webview, sync_host_wallpaper_surface, system_taskbar_uses_light_theme,
+    wait_vsync_frame,
 };
 pub use dwm::{capture_window_anchor, visible_frame_for_point};
 #[allow(unused_imports)]
+pub use enlarged_preview::{
+    close_enlarged_qr, close_enlarged_qr_if_hidden, enlarged_qr_visible, hide_enlarged_qr,
+    show_enlarged_image,
+};
+#[allow(unused_imports)]
 pub use imaging::{
-    clipboard_image_preview, clipboard_image_preview_encoded_from_path,
-    clipboard_square_icon_thumb_from_path, transcode_tiff_to_png,
+    clipboard_image_enlarge_from_bytes, clipboard_image_enlarge_from_path, clipboard_image_preview,
+    clipboard_image_preview_encoded_from_path, clipboard_square_icon_thumb_from_path,
+    enlarged_preview_decode_budget, normalize_link_preview_image, transcode_tiff_to_png,
 };
 pub(crate) use imaging::{
     decode_bytes_to_bgra_for_ocr, decode_path_to_bgra_for_ocr, decode_wallpaper_pair,
     decode_wallpaper_preview, pick_wallpaper_open_path, wic_image_dimensions_from_path,
 };
 #[allow(unused_imports)]
+pub use screenshot::{cancel_interactive_screenshot, capture_interactive_screenshot};
+#[allow(unused_imports)]
+pub use selection::{
+    begin_selection_copy, enable_selection_accessibility, finish_selection_copy,
+    read_selection_payload, read_selection_payload_if_changed, resend_selection_copy,
+    restore_selection_copy_if_changed, secure_input, selected_text, wait_for_ax_ready,
+    CopySnapshot, SelectionRead,
+};
+pub(crate) use settings_drop::{clear_settings_drop_targets, install_settings_drop_targets};
+#[allow(unused_imports)]
 pub use system::{
-    accessibility, file_icon_data_url, file_icon_data_url_for_extension,
+    accessibility, file_icon_data_url, file_icon_data_url_for_extension, file_icon_ext_route,
     file_icon_png_for_extension, file_icon_png_with_metadata, launch_at_login_enabled,
     open_clipboard_target, save_clipboard_detail_width, save_clipboard_height, save_history_width,
     save_translation_detail_width, save_translation_height, save_translation_list_width,
-    save_translation_width, saved_window_sizes, set_launch_at_login,
+    save_translation_width, saved_window_sizes, screen_recording, set_launch_at_login,
 };
 #[allow(unused_imports)]
 pub(crate) use system::{
     application_icon_data_url, application_icon_png, application_presentation, clear_icon_caches,
-    trim_icon_caches_idle,
+    defer_on_main, set_main_app_handle, trim_icon_caches_idle,
 };
 pub use target_and_paste::{
-    activate, begin_selection_copy, capture_selection_target, capture_target,
-    enable_selection_accessibility, paste_keys_down, paste_keys_up, resend_selection_copy,
-    selected_text, target_alive, target_app_info, target_focused, wait_for_ax_ready, Target,
+    activate, capture_selection_target, capture_target, paste_keys_down, paste_keys_up,
+    target_alive, target_app_info, target_focused, Target,
 };
 #[allow(unused_imports)]
 pub(crate) use target_and_paste::{
@@ -90,17 +106,19 @@ pub(crate) fn windows_capabilities() -> super::Capabilities {
         native_history: false,
         native_chrome: false,
         native_material: false,
+        enlarged_preview: true,
         global_shortcuts: true,
-        selection: false,
+        selection: true,
         image_ocr: true,
-        screenshot_translation: false,
+        screenshot_translation: true,
         apple_translation: false,
         clipboard_write: true,
         auto_paste: true,
         clipboard_open_target: true,
-        clipboard_drag: false,
+        clipboard_drag: true,
         launch_at_login: true,
-        menu_bar_toggle: false,
+        menu_bar_toggle: true,
+        menu_bar_recent_copy: false,
         accessibility_permission: false,
         screen_recording_permission: false,
         full_disk_access_permission: false,

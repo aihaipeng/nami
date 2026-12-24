@@ -179,14 +179,20 @@ impl TranslationSlot {
     }
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 #[derive(Default)]
 struct IdleTaskSlot {
     generation: AtomicU64,
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
-#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    not(feature = "portable-ui")
+))]
 impl IdleTaskSlot {
     fn cancel(&self) -> u64 {
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -233,23 +239,44 @@ pub struct AppState {
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     settings_wk_view: std::sync::atomic::AtomicUsize,
     settings_reopen_pending: AtomicBool,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     clipboard_destroying: AtomicBool,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     clipboard_reopen_pending: AtomicBool,
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     clipboard_detail_destroying: AtomicBool,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     translation_destroying: AtomicBool,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     translation_reopen_pending: AtomicBool,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     hide_reclaim: IdleTaskSlot,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     translation_idle: IdleTaskSlot,
     #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
     detail_idle: IdleTaskSlot,
-    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     deep_sleep: IdleTaskSlot,
     clipboard_recording_types: Mutex<RecordingTypes>,
     clipboard_shortcut: Mutex<ClipboardShortcut>,
@@ -435,11 +462,12 @@ impl Default for AppState {
         if load_saved_sizes {
             windows.apply_saved_window_sizes(platform::saved_window_sizes());
         }
-        let initial_menu_bar_icon = if platform::capabilities().menu_bar_toggle {
-            model::MenuBarIcon::default()
-        } else {
-            model::MenuBarIcon::Default
-        };
+        let initial_menu_bar_icon =
+            if cfg!(target_os = "windows") || !platform::capabilities().menu_bar_toggle {
+                model::MenuBarIcon::Default
+            } else {
+                model::MenuBarIcon::default()
+            };
         Self {
             records_dirty: AtomicBool::new(false),
             records_editor_view: Mutex::new(None),
@@ -461,23 +489,44 @@ impl Default for AppState {
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             settings_wk_view: std::sync::atomic::AtomicUsize::new(0),
             settings_reopen_pending: AtomicBool::new(false),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             clipboard_destroying: AtomicBool::new(false),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             clipboard_reopen_pending: AtomicBool::new(false),
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             clipboard_detail_destroying: AtomicBool::new(false),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             translation_destroying: AtomicBool::new(false),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             translation_reopen_pending: AtomicBool::new(false),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             hide_reclaim: IdleTaskSlot::default(),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             translation_idle: IdleTaskSlot::default(),
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             detail_idle: IdleTaskSlot::default(),
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             deep_sleep: IdleTaskSlot::default(),
             clipboard_recording_types: Mutex::new(RecordingTypes::default()),
             clipboard_shortcut: Mutex::new(ClipboardShortcut {
@@ -757,6 +806,17 @@ fn main() {
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
     if !platform::ensure_single_instance_or_activate() {
         return;
+    }
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        // Share a single Chromium renderer process across Nami's same-origin windows and
+        // turn off unused browser background subsystems to keep active WebView2 RAM lean.
+        unsafe {
+            std::env::set_var(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--renderer-process-limit=1 --disable-background-networking --disable-features=msEdgeMouseGestureDefaultEnabled,msWebOOUI,msPdfOOUI,MediaRouter",
+            );
+        }
     }
 
     // Use a bounded, low-thread Tokio runtime instead of spawning one worker per CPU core;
@@ -1069,12 +1129,23 @@ fn main() {
                 platform::install_memory_pressure_handler(move || {
                     windows::purge_memory_pressure(&pressure_app);
                 });
+            }
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
+            {
                 let sleep_app = app.handle().clone();
                 let wake_app = app.handle().clone();
                 platform::install_display_sleep_observer(
                     move || {
                         sleep_app.state::<AppState>().capture_suspend.suspend();
                         windows::trim_display_sleep_runtime_memory(&sleep_app);
+                        #[cfg(target_os = "windows")]
+                        {
+                            platform::clear_icon_caches();
+                            platform::shutdown_vision_worker();
+                        }
                     },
                     move || {
                         wake_app.state::<AppState>().capture_suspend.resume();
@@ -1123,10 +1194,13 @@ fn main() {
                 let prefs = database.all_preferences()?;
                 let pref = |key: &str| prefs.get(key).map(String::as_str);
                 let ui_locale = parse_ui_locale(pref("ui_locale"));
-                let menu_bar_icon = model::MenuBarIcon::parse(pref("show_in_menu_bar"));
+                let menu_bar_icon = match pref("show_in_menu_bar") {
+                    None if cfg!(target_os = "windows") => model::MenuBarIcon::Default,
+                    other => model::MenuBarIcon::parse(other),
+                };
                 let show_recent_copy_in_menu_bar =
                     parse_show_recent_copy_in_menu_bar(pref("show_recent_copy_in_menu_bar"));
-                let initial_recent_copy_title = if platform::capabilities().menu_bar_toggle
+                let initial_recent_copy_title = if platform::capabilities().menu_bar_recent_copy
                     && menu_bar_icon.is_visible()
                     && show_recent_copy_in_menu_bar
                 {
@@ -1239,7 +1313,8 @@ fn main() {
                         .show_in_menu_bar
                         .store(effective_icon.is_visible(), Ordering::SeqCst);
                     state.show_recent_copy_in_menu_bar.store(
-                        show_recent_copy_in_menu_bar && platform::capabilities().menu_bar_toggle,
+                        show_recent_copy_in_menu_bar
+                            && platform::capabilities().menu_bar_recent_copy,
                         Ordering::SeqCst,
                     );
                     let loaded_wp_dir = wallpaper::wallpaper_dir(app.handle()).ok();
@@ -1434,7 +1509,7 @@ fn main() {
                 .icon(tray_menu::icon_image(startup_icon))
                 .icon_as_template(true);
             #[cfg(target_os = "windows")]
-            let tray = tray.icon(app.default_window_icon().ok_or("missing app icon")?.clone());
+            let tray = tray.icon(tray_menu::windows_tray_icon(startup_icon));
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let tray = tray
                 .title("N")

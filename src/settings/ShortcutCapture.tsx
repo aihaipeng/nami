@@ -10,14 +10,16 @@ import { useSettingsToast } from './SettingsToast';
 export type TranslationGlobalAction = 'openTranslation' | 'screenshotTranslation';
 export type GlobalRecorderTarget = { domain: 'clipboard' } | { domain: 'translation'; action: TranslationGlobalAction };
 
-export function shortcutMessage(code: string, t: Translate) {
+export function shortcutMessage(code: string, t: Translate, macos = true) {
   if (code === 'shortcut_clipboard_panel') return t('clipboardShortcutConflict');
   if (code === 'shortcut_registration') return t('clipboardShortcutRegistration');
   if (code.startsWith('storage_')) return t('settingsSaveFailed');
   if (code === 'platform_unavailable') return t('platformUnavailable');
   if (code === 'shortcut_reserved_quick_paste') return t('shortcutReservedQuickPaste');
   if (code === 'shortcut_reserved_record_menu') return t('shortcutReservedRecordMenu');
-  if (code === 'shortcut_reserved_close_window') return t('shortcutReservedCloseWindow');
+  if (code === 'shortcut_reserved_close_window') {
+    return t(macos ? 'shortcutReservedCloseWindow' : 'shortcutReservedCloseWindowCtrl');
+  }
   if (code === 'shortcut_reserved_fixed') return t('shortcutReservedFixed');
   if (code === 'shortcut_modifier') return t('shortcutModifier');
   if (code === 'shortcut_global_modifier') return t('shortcutGlobalModifier');
@@ -65,7 +67,7 @@ export function useGlobalShortcutRecorder({
     try {
       await invoke('clipboard_shortcut_set', { binding });
     } catch (error) {
-      toast.error(shortcutMessage(errorCode(error), t));
+      toast.error(shortcutMessage(errorCode(error), t, macos));
     } finally {
       pendingClipboard.current = false;
       setSavingClipboard(false);
@@ -80,7 +82,7 @@ export function useGlobalShortcutRecorder({
     try {
       await invoke('translation_shortcut_set', { action, binding });
     } catch (error) {
-      toast.error(shortcutMessage(errorCode(error), t));
+      toast.error(shortcutMessage(errorCode(error), t, macos));
     } finally {
       pendingTranslation.current = false;
       setSavingTranslation(null);

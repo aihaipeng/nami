@@ -130,6 +130,7 @@ export interface PlatformCapabilities {
   nativeHistory: boolean;
   nativeChrome: boolean;
   nativeMaterial: boolean;
+  enlargedPreview?: boolean;
   globalShortcuts?: boolean;
   selection: boolean;
   imageOcr: boolean;
@@ -141,6 +142,7 @@ export interface PlatformCapabilities {
   clipboardDrag: boolean;
   launchAtLogin: boolean;
   menuBarToggle: boolean;
+  menuBarRecentCopy?: boolean;
   accessibilityPermission: boolean;
   screenRecordingPermission: boolean;
   fullDiskAccessPermission: boolean;
@@ -149,6 +151,10 @@ export interface PlatformCapabilities {
 
 export function hasGlobalShortcuts(capabilities: PlatformCapabilities): boolean {
   return capabilities.globalShortcuts ?? capabilities.selection;
+}
+
+export function hasEnlargedPreview(capabilities: PlatformCapabilities): boolean {
+  return capabilities.enlargedPreview ?? capabilities.nativeChrome;
 }
 
 export const DEFAULT_TRANSLATION_RESULT_ORDER = ['primary', 'secondary', 'source', 'image'] as const;
@@ -260,7 +266,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, enlargedPreview: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, menuBarRecentCopy: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,

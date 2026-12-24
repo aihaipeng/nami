@@ -450,7 +450,7 @@ pub(crate) fn sync(app: &AppHandle) {
     let _ = menu.quit.set_accelerator(Some(quit_accelerator()));
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
     match icon {
         nami::model::MenuBarIcon::Shell => tauri::include_image!("icons/tray-icon-shell.png"),
@@ -459,6 +459,35 @@ pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<
             tauri::include_image!("icons/tray-icon.png")
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_tray_icon(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
+    let base = icon_image(icon);
+    let light_taskbar = {
+        #[cfg(not(feature = "portable-ui"))]
+        {
+            platform::system_taskbar_uses_light_theme()
+        }
+        #[cfg(feature = "portable-ui")]
+        {
+            false
+        }
+    };
+    let (r, g, b) = if light_taskbar {
+        (24u8, 24u8, 28u8)
+    } else {
+        (245u8, 245u8, 248u8)
+    };
+    let mut rgba = base.rgba().to_vec();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] > 0 {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+        }
+    }
+    tauri::image::Image::new_owned(rgba, base.width(), base.height())
 }
 
 pub(crate) fn apply_icon_mode(
@@ -477,6 +506,11 @@ pub(crate) fn apply_icon_mode(
                 tray.set_icon_as_template(true)
                     .map_err(|_| "tray_icon_failed".to_owned())?;
             }
+            #[cfg(target_os = "windows")]
+            {
+                tray.set_icon(Some(windows_tray_icon(icon)))
+                    .map_err(|_| "tray_icon_failed".to_owned())?;
+            }
             sync(app);
         }
     }
@@ -484,7 +518,7 @@ pub(crate) fn apply_icon_mode(
 }
 
 pub(crate) fn apply_recent_copy_title(app: &AppHandle, title: Option<&str>) -> Result<(), String> {
-    if !platform::capabilities().menu_bar_toggle {
+    if !platform::capabilities().menu_bar_recent_copy {
         return Ok(());
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -495,7 +529,7 @@ pub(crate) fn apply_recent_copy_title(app: &AppHandle, title: Option<&str>) -> R
 }
 
 pub(crate) fn apply_live_recent_copy_title_on_main(app: &AppHandle, title: Option<&str>) {
-    if !platform::capabilities().menu_bar_toggle {
+    if !platform::capabilities().menu_bar_recent_copy {
         return;
     }
     let state = app.state::<AppState>();
@@ -508,7 +542,7 @@ pub(crate) fn apply_live_recent_copy_title_on_main(app: &AppHandle, title: Optio
 }
 
 pub(crate) fn sync_live_recent_copy_title(app: &AppHandle, title: Option<String>) {
-    if !platform::capabilities().menu_bar_toggle {
+    if !platform::capabilities().menu_bar_recent_copy {
         return;
     }
     let state = app.state::<AppState>();
@@ -531,7 +565,7 @@ pub(crate) fn sync_live_recent_copy_title(app: &AppHandle, title: Option<String>
 }
 
 pub(crate) fn sync_recent_copy_title_on_clipboard_change(app: &AppHandle) {
-    if !platform::capabilities().menu_bar_toggle {
+    if !platform::capabilities().menu_bar_recent_copy {
         return;
     }
     let state = app.state::<AppState>();

@@ -21,10 +21,19 @@ export function formatShortcutErrorMessage(
   if (errors.length === 0) return '';
   const items = formatShortcutErrorList(errors, macos, t);
   if (items.length > 0) {
-    return t(showInMenuBar ? 'shortcutFailedWithItems' : 'shortcutFailedWithItemsNoMenuBar')
-      .replace('{items}', items);
+    const key = !macos
+      ? 'shortcutFailedWithItemsTray'
+      : showInMenuBar
+        ? 'shortcutFailedWithItems'
+        : 'shortcutFailedWithItemsNoMenuBar';
+    return t(key).replace('{items}', items);
   }
-  return t(showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
+  const key = !macos
+    ? 'shortcutFailedTray'
+    : showInMenuBar
+      ? 'shortcutFailed'
+      : 'shortcutFailedNoMenuBar';
+  return t(key);
 }
 
 export function GlobalShortcutsSection({

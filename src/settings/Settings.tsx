@@ -504,7 +504,13 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const pageTitle = t(settingsPageTitleKey(page));
   const activeTabIndex = Math.max(0, TABS.findIndex((tab) => tab.value === page));
   const tabGlide = useSegmentedGlide(activeTabIndex);
-  const shortcutWarningText = t(snapshot.showInMenuBar ? 'shortcutFailed' : 'shortcutFailedNoMenuBar');
+  const shortcutWarningText = t(
+    snapshot.capabilities.platform !== 'macos'
+      ? 'shortcutFailedTray'
+      : snapshot.showInMenuBar
+        ? 'shortcutFailed'
+        : 'shortcutFailedNoMenuBar',
+  );
   const showTitlebar = snapshot.capabilities.nativeChrome || snapshot.capabilities.platform === 'macos';
 
   return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'}>
