@@ -270,7 +270,9 @@ function ActionTooltipPortal() {
       const tipWidth = tip.offsetWidth || box.width;
       const tipHeight = tip.offsetHeight || box.height;
       tip.style.left = prevLeft;
-      const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const shell = document.querySelector<HTMLElement>('.translation-shell');
+      const visibleLeft = Number(shell?.dataset.viewportLeft ?? 0);
+      const viewportWidth = Number(shell?.dataset.viewportWidth ?? (window.innerWidth || document.documentElement.clientWidth || 1024));
       const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 768;
 
       const above = anchor.top - tipHeight - GAP;
@@ -285,8 +287,9 @@ function ActionTooltipPortal() {
       const top = Math.max(EDGE_MARGIN, Math.min(rawTop, viewportHeight - tipHeight - EDGE_MARGIN));
 
       const anchorCenterX = anchor.left + anchor.width / 2;
-      const maxLeft = Math.max(EDGE_MARGIN, viewportWidth - tipWidth - EDGE_MARGIN);
-      const left = Math.max(EDGE_MARGIN, Math.min(anchorCenterX - tipWidth / 2, maxLeft));
+      const minLeft = visibleLeft + EDGE_MARGIN;
+      const maxLeft = Math.max(minLeft, visibleLeft + viewportWidth - tipWidth - EDGE_MARGIN);
+      const left = Math.max(minLeft, Math.min(anchorCenterX - tipWidth / 2, maxLeft));
       const arrowPadding = Math.min(11, Math.max(6, tipWidth / 2));
       const arrowX = Math.max(arrowPadding, Math.min(tipWidth - arrowPadding, anchorCenterX - left));
 

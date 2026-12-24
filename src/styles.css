@@ -249,12 +249,18 @@
 }
 
 @layer components {
-  .app-surface { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--glass-surface); }
+  .app-surface { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: hidden; background: var(--glass-surface); }
   html[data-native=true], html[data-native=true] body { background: transparent; }
   html[data-native=true][data-native-material=false] .app-surface:not(.settings) { background: var(--glass-surface); border-radius: 20px; box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .13); }
   html[data-platform=windows][data-native=true][data-native-material=false] .app-surface:not(.settings) { border-radius: 0; box-shadow: none; }
-  html[data-has-wallpaper=true]:not([data-native-material=true]) .app-surface:not(.settings),
-  html[data-native=true][data-native-material=false][data-has-wallpaper=true] .app-surface:not(.settings) { background-image: var(--window-tint-gradient), var(--wallpaper-image); background-size: 100% 100%, cover; background-position: center, center; background-repeat: no-repeat, no-repeat; }
+  html[data-has-wallpaper=true]:not([data-native-material=true]) .app-surface:not(.settings):not(.clipboard),
+  html[data-native=true][data-native-material=false][data-has-wallpaper=true] .app-surface:not(.settings):not(.clipboard) { background-image: var(--window-tint-gradient), var(--wallpaper-image); background-size: 100% 100%, cover; background-position: center, center; background-repeat: no-repeat, no-repeat; }
+  html[data-has-wallpaper=true]:not([data-native-material=true]) .app-surface.clipboard,
+  html[data-native=true][data-native-material=false][data-has-wallpaper=true] .app-surface.clipboard { background: transparent; }
+  html[data-has-wallpaper=true]:not([data-native-material=true]) .app-surface.clipboard::before,
+  html[data-native=true][data-native-material=false][data-has-wallpaper=true] .app-surface.clipboard::before { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: max(100%, var(--wallpaper-canvas-width, 100%)); z-index: -1; pointer-events: none; background-image: var(--window-tint-gradient), var(--wallpaper-image); background-size: 100% 100%, cover; background-position: center, center; background-repeat: no-repeat, no-repeat; }
+  html[data-platform=windows][data-native=true][data-has-wallpaper=true] .app-surface.clipboard { background: var(--window-tint-gradient); }
+  html[data-platform=windows][data-native=true][data-has-wallpaper=true] .app-surface.clipboard::before { content: none; }
   html[data-native=true]:not([data-native-material=false]) .app-surface { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native-material=true] .app-surface.translation, html[data-native-material=true] .app-surface.history, html[data-native-material=true] .app-surface.clipboard, html[data-native-material=true] .app-surface.clipboard-detail, html[data-native-material=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
@@ -278,10 +284,6 @@
   html[data-native-history=true] .translation-panel { width: 100%; }
   html:not([data-native-history=true]) .history-clip { transition: width .28s cubic-bezier(.33, 0, .67, 1); }
   html:not([data-native-history=true]) .translation-shell[data-resizing=true] .history-clip { transition: none; }
-  html[data-platform=windows]:not([data-native-history=true]) .history-clip { transition: none; }
-  html[data-platform=windows]:not([data-native-history=true]) .translation-clip { display: flex; justify-content: flex-start; }
-  html[data-platform=windows]:not([data-native-history=true]) .translation-shell[data-detail-side=left] .translation-clip { justify-content: flex-end; }
-  html[data-platform=windows]:not([data-native-history=true]) .translation-clip > .clipboard-right-panes { width: var(--clipboard-detail-width); min-width: var(--clipboard-detail-width); flex: 0 0 auto; }
   .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; user-select: none; -webkit-user-select: none; }
   .source-bar { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px 8px 16px; height: 48px; flex-shrink: 0; }
   .source-bar::after { content: ''; position: absolute; pointer-events: none; left: 3%; width: 94%; bottom: 0; height: var(--divider-thickness); background: var(--divider-gradient-x); }
