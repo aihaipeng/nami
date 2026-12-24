@@ -313,7 +313,8 @@ pub(super) fn write_atomic_file(
     ensure_private_dir(directory)?;
     let target = directory.join(filename);
     let temp = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let result = std::fs::write(&temp, bytes).and_then(|()| std::fs::rename(&temp, &target));
+    let result =
+        std::fs::write(&temp, bytes).and_then(|()| nami::replace_file_atomic(&temp, &target));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }

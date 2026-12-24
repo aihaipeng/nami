@@ -648,6 +648,7 @@ fn retryable(error: &str) -> bool {
         "storage_busy"
             | "storage_unavailable"
             | "storage_worker"
+            | "clipboard_busy"
             | "clipboard_read"
             | "clipboard_changed"
             | "main_thread_unavailable"

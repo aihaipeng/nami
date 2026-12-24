@@ -1183,7 +1183,7 @@ pub fn is_likely_svg(bytes: &[u8]) -> bool {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn build_file_entry(path: String, known_dir_set: &HashSet<&str>) -> Result<FileEntry, String> {
     build_file_entry_with_meta(path, known_dir_set).map(|(entry, _)| entry)
 }

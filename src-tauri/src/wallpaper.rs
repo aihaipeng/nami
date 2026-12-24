@@ -242,7 +242,7 @@ fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err("wallpaper_io_failed".into());
     }
-    if fs::rename(&temp, path).is_err() {
+    if nami::replace_file_atomic(&temp, path).is_err() {
         let _ = fs::remove_file(&temp);
         return Err("wallpaper_io_failed".into());
     }

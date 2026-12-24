@@ -1326,16 +1326,19 @@ mod tests {
         );
 
         // Symlink and missing paths are rejected.
-        let link = root.join("link.png");
-        std::os::unix::fs::symlink(&small, &link).unwrap();
-        assert_eq!(
-            resolve_local_image_file_source(&link, true).unwrap_err(),
-            AUTO_OCR_SKIPPED
-        );
-        assert_eq!(
-            resolve_local_image_file_source(&link, false).unwrap_err(),
-            "ocr_invalid_image"
-        );
+        #[cfg(unix)]
+        {
+            let link = root.join("link.png");
+            std::os::unix::fs::symlink(&small, &link).unwrap();
+            assert_eq!(
+                resolve_local_image_file_source(&link, true).unwrap_err(),
+                AUTO_OCR_SKIPPED
+            );
+            assert_eq!(
+                resolve_local_image_file_source(&link, false).unwrap_err(),
+                "ocr_invalid_image"
+            );
+        }
         let missing = root.join("missing.png");
         assert_eq!(
             resolve_local_image_file_source(&missing, true).unwrap_err(),
