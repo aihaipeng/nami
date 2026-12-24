@@ -7,10 +7,8 @@ import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { HistoryList, scrollViewportPage } from '../shared/HistoryList';
-import { handleTablistKeyDown } from '../shared/tablist';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { useMeasuredSlidingThumb } from '../shared/useSegmentedGlide';
 import { suppressHover } from '../shared/windowMoveGuard';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
@@ -77,92 +75,9 @@ const LazyClipboardEditor = lazy(() => import('./ClipboardEditor').then((module)
 const LazyClipboardDetailTranslate = lazy(() => import('./ClipboardTranslatePane').then((module) => ({ default: module.ClipboardDetailTranslateHost })));
 const LazyClipboardMarkdownPreview = lazy(() => import('./ClipboardMarkdownPreview').then((module) => ({ default: module.ClipboardMarkdownPreview })));
 
+import { classifyImageOcrError, DetailModeTabs, IMAGE_OCR_ERROR_KEYS, type ImageOcrErrorKind } from './DetailModeTabs';
+
 export type { ClipboardDetailData };
-
-function DetailModeTabs<T extends string>({
-  ariaLabel,
-  tabs,
-  activeTab,
-  labels,
-  onSelect,
-}: {
-  ariaLabel: string;
-  tabs: readonly T[];
-  activeTab: T;
-  labels: Record<T, string>;
-  onSelect: (next: T) => void;
-}) {
-  const tablistRef = useRef<HTMLDivElement>(null);
-  const measureKey = tabs.map((tabId) => `${tabId}:${labels[tabId]}`).join('|');
-  const thumb = useMeasuredSlidingThumb(tablistRef, activeTab, measureKey);
-
-  return (
-    <div
-      ref={tablistRef}
-      className="clipboard-detail-mode"
-      data-sliding={thumb.ready ? 'true' : undefined}
-      data-animate={thumb.animate ? 'true' : undefined}
-      role="tablist"
-      aria-label={ariaLabel}
-      aria-orientation="horizontal"
-      data-tauri-drag-region="false"
-      onKeyDown={(event) => handleTablistKeyDown(event, tabs, activeTab, onSelect)}
-    >
-      {thumb.ready && (
-        <span
-          className="clipboard-detail-mode-thumb"
-          aria-hidden="true"
-          style={{ transform: `translate3d(${thumb.left}px, 0, 0)`, width: `${thumb.width}px` }}
-        >
-          <span
-            key={thumb.glide}
-            className={thumb.glide > 0 ? 'clipboard-detail-mode-thumb-body is-gliding' : 'clipboard-detail-mode-thumb-body'}
-          />
-        </span>
-      )}
-      {tabs.map((tabId) => {
-        const selected = tabId === activeTab;
-        return (
-          <button
-            key={tabId}
-            type="button"
-            role="tab"
-            data-tab={tabId}
-            aria-selected={selected}
-            tabIndex={selected ? 0 : -1}
-            onClick={() => onSelect(tabId)}
-          >
-            {labels[tabId]}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-type ImageOcrErrorKind = 'failed' | 'limit' | 'missing' | 'denied';
-
-const IMAGE_OCR_ERROR_KEYS: Record<ImageOcrErrorKind, MessageKey> = {
-  failed: 'clipboardImageOcrFailed',
-  limit: 'clipboardImageOcrLimit',
-  missing: 'clipboardFeedbackCopyFileMissing',
-  denied: 'clipboardFeedbackCopyFileDenied',
-};
-
-function classifyImageOcrError(error: unknown): ImageOcrErrorKind {
-  const code = typeof error === 'string' ? error : (error instanceof Error ? error.message : '');
-  switch (code) {
-    case 'ocr_image_limit':
-      return 'limit';
-    case 'clipboard_file_missing':
-    case 'clipboard_image_missing':
-      return 'missing';
-    case 'clipboard_file_denied':
-      return 'denied';
-    default:
-      return 'failed';
-  }
-}
 
 const DETAIL_FILES_PAGE_SIZE = 80;
 const MAX_DETAIL_DISPLAYED_FILES = 800;

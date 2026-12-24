@@ -12,6 +12,7 @@ import {
   isClipboardClearHistoryKey,
   isClipboardCopyBindingTaken,
   isClipboardCopyKey,
+  isQuickPasteModifier,
   quickPasteDigitSlot,
 } from './clipboardShortcuts';
 import { matchesBinding, recordWindowActions, sameBinding } from './shortcuts';
@@ -48,10 +49,6 @@ export interface ClipboardRightKeyDecision {
   repeatable: boolean;
   localAction?: ClipboardDetailAction;
   noForward?: boolean;
-}
-
-function isQuickPasteModifier(event: KeyboardEvent) {
-  return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
 }
 
 function isBlockedTarget(target: EventTarget | null, nativeHistory: boolean) {
@@ -130,8 +127,8 @@ export function classifyClipboardRightKey(
     };
   }
 
-  const quickPaste = native && snapshot.capabilities.platform === 'macos' && snapshot.capabilities.autoPaste && !snapshot.storageError;
-  if (!inTranslateView && quickPaste && isQuickPasteModifier(event)) {
+  const quickPaste = native && snapshot.capabilities.autoPaste && !snapshot.storageError;
+  if (!inTranslateView && quickPaste && isQuickPasteModifier(event, snapshot.capabilities.primaryModifier)) {
     if (quickPasteDigitSlot(event.code, shortcuts, snapshot) !== null) {
       return { focusClipboard: false, repeatable: false };
     }
@@ -239,7 +236,7 @@ export function useClipboardRightKeyBridge({
     const decision = classifyClipboardRightKey(event, snapshot, native);
     const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
     if (dualWebview && macCommandHints && !inTranslateView && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
-      const held = isQuickPasteModifier(event);
+      const held = isQuickPasteModifier(event, snapshot.capabilities.primaryModifier);
       if (held && event.key === 'Meta') {
         syncCommandHeld(true);
         return;
@@ -292,7 +289,7 @@ export function useClipboardRightKeyBridge({
 
   const onKeyUp = useEffectEvent((event: KeyboardEvent) => {
     if (!active || !dualWebview || !macCommandHints) return;
-    syncCommandHeld(isQuickPasteModifier(event));
+    syncCommandHeld(isQuickPasteModifier(event, snapshot.capabilities.primaryModifier));
   });
 
   useEffect(() => {

@@ -547,7 +547,7 @@ export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command,
           ...(!clipboard
             ? [{ key: 'activate', label: t('clipboardOpenSelection'), chords: [keyLabels({ code: 'Enter', modifiers: [] })] }]
             : []),
-          ...(clipboard && native && !snapshot.storageError && capabilities.platform === 'macos' && capabilities.autoPaste
+          ...(clipboard && native && !snapshot.storageError && capabilities.autoPaste
             ? [{ key: 'quick-paste', label: t('clipboardQuickPaste').replace('{count}', '9'), chords: [[primaryModSymbol, '1-9']] }] : []),
           ...localShortcuts
             .filter(({ action, binding }) => action === 'preview' && Boolean(binding))
