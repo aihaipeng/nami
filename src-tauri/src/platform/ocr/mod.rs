@@ -1,6 +1,10 @@
-// Cargo shares macOS framework dependencies across hosts; portable UI never calls Vision.
+// Cargo shares platform OCR dependencies across hosts; portable UI never runs native OCR.
 #[cfg(all(target_os = "macos", feature = "portable-ui"))]
 use objc2_vision as _;
+#[cfg(all(target_os = "windows", feature = "portable-ui"))]
+use ocrblaze as _;
+#[cfg(all(target_os = "windows", feature = "portable-ui"))]
+use ort as _;
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod macos;
@@ -109,7 +113,7 @@ pub(crate) fn select_recognition_languages(
 }
 
 #[allow(dead_code)]
-fn is_cjk_char(ch: char) -> bool {
+pub(crate) fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch as u32,
         0x3400..=0x4DBF
@@ -357,7 +361,10 @@ mod tests {
         );
     }
 
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     #[test]
     fn unsupported_host_never_attempts_recognition() {
         assert_eq!(
