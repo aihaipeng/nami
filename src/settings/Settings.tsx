@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -24,32 +24,23 @@ import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { suppressHover } from '../shared/windowMoveGuard';
 import './settings.css';
+import { AboutBrandLogo } from './AboutBrandLogo';
+import { AppearanceSettings } from './AppearanceSettings';
 import { ClipboardOptionsCacheContext, type ClipboardOptionsCache } from './ClipboardOptions';
+import { ClipboardTabSettings } from './ClipboardSettings';
 import { GlobalShortcutsSection } from './HotKeySettings';
-import type { IgnoreSubTab } from './IgnoreSettings';
+import { HistoryStorageSettings } from './HistoryStorageSettings';
+import { IgnoreTabSettings, type IgnoreSubTab } from './IgnoreSettings';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { SettingsToastHost, SettingsToastProvider, useSettingsToast } from './SettingsToast';
 import { SystemPermissionsSection } from './SystemPermissionsSection';
+import { TranslationSettings } from './TranslationSettings';
 import {
   flushSettingsBeforeClose,
   registerSettingsFlush,
 } from './autoSave';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
-
-const loadAppearanceSettings = () => import('./AppearanceSettings');
-const loadClipboardSettings = () => import('./ClipboardSettings');
-const loadIgnoreSettings = () => import('./IgnoreSettings');
-const loadTranslationSettings = () => import('./TranslationSettings');
-const loadHistoryStorageSettings = () => import('./HistoryStorageSettings');
-const loadAboutBrandLogo = () => import('./AboutBrandLogo');
-
-const LazyAppearanceSettings = lazy(() => loadAppearanceSettings().then((module) => ({ default: module.AppearanceSettings })));
-const LazyClipboardTabSettings = lazy(() => loadClipboardSettings().then((module) => ({ default: module.ClipboardTabSettings })));
-const LazyIgnoreTabSettings = lazy(() => loadIgnoreSettings().then((module) => ({ default: module.IgnoreTabSettings })));
-const LazyTranslationSettings = lazy(() => loadTranslationSettings().then((module) => ({ default: module.TranslationSettings })));
-const LazyHistoryStorageSettings = lazy(() => loadHistoryStorageSettings().then((module) => ({ default: module.HistoryStorageSettings })));
-const LazyAboutBrandLogo = lazy(() => loadAboutBrandLogo().then((module) => ({ default: module.AboutBrandLogo })));
 
 const FALLBACK_APP_VERSION = '0.1.0';
 const PROJECT_GITHUB_URL = 'https://github.com/aihaipeng/nami';
@@ -101,18 +92,6 @@ const TABS: readonly { value: SettingsPage; titleKey: MessageKey; icon: typeof S
 
 function settingsPageTitleKey(page: SettingsPage): MessageKey {
   return TABS.find((tab) => tab.value === page)?.titleKey ?? 'general';
-}
-
-function preloadSettingsPage(page: SettingsPage) {
-  switch (page) {
-    case 'appearance': void loadAppearanceSettings(); break;
-    case 'clipboard': void loadClipboardSettings(); break;
-    case 'ignore': void loadIgnoreSettings(); break;
-    case 'translation': void loadTranslationSettings(); break;
-    case 'data': void loadHistoryStorageSettings(); break;
-    case 'about': void loadAboutBrandLogo(); break;
-    default: break;
-  }
 }
 
 type ResolvedSettingsTarget = {
@@ -442,10 +421,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }, [page, snapshot.locale]);
 
   useEffect(() => {
-    preloadSettingsPage(initialPageRef.current);
-  }, []);
-
-  useEffect(() => {
     if (!native) return;
     let disposed = false;
     let remove: (() => void) | undefined;
@@ -453,7 +428,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     void listen<string>('settings_page_requested', ({ payload }) => {
       if (disposed) return;
       const target = resolveSettingsTarget(payload);
-      preloadSettingsPage(target.page);
       if (target.ignoreSubTab) setIgnoreSubTab(target.ignoreSubTab);
       if (target.page === 'data') setStorageRefreshSignal((count) => count + 1);
       switchPageRef.current(target.page, false, target.revealKey ?? null);
@@ -620,30 +594,28 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
           <SystemPermissionsSection t={t} snapshot={snapshot} command={settingsCommand} native={native} />
         </div>}
 
-        {page === 'appearance' && <Suspense fallback={null}><LazyAppearanceSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} /></Suspense>}
+        {page === 'appearance' && <AppearanceSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} />}
 
-        {page === 'clipboard' && <Suspense fallback={null}><LazyClipboardTabSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} /></Suspense>}
+        {page === 'clipboard' && <ClipboardTabSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} activity={activity} />}
 
-        {page === 'ignore' && <Suspense fallback={null}><LazyIgnoreTabSettings t={t} snapshot={snapshot} native={native} activity={activity} initialSubTab={ignoreSubTab} /></Suspense>}
+        {page === 'ignore' && <IgnoreTabSettings t={t} snapshot={snapshot} native={native} activity={activity} initialSubTab={ignoreSubTab} />}
 
-        {page === 'translation' && <Suspense fallback={null}><LazyTranslationSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} /></Suspense>}
+        {page === 'translation' && <TranslationSettings t={t} snapshot={snapshot} command={settingsCommand} native={native} />}
 
         {page === 'data' && <div className="settings-sections clipboard-settings">
-          <Suspense fallback={null}>
-            <LazyHistoryStorageSettings
-              t={t}
-              available={canManageRecords}
-              storageUnavailable={Boolean(snapshot.storageError)}
-              locale={resolveLanguage(snapshot.locale)}
-              activity={activity}
-              refreshSignal={storageRefreshSignal}
-            />
-          </Suspense>
+          <HistoryStorageSettings
+            t={t}
+            available={canManageRecords}
+            storageUnavailable={Boolean(snapshot.storageError)}
+            locale={resolveLanguage(snapshot.locale)}
+            activity={activity}
+            refreshSignal={storageRefreshSignal}
+          />
         </div>}
 
         {page === 'about' && <div className="settings-sections settings-about-page">
           <div className="settings-about-hero">
-            <Suspense fallback={null}><LazyAboutBrandLogo className="settings-about-logo" /></Suspense>
+            <AboutBrandLogo className="settings-about-logo" />
             <h2 className="sr-only">Nami</h2>
           </div>
 

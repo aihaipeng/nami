@@ -55,7 +55,8 @@ describe('Settings', () => {
       const title = within(region).getByRole('heading', { level: 1 });
       expect(title.textContent).toBe(page);
       expect(title.classList.contains('sr-only')).toBe(true);
-      await waitFor(() => expect(region.querySelector('.settings-group')).not.toBeNull());
+      expect(region.querySelector('.settings-group')).not.toBeNull();
+      if (page === 'About') expect(region.querySelector('.settings-about-logo')?.tagName.toLowerCase()).toBe('svg');
     }
 
     // Storage tab groups Disk Usage (first) and Retention Rules (without Backup & Data Folder).
@@ -73,12 +74,9 @@ describe('Settings', () => {
     // About tab renders clean mermaid wordmark logo (no version badge/tagline) and 3-row info card.
     fireEvent.click(within(nav).getByRole('button', { name: 'About' }));
     expect(document.querySelector('.settings-about-hero')).not.toBeNull();
-    const aboutLogo = await waitFor(() => {
-      const el = document.querySelector<SVGElement>('.settings-about-logo');
-      expect(el?.tagName.toLowerCase()).toBe('svg');
-      return el!;
-    });
-    expect(aboutLogo.getAttribute('viewBox')).toBe('0 0 2280 1040');
+    const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo');
+    expect(aboutLogo?.tagName.toLowerCase()).toBe('svg');
+    expect(aboutLogo!.getAttribute('viewBox')).toBe('0 0 2280 1040');
     expect(document.querySelector('.settings-about-mark')).toBeNull();
     expect(document.querySelector('.settings-about-hero h2.sr-only')?.textContent).toBe('Nami');
     expect(document.querySelector('.settings-about-version')).toBeNull();
@@ -1425,7 +1423,7 @@ describe('Settings', () => {
 
       // Open Import Wallpaper Modal via header + button.
       fireEvent.click(screen.getByRole('button', { name: 'Add Background Image' }));
-      const dialog = await screen.findByRole('dialog', { name: 'Add Background Image' });
+      const dialog = screen.getByRole('dialog', { name: 'Add Background Image' });
       expect(getComputedStyle(dialog).width).toBe('504px');
       expect(dialog.textContent).not.toContain('0 / 6');
       expect(dialog.textContent).not.toContain('1 at a time');

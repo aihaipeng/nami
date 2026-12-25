@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Contrast, EyeOff, Minus, Moon, Plus, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -27,7 +27,7 @@ import { SettingsField, SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import { SmartViewsCard } from './SmartViewsSettings';
 import { ThemeCardArt, themeCardInkColor } from './ThemeCardArt';
-const LazyWallpaperImportDialog = lazy(() => import('./WallpaperImportDialog').then((module) => ({ default: module.WallpaperImportDialog })));
+import { WallpaperImportDialog } from './WallpaperImportDialog';
 
 const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
 
@@ -738,15 +738,13 @@ export function AppearanceSettings({
     <SmartViewsCard t={t} snapshot={snapshot} native={native} optionsState={optionsState} />
 
     {importOpen && (
-      <Suspense fallback={null}>
-        <LazyWallpaperImportDialog
-          t={t}
-          native={native}
-          command={command}
-          onClose={() => setImportOpen(false)}
-          onCommitted={handleWallpaperCommitted}
-        />
-      </Suspense>
+      <WallpaperImportDialog
+        t={t}
+        native={native}
+        command={command}
+        onClose={() => setImportOpen(false)}
+        onCommitted={handleWallpaperCommitted}
+      />
     )}
   </div>;
 }
