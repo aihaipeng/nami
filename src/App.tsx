@@ -5,7 +5,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { DEFAULT_WINDOW_OPACITY, initialSnapshot, normalizeWindowOpacity, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type MenuBarIcon, type ThemeId, type TranslationPreferences, type WallpaperItem, type WallpaperStatePayload, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
+import { DEFAULT_WINDOW_OPACITY, initialSnapshot, normalizeWindowOpacity, resolveWindowTintAlpha, translationShortcutEnabled, type AppearanceMode, type AppSnapshot, type Locale, type MenuBarIcon, type ThemeId, type TranslationPreferences, type WallpaperItem, type WallpaperStatePayload, type WindowPositionMode, type WindowState, type WindowTarget } from './shared/contracts';
 import type { BookmarkGroup } from './shared/bookmarks';
 import { DEFAULT_THEME_ID, normalizeThemeId } from './themes';
 import { setRuntimeProviderLanguages } from './shared/runtimeLanguages';
@@ -37,11 +37,14 @@ function currentTarget(): ViewTarget {
   return value === 'clipboard' || value === 'clipboard-detail' || value === 'settings' ? value : 'translation';
 }
 
-function applyWindowTintAlpha(opacity: number, hasWallpaper = false) {
-  const normalized = normalizeWindowOpacity(opacity) / 100;
+function hasNativeWindowBackdrop(capabilities: AppSnapshot['capabilities']): boolean {
+  return native && capabilities.platform === 'windows';
+}
+
+function applyWindowTintAlpha(opacity: number, hasWallpaper = false, hasNativeBackdrop = false) {
   document.documentElement.style.setProperty(
     '--window-tint-alpha',
-    String(hasWallpaper ? normalized : Math.max(0.3, normalized)),
+    String(resolveWindowTintAlpha(opacity, hasWallpaper, hasNativeBackdrop)),
   );
 }
 
@@ -274,7 +277,11 @@ export default function App() {
           document.documentElement.dataset.nativeHistory = String(data.capabilities.nativeHistory);
           document.documentElement.dataset.appearance = resolvedAppearance ?? 'system';
           document.documentElement.dataset.theme = effectiveThemeId(resolvedTheme, resolvedActiveWallpaperId);
-          applyWindowTintAlpha(resolvedWindowOpacity, Boolean(resolvedActiveWallpaperId));
+          applyWindowTintAlpha(
+            resolvedWindowOpacity,
+            Boolean(resolvedActiveWallpaperId),
+            hasNativeWindowBackdrop(data.capabilities),
+          );
           const resolvedMenuBarIcon = latestMenuBarIcon ?? data.menuBarIcon ?? (data.showInMenuBar ? 'default' : 'hidden');
           setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
@@ -329,8 +336,12 @@ export default function App() {
       delete document.documentElement.dataset.hasWallpaper;
       document.documentElement.style.removeProperty('--wallpaper-image');
     }
-    applyWindowTintAlpha(snapshot.windowOpacity, Boolean(snapshot.activeWallpaperId));
-  }, [snapshot.capabilities.nativeMaterial, snapshot.windowOpacity, snapshot.activeWallpaperId, snapshot.wallpapers, target]);
+    applyWindowTintAlpha(
+      snapshot.windowOpacity,
+      Boolean(snapshot.activeWallpaperId),
+      hasNativeWindowBackdrop(snapshot.capabilities),
+    );
+  }, [snapshot.capabilities.nativeMaterial, snapshot.capabilities.platform, snapshot.windowOpacity, snapshot.activeWallpaperId, snapshot.wallpapers, target]);
 
   const command = useCallback(async (name: string, args?: Record<string, unknown>) => {
     setError(false);

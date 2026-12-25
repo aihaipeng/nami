@@ -297,4 +297,20 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(within(traySection).getByRole('radiogroup', { name: 'Show in System Tray' })).toBeTruthy();
     expect(within(traySection).queryByRole('checkbox', { name: /Recent Copy/i })).toBeNull();
   });
+
+  it('allows full 0% window tint transparency on Windows while keeping the 30% floor on Linux', async () => {
+    portable('windows');
+    await mount('clipboard');
+    await emit('window_opacity_changed', 0);
+    expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0');
+    await emit('window_opacity_changed', 18);
+    expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0.18');
+  });
+
+  it('keeps the 30% readability floor on Linux without native backdrop', async () => {
+    portable('linux');
+    await mount('clipboard');
+    await emit('window_opacity_changed', 0);
+    expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0.3');
+  });
 });
