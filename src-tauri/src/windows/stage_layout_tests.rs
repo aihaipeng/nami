@@ -582,7 +582,9 @@ fn deep_sleep_runtime_trim_clears_hidden_screenshot_and_standalone_cache() {
             id: "shot-1".into(),
             revision: 1,
             bytes: std::sync::Arc::new(vec![1u8; 64]),
+            ocr_status: "pending",
             ocr_text: None,
+            ocr_error: None,
         });
     // While translation window is visible, deep-sleep trim preserves the active screenshot.
     nami::lock_or_recover(&state.windows).standalone_translation_visible = true;

@@ -21,8 +21,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-    VK_V,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_CONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -186,18 +186,22 @@ pub(super) fn target_blocked_by_uipi(target: Target) -> bool {
     }
 }
 
-pub(super) fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+pub(super) fn key_input_ext(vk: VIRTUAL_KEY, key_up: bool, extended: bool) -> INPUT {
+    let mut flags = if key_up {
+        KEYEVENTF_KEYUP
+    } else {
+        Default::default()
+    };
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if key_up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -205,8 +209,61 @@ pub(super) fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     }
 }
 
+pub(super) fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+    key_input_ext(vk, key_up, false)
+}
+
 pub(super) fn key_is_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0 }
+}
+
+fn release_modifier_pair(
+    inputs: &mut Vec<INPUT>,
+    left: VIRTUAL_KEY,
+    right: VIRTUAL_KEY,
+    generic: VIRTUAL_KEY,
+    is_down: &impl Fn(VIRTUAL_KEY) -> bool,
+) {
+    let mut released = false;
+    for (vk, extended) in [(left, false), (right, true)] {
+        if is_down(vk) {
+            inputs.push(key_input_ext(vk, true, extended));
+            released = true;
+        }
+    }
+    if !released && is_down(generic) {
+        inputs.push(key_input(generic, true));
+    }
+}
+
+/// Builds a clean `Ctrl+<key>` sequence matching macOS `CGEventSetFlags(Command)`:
+/// presses `VK_CONTROL` before releasing any held Alt/Shift/Win modifiers so
+/// releasing Alt never triggers Win32 `WM_SYSCOMMAND(SC_KEYMENU)` menu-bar focus.
+pub(super) fn build_ctrl_chord_inputs(
+    key: VIRTUAL_KEY,
+    release_key_and_ctrl: bool,
+    is_down: impl Fn(VIRTUAL_KEY) -> bool,
+) -> Vec<INPUT> {
+    let mut inputs = Vec::with_capacity(10);
+    let ctrl_already_down = is_down(VK_CONTROL);
+    if !ctrl_already_down {
+        inputs.push(key_input(VK_CONTROL, false));
+    }
+    release_modifier_pair(&mut inputs, VK_LMENU, VK_RMENU, VK_MENU, &is_down);
+    release_modifier_pair(&mut inputs, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, &is_down);
+    for modifier in [VK_LWIN, VK_RWIN] {
+        if is_down(modifier) {
+            inputs.push(key_input_ext(modifier, true, true));
+        }
+    }
+    inputs.push(key_input(key, false));
+    if release_key_and_ctrl {
+        inputs.push(key_input(key, true));
+        if !ctrl_already_down {
+            inputs.push(key_input(VK_CONTROL, true));
+        }
+    }
+    inputs
 }
 
 pub fn paste_keys_down(target: Target, expected_version: i64) -> Result<(), &'static str> {
@@ -219,15 +276,7 @@ pub fn paste_keys_down(target: Target, expected_version: i64) -> Result<(), &'st
     if target_blocked_by_uipi(target) {
         return Err("permission_required");
     }
-    let mut inputs = Vec::with_capacity(6);
-    // Release any held Alt/Shift/Win modifiers so Ctrl+V is delivered cleanly.
-    for modifier in [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN] {
-        if key_is_down(modifier) {
-            inputs.push(key_input(modifier, true));
-        }
-    }
-    inputs.push(key_input(VK_CONTROL, false));
-    inputs.push(key_input(VK_V, false));
+    let inputs = build_ctrl_chord_inputs(VK_V, false, key_is_down);
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err("paste_failed");
@@ -465,5 +514,52 @@ fn pick_excluded_app_blocking() -> Result<Option<crate::clipboard_preferences::E
             CoUninitialize();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_C;
+
+    #[test]
+    fn ctrl_chord_presses_ctrl_before_releasing_held_alt_to_avoid_menu_activation() {
+        let inputs = build_ctrl_chord_inputs(VK_C, true, |vk| {
+            vk == VK_LMENU || vk == VK_RMENU || vk == VK_MENU
+        });
+        let summary: Vec<(u16, u32)> = inputs
+            .iter()
+            .map(|input| unsafe { (input.Anonymous.ki.wVk.0, input.Anonymous.ki.dwFlags.0) })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (VK_CONTROL.0, 0),
+                (VK_LMENU.0, KEYEVENTF_KEYUP.0),
+                (VK_RMENU.0, (KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY).0),
+                (VK_C.0, 0),
+                (VK_C.0, KEYEVENTF_KEYUP.0),
+                (VK_CONTROL.0, KEYEVENTF_KEYUP.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn ctrl_chord_preserves_already_held_ctrl_and_releases_shift_and_win() {
+        let inputs = build_ctrl_chord_inputs(VK_V, false, |vk| {
+            vk == VK_CONTROL || vk == VK_LSHIFT || vk == VK_LWIN
+        });
+        let summary: Vec<(u16, u32)> = inputs
+            .iter()
+            .map(|input| unsafe { (input.Anonymous.ki.wVk.0, input.Anonymous.ki.dwFlags.0) })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (VK_LSHIFT.0, KEYEVENTF_KEYUP.0),
+                (VK_LWIN.0, (KEYEVENTF_KEYUP | KEYEVENTF_EXTENDEDKEY).0),
+                (VK_V.0, 0),
+            ]
+        );
     }
 }

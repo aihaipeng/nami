@@ -13,6 +13,8 @@ pub struct ScreenshotContext {
     pub size_bytes: usize,
     pub captured_at_ms: i64,
     pub ocr_status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -31,7 +33,9 @@ pub struct ScreenshotSession {
     pub id: String,
     pub revision: u64,
     pub bytes: Arc<Vec<u8>>,
+    pub ocr_status: &'static str,
     pub ocr_text: Option<String>,
+    pub ocr_error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -611,7 +615,9 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
                 id: id_for_main.clone(),
                 revision,
                 bytes: bytes_for_session,
+                ocr_status: "pending",
                 ocr_text: None,
+                ocr_error: None,
             });
             queue_screenshot_input(
                 &app,
@@ -624,6 +630,7 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
                     size_bytes,
                     captured_at_ms,
                     ocr_status: "pending",
+                    ocr_error: None,
                 },
             )?;
             Ok::<u64, String>(revision)
@@ -677,7 +684,9 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
                 };
                 match ocr_result {
                     Ok(text) if !text.trim().is_empty() => {
+                        session.ocr_status = "ready";
                         session.ocr_text = Some(text.clone());
+                        session.ocr_error = None;
                         ScreenshotOcrEvent {
                             id: screenshot_id.clone(),
                             status: "ready",
@@ -685,18 +694,28 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
                             error: None,
                         }
                     }
-                    Ok(_) => ScreenshotOcrEvent {
-                        id: screenshot_id.clone(),
-                        status: "empty",
-                        text: None,
-                        error: None,
-                    },
-                    Err(code) => ScreenshotOcrEvent {
-                        id: screenshot_id.clone(),
-                        status: "failed",
-                        text: None,
-                        error: Some(code),
-                    },
+                    Ok(_) => {
+                        session.ocr_status = "empty";
+                        session.ocr_text = None;
+                        session.ocr_error = None;
+                        ScreenshotOcrEvent {
+                            id: screenshot_id.clone(),
+                            status: "empty",
+                            text: None,
+                            error: None,
+                        }
+                    }
+                    Err(code) => {
+                        session.ocr_status = "failed";
+                        session.ocr_text = None;
+                        session.ocr_error = Some(code.clone());
+                        ScreenshotOcrEvent {
+                            id: screenshot_id.clone(),
+                            status: "failed",
+                            text: None,
+                            error: Some(code),
+                        }
+                    }
                 }
             };
             if let Some(view) = ocr_app.get_webview("translation") {
@@ -804,6 +823,23 @@ pub fn show_selected(app: &AppHandle, open_when_empty: bool) -> Result<(), Strin
         });
     });
     Ok(())
+}
+
+pub(crate) fn take_selection(state: &AppState) -> Option<SelectionContext> {
+    let mut context = nami::lock_or_recover(&state.selection).take()?;
+    if let Some(shot) = context.screenshot.as_mut() {
+        let guard = nami::lock_or_recover(&state.translation_screenshot);
+        if let Some(session) = guard.as_ref().filter(|s| s.id == shot.id) {
+            shot.ocr_status = session.ocr_status;
+            shot.ocr_error = session.ocr_error.clone();
+            if session.ocr_status == "ready" {
+                if let Some(text) = session.ocr_text.as_ref() {
+                    context.text = text.clone();
+                }
+            }
+        }
+    }
+    Some(context)
 }
 
 pub(crate) fn dispatch(app: &AppHandle) -> Result<(), String> {
@@ -934,5 +970,38 @@ mod tests {
         assert!(should_abort_capture("selection_secure"));
         assert!(!should_abort_capture("selection_copy_no_change"));
         assert!(!should_abort_capture("selection_focus_unavailable"));
+    }
+
+    #[test]
+    fn take_selection_merges_completed_screenshot_ocr_state() {
+        let state = AppState::default();
+        *nami::lock_or_recover(&state.translation_screenshot) = Some(ScreenshotSession {
+            id: "shot-fast".into(),
+            revision: 4,
+            bytes: Arc::new(vec![1, 2, 3]),
+            ocr_status: "ready",
+            ocr_text: Some("Recognized text".into()),
+            ocr_error: None,
+        });
+        *nami::lock_or_recover(&state.selection) = Some(SelectionContext {
+            text: String::new(),
+            source_app: None,
+            error: None,
+            presentation_id: Some(4),
+            screenshot: Some(ScreenshotContext {
+                id: "shot-fast".into(),
+                width: 120,
+                height: 40,
+                size_bytes: 3,
+                captured_at_ms: 1000,
+                ocr_status: "pending",
+                ocr_error: None,
+            }),
+        });
+        let taken = take_selection(&state).expect("selection context");
+        assert_eq!(taken.text, "Recognized text");
+        let shot = taken.screenshot.expect("screenshot context");
+        assert_eq!(shot.ocr_status, "ready");
+        assert_eq!(shot.ocr_error, None);
     }
 }

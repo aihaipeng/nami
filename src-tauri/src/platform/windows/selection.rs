@@ -23,14 +23,12 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextPattern2,
     UIA_TextPattern2Id, UIA_TextPatternId,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, VK_C, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, VK_C};
 
 use super::super::unsupported::ManualAccessibility;
 use super::clipboard::clipboard_version;
 use super::target_and_paste::{
-    activate, key_input, key_is_down, target_alive, target_blocked_by_uipi, Target,
+    activate, build_ctrl_chord_inputs, key_is_down, target_alive, target_blocked_by_uipi, Target,
 };
 
 pub(crate) const MAX_SELECTION_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
@@ -369,6 +367,7 @@ fn extract_ranges_text(
     (!joined.is_empty()).then_some(joined)
 }
 
+#[allow(dead_code)]
 pub fn secure_input() -> bool {
     with_uia_focused(|focused| {
         Ok(unsafe { focused.CurrentIsPassword() }
@@ -431,22 +430,7 @@ fn send_copy_keys(target: Option<Target>) -> Result<(), &'static str> {
             return Err("permission_required");
         }
     }
-    let mut inputs = Vec::with_capacity(8);
-    // Release any held Alt/Shift/Win modifiers from the global shortcut so Ctrl+C lands cleanly.
-    for modifier in [VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN] {
-        if key_is_down(modifier) {
-            inputs.push(key_input(modifier, true));
-        }
-    }
-    let ctrl_already_down = key_is_down(VK_CONTROL);
-    if !ctrl_already_down {
-        inputs.push(key_input(VK_CONTROL, false));
-    }
-    inputs.push(key_input(VK_C, false));
-    inputs.push(key_input(VK_C, true));
-    if !ctrl_already_down {
-        inputs.push(key_input(VK_CONTROL, true));
-    }
+    let inputs = build_ctrl_chord_inputs(VK_C, true, key_is_down);
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err("selection_copy_failed");
@@ -462,9 +446,8 @@ pub fn resend_selection_copy(target: Option<Target>) -> Result<(), &'static str>
 }
 
 pub fn begin_selection_copy(target: Option<Target>) -> Result<CopySnapshot, &'static str> {
-    if secure_input() {
-        return Err("selection_secure");
-    }
+    // Password-field checks already ran on the MTA worker thread in `selected_text()`;
+    // avoid invoking UI Automation synchronously on the main COM STA UI thread here.
     let saved = snapshot_clipboard()?;
     resend_selection_copy(target)?;
     Ok(saved)

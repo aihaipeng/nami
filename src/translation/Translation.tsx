@@ -141,6 +141,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const enlargingScreenshotRef = useRef(false);
   const screenshotRef = useRef<ScreenshotSession | null>(null);
   screenshotRef.current = screenshot;
+  const screenshotOcrSettledIdRef = useRef<string | null>(null);
   const isScreenshotMode = screenshot !== null;
   const isScreenshotModeRef = useRef(isScreenshotMode);
   isScreenshotModeRef.current = isScreenshotMode;
@@ -553,6 +554,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       setHasResultsSession(false);
       overlayDismissedAt.current = -Infinity;
       screenshotRef.current = null;
+      screenshotOcrSettledIdRef.current = null;
       isScreenshotModeRef.current = false;
       setScreenshot(null);
       setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
@@ -1300,27 +1302,42 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     resetSlotLocks(snapshot.translationEngine);
 
     if (context.screenshot) {
+      const prefilledText = context.screenshot.ocrStatus === 'ready' ? context.text : '';
+      const hasPrefilledText = Boolean(prefilledText.trim());
+      const resolvedStatus: ScreenshotOcrStatus = context.screenshot.ocrStatus === 'ready' && !hasPrefilledText
+        ? 'empty'
+        : context.screenshot.ocrStatus;
       const nextShot: ScreenshotSession = {
         id: context.screenshot.id,
         width: context.screenshot.width,
         height: context.screenshot.height,
         sizeBytes: context.screenshot.sizeBytes,
         capturedAtMs: context.screenshot.capturedAtMs ?? Date.now(),
-        ocrStatus: context.screenshot.ocrStatus,
-        ocrError: null,
+        ocrStatus: resolvedStatus,
+        ocrError: resolvedStatus === 'failed' ? (context.screenshot.ocrError ?? null) : null,
       };
       screenshotRef.current = nextShot;
+      screenshotOcrSettledIdRef.current = resolvedStatus === 'pending' ? null : nextShot.id;
       isScreenshotModeRef.current = true;
       setScreenshot(nextShot);
-      updateDraft('');
+      updateDraft(hasPrefilledText ? prefilledText : '');
       setServiceError(null);
       setServiceErrorKind(null);
       focusResultOnReady.current = true;
       setActiveItem(firstVisibleResultItem(resultOrderRef.current, true));
+      if (hasPrefilledText) {
+        void translateAll(prefilledText, preferred.sourceLanguage, [preferred.primaryLanguage, preferred.secondaryLanguage], {
+          engine: snapshot.translationEngine,
+          resetLocks: true,
+        });
+      } else if (resolvedStatus === 'empty' || resolvedStatus === 'failed') {
+        setHasResultsSession(true);
+      }
       return;
     }
 
     screenshotRef.current = null;
+    screenshotOcrSettledIdRef.current = null;
     isScreenshotModeRef.current = false;
     userSelectedItemRef.current = false;
     setScreenshot(null);
@@ -1343,7 +1360,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   receiveScreenshotOcr.current = (payload) => {
     const current = screenshotRef.current;
-    if (!current || current.id !== payload.id) return;
+    if (!current || current.id !== payload.id || screenshotOcrSettledIdRef.current === payload.id) return;
+    screenshotOcrSettledIdRef.current = payload.id;
     const nextText = typeof payload.text === 'string' ? payload.text : '';
     clearDebounce();
     if (payload.status === 'ready' && nextText.trim()) {
@@ -1498,6 +1516,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     setNotice(null);
     overlayDismissedAt.current = -Infinity;
     screenshotRef.current = null;
+    screenshotOcrSettledIdRef.current = null;
     isScreenshotModeRef.current = false;
     userSelectedItemRef.current = false;
     setScreenshot(null);
