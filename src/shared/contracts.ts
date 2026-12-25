@@ -55,6 +55,15 @@ export function normalizeWindowOpacity(value: unknown): number {
   }
   return Math.min(MAX_WINDOW_OPACITY, Math.max(MIN_WINDOW_OPACITY, Math.round(value)));
 }
+
+export function resolveWindowTintAlpha(
+  opacity: number,
+  hasWallpaper = false,
+  hasNativeBackdrop = false,
+): number {
+  const normalized = normalizeWindowOpacity(opacity) / 100;
+  return hasWallpaper || hasNativeBackdrop ? normalized : Math.max(0.3, normalized);
+}
 export type WindowPositionMode = 'lastPosition' | 'center' | 'mouse' | 'cursor';
 export type ClipboardDetailSide = 'right' | 'left';
 export type Region = 'translation' | 'clipboard' | 'settings';
