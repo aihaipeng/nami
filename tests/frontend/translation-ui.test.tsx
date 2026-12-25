@@ -982,7 +982,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
     }
   });
 
-  it('aligns error alert styling/actions, focus rings, roving tabindex, live announcements, scrollbar aria-label, tooltips, clear button, and single-column loading skeleton (M4, M5, L1, L2, L3, L4)', async () => {
+  it('aligns error alert styling/actions, focus rings, roving tabindex, live announcements, scrollbar aria-label, tooltip-free controls, clear button, and single-column loading skeleton (M4, M5, L1, L2, L3, L4)', async () => {
     const styles = readFileSync('src/styles.css', 'utf8');
     const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
     // M4: destructive alert color, centered detail status/errors, horizontal wrapping error actions, preview-only red error row.
@@ -1043,11 +1043,17 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(clearBtn.querySelector('svg')).toBeTruthy();
     expect(clearBtn.querySelector('.history-symbol')).toBeNull();
     expect(clearBtn.getAttribute('title')).toBeNull();
-    expect(clearBtn.getAttribute('data-tooltip')).toBe('Clear Input');
+    expect(clearBtn.hasAttribute('data-tooltip')).toBe(false);
+    fireEvent.mouseOver(clearBtn);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseOut(clearBtn);
     expect(document.querySelector('.source-bar-controls > .language-picker')).toBeNull();
     const pinBtn = document.querySelector<HTMLButtonElement>('.translation-pin')!;
     expect(pinBtn.getAttribute('aria-label')).toBe('Pin window');
-    expect(pinBtn.getAttribute('data-tooltip')).toBe('Pin window');
+    expect(pinBtn.hasAttribute('data-tooltip')).toBe(false);
+    fireEvent.mouseOver(pinBtn);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseOut(pinBtn);
 
     // M5: roving tabindex on listbox options (1 Tab stop) + Home/End/Arrow focus movement when listbox has focus.
     expect(resultRow('primary').tabIndex).toBe(0);
@@ -1083,20 +1089,20 @@ describe('language dropdown keyboard behavior and target swap', () => {
     await act(async () => { fireEvent.keyDown(source(), { key: 'Enter' }); });
     expect(liveRegion.textContent).toBe('Pasted');
 
-    // L2: left-column role tag has no native title, uses overflow-only glass tooltip.
+    // L2: left-column role tags and language summary pills stay free of native titles and hover tooltips.
     const langTag = resultRow('secondary').querySelector<HTMLElement>('.translation-result-lang')!;
     expect(langTag.getAttribute('title')).toBeNull();
-    expect(langTag.dataset.tooltip).toBe('Secondary');
-    expect(langTag.dataset.tooltipOverflow).toBe('true');
-    Object.defineProperty(langTag, 'clientWidth', { configurable: true, value: 120 });
-    Object.defineProperty(langTag, 'scrollWidth', { configurable: true, value: 120 });
-    fireEvent.mouseOver(langTag);
-    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(langTag.hasAttribute('data-tooltip')).toBe(false);
     Object.defineProperty(langTag, 'clientWidth', { configurable: true, value: 40 });
     Object.defineProperty(langTag, 'scrollWidth', { configurable: true, value: 78 });
     fireEvent.mouseOver(langTag);
-    expect(screen.getByRole('tooltip').textContent).toBe('Secondary');
+    expect(screen.queryByRole('tooltip')).toBeNull();
     fireEvent.mouseOut(langTag);
+    const summaryPill = summaryPills('primary').querySelector<HTMLElement>('.translation-language-pill')!;
+    expect(summaryPill.hasAttribute('data-tooltip')).toBe(false);
+    fireEvent.mouseOver(summaryPill);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.mouseOut(summaryPill);
 
     // L3: single-column target switch keeps unaffected primary visible, shows local centered loading on secondary, and restores focus to secondary.
     let resolveSingle!: (value: unknown) => void;
@@ -1830,8 +1836,10 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(imageRow).toBeTruthy();
       const imagePreview = imageRow.querySelector<HTMLElement>('.translation-result-preview')!;
       expect(imagePreview.textContent).toBe('1280 × 720');
-      expect(imagePreview.dataset.tooltip).toBe('1280 × 720');
-      expect(imagePreview.dataset.tooltipOverflow).toBe('true');
+      expect(imagePreview.hasAttribute('data-tooltip')).toBe(false);
+      fireEvent.mouseOver(imagePreview);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.mouseOut(imagePreview);
       expect(imageRow.querySelector('.translation-result-lang')?.textContent).toBe('Image');
 
       // User editing OCR text afterwards overwrites OCR, keeps two-column layout with Image row live and local loading once debounce ends.
@@ -2255,11 +2263,18 @@ describe('language dropdown keyboard behavior and target swap', () => {
     expect(detailFooter().querySelector('.translation-detail-meta')?.textContent).toBe('1 character');
     fireEvent.click(resultRow('primary'));
 
-    // Icon-only toolbar and header buttons carry descriptive tooltips.
-    const tooltipButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.translation-panel button[data-tooltip]'));
-    expect(tooltipButtons.length).toBeGreaterThanOrEqual(4);
-    expect(toolbarCopyButton().getAttribute('data-tooltip')).toBeTruthy();
-    expect(toolbarPasteButton().getAttribute('data-tooltip')).toBeTruthy();
+    // Translation window buttons and labels omit hover tooltip bubbles and native titles while keeping localized aria-labels.
+    const panel = document.querySelector<HTMLElement>('.translation-panel')!;
+    expect(panel.querySelectorAll('[data-tooltip]')).toHaveLength(0);
+    const panelButtons = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:not([hidden]):not(:disabled)'));
+    expect(panelButtons.length).toBeGreaterThanOrEqual(4);
+    for (const button of panelButtons) {
+      expect(button.getAttribute('title')).toBeNull();
+      fireEvent.mouseOver(button);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+    }
+    expect(toolbarCopyButton().getAttribute('aria-label')).toBe('Copy primary translation');
+    expect(toolbarPasteButton().getAttribute('aria-label')).toBe('Paste primary translation');
 
     // Clicking toolbar Copy button shows green checkmark completion state without duplicating toast.
     await act(async () => { fireEvent.click(toolbarCopyButton()); });

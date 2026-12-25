@@ -32,13 +32,7 @@ export function TranslationLanguageSummary({
             <>
               <span className="translation-language-pill" data-tone="auto">{t('autoDetect')}</span>
               {detectedSource && (
-                <span
-                  className="translation-language-pill"
-                  data-tone="detected"
-                  data-tooltip={languageName(detectedSource, t)}
-                  data-tooltip-side="top"
-                  data-tooltip-overflow="true"
-                >{languageName(detectedSource, t)}</span>
+                <span className="translation-language-pill" data-tone="detected">{languageName(detectedSource, t)}</span>
               )}
             </>
           ) : (
@@ -46,9 +40,6 @@ export function TranslationLanguageSummary({
               className="translation-language-pill"
               data-tone="detected"
               data-unavailable={!sourceSupported || undefined}
-              data-tooltip={sourceLabel}
-              data-tooltip-side="top"
-              data-tooltip-overflow="true"
             >{sourceLabel}</span>
           )}
         </span>
@@ -60,9 +51,6 @@ export function TranslationLanguageSummary({
             className="translation-language-pill"
             data-tone="primary"
             data-unavailable={!primarySupported || undefined}
-            data-tooltip={primaryLabel}
-            data-tooltip-side="top"
-            data-tooltip-overflow="true"
           >{primaryLabel}</span>
         </span>
       </div>
@@ -73,9 +61,6 @@ export function TranslationLanguageSummary({
             className="translation-language-pill"
             data-tone="secondary"
             data-unavailable={!secondarySupported || undefined}
-            data-tooltip={secondaryLabel}
-            data-tooltip-side="top"
-            data-tooltip-overflow="true"
           >{secondaryLabel}</span>
         </span>
       </div>
