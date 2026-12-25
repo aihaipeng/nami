@@ -8,7 +8,6 @@ import type { ViewProps } from '../App';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
 import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
 import { countUnicodeScalars } from '../clipboard/previewText';
-import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower, ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
 import { HistoryList } from '../shared/HistoryList';
@@ -2117,7 +2116,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const activeLanguageSide: TextResultItem = activeItem === 'image' ? 'source' : activeItem;
   const activePickerLabel = t(activeLanguageSide === 'source' ? 'sourceLanguage' : activeLanguageSide === 'primary' ? 'primaryLanguage' : 'secondaryLanguage');
-  const activePickerTooltip = t(activeLanguageSide === 'source' ? 'switchSourceLanguage' : activeLanguageSide === 'primary' ? 'switchPrimaryLanguage' : 'switchSecondaryLanguage');
   const activePickerValue = activeLanguageSide === 'source' ? source : activeLanguageSide === 'primary' ? primary : secondary;
   const activePickerValueLabel = activeLanguageSide === 'source' ? sourceLabel : activeLanguageSide === 'primary' ? primaryLabel : secondaryLabel;
   const activePickerDisplayLabel = activeLanguageSide === 'source' && source === 'auto' && detectedSource
@@ -2369,7 +2367,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       tabIndex={-1}
       className="icon-button history-shortcuts"
       aria-label={t('hotKey')}
-      data-tooltip={shortcutsOpen ? undefined : t('hotKey')}
       aria-haspopup="dialog"
       aria-expanded={shortcutsOpen}
       aria-controls={shortcutsOpen ? shortcutsDialogId : undefined}
@@ -2468,7 +2465,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               tabIndex={-1}
               className="icon-button source-clear"
               aria-label={t('clearSourceText')}
-              data-tooltip={t('clearSourceText')}
               data-tauri-drag-region="false"
               onMouseDown={(event) => event.preventDefault()}
               onClick={clearDraft}
@@ -2482,7 +2478,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
               tabIndex={-1}
               className="icon-button translation-pin"
               aria-label={t(state.translationPinned ? 'unpin' : 'pin')}
-              data-tooltip={t(state.translationPinned ? 'unpin' : 'pin')}
               aria-pressed={state.translationPinned}
               onMouseDown={(event) => event.preventDefault()}
               onClick={togglePin}
@@ -2532,13 +2527,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       openRowContextMenu(row.id, event.clientX, event.clientY);
                     }}
                   >
-                    <span
-                      className="translation-result-preview"
-                      data-tooltip={row.id === 'image' ? row.preview : undefined}
-                      data-tooltip-side={row.id === 'image' ? 'top' : undefined}
-                      data-tooltip-overflow={row.id === 'image' ? 'true' : undefined}
-                    >{row.preview}</span>
-                    <span className="translation-result-lang" data-tooltip={row.tag} data-tooltip-side="top" data-tooltip-overflow="true">{row.tag}</span>
+                    <span className="translation-result-preview">{row.preview}</span>
+                    <span className="translation-result-lang">{row.tag}</span>
                   </button>
                 ))}
               </div>
@@ -2568,7 +2558,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                           t={t}
                           searchable={false}
                           menuWidth={220}
-                          triggerTitle={t('switchTranslationService')}
                           triggerClassName="translation-detail-select"
                           showTooltip={false}
                           iconTrigger={<>
@@ -2596,7 +2585,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                           t={t}
                           valueLabel={activePickerDisplayLabel}
                           description={activePickerDescription}
-                          triggerTitle={activePickerTooltip}
                           triggerClassName="translation-detail-select"
                           showTooltip={false}
                           iconTrigger={<>
@@ -2624,7 +2612,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       data-action="zoom"
                       className="icon-button"
                       aria-label={t('translationScreenshotZoom')}
-                      data-tooltip={t('translationScreenshotZoom')}
                       disabled={!screenshot || enlargingScreenshot}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => { void enlargeScreenshot(); }}
@@ -2639,7 +2626,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       data-action="paste"
                       className={toolbarAction.doneKey === 'paste' ? 'icon-button record-copied' : 'icon-button'}
                       aria-label={activePasteLabel}
-                      data-tooltip={activePasteLabel}
                       disabled={!showPaste}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
@@ -2656,7 +2642,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                       data-action="copy"
                       className={toolbarAction.doneKey === 'copy' ? 'icon-button record-copied' : 'icon-button'}
                       aria-label={activeCopyLabel}
-                      data-tooltip={activeCopyLabel}
                       disabled={!showCopy}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => {
@@ -2809,7 +2794,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
           }}
         />}
         <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>
-        <ActionTooltipHost />
       </section>
     </div>
   </div>;
