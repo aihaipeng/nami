@@ -7,8 +7,7 @@ pub fn selection_take(
 ) -> Result<Option<crate::selection::SelectionContext>, String> {
     authorize(&window, &["translation"])?;
     let state = app.state::<AppState>();
-    let context = nami::lock_or_recover(&state.selection).take();
-    Ok(context)
+    Ok(crate::selection::take_selection(&state))
 }
 
 #[tauri::command]

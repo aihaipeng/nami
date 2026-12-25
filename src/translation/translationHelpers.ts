@@ -31,6 +31,7 @@ export type SelectionTakeContext = {
     sizeBytes?: number;
     capturedAtMs?: number;
     ocrStatus: ScreenshotOcrStatus;
+    ocrError?: string | null;
   } | null;
 };
 
