@@ -43,13 +43,13 @@ pub(crate) use clipboard::{
 };
 pub(crate) use drag_drop::start_clipboard_drag;
 pub(crate) use dwm::{
-    apply_floating_window_chrome, apply_settings_window_chrome, attach_child_webview_host_subclass,
-    clear_host_wallpaper_surface, compute_windows_top_left_origin, cursor_inside_window_subrect,
-    find_child_webview_hwnd, is_window_foreground, set_child_stage_bounds_sync,
-    set_host_left_motion, set_webview_controller_size, set_webview_low_memory,
-    set_window_and_child_stage_pos, set_window_frame_atomic, should_use_acrylic_backdrop,
-    suspend_webview, sync_host_wallpaper_surface, system_taskbar_uses_light_theme,
-    wait_vsync_frame,
+    activate_window_foreground, apply_floating_window_chrome, apply_settings_window_chrome,
+    attach_child_webview_host_subclass, clear_host_wallpaper_surface,
+    compute_windows_top_left_origin, cursor_inside_window_subrect, find_child_webview_hwnd,
+    is_window_foreground, set_child_stage_bounds_sync, set_host_left_motion,
+    set_webview_controller_size, set_webview_low_memory, set_window_and_child_stage_pos,
+    set_window_frame_atomic, should_use_acrylic_backdrop, suspend_webview,
+    sync_host_wallpaper_surface, system_taskbar_uses_light_theme, wait_vsync_frame,
 };
 pub use dwm::{capture_window_anchor, visible_frame_for_point};
 #[allow(unused_imports)]

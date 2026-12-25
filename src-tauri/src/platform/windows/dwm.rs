@@ -28,14 +28,15 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClientRect, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindowVisible, SetWindowPos, GUITHREADINFO,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WM_ERASEBKGND, WM_MOVE, WM_MOVING,
-    WM_NCCALCSIZE, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_WINDOWPOSCHANGED, WVR_ALIGNRIGHT,
-    WVR_ALIGNTOP,
+    BringWindowToTop, FindWindowExW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindowVisible,
+    SetForegroundWindow, SetWindowPos, GUITHREADINFO, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, WM_ERASEBKGND, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_PAINT, WM_SETFOCUS, WM_WINDOWPOSCHANGED, WVR_ALIGNRIGHT, WVR_ALIGNTOP,
 };
 
 fn wide_nul(s: &str) -> Vec<u16> {
@@ -657,15 +658,21 @@ pub(crate) fn set_webview_low_memory(controller: &ICoreWebView2Controller, low: 
 /// to immediately drop idle RAM while keeping fast warm wake-up.
 pub(crate) fn suspend_webview(controller: &ICoreWebView2Controller, suspend: bool) {
     unsafe {
-        let _ = controller.SetIsVisible(!suspend);
-        if let Ok(core) = controller.CoreWebView2() {
-            if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                if suspend {
+        if suspend {
+            // WebView2 requires `IsVisible == FALSE` before `TrySuspend`.
+            let _ = controller.SetIsVisible(false);
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
                     let _ = core3.TrySuspend(None);
-                } else {
+                }
+            }
+        } else {
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
                     let _ = core3.Resume();
                 }
             }
+            let _ = controller.SetIsVisible(true);
         }
     }
 }
@@ -682,6 +689,38 @@ pub(crate) fn is_window_foreground(window: &tauri::Window) -> bool {
         }
         let fg = GetForegroundWindow();
         !fg.0.is_null() && (fg == hwnd || IsChild(hwnd, fg).as_bool())
+    }
+}
+
+/// Brings `window` to the foreground, falling back to `AttachThreadInput` when
+/// Windows' Foreground Lock rejects a plain `SetForegroundWindow` call after
+/// background shortcut or screenshot-overlay handoff (matching macOS `activate_application`).
+pub(crate) fn activate_window_foreground(window: &tauri::Window) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    unsafe {
+        if SetForegroundWindow(hwnd).as_bool() {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if !fg.0.is_null() && (fg == hwnd || IsChild(hwnd, fg).as_bool()) {
+            return;
+        }
+        let fg_thread = if fg.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, None)
+        };
+        let cur_thread = GetCurrentThreadId();
+        let attached = fg_thread != 0
+            && fg_thread != cur_thread
+            && AttachThreadInput(cur_thread, fg_thread, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_thread, fg_thread, false);
+        }
     }
 }
 
@@ -1012,6 +1051,16 @@ pub(crate) fn compute_windows_top_left_origin(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acrylic_backdrop_is_disabled_for_wallpaper_or_full_opacity() {
+        assert!(should_use_acrylic_backdrop(false, 0));
+        assert!(should_use_acrylic_backdrop(false, 72));
+        assert!(should_use_acrylic_backdrop(false, 99));
+        assert!(!should_use_acrylic_backdrop(false, 100));
+        assert!(!should_use_acrylic_backdrop(true, 0));
+        assert!(!should_use_acrylic_backdrop(true, 45));
+    }
 
     #[test]
     fn windows_top_left_origin_places_center_mouse_cursor_and_last_position() {
