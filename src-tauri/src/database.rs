@@ -65,6 +65,9 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_directory_paths: bool,
     pub(crate) has_text_subtype: bool,
     pub(crate) has_is_image_file: bool,
+    pub(crate) has_image_filter_order_index: bool,
+    pub(crate) has_image_filter_favorites_index: bool,
+    pub(crate) has_image_filter_favorites_order_index: bool,
     pub(crate) has_favorite_order: bool,
     pub(crate) has_bookmark_groups: bool,
     pub(crate) has_record_bookmarks: bool,
@@ -342,6 +345,7 @@ fn migrate_v26(connection: &mut Connection) -> Result<(), String> {
         .map_err(storage_error)?;
     }
     backfill_is_image_files(&tx)?;
+    clipboard::ensure_image_filter_indexes(&tx)?;
     tx.pragma_update(None, "user_version", 26)
         .map_err(storage_error)?;
     tx.commit().map_err(storage_error)
@@ -553,6 +557,8 @@ impl HistoryDatabase {
             clipboard::ensure_translation_preferences(&connection)?;
             clipboard::migrate_legacy_bookmark_colors(&connection)?;
             clipboard::sync_title_search_index(&mut connection)?;
+        } else if !clipboard::has_all_filter_indexes(&connection)? {
+            clipboard::ensure_filter_indexes(&connection)?;
         }
         let clipboard_total_records = connection
             .query_row("SELECT count(*) FROM clipboard_records", [], |row| {
@@ -858,6 +864,18 @@ impl HistoryDatabase {
                 connection,
                 "clipboard_records",
                 "is_image_file",
+            )?,
+            has_image_filter_order_index: clipboard::has_index(
+                connection,
+                "clipboard_image_filter_order",
+            )?,
+            has_image_filter_favorites_index: clipboard::has_index(
+                connection,
+                "clipboard_image_filter_favorites",
+            )?,
+            has_image_filter_favorites_order_index: clipboard::has_index(
+                connection,
+                "clipboard_image_filter_favorites_order",
             )?,
             has_favorite_order: clipboard::has_column(
                 connection,
@@ -2330,6 +2348,135 @@ mod tests {
                 .text_subtype
                 .as_deref(),
             Some("email")
+        );
+    }
+
+    #[test]
+    fn open_heals_missing_filter_indexes_on_current_version_and_readonly_degrades_safely() {
+        let fixture = Fixture::new();
+        let dir = fixture.0.parent().unwrap();
+        let single_img = serde_json::to_string(&[dir.join("photo.png")]).unwrap();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            for (id, kind, text, image_path, is_favorite) in [
+                (
+                    "pixel-img",
+                    "image",
+                    String::new(),
+                    Some("origin/00/pixel.png".into()),
+                    false,
+                ),
+                (
+                    "fav-pixel-img",
+                    "image",
+                    String::new(),
+                    Some("origin/00/fav.png".into()),
+                    true,
+                ),
+                ("single-img-file", "files", single_img, None, true),
+                ("plain-text", "text", "hello world".into(), None, false),
+            ] {
+                let rec = crate::clipboard::ClipboardRecord {
+                    id: id.into(),
+                    kind: kind.into(),
+                    fingerprint: crate::clipboard::fingerprint(
+                        kind,
+                        format!("{id}:{text}").as_bytes(),
+                    ),
+                    text,
+                    date: "2026-12-25T00:00:00Z".into(),
+                    is_favorite,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path,
+                };
+                db.clipboard_insert(&rec).unwrap();
+            }
+            // Simulate a torn v27 database where PRAGMA user_version == VERSION
+            // but post-v25 filter indexes are missing.
+            db.connection
+                .execute_batch(
+                    "DROP INDEX IF EXISTS clipboard_image_filter_order;
+                     DROP INDEX IF EXISTS clipboard_image_filter_favorites;
+                     DROP INDEX IF EXISTS clipboard_image_filter_favorites_order;
+                     DROP INDEX IF EXISTS clipboard_nonempty_titles;",
+                )
+                .unwrap();
+            assert!(!clipboard::has_all_filter_indexes(&db.connection).unwrap());
+        }
+
+        // Read-only queries on an unhealed DB degrade safely instead of failing with no such index.
+        {
+            let reader = HistoryDatabase::open_read_only(&fixture.0).unwrap();
+            let flags = reader.schema_flags().unwrap();
+            assert!(!flags.has_image_filter_order_index);
+            assert!(!flags.has_image_filter_favorites_index);
+            assert!(!flags.has_image_filter_favorites_order_index);
+
+            let mut all_images: Vec<_> = reader
+                .clipboard_page_filtered("", false, Some("image"), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            all_images.sort();
+            assert_eq!(
+                all_images,
+                vec!["fav-pixel-img", "pixel-img", "single-img-file"]
+            );
+
+            let mut fav_images: Vec<_> = reader
+                .clipboard_page_filtered("", true, Some("image"), None, 20)
+                .unwrap()
+                .records
+                .into_iter()
+                .map(|r| r.id)
+                .collect();
+            fav_images.sort();
+            assert_eq!(fav_images, vec!["fav-pixel-img", "single-img-file"]);
+        }
+
+        // Opening the writable DB at current user_version heals all missing filter indexes.
+        let healed = HistoryDatabase::open(&fixture.0).unwrap();
+        assert!(clipboard::has_all_filter_indexes(&healed.connection).unwrap());
+        let healed_flags = healed.schema_flags().unwrap();
+        assert!(healed_flags.has_image_filter_order_index);
+        assert!(healed_flags.has_image_filter_favorites_index);
+        assert!(healed_flags.has_image_filter_favorites_order_index);
+        assert!(clipboard::has_index(&healed.connection, "clipboard_nonempty_titles").unwrap());
+
+        let mut all_images: Vec<_> = healed
+            .clipboard_page_filtered("", false, Some("image"), None, 20)
+            .unwrap()
+            .records
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        all_images.sort();
+        assert_eq!(
+            all_images,
+            vec!["fav-pixel-img", "pixel-img", "single-img-file"]
+        );
+    }
+
+    #[test]
+    fn migrate_v26_creates_image_filter_indexes_atomically() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS clipboard_image_filter_order;
+                 DROP INDEX IF EXISTS clipboard_image_filter_favorites;
+                 DROP INDEX IF EXISTS clipboard_image_filter_favorites_order;
+                 ALTER TABLE clipboard_records DROP COLUMN is_image_file;
+                 PRAGMA user_version = 25;",
+            )
+            .unwrap();
+        migrate_v26(&mut db.connection).unwrap();
+        assert!(clipboard::has_index(&db.connection, "clipboard_image_filter_order").unwrap());
+        assert!(clipboard::has_index(&db.connection, "clipboard_image_filter_favorites").unwrap());
+        assert!(
+            clipboard::has_index(&db.connection, "clipboard_image_filter_favorites_order").unwrap()
         );
     }
 }
