@@ -36,7 +36,7 @@ const SETTINGS_HEIGHT_ANIM_DURATION: f64 = 0.24;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const CLIPBOARD_READY_FALLBACK_MS: u64 = 300;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-const TRANSLATION_IDLE_DESTROY_SECS: u64 = 3;
+const TRANSLATION_IDLE_DESTROY_SECS: u64 = 10;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const WARM_RECLAIM_DELAY_SECS: u64 = 10;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
@@ -69,7 +69,7 @@ fn cancel_settings_height_animation() -> u64 {
 fn windows_use_acrylic(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
     let has_wallpaper = nami::lock_or_recover(&state.active_wallpaper_id).is_some();
-    let opacity = state.window_opacity.load(Ordering::SeqCst);
+    let opacity = nami::theme::active_window_opacity();
     platform::should_use_acrylic_backdrop(has_wallpaper, opacity)
 }
 
@@ -162,6 +162,7 @@ fn can_enter_windows_deep_sleep(app: &AppHandle, state: &AppState) -> bool {
         && !state.clipboard_dragging.load(Ordering::SeqCst)
         && !state.selection_busy.load(Ordering::SeqCst)
         && !state.screenshot_busy.load(Ordering::SeqCst)
+        && nami::lock_or_recover(&state.selection).is_none()
         && state.storage_task_active.load(Ordering::SeqCst) == 0
         && !platform::enlarged_qr_visible()
 }
@@ -580,6 +581,22 @@ pub fn prewarm_records(app: &AppHandle) -> Result<(), String> {
 
 pub fn ensure_translation_window(app: &AppHandle) -> Result<bool, String> {
     crate::translation::warm_runtime_capabilities();
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        // Match macOS `windows::lifecycle::ensure_translation_window`: cancel idle reclaim
+        // timers and defer reopen if an async destroy is currently in flight.
+        cancel_windows_translation_idle(app);
+        cancel_windows_idle_reclaim(app);
+        let state = app.state::<AppState>();
+        if defer_windows_reopen_if_destroying(
+            app,
+            "translation",
+            &state.translation_destroying,
+            &state.translation_reopen_pending,
+        ) {
+            return Ok(false);
+        }
+    }
     create(app, "translation")?;
     Ok(true)
 }
@@ -933,7 +950,13 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                     .swap(false, Ordering::SeqCst)
                 {
                     post_to_main_thread(&handle, |app| {
-                        let _ = resume_navigation(&app, "translation");
+                        // Match macOS: when a pending selection/screenshot is waiting to be
+                        // consumed, recreate the hidden window so React mounts and presents it.
+                        if nami::lock_or_recover(&app.state::<AppState>().selection).is_some() {
+                            let _ = create(&app, "translation");
+                        } else {
+                            let _ = resume_navigation(&app, "translation");
+                        }
                     });
                 }
                 Ok(())
@@ -1616,6 +1639,9 @@ fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
                 .clipboard_ready
                 .load(Ordering::SeqCst)
         {
+            if !was_visible {
+                resume_windows_clipboard_surface(app, &window);
+            }
             window.show().map_err(|_| "window_show")?;
         }
     }
@@ -1682,7 +1708,8 @@ fn layout_standalone_translation(app: &AppHandle) -> Result<(), String> {
             window.hide().map_err(|_| "window_hide")?;
             #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
             {
-                set_webview_suspended(app, "translation", true);
+                // Match macOS: keep hidden translation JS alive for instant `selection_ready`
+                // handoffs until the idle destroy timer tears down the window cleanly.
                 schedule_windows_translation_idle_destroy(app);
                 if !nami::lock_or_recover(&app.state::<AppState>().windows).any_visible() {
                     schedule_windows_idle_reclaim(app);
@@ -1695,7 +1722,6 @@ fn layout_standalone_translation(app: &AppHandle) -> Result<(), String> {
     {
         cancel_windows_translation_idle(app);
         cancel_windows_idle_reclaim(app);
-        set_webview_suspended(app, "translation", false);
     }
     let width = state.translation_width;
     let height = state.translation_target_height();
@@ -1866,6 +1892,8 @@ fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), Strin
         return emit_state(app);
     }
     window.set_focus().map_err(|_| "window_focus")?;
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    platform::activate_window_foreground(window);
     if let Some(view) = app.get_webview("settings") {
         view.set_focus().map_err(|_| "window_focus")?;
     }
@@ -2159,16 +2187,23 @@ pub fn mark_settings_ready(app: &AppHandle, height: Option<f64>) -> Result<(), S
 }
 
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-fn present_clipboard_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+fn resume_windows_clipboard_surface(app: &AppHandle, window: &Window) {
+    cancel_windows_idle_reclaim(app);
     set_webview_suspended(app, "clipboard", false);
     sync_clipboard_stage_webview(app, window);
     sync_clipboard_wallpaper(app, window);
+}
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+fn present_clipboard_window(app: &AppHandle, window: &Window) -> Result<(), String> {
+    resume_windows_clipboard_surface(app, window);
     window.show().map_err(|_| "window_show")?;
     #[cfg(feature = "ui-tests")]
     if std::env::var_os("NAMI_UI_TEST_REPORT").is_some() {
         return Ok(());
     }
     window.set_focus().map_err(|_| "window_focus")?;
+    platform::activate_window_foreground(window);
     if let Some(view) = app.get_webview("clipboard") {
         view.set_focus().map_err(|_| "window_focus")?;
     }
@@ -2427,6 +2462,8 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
         return Ok(());
     }
     window.set_focus().map_err(|_| "window_focus")?;
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    platform::activate_window_foreground(&window);
     if let Some(view) = app.get_webview(target) {
         view.set_focus().map_err(|_| "window_focus")?;
     }
@@ -2473,6 +2510,8 @@ pub fn reveal_clipboard_failure(app: &AppHandle) -> Result<(), String> {
     nami::lock_or_recover(&app.state::<AppState>().windows).show_clipboard();
     layout_clipboard(app, true)?;
     if let Some(window) = app.get_window("clipboard") {
+        #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+        resume_windows_clipboard_surface(app, &window);
         reveal_without_focus(&window)?;
     }
     Ok(())
