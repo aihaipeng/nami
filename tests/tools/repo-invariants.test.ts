@@ -249,6 +249,21 @@ describe('repository invariants', () => {
     expect(violations, `Frontend formatting/naming violations:\n${violations.join('\n')}`).toEqual([]);
   });
 
+  it('settings window has no internal lazy or Suspense boundaries', () => {
+    const violations: string[] = [];
+    for (const file of walkFiles(path.join(ROOT, 'src/settings'))) {
+      if ((!file.endsWith('.ts') && !file.endsWith('.tsx')) || file.endsWith('.test.ts') || file.endsWith('.test.tsx')) {
+        continue;
+      }
+      const text = fs.readFileSync(file, 'utf8');
+      const rel = path.relative(ROOT, file);
+      if (/\blazy\s*\(/.test(text)) violations.push(`${rel}: uses lazy()`);
+      if (/\bSuspense\b/.test(text)) violations.push(`${rel}: uses Suspense`);
+      if (/\bimport\s*\(/.test(text)) violations.push(`${rel}: uses dynamic import()`);
+    }
+    expect(violations, `Settings async boundaries must stay at the window level:\n${violations.join('\n')}`).toEqual([]);
+  });
+
   it('frontend IPC invocations registered in manifest', () => {
     const buildRs = fs.readFileSync(path.join(ROOT, 'src-tauri/build.rs'), 'utf8');
     const manifestMatch = /AppManifest::new\(\)\.commands\(&\[([\s\S]*?)\]\)/.exec(buildRs);
