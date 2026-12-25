@@ -593,9 +593,15 @@ impl HistoryDatabase {
         };
         let hint = if is_image_filter && bookmark_id.is_none() && !(indexed && !broad) {
             if favorites_only {
-                " INDEXED BY clipboard_image_filter_favorites"
-            } else {
+                if schema.has_image_filter_favorites_index {
+                    " INDEXED BY clipboard_image_filter_favorites"
+                } else {
+                    ""
+                }
+            } else if schema.has_image_filter_order_index {
                 " INDEXED BY clipboard_image_filter_order"
+            } else {
+                ""
             }
         } else if broad && bookmark_id.is_none() {
             if is_text_subtype_filter && schema.has_text_subtype {
@@ -916,7 +922,11 @@ impl HistoryDatabase {
                 let fav_order_hint = if bookmark_id.is_some() || (indexed && !broad) {
                     ""
                 } else if is_image_filter {
-                    " INDEXED BY clipboard_image_filter_favorites_order"
+                    if schema.has_image_filter_favorites_order_index {
+                        " INDEXED BY clipboard_image_filter_favorites_order"
+                    } else {
+                        ""
+                    }
                 } else if is_text_subtype_filter && schema.has_text_subtype {
                     " INDEXED BY clipboard_kind_subtype_favorites_order"
                 } else if kind.is_some() {

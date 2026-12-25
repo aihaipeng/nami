@@ -269,6 +269,14 @@ pub(super) fn has_table(connection: &Connection, name: &str) -> Result<bool, Str
         .map_err(storage_error)
 }
 
+pub(super) fn has_index(connection: &Connection, name: &str) -> Result<bool, String> {
+    connection
+        .prepare_cached("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1")
+        .map_err(storage_error)?
+        .exists([name])
+        .map_err(storage_error)
+}
+
 pub(super) fn has_column(
     connection: &Connection,
     table: &str,
@@ -1374,6 +1382,50 @@ pub fn unlink_orphan_clipboard_images(
     (removed_files, reclaimed_bytes, removed_paths)
 }
 
+pub(super) fn ensure_image_filter_indexes(connection: &rusqlite::Connection) -> Result<(), String> {
+    if !has_column(connection, "clipboard_records", "is_image_file")? {
+        return Ok(());
+    }
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_image_filter_order ON clipboard_records(is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));
+        CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites ON clipboard_records(is_favorite,is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));").map_err(storage_error)?;
+    if has_column(connection, "clipboard_records", "favorite_order")? {
+        connection
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0 AND (kind='image' OR (kind='files' AND is_image_file=1));",
+            )
+            .map_err(storage_error)?;
+    }
+    Ok(())
+}
+
+pub(super) fn has_all_filter_indexes(connection: &rusqlite::Connection) -> Result<bool, String> {
+    const EXPECTED_INDEX_COUNT: i64 = 15;
+    let existing: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (
+                'clipboard_kind_order',
+                'clipboard_kind_favorites',
+                'clipboard_retention_date',
+                'clipboard_nonempty_titles',
+                'clipboard_kind_subtype_order',
+                'clipboard_kind_subtype_favorites',
+                'clipboard_image_filter_order',
+                'clipboard_image_filter_favorites',
+                'clipboard_favorites_order',
+                'clipboard_kind_favorites_order',
+                'clipboard_kind_subtype_favorites_order',
+                'clipboard_image_filter_favorites_order',
+                'clipboard_bookmark_order',
+                'clipboard_record_bookmarks_by_record',
+                'clipboard_record_bookmarks_by_group_order'
+            )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)?;
+    Ok(existing == EXPECTED_INDEX_COUNT)
+}
+
 pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result<(), String> {
     connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_order ON clipboard_records(kind,is_pinned DESC,created_at DESC,sequence DESC);
         CREATE INDEX IF NOT EXISTS clipboard_kind_favorites ON clipboard_records(kind,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);
@@ -1389,11 +1441,7 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
         connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_order ON clipboard_records(kind,text_subtype,is_pinned DESC,created_at DESC,sequence DESC);
             CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites ON clipboard_records(kind,text_subtype,is_favorite,is_pinned DESC,created_at DESC,sequence DESC);").map_err(storage_error)?;
     }
-    let has_is_image_file = has_column(connection, "clipboard_records", "is_image_file")?;
-    if has_is_image_file {
-        connection.execute_batch("CREATE INDEX IF NOT EXISTS clipboard_image_filter_order ON clipboard_records(is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));
-            CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites ON clipboard_records(is_favorite,is_pinned DESC,created_at DESC,sequence DESC) WHERE (kind='image' OR (kind='files' AND is_image_file=1));").map_err(storage_error)?;
-    }
+    ensure_image_filter_indexes(connection)?;
     if has_column(connection, "clipboard_records", "favorite_order")? {
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS clipboard_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;
@@ -1403,12 +1451,6 @@ pub(super) fn ensure_filter_indexes(connection: &rusqlite::Connection) -> Result
         if has_column(connection, "clipboard_records", "text_subtype")? {
             connection.execute_batch(
                 "CREATE INDEX IF NOT EXISTS clipboard_kind_subtype_favorites_order ON clipboard_records(kind,text_subtype,favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0;",
-            )
-            .map_err(storage_error)?;
-        }
-        if has_is_image_file {
-            connection.execute_batch(
-                "CREATE INDEX IF NOT EXISTS clipboard_image_filter_favorites_order ON clipboard_records(favorite_order DESC,sequence DESC) WHERE is_favorite=1 AND is_pinned=0 AND (kind='image' OR (kind='files' AND is_image_file=1));",
             )
             .map_err(storage_error)?;
         }
