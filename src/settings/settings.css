@@ -353,10 +353,10 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
     --s-warning-text: var(--s-fg-80);
     --s-popover-bg: #1e1e21;
     --s-popover-border: rgb(255 255 255 / 12%);
-    --s-popover-highlight: inset 0 0 0 .5px rgb(255 255 255 / 7.5%);
+    --s-popover-highlight: inset 0 0 0 var(--hairline) rgb(255 255 255 / 7.5%);
     --s-popover-shadow: 0 14px 36px rgb(0 0 0 / 60%), 0 2px 10px rgb(0 0 0 / 36%);
     --s-dialog-bg: #1c1c1e;
-    --s-dialog-highlight: inset 0 0 0 .5px rgb(255 255 255 / 7.5%);
+    --s-dialog-highlight: inset 0 0 0 var(--hairline) rgb(255 255 255 / 7.5%);
     --s-dialog-border: rgb(255 255 255 / 11%);
     --s-dialog-shadow: 0 22px 54px rgb(0 0 0 / 68%), 0 4px 14px rgb(0 0 0 / 42%);
     --s-dialog-backdrop: rgb(0 0 0 / 56%);
@@ -2282,7 +2282,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--seg-count, 3), minmax(0, 1fr));
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
@@ -2617,6 +2617,219 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 
 .clipboard-icon-fallback {
   color: var(--s-text-secondary);
+}
+
+/* Windows Excluded App Picker Modal */
+.ignore-app-picker-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ignore-app-picker-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ignore-app-picker-search-icon {
+  position: absolute;
+  inset-inline-start: 9px;
+  width: 13px;
+  height: 13px;
+  color: var(--s-text-tertiary);
+  pointer-events: none;
+}
+
+.settings-shell .ignore-app-picker-search {
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 28px 26px;
+  text-align: start;
+  font-size: 12px;
+}
+
+.ignore-app-picker-clear {
+  appearance: none;
+  position: absolute;
+  inset-inline-end: 6px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--s-pill-clear-bg);
+  color: var(--s-recessed-bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ignore-app-picker-clear > svg {
+  width: 10px;
+  height: 10px;
+}
+
+.ignore-app-picker-clear[data-hovered="true"],
+.ignore-app-picker-clear:active,
+:where(:root:not([data-focus-modality=pointer])) .ignore-app-picker-clear:focus-visible {
+  background: var(--s-pill-clear-hover-bg);
+}
+
+.ignore-app-picker-list {
+  margin-inline: -8px;
+  padding: 2px 0;
+  max-height: min(244px, calc(100vh - 210px));
+  min-height: 92px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  /* Cross-platform: match BookmarkPickerDialog/language-options and avoid Chromium 121+
+     WebView2 `scrollbar-width: thin` stepper arrows squeezing picker rows on Windows. */
+  scrollbar-width: none;
+}
+
+.ignore-app-picker-list::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.ignore-app-picker-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ignore-app-picker-group-label {
+  padding: 2px 8px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  color: var(--s-text-tertiary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ignore-app-picker-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ignore-app-picker-row {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--s-text-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ignore-app-picker-row .clipboard-excluded-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 3.5px;
+}
+
+.ignore-app-picker-row[data-hovered="true"]:not(:disabled),
+.ignore-app-picker-row[data-active="true"]:not(:disabled) {
+  background: var(--s-selection-10);
+}
+
+.ignore-app-picker-row:not(:disabled):active {
+  background: var(--s-control-bg-active);
+}
+
+.ignore-app-picker-row:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.ignore-app-picker-row-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ignore-app-picker-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--s-text-primary);
+}
+
+.ignore-app-picker-id {
+  flex: 0 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--s-text-tertiary);
+}
+
+.ignore-app-picker-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--s-text-tertiary);
+}
+
+.ignore-app-picker-badge > svg {
+  width: 11px;
+  height: 11px;
+}
+
+.ignore-app-picker-empty {
+  flex: 1;
+  min-height: 88px;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--s-text-tertiary);
+}
+
+.settings-shell .settings-dialog-actions .ignore-app-picker-browse {
+  margin-inline-end: auto;
+}
+
+.ignore-app-picker-browse > svg {
+  width: 13px;
+  height: 13px;
 }
 
 /* ==========================================================================

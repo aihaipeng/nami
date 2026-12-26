@@ -219,6 +219,16 @@ pub(crate) fn pick_excluded_app(
 ) -> Result<(), String> {
     Err(UNAVAILABLE.into())
 }
+pub(crate) fn list_excluded_app_candidates(
+) -> Vec<crate::clipboard_preferences::ExcludedAppCandidate> {
+    Vec::new()
+}
+pub(crate) fn load_excluded_app_candidate_icons(
+    _: &[String],
+) -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::new()
+}
+pub(crate) fn set_excluded_app_pinned(_: &str, _: bool, _: bool) {}
 pub fn write_clipboard(_: &super::ClipboardPayload) -> Result<i64, (&'static str, Option<i64>)> {
     Err((UNAVAILABLE, None))
 }

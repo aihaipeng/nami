@@ -164,6 +164,26 @@ pub(crate) fn pick_excluded_app(
     Ok(())
 }
 
+// Cross-platform: Windows-only picker candidate enumeration, progressive icon loading, and
+// app-paths.json pin lifecycle hooks; macOS uses native NSOpenPanel directly.
+pub(crate) fn list_excluded_app_candidates(
+) -> Vec<crate::clipboard_preferences::ExcludedAppCandidate> {
+    Vec::new()
+}
+
+pub(crate) fn load_excluded_app_candidate_icons(
+    _bundle_ids: &[String],
+) -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::new()
+}
+
+pub(crate) fn set_excluded_app_pinned(
+    _bundle_id: &str,
+    _pinned: bool,
+    _refresh_from_catalog: bool,
+) {
+}
+
 const HELPER_CONTAINERS: [&str; 7] = [
     "Frameworks",
     "Helpers",

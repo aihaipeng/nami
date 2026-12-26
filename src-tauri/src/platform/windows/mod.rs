@@ -95,7 +95,8 @@ pub use system::{
 #[allow(unused_imports)]
 pub(crate) use system::{
     application_icon_data_url, application_icon_png, application_presentation, clear_icon_caches,
-    defer_on_main, set_main_app_handle, trim_icon_caches_idle,
+    defer_on_main, load_excluded_app_candidate_icons, set_excluded_app_pinned, set_main_app_handle,
+    trim_icon_caches_idle,
 };
 pub use target_and_paste::{
     activate, capture_selection_target, capture_target, paste_keys_down, paste_keys_up,
@@ -103,7 +104,8 @@ pub use target_and_paste::{
 };
 #[allow(unused_imports)]
 pub(crate) use target_and_paste::{
-    app_is_active, frontmost_is_self, hid_idle_duration, pick_excluded_app, target_blocked_by_uipi,
+    app_is_active, frontmost_is_self, hid_idle_duration, list_excluded_app_candidates,
+    pick_excluded_app, target_blocked_by_uipi,
 };
 
 /// Returns the capability matrix for a native Windows build.
@@ -126,6 +128,8 @@ pub(crate) fn windows_capabilities() -> super::Capabilities {
         launch_at_login: true,
         menu_bar_toggle: true,
         menu_bar_recent_copy: false,
+        ignored_pasteboard_types: false,
+        excluded_app_candidates: true,
         accessibility_permission: false,
         screen_recording_permission: false,
         full_disk_access_permission: false,

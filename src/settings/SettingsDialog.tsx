@@ -19,6 +19,7 @@ export function SettingsDialog({
   role = 'dialog',
   destructive = false,
   loading = false,
+  dismissDisabled = loading,
   loadingLabel = 'Working',
 }: {
   className?: string;
@@ -31,16 +32,17 @@ export function SettingsDialog({
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
   loading?: boolean;
+  dismissDisabled?: boolean;
   loadingLabel?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   const suppressBeam = useContext(SettingsModalBeamContext);
   const closeRef = useRef(onClose);
-  const loadingRef = useRef(loading);
+  const dismissDisabledRef = useRef(dismissDisabled);
   const destructiveRef = useRef(destructive);
   closeRef.current = onClose;
-  loadingRef.current = loading;
+  dismissDisabledRef.current = dismissDisabled;
   destructiveRef.current = destructive;
   useEffect(() => {
     if (!loading || !suppressBeam) return;
@@ -57,7 +59,7 @@ export function SettingsDialog({
     const onWindowCapture = (event: KeyboardEvent) => {
       if (!element.open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (trapDialogTab(event, element)) return;
-      if (handleDialogEscape(event, () => { if (!loadingRef.current) closeRef.current(); })) return;
+      if (handleDialogEscape(event, () => { if (!dismissDisabledRef.current) closeRef.current(); })) return;
       if (handleDialogActionArrows(event, element, '.settings-dialog-actions button:not(:disabled):not([aria-disabled="true"])')) return;
       if (isPlainDialogKey(event, 'Enter')) {
         const activeEl = document.activeElement;
@@ -87,7 +89,7 @@ export function SettingsDialog({
     event.preventDefault();
     event.stopPropagation();
     settingsDialogOutsideSwallower.swallow(undefined, document.querySelector('.settings-shell'));
-    if (!loadingRef.current) closeRef.current();
+    if (!dismissDisabledRef.current) closeRef.current();
   }
 
   return <dialog ref={dialog} tabIndex={-1} className={className ? `settings-dialog ${className}` : 'settings-dialog'} role={role}
@@ -99,7 +101,7 @@ export function SettingsDialog({
         dismissFromBackdrop(event);
       }
     }}
-    onKeyDown={onKeyDown} onCancel={(event) => { event.preventDefault(); if (!loadingRef.current) closeRef.current(); }}>
+    onKeyDown={onKeyDown} onCancel={(event) => { event.preventDefault(); if (!dismissDisabledRef.current) closeRef.current(); }}>
     <ActivityBeam label={loadingLabel} active={loading} />
     <h3 id={`${id}-title`} className="bookmark-dialog-title">
       {icon && <span className={`bookmark-dialog-title-icon${destructive ? ' clipboard-dialog-title-danger' : ''}`} aria-hidden="true">{icon}</span>}

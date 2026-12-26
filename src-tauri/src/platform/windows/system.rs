@@ -1,17 +1,18 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nami::clipboard::open_target::OpenExecution;
 use nami::model::{AppearanceMode, SavedWindowSizes};
 use nami::sieve_cache::SieveCache;
-use windows::core::{w, PCSTR, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::core::{w, Interface, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -30,28 +31,129 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    ILCreateFromPathW, ILFree, SHCreateMemStream, SHGetFileInfoW, SHGetImageList,
-    SHOpenFolderAndSelectItems, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
+    ILCreateFromPathW, ILFree, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHCreateMemStream, SHGetFileInfoW, SHGetImageList, SHOpenFolderAndSelectItems, ShellExecuteW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    SHIL_EXTRALARGE, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
 };
 
-const MAX_ICON_CACHE_ENTRIES: usize = 128;
-const MAX_ICON_CACHE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_APP_META_ENTRIES: usize = 128;
+const MAX_ICON_CACHE_ENTRIES: usize = 512;
+const MAX_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const NEGATIVE_ICON_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_APP_META_ENTRIES: usize = 384;
+const MAX_APP_META_FILE_BYTES: u64 = 512 * 1024;
+const MAX_DISCOVERED_CATALOG_ENTRIES: usize = 512;
+const MAX_ICON_BATCH_REQUEST: usize = 48;
+const SHELL_ITEM_ICON_PIXEL_SIZE: i32 = 36;
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "Nami";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AppMetaRecord {
+    pub(super) bundle_id: String,
+    pub(super) name: String,
+    pub(super) path: PathBuf,
+    pub(super) aumid: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AppIconSource {
+    ExePath(PathBuf),
+    AppsFolderAumid {
+        aumid: String,
+        fallback_exe: Option<PathBuf>,
+    },
+}
+
+impl AppIconSource {
+    pub(super) fn from_record(record: &AppMetaRecord) -> Option<Self> {
+        let fallback_exe = (!record.path.as_os_str().is_empty()).then(|| record.path.clone());
+        if let Some(aumid) = record.aumid.as_deref().filter(|s| !s.is_empty()) {
+            return Some(Self::AppsFolderAumid {
+                aumid: aumid.to_owned(),
+                fallback_exe,
+            });
+        }
+        if let Some(path) = fallback_exe {
+            return Some(Self::ExePath(path));
+        }
+        if is_packaged_aumid(&record.bundle_id) {
+            return Some(Self::AppsFolderAumid {
+                aumid: record.bundle_id.clone(),
+                fallback_exe: None,
+            });
+        }
+        None
+    }
+
+    fn from_meta_entry(bundle_id: &str, entry: &AppMetaEntry) -> Option<Self> {
+        let fallback_exe = (!entry.exe_path.as_os_str().is_empty()).then(|| entry.exe_path.clone());
+        if let Some(aumid) = entry.aumid.as_deref().filter(|s| !s.is_empty()) {
+            return Some(Self::AppsFolderAumid {
+                aumid: aumid.to_owned(),
+                fallback_exe,
+            });
+        }
+        if is_packaged_aumid(bundle_id) {
+            return Some(Self::AppsFolderAumid {
+                aumid: bundle_id.to_owned(),
+                fallback_exe,
+            });
+        }
+        fallback_exe.map(Self::ExePath)
+    }
+
+    fn cache_key(&self) -> String {
+        match self {
+            Self::ExePath(path) => format!("app:{}", path.to_string_lossy().to_ascii_lowercase()),
+            Self::AppsFolderAumid { aumid, .. } => format!("aumid:{}", aumid.to_ascii_lowercase()),
+        }
+    }
+}
+
+fn valid_appx_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.contains("..")
+        && segment
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_'))
+}
+
+/// Returns `true` when `id` follows the Windows packaged MSIX/UWP AUMID form
+/// `<PackageName>_<13-char-PublisherId>!<AppId>` rather than a classic Win32 `.exe`.
+pub(super) fn is_packaged_aumid(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 255 {
+        return false;
+    }
+    let Some((family, app_id)) = trimmed.split_once('!') else {
+        return false;
+    };
+    if !valid_appx_segment(app_id) {
+        return false;
+    }
+    let Some((pkg_name, publisher_id)) = family.rsplit_once('_') else {
+        return false;
+    };
+    valid_appx_segment(pkg_name)
+        && publisher_id.len() == 13
+        && publisher_id.chars().all(|ch| ch.is_ascii_alphanumeric())
+}
+
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AppMetaEntry {
+    #[serde(default)]
     exe_path: PathBuf,
     display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aumid: Option<String>,
     #[serde(default)]
     last_used_ms: u64,
     #[serde(default)]
@@ -66,7 +168,11 @@ fn now_epoch_ms() -> u64 {
 }
 
 static APP_META_CACHE: OnceLock<Mutex<Option<HashMap<String, AppMetaEntry>>>> = OnceLock::new();
-static ICON_PNG_CACHE: OnceLock<Mutex<SieveCache<String, Vec<u8>>>> = OnceLock::new();
+static APP_META_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static APP_META_FLUSH_PENDING: AtomicBool = AtomicBool::new(false);
+static APP_META_FLUSH_DIRTY: AtomicBool = AtomicBool::new(false);
+static DISCOVERED_APP_CATALOG: OnceLock<Mutex<HashMap<String, AppMetaRecord>>> = OnceLock::new();
+static ICON_PNG_CACHE: OnceLock<Mutex<SieveCache<String, Option<Vec<u8>>>>> = OnceLock::new();
 static WINDOW_SIZES_CACHE: OnceLock<Mutex<Option<SavedWindowSizes>>> = OnceLock::new();
 static MAIN_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 
@@ -86,6 +192,25 @@ fn app_meta_cache() -> &'static Mutex<Option<HashMap<String, AppMetaEntry>>> {
     APP_META_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+fn discovered_app_catalog() -> &'static Mutex<HashMap<String, AppMetaRecord>> {
+    DISCOVERED_APP_CATALOG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn replace_discovered_app_catalog(records: &[AppMetaRecord]) {
+    let mut catalog = nami::lock_or_recover(discovered_app_catalog());
+    catalog.clear();
+    for record in records.iter().take(MAX_DISCOVERED_CATALOG_ENTRIES) {
+        catalog.insert(record.bundle_id.to_ascii_lowercase(), record.clone());
+    }
+}
+
+fn lookup_discovered_app(bundle_id: &str) -> Option<AppMetaRecord> {
+    let key = bundle_id.to_ascii_lowercase();
+    nami::lock_or_recover(discovered_app_catalog())
+        .get(&key)
+        .cloned()
+}
+
 fn app_paths_file() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -97,10 +222,34 @@ fn load_app_meta_from_disk() -> HashMap<String, AppMetaEntry> {
     let Some(path) = app_paths_file() else {
         return HashMap::new();
     };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return HashMap::new();
+    };
+    if meta.len() > MAX_APP_META_FILE_BYTES {
+        return HashMap::new();
+    }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
-    serde_json::from_str::<HashMap<String, AppMetaEntry>>(&raw).unwrap_or_default()
+    let mut map = serde_json::from_str::<HashMap<String, AppMetaEntry>>(&raw).unwrap_or_default();
+    evict_app_meta_to_limit(&mut map, MAX_APP_META_ENTRIES);
+    map
+}
+
+fn evict_app_meta_to_limit(map: &mut HashMap<String, AppMetaEntry>, limit: usize) {
+    while map.len() > limit {
+        // Evict least-recently-used unpinned entry first; only evict pinned if all are pinned.
+        let victim = map
+            .iter()
+            .filter(|(_, v)| !v.pinned)
+            .min_by_key(|(_, v)| v.last_used_ms)
+            .or_else(|| map.iter().min_by_key(|(_, v)| v.last_used_ms))
+            .map(|(k, _)| k.clone());
+        let Some(key) = victim else {
+            break;
+        };
+        map.remove(&key);
+    }
 }
 
 fn persist_app_meta(map: &HashMap<String, AppMetaEntry>) {
@@ -126,7 +275,7 @@ fn with_app_meta_map<R>(f: impl FnOnce(&mut HashMap<String, AppMetaEntry>) -> R)
     f(map)
 }
 
-fn icon_png_cache() -> &'static Mutex<SieveCache<String, Vec<u8>>> {
+fn icon_png_cache() -> &'static Mutex<SieveCache<String, Option<Vec<u8>>>> {
     ICON_PNG_CACHE.get_or_init(|| {
         Mutex::new(SieveCache::new(
             MAX_ICON_CACHE_ENTRIES,
@@ -160,56 +309,254 @@ pub fn screen_recording() -> bool {
     true
 }
 
-fn register_app_exe_path_inner(bundle_id: &str, exe_path: &Path, display_name: &str, pinned: bool) {
-    let now = now_epoch_ms();
-    let snapshot = with_app_meta_map(|map| {
-        if let Some(existing) = map.get_mut(bundle_id) {
-            let changed = existing.exe_path != exe_path
-                || existing.display_name != display_name
-                || (pinned && !existing.pinned);
-            existing.last_used_ms = now;
-            if !changed {
-                return None;
+fn app_meta_persist_lock() -> &'static Mutex<()> {
+    APP_META_PERSIST_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn flush_app_meta_to_disk() {
+    let _persist_guard = nami::lock_or_recover(app_meta_persist_lock());
+    let snapshot = with_app_meta_map(|map| map.clone());
+    persist_app_meta(&snapshot);
+}
+
+/// Coalesces non-critical `app-paths.json` writes off the UI/capture thread so
+/// clipboard capture never stalls on filesystem I/O or `APP_META_PERSIST_LOCK`.
+fn schedule_app_meta_flush() {
+    APP_META_FLUSH_DIRTY.store(true, Ordering::Release);
+    if APP_META_FLUSH_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("nami-app-meta-flush".into())
+        .spawn(|| loop {
+            while APP_META_FLUSH_DIRTY.swap(false, Ordering::AcqRel) {
+                flush_app_meta_to_disk();
             }
-            existing.exe_path = exe_path.to_path_buf();
-            existing.display_name = display_name.to_owned();
-            existing.pinned |= pinned;
-            return Some(map.clone());
-        }
-        if map.len() >= MAX_APP_META_ENTRIES {
-            // Evict least-recently-used unpinned entry first; only evict pinned if all are pinned.
-            let victim = map
-                .iter()
-                .filter(|(_, v)| !v.pinned)
-                .min_by_key(|(_, v)| v.last_used_ms)
-                .or_else(|| map.iter().min_by_key(|(_, v)| v.last_used_ms))
-                .map(|(k, _)| k.clone());
-            if let Some(key) = victim {
-                map.remove(&key);
+            APP_META_FLUSH_PENDING.store(false, Ordering::Release);
+            if !APP_META_FLUSH_DIRTY.load(Ordering::Acquire) {
+                break;
             }
-        }
-        map.insert(
-            bundle_id.to_owned(),
-            AppMetaEntry {
-                exe_path: exe_path.to_path_buf(),
-                display_name: display_name.to_owned(),
-                last_used_ms: now,
-                pinned,
-            },
-        );
-        Some(map.clone())
-    });
-    if let Some(snapshot) = snapshot {
-        persist_app_meta(&snapshot);
+            if APP_META_FLUSH_PENDING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                break;
+            }
+        });
+    if spawned.is_err() {
+        APP_META_FLUSH_PENDING.store(false, Ordering::Release);
+        APP_META_FLUSH_DIRTY.store(false, Ordering::Release);
+        flush_app_meta_to_disk();
     }
 }
 
-pub(crate) fn register_app_exe_path(bundle_id: &str, exe_path: &Path, display_name: &str) {
-    register_app_exe_path_inner(bundle_id, exe_path, display_name, false);
+fn find_app_meta_key(map: &HashMap<String, AppMetaEntry>, bundle_id: &str) -> Option<String> {
+    let key = bundle_id.to_ascii_lowercase();
+    if map.contains_key(&key) {
+        return Some(key);
+    }
+    if map.contains_key(bundle_id) {
+        return Some(bundle_id.to_owned());
+    }
+    map.keys()
+        .find(|existing| existing.eq_ignore_ascii_case(bundle_id))
+        .cloned()
 }
 
-pub(crate) fn register_app_exe_path_pinned(bundle_id: &str, exe_path: &Path, display_name: &str) {
-    register_app_exe_path_inner(bundle_id, exe_path, display_name, true);
+fn upsert_app_meta_in_map(
+    map: &mut HashMap<String, AppMetaEntry>,
+    record: &AppMetaRecord,
+    pinned: bool,
+    now: u64,
+) -> bool {
+    let canonical = record.bundle_id.to_ascii_lowercase();
+    let normalized_aumid = record
+        .aumid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(existing_key) = find_app_meta_key(map, &record.bundle_id) {
+        if existing_key != canonical {
+            if let Some(mut migrated) = map.remove(&existing_key) {
+                if !record.path.as_os_str().is_empty() {
+                    migrated.exe_path = record.path.clone();
+                }
+                if normalized_aumid.is_some() {
+                    migrated.aumid = normalized_aumid;
+                }
+                migrated.display_name = record.name.clone();
+                migrated.pinned |= pinned;
+                migrated.last_used_ms = now;
+                map.insert(canonical, migrated);
+                return true;
+            }
+        }
+        if let Some(existing) = map.get_mut(&canonical) {
+            let next_path = if !record.path.as_os_str().is_empty() {
+                record.path.as_path()
+            } else {
+                existing.exe_path.as_path()
+            };
+            let next_aumid = normalized_aumid.as_ref().or(existing.aumid.as_ref());
+            let changed = existing.exe_path != next_path
+                || existing.aumid.as_ref() != next_aumid
+                || existing.display_name != record.name
+                || (pinned && !existing.pinned);
+            existing.last_used_ms = now;
+            if !changed {
+                return false;
+            }
+            existing.exe_path = next_path.to_path_buf();
+            existing.aumid = next_aumid.cloned();
+            existing.display_name = record.name.clone();
+            existing.pinned |= pinned;
+            return true;
+        }
+    }
+    evict_app_meta_to_limit(map, MAX_APP_META_ENTRIES.saturating_sub(1));
+    map.insert(
+        canonical,
+        AppMetaEntry {
+            exe_path: record.path.clone(),
+            display_name: record.name.clone(),
+            aumid: normalized_aumid,
+            last_used_ms: now,
+            pinned,
+        },
+    );
+    true
+}
+
+fn set_app_meta_pinned_in_map(
+    map: &mut HashMap<String, AppMetaEntry>,
+    bundle_id: &str,
+    pinned: bool,
+    now: u64,
+) -> bool {
+    let Some(existing_key) = find_app_meta_key(map, bundle_id) else {
+        return false;
+    };
+    let Some(entry) = map.get_mut(&existing_key) else {
+        return false;
+    };
+    if entry.pinned == pinned {
+        return false;
+    }
+    entry.pinned = pinned;
+    if pinned {
+        entry.last_used_ms = now;
+    }
+    true
+}
+
+fn recent_app_meta_from_map(map: &HashMap<String, AppMetaEntry>) -> Vec<AppMetaRecord> {
+    let mut entries = map
+        .iter()
+        .map(|(bundle_id, entry)| {
+            (
+                AppMetaRecord {
+                    bundle_id: bundle_id.clone(),
+                    name: entry.display_name.clone(),
+                    path: entry.exe_path.clone(),
+                    aumid: entry.aumid.clone(),
+                },
+                entry.last_used_ms,
+            )
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| {
+        right
+            .1
+            .cmp(&left.1)
+            .then_with(|| left.0.bundle_id.cmp(&right.0.bundle_id))
+    });
+    entries.into_iter().map(|(record, _)| record).collect()
+}
+
+pub(crate) fn register_app_exe_path(bundle_id: &str, exe_path: &Path, display_name: &str) {
+    register_app_meta(bundle_id, exe_path, None, display_name);
+}
+
+pub(super) fn register_app_meta(
+    bundle_id: &str,
+    exe_path: &Path,
+    aumid: Option<&str>,
+    display_name: &str,
+) {
+    let record = AppMetaRecord {
+        bundle_id: bundle_id.to_owned(),
+        name: display_name.to_owned(),
+        path: exe_path.to_path_buf(),
+        aumid: aumid.map(str::to_owned),
+    };
+    let now = now_epoch_ms();
+    let changed = with_app_meta_map(|map| upsert_app_meta_in_map(map, &record, false, now));
+    if changed {
+        schedule_app_meta_flush();
+    }
+}
+
+/// Fast cache-only lookup used on clipboard capture so repeated copies from the same
+/// Win32 or packaged MSIX/UWP app perform zero PE reads and zero STA COM calls.
+pub(super) fn lookup_cached_source_presentation(
+    bundle_id: &str,
+    exe_path: &Path,
+    aumid: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let cached_name = with_app_meta_map(|map| {
+        let key = find_app_meta_key(map, bundle_id)?;
+        let entry = map.get_mut(&key)?;
+        let path_matches = aumid.is_some()
+            || (!entry.exe_path.as_os_str().is_empty() && entry.exe_path == exe_path);
+        let aumid_matches = match (aumid, entry.aumid.as_deref()) {
+            (Some(req), Some(stored)) => req.eq_ignore_ascii_case(stored),
+            (None, None) => true,
+            _ => false,
+        };
+        if !path_matches || !aumid_matches || entry.display_name.trim().is_empty() {
+            return None;
+        }
+        entry.last_used_ms = now_epoch_ms();
+        Some(entry.display_name.clone())
+    })?;
+
+    let icon_source = match aumid.filter(|s| !s.is_empty()) {
+        Some(id) => AppIconSource::AppsFolderAumid {
+            aumid: id.to_owned(),
+            fallback_exe: (!exe_path.as_os_str().is_empty()).then(|| exe_path.to_path_buf()),
+        },
+        None => AppIconSource::ExePath(exe_path.to_path_buf()),
+    };
+    let key = icon_source.cache_key();
+    let cached_icon = nami::lock_or_recover(icon_png_cache()).get_cloned(&key)?;
+    Some((
+        cached_name,
+        cached_icon.map(|bytes| encode_png_data_url(&bytes)),
+    ))
+}
+
+pub(crate) fn set_excluded_app_pinned(bundle_id: &str, pinned: bool, refresh_from_catalog: bool) {
+    let now = now_epoch_ms();
+    let discovered = (pinned && refresh_from_catalog)
+        .then(|| lookup_discovered_app(bundle_id))
+        .flatten();
+    let changed = with_app_meta_map(|map| {
+        if let Some(record) = discovered {
+            return upsert_app_meta_in_map(map, &record, true, now);
+        }
+        set_app_meta_pinned_in_map(map, bundle_id, pinned, now)
+    });
+    if changed {
+        flush_app_meta_to_disk();
+    }
+}
+
+pub(super) fn recent_app_meta_entries() -> Vec<AppMetaRecord> {
+    with_app_meta_map(|map| recent_app_meta_from_map(map))
 }
 
 // ---------------------------------------------------------------------------
@@ -271,7 +618,7 @@ pub(super) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
 
 /// Runs a Win32 Shell operation on an STA COM apartment (`COINIT_APARTMENTTHREADED`),
 /// spawning a short-lived STA worker thread if the current thread is already initialized MTA.
-fn run_on_sta_com<T: Send + 'static>(
+pub(super) fn run_on_sta_com<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -748,6 +1095,54 @@ pub fn save_translation_height(height: f64) {
 // File & Application Icons (SHGetFileInfoW -> BGRA -> WIC PNG)
 // ---------------------------------------------------------------------------
 
+unsafe fn encode_bgra_to_png_with_factory(
+    factory: &IWICImagingFactory,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> windows::core::Result<Vec<u8>> {
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(windows::core::Error::from_thread)?;
+    let bitmap = factory.CreateBitmapFromMemory(
+        width,
+        height,
+        &GUID_WICPixelFormat32bppBGRA,
+        stride,
+        bgra,
+    )?;
+    let out_stream = SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
+    let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+    encoder.Initialize(
+        &out_stream,
+        windows::Win32::Graphics::Imaging::WICBitmapEncoderNoCache,
+    )?;
+    let mut frame = None;
+    encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+    let frame = frame.ok_or_else(windows::core::Error::from_thread)?;
+    frame.Initialize(None)?;
+    frame.WriteSource(&bitmap, std::ptr::null())?;
+    frame.Commit()?;
+    encoder.Commit()?;
+
+    let mut stat = windows::Win32::System::Com::STATSTG::default();
+    out_stream.Stat(&mut stat, windows::Win32::System::Com::STATFLAG_NONAME)?;
+    let len = usize::try_from(stat.cbSize).unwrap_or(0);
+    if len == 0 || len > 512 * 1024 {
+        return Err(windows::core::Error::from_hresult(
+            windows::Win32::Foundation::E_FAIL,
+        ));
+    }
+    out_stream.Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None)?;
+    let mut png = vec![0u8; len];
+    let mut read = 0u32;
+    out_stream
+        .Read(png.as_mut_ptr().cast(), len as u32, Some(&mut read))
+        .ok()?;
+    png.truncate(read as usize);
+    Ok(png)
+}
+
 fn encode_bgra_to_png_via_wic(width: u32, height: u32, bgra: &[u8]) -> Option<Vec<u8>> {
     unsafe {
         let com_init = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -755,47 +1150,7 @@ fn encode_bgra_to_png_via_wic(width: u32, height: u32, bgra: &[u8]) -> Option<Ve
         let result = (|| -> windows::core::Result<Vec<u8>> {
             let factory: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let stride = width
-                .checked_mul(4)
-                .ok_or_else(windows::core::Error::from_thread)?;
-            let bitmap = factory.CreateBitmapFromMemory(
-                width,
-                height,
-                &GUID_WICPixelFormat32bppBGRA,
-                stride,
-                bgra,
-            )?;
-            let out_stream =
-                SHCreateMemStream(None).ok_or_else(windows::core::Error::from_thread)?;
-            let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-            encoder.Initialize(
-                &out_stream,
-                windows::Win32::Graphics::Imaging::WICBitmapEncoderNoCache,
-            )?;
-            let mut frame = None;
-            encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
-            let frame = frame.ok_or_else(windows::core::Error::from_thread)?;
-            frame.Initialize(None)?;
-            frame.WriteSource(&bitmap, std::ptr::null())?;
-            frame.Commit()?;
-            encoder.Commit()?;
-
-            let mut stat = windows::Win32::System::Com::STATSTG::default();
-            out_stream.Stat(&mut stat, windows::Win32::System::Com::STATFLAG_NONAME)?;
-            let len = usize::try_from(stat.cbSize).unwrap_or(0);
-            if len == 0 || len > 512 * 1024 {
-                return Err(windows::core::Error::from_hresult(
-                    windows::Win32::Foundation::E_FAIL,
-                ));
-            }
-            out_stream.Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None)?;
-            let mut png = vec![0u8; len];
-            let mut read = 0u32;
-            out_stream
-                .Read(png.as_mut_ptr().cast(), len as u32, Some(&mut read))
-                .ok()?;
-            png.truncate(read as usize);
-            Ok(png)
+            encode_bgra_to_png_with_factory(&factory, width, height, bgra)
         })();
         if should_uninit {
             CoUninitialize();
@@ -804,7 +1159,10 @@ fn encode_bgra_to_png_via_wic(width: u32, height: u32, bgra: &[u8]) -> Option<Ve
     }
 }
 
-fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
+fn hicon_to_png_with_factory(
+    hicon: HICON,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
     if hicon.0.is_null() {
         return None;
     }
@@ -927,7 +1285,12 @@ fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
                 }
             }
             let _ = DeleteDC(hdc);
-            encode_bgra_to_png_via_wic(width, height, &bgra)
+            match wic_factory {
+                Some(factory) => {
+                    encode_bgra_to_png_with_factory(factory, width, height, &bgra).ok()
+                }
+                None => encode_bgra_to_png_via_wic(width, height, &bgra),
+            }
         })();
         if !color_bmp.0.is_null() {
             let _ = DeleteObject(color_bmp.into());
@@ -939,26 +1302,31 @@ fn hicon_to_png(hicon: HICON) -> Option<Vec<u8>> {
     }
 }
 
-fn sh_icon_png(path_or_ext: &str, use_file_attributes: bool, is_dir: bool) -> Option<Vec<u8>> {
-    let owned = path_or_ext.to_owned();
-    run_on_sta_com(move || {
-        let wide = wide_nul(&owned);
-        let attrs = if use_file_attributes {
-            if is_dir {
-                FILE_ATTRIBUTE_DIRECTORY
-            } else {
-                FILE_ATTRIBUTE_NORMAL
-            }
+fn extract_sh_icon_png_on_sta(
+    path_or_ext: &str,
+    use_file_attributes: bool,
+    is_dir: bool,
+    image_list: Option<&IImageList>,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    let wide = wide_nul(path_or_ext);
+    let attrs = if use_file_attributes {
+        if is_dir {
+            FILE_ATTRIBUTE_DIRECTORY
         } else {
-            Default::default()
-        };
-        let extra_flag = if use_file_attributes {
-            SHGFI_USEFILEATTRIBUTES
-        } else {
-            Default::default()
-        };
-        // Prefer 48x48 (`SHIL_EXTRALARGE`) via system image list for Retina-grade crispness
-        // at 150%-200% DPI; fall back to 32x32 (`SHGFI_LARGEICON`) if unavailable.
+            FILE_ATTRIBUTE_NORMAL
+        }
+    } else {
+        Default::default()
+    };
+    let extra_flag = if use_file_attributes {
+        SHGFI_USEFILEATTRIBUTES
+    } else {
+        Default::default()
+    };
+    // Prefer 48x48 (`SHIL_EXTRALARGE`) via system image list for Retina-grade crispness
+    // at 150%-200% DPI; fall back to 32x32 (`SHGFI_LARGEICON`) if unavailable.
+    if let Some(image_list) = image_list {
         let mut info = SHFILEINFOW::default();
         let sys_ok = unsafe {
             SHGetFileInfoW(
@@ -970,35 +1338,49 @@ fn sh_icon_png(path_or_ext: &str, use_file_attributes: bool, is_dir: bool) -> Op
             )
         };
         if sys_ok != 0 {
-            if let Ok(image_list) = unsafe { SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32) }
-            {
-                if let Ok(hicon) = unsafe { image_list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) } {
-                    if !hicon.0.is_null() {
-                        let png = hicon_to_png(hicon);
-                        let _ = unsafe { DestroyIcon(hicon) };
-                        if let Some(png) = png {
-                            return Ok(png);
-                        }
+            if let Ok(hicon) = unsafe { image_list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) } {
+                if !hicon.0.is_null() {
+                    let png = hicon_to_png_with_factory(hicon, wic_factory);
+                    let _ = unsafe { DestroyIcon(hicon) };
+                    if png.is_some() {
+                        return png;
                     }
                 }
             }
         }
-        let mut fallback_info = SHFILEINFOW::default();
-        let ok = unsafe {
-            SHGetFileInfoW(
-                PCWSTR(wide.as_ptr()),
-                attrs,
-                Some(&mut fallback_info),
-                std::mem::size_of::<SHFILEINFOW>() as u32,
-                SHGFI_ICON | SHGFI_LARGEICON | extra_flag,
-            )
-        };
-        if ok == 0 || fallback_info.hIcon.0.is_null() {
-            return Err("icon_unavailable".to_owned());
-        }
-        let png = hicon_to_png(fallback_info.hIcon);
-        let _ = unsafe { DestroyIcon(fallback_info.hIcon) };
-        png.ok_or_else(|| "icon_unavailable".to_owned())
+    }
+    let mut fallback_info = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            attrs,
+            Some(&mut fallback_info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON | extra_flag,
+        )
+    };
+    if ok == 0 || fallback_info.hIcon.0.is_null() {
+        return None;
+    }
+    let png = hicon_to_png_with_factory(fallback_info.hIcon, wic_factory);
+    let _ = unsafe { DestroyIcon(fallback_info.hIcon) };
+    png
+}
+
+fn sh_icon_png(path_or_ext: &str, use_file_attributes: bool, is_dir: bool) -> Option<Vec<u8>> {
+    let owned = path_or_ext.to_owned();
+    run_on_sta_com(move || {
+        let image_list = unsafe { SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32) }.ok();
+        let wic_factory: Option<IWICImagingFactory> =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }.ok();
+        extract_sh_icon_png_on_sta(
+            &owned,
+            use_file_attributes,
+            is_dir,
+            image_list.as_ref(),
+            wic_factory.as_ref(),
+        )
+        .ok_or_else(|| "icon_unavailable".to_owned())
     })
     .ok()
 }
@@ -1038,12 +1420,209 @@ fn encode_png_data_url(png: &[u8]) -> String {
 
 fn cached_icon_png(cache_key: &str, load: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
     if let Some(hit) = nami::lock_or_recover(icon_png_cache()).get_cloned(&cache_key.to_owned()) {
-        return Some(hit);
+        return hit;
     }
-    let png = load()?;
-    let cost = png.len();
-    nami::lock_or_recover(icon_png_cache()).insert(cache_key.to_owned(), png.clone(), cost, None);
-    Some(png)
+    let png = load();
+    let (cost, ttl) = match &png {
+        Some(bytes) => (bytes.len(), None),
+        None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
+    };
+    nami::lock_or_recover(icon_png_cache()).insert(cache_key.to_owned(), png.clone(), cost, ttl);
+    png
+}
+
+fn hbitmap_to_png_with_factory(
+    hbm: HBITMAP,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    if hbm.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut bm = BITMAP::default();
+        if GetObjectW(
+            hbm.into(),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some((&mut bm as *mut BITMAP).cast()),
+        ) == 0
+        {
+            return None;
+        }
+        let width = u32::try_from(bm.bmWidth).ok()?;
+        let height = u32::try_from(bm.bmHeight.abs()).ok()?;
+        if width == 0 || height == 0 || width > 256 || height > 256 {
+            return None;
+        }
+        let hdc = CreateCompatibleDC(None);
+        if hdc.0.is_null() {
+            return None;
+        }
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            hdc,
+            hbm,
+            0,
+            height,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(hdc);
+        if lines == 0 {
+            return None;
+        }
+        if bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+            for px in bgra.as_chunks_mut::<4>().0 {
+                px[3] = 255;
+            }
+        }
+        match wic_factory {
+            Some(factory) => encode_bgra_to_png_with_factory(factory, width, height, &bgra).ok(),
+            None => encode_bgra_to_png_via_wic(width, height, &bgra),
+        }
+    }
+}
+
+fn extract_shell_item_icon_png_on_sta(
+    item: &IShellItem,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    let factory: IShellItemImageFactory = item.cast().ok()?;
+    let size = SIZE {
+        cx: SHELL_ITEM_ICON_PIXEL_SIZE,
+        cy: SHELL_ITEM_ICON_PIXEL_SIZE,
+    };
+    let hbm = unsafe {
+        factory
+            .GetImage(size, SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY)
+            .or_else(|_| factory.GetImage(size, SIIGBF_BIGGERSIZEOK))
+            .ok()?
+    };
+    let png = hbitmap_to_png_with_factory(hbm, wic_factory);
+    let _ = unsafe { DeleteObject(hbm.into()) };
+    png
+}
+
+fn extract_apps_folder_icon_png_on_sta(
+    aumid: &str,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    let parsing = format!("shell:AppsFolder\\{aumid}");
+    let wide = wide_nul(&parsing);
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+    extract_shell_item_icon_png_on_sta(&item, wic_factory)
+}
+
+fn extract_app_source_icon_png_on_sta(
+    source: &AppIconSource,
+    image_list: Option<&IImageList>,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    match source {
+        AppIconSource::AppsFolderAumid {
+            aumid,
+            fallback_exe,
+        } => extract_apps_folder_icon_png_on_sta(aumid, wic_factory).or_else(|| {
+            fallback_exe
+                .as_deref()
+                .and_then(|path| extract_exe_icon_png_on_sta(path, image_list, wic_factory))
+        }),
+        AppIconSource::ExePath(path) => extract_exe_icon_png_on_sta(path, image_list, wic_factory),
+    }
+}
+
+fn extract_exe_icon_png_on_sta(
+    path: &Path,
+    image_list: Option<&IImageList>,
+    wic_factory: Option<&IWICImagingFactory>,
+) -> Option<Vec<u8>> {
+    let path_str = path.to_string_lossy();
+    extract_sh_icon_png_on_sta(&path_str, false, false, image_list, wic_factory).or_else(|| {
+        let wide = wide_path_nul(path);
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }.ok()?;
+        extract_shell_item_icon_png_on_sta(&item, wic_factory)
+    })
+}
+
+fn apps_folder_icon_png(aumid: &str) -> Option<Vec<u8>> {
+    let key = format!("aumid:{}", aumid.to_ascii_lowercase());
+    let owned = aumid.to_owned();
+    cached_icon_png(&key, move || {
+        run_on_sta_com(move || {
+            let wic_factory: Option<IWICImagingFactory> =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .ok();
+            extract_apps_folder_icon_png_on_sta(&owned, wic_factory.as_ref())
+                .ok_or_else(|| "icon_unavailable".to_owned())
+        })
+        .ok()
+    })
+}
+
+/// Resolves the localized display name and native icon for a packaged app directly
+/// from Windows `shell:AppsFolder\<AUMID>` (self-healing even if `app-paths.json`
+/// does not yet hold an entry for it).
+pub(super) fn resolve_apps_folder_presentation_for_aumid(
+    aumid: &str,
+) -> Option<(String, Option<String>)> {
+    let key = format!("aumid:{}", aumid.to_ascii_lowercase());
+    let cached_entry = nami::lock_or_recover(icon_png_cache()).get_cloned(&key);
+    let owned = aumid.to_owned();
+    let need_icon = cached_entry.is_none();
+    let (name, fresh_png) = run_on_sta_com(move || {
+        let parsing = format!("shell:AppsFolder\\{owned}");
+        let wide = wide_nul(&parsing);
+        let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None) }
+            .map_err(|_| "not_found".to_owned())?;
+        let display_name = unsafe {
+            let pwstr = item
+                .GetDisplayName(SIGDN_NORMALDISPLAY)
+                .map_err(|_| "not_found".to_owned())?;
+            let text = pwstr.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(pwstr.0.cast()));
+            text
+        };
+        let display_name = display_name.trim().to_owned();
+        if display_name.is_empty() {
+            return Err("not_found".to_owned());
+        }
+        let png = if need_icon {
+            let wic_factory: Option<IWICImagingFactory> =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .ok();
+            extract_shell_item_icon_png_on_sta(&item, wic_factory.as_ref())
+        } else {
+            None
+        };
+        Ok((display_name, png))
+    })
+    .ok()?;
+    let png = match cached_entry {
+        Some(cached_png) => cached_png,
+        None => {
+            let (cost, ttl) = match &fresh_png {
+                Some(bytes) => (bytes.len(), None),
+                None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
+            };
+            nami::lock_or_recover(icon_png_cache()).insert(key, fresh_png.clone(), cost, ttl);
+            fresh_png
+        }
+    };
+    Some((name, png.map(|bytes| encode_png_data_url(&bytes))))
 }
 
 pub(crate) fn application_icon_data_url_for_path(path: &Path) -> Option<String> {
@@ -1052,31 +1631,205 @@ pub(crate) fn application_icon_data_url_for_path(path: &Path) -> Option<String> 
     Some(encode_png_data_url(&png))
 }
 
+/// Attaches cached icons for all `sources` and extracts up to `extract_uncached_limit`
+/// misses in a single STA COM session so opening the picker stays fast while warm
+/// opens return 100% of icons immediately. Failed lookups are negatively cached for
+/// `NEGATIVE_ICON_CACHE_TTL` so iconless apps are not repeatedly re-queried.
+pub(super) fn application_icon_data_urls_for_sources(
+    sources: &[Option<AppIconSource>],
+    extract_uncached_limit: usize,
+) -> Vec<Option<String>> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let mut pngs: Vec<Option<Vec<u8>>> = vec![None; sources.len()];
+    let mut misses: Vec<(usize, String, AppIconSource)> = Vec::new();
+    {
+        let mut cache = nami::lock_or_recover(icon_png_cache());
+        for (idx, source_opt) in sources.iter().enumerate() {
+            let Some(source) = source_opt else {
+                continue;
+            };
+            let key = source.cache_key();
+            if let Some(hit) = cache.get_cloned(&key) {
+                pngs[idx] = hit;
+            } else if misses.len() < extract_uncached_limit {
+                misses.push((idx, key, source.clone()));
+            }
+        }
+    }
+    if !misses.is_empty() {
+        let extracted = run_on_sta_com(move || {
+            let image_list = unsafe { SHGetImageList::<IImageList>(SHIL_EXTRALARGE as i32) }.ok();
+            let wic_factory: Option<IWICImagingFactory> =
+                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                    .ok();
+            let mut results = Vec::with_capacity(misses.len());
+            for (idx, key, source) in misses {
+                let png = extract_app_source_icon_png_on_sta(
+                    &source,
+                    image_list.as_ref(),
+                    wic_factory.as_ref(),
+                );
+                results.push((idx, key, png));
+            }
+            Ok(results)
+        })
+        .unwrap_or_default();
+        let mut cache = nami::lock_or_recover(icon_png_cache());
+        for (idx, key, png) in extracted {
+            let (cost, ttl) = match &png {
+                Some(bytes) => (bytes.len(), None),
+                None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
+            };
+            cache.insert(key, png.clone(), cost, ttl);
+            pngs[idx] = png;
+        }
+    }
+    pngs.into_iter()
+        .map(|png| png.map(|bytes| encode_png_data_url(&bytes)))
+        .collect()
+}
+
+fn resolve_icon_batch_sources<'a>(
+    bundle_ids: &'a [String],
+    catalog: &HashMap<String, AppMetaRecord>,
+    meta_map: &HashMap<String, AppMetaEntry>,
+) -> (Vec<&'a str>, Vec<Option<AppIconSource>>) {
+    let cap = bundle_ids.len().min(MAX_ICON_BATCH_REQUEST);
+    let mut raw_ids: Vec<&'a str> = Vec::with_capacity(cap);
+    let mut sources: Vec<Option<AppIconSource>> = Vec::with_capacity(cap);
+    let mut seen: HashSet<String> = HashSet::with_capacity(cap);
+
+    for raw in bundle_ids.iter().take(MAX_ICON_BATCH_REQUEST) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 255 {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        let source = catalog
+            .get(&key)
+            .and_then(AppIconSource::from_record)
+            .or_else(|| {
+                find_app_meta_key(meta_map, &key)
+                    .and_then(|k| meta_map.get(&k))
+                    .and_then(|entry| AppIconSource::from_meta_entry(&key, entry))
+            })
+            .or_else(|| {
+                is_packaged_aumid(&key).then_some(AppIconSource::AppsFolderAumid {
+                    aumid: key,
+                    fallback_exe: None,
+                })
+            });
+        if source.is_some() {
+            raw_ids.push(raw.as_str());
+            sources.push(source);
+        }
+    }
+    (raw_ids, sources)
+}
+
+pub(crate) fn load_excluded_app_candidate_icons(bundle_ids: &[String]) -> HashMap<String, String> {
+    if bundle_ids.is_empty() {
+        return HashMap::new();
+    }
+    let (raw_ids, sources) = {
+        let catalog = nami::lock_or_recover(discovered_app_catalog());
+        with_app_meta_map(|meta_map| resolve_icon_batch_sources(bundle_ids, &catalog, meta_map))
+    };
+    if raw_ids.is_empty() {
+        return HashMap::new();
+    }
+    let urls = application_icon_data_urls_for_sources(&sources, raw_ids.len());
+    let mut out = HashMap::with_capacity(raw_ids.len());
+    for (raw_id, url) in raw_ids.into_iter().zip(urls) {
+        if let Some(data_url) = url {
+            out.insert(raw_id.to_owned(), data_url);
+        }
+    }
+    out
+}
+
 fn touch_app_meta_entry(bundle_id: &str) -> Option<AppMetaEntry> {
     with_app_meta_map(|map| {
-        let entry = map.get_mut(bundle_id)?;
+        let key = find_app_meta_key(map, bundle_id)?;
+        let entry = map.get_mut(&key)?;
         entry.last_used_ms = now_epoch_ms();
         Some(entry.clone())
     })
 }
 
+fn icon_png_for_source(source: &AppIconSource) -> Option<Vec<u8>> {
+    match source {
+        AppIconSource::AppsFolderAumid {
+            aumid,
+            fallback_exe,
+        } => apps_folder_icon_png(aumid).or_else(|| {
+            fallback_exe.as_deref().and_then(|path| {
+                let key = format!("app:{}", path.to_string_lossy().to_ascii_lowercase());
+                cached_icon_png(&key, || sh_icon_png(&path.to_string_lossy(), false, false))
+            })
+        }),
+        AppIconSource::ExePath(path) => {
+            let key = format!("app:{}", path.to_string_lossy().to_ascii_lowercase());
+            cached_icon_png(&key, || sh_icon_png(&path.to_string_lossy(), false, false))
+        }
+    }
+}
+
 pub(crate) fn application_presentation(
     bundle_id: &str,
 ) -> Option<(Option<String>, Option<String>)> {
-    let entry = touch_app_meta_entry(bundle_id)?;
-    let icon = application_icon_data_url_for_path(&entry.exe_path);
-    Some((Some(entry.display_name), icon))
+    if let Some(entry) = touch_app_meta_entry(bundle_id) {
+        let mut icon_png = AppIconSource::from_meta_entry(bundle_id, &entry)
+            .and_then(|source| icon_png_for_source(&source));
+        if icon_png.is_none() {
+            if let Some(discovered) = lookup_discovered_app(bundle_id) {
+                icon_png = AppIconSource::from_record(&discovered)
+                    .and_then(|source| icon_png_for_source(&source));
+            }
+        }
+        return Some((
+            Some(entry.display_name),
+            icon_png.map(|png| encode_png_data_url(&png)),
+        ));
+    }
+    if let Some(discovered) = lookup_discovered_app(bundle_id) {
+        let icon = AppIconSource::from_record(&discovered)
+            .and_then(|source| icon_png_for_source(&source))
+            .map(|png| encode_png_data_url(&png));
+        return Some((Some(discovered.name), icon));
+    }
+    if is_packaged_aumid(bundle_id) {
+        if let Some((name, icon)) = resolve_apps_folder_presentation_for_aumid(bundle_id) {
+            return Some((Some(name), icon));
+        }
+    }
+    None
 }
 
 pub(crate) fn application_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
-    let entry = touch_app_meta_entry(bundle_id)?;
-    let key = format!(
-        "app:{}",
-        entry.exe_path.to_string_lossy().to_ascii_lowercase()
-    );
-    cached_icon_png(&key, || {
-        sh_icon_png(&entry.exe_path.to_string_lossy(), false, false)
-    })
+    if let Some(entry) = touch_app_meta_entry(bundle_id) {
+        if let Some(png) = AppIconSource::from_meta_entry(bundle_id, &entry)
+            .and_then(|source| icon_png_for_source(&source))
+        {
+            return Some(png);
+        }
+    }
+    if let Some(discovered) = lookup_discovered_app(bundle_id) {
+        if let Some(png) =
+            AppIconSource::from_record(&discovered).and_then(|source| icon_png_for_source(&source))
+        {
+            return Some(png);
+        }
+    }
+    if is_packaged_aumid(bundle_id) {
+        return apps_folder_icon_png(bundle_id);
+    }
+    None
 }
 
 pub(crate) fn application_icon_data_url(bundle_id: &str) -> Option<String> {
@@ -1223,5 +1976,187 @@ mod tests {
             strip_verbatim_prefix(Path::new(r"C:\Normal\path.rs")),
             PathBuf::from(r"C:\Normal\path.rs")
         );
+    }
+
+    #[test]
+    fn packaged_aumid_detection_enforces_msix_publisher_id_and_safe_characters() {
+        assert!(is_packaged_aumid(
+            "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+        ));
+        assert!(is_packaged_aumid("openai.codex_2p2nqsd0c76g0!app"));
+        assert!(is_packaged_aumid(
+            "28017CharlesMilette.TranslucentTB_v826wp6bftszj!TranslucentTB"
+        ));
+        // Desktop Bridge MSIX packages can legally end their AppId with `.exe`.
+        assert!(is_packaged_aumid("Vendor.App_8wekyb3d8bbwe!App.exe"));
+        assert!(!is_packaged_aumid("notepad.exe"));
+        assert!(!is_packaged_aumid("weird!name.exe"));
+        assert!(!is_packaged_aumid("BiliBiliPC"));
+        assert!(!is_packaged_aumid("NoPublisher!App"));
+        // Short non-13-char suffix and path-traversal/invalid characters must be rejected.
+        assert!(!is_packaged_aumid("foo_1!bar"));
+        assert!(!is_packaged_aumid("Vendor..Bad_8wekyb3d8bbwe!App"));
+        assert!(!is_packaged_aumid(r"Vendor\Bad_8wekyb3d8bbwe!App"));
+        assert!(!is_packaged_aumid("Vendor.App_8wekyb3d8bbwe!App!Extra"));
+        assert!(!is_packaged_aumid(""));
+    }
+
+    #[test]
+    fn resolve_icon_batch_sources_enforces_cap_dedup_precedence_and_validation() {
+        let mut catalog = HashMap::new();
+        catalog.insert(
+            "code.exe".to_owned(),
+            AppMetaRecord {
+                bundle_id: "code.exe".into(),
+                name: "VS Code".into(),
+                path: PathBuf::from(r"C:\Apps\Code.exe"),
+                aumid: None,
+            },
+        );
+        let mut meta = HashMap::new();
+        meta.insert(
+            "keepassxc.exe".to_owned(),
+            AppMetaEntry {
+                exe_path: PathBuf::from(r"D:\Portable\KeePassXC.exe"),
+                display_name: "KeePassXC".into(),
+                aumid: None,
+                last_used_ms: 100,
+                pinned: false,
+            },
+        );
+        let mut batch = vec![
+            "CODE.EXE".to_owned(),
+            "code.exe".to_owned(), // duplicate case-insensitively
+            "   ".to_owned(),
+            "keepassxc.exe".to_owned(),
+            "OpenAI.Codex_2p2nqsd0c76g0!App".to_owned(),
+            r"..\evil_8wekyb3d8bbwe!App".to_owned(),
+        ];
+        for i in 0..60 {
+            batch.push(format!("Vendor.App{i:02}_8wekyb3d8bbwe!App"));
+        }
+        let (ids, sources) = resolve_icon_batch_sources(&batch, &catalog, &meta);
+        assert!(ids.len() <= MAX_ICON_BATCH_REQUEST);
+        assert_eq!(ids.len(), sources.len());
+        assert_eq!(ids[0], "CODE.EXE");
+        assert_eq!(
+            sources[0],
+            Some(AppIconSource::ExePath(PathBuf::from(r"C:\Apps\Code.exe")))
+        );
+        assert_eq!(ids[1], "keepassxc.exe");
+        assert_eq!(ids[2], "OpenAI.Codex_2p2nqsd0c76g0!App");
+        assert_eq!(
+            sources[2],
+            Some(AppIconSource::AppsFolderAumid {
+                aumid: "openai.codex_2p2nqsd0c76g0!app".into(),
+                fallback_exe: None,
+            })
+        );
+        assert!(!ids.iter().any(|id| id.contains("evil")));
+    }
+
+    #[test]
+    fn app_meta_map_handles_case_normalization_pinning_eviction_and_recency_order() {
+        let mut map = HashMap::new();
+        let code_rec = AppMetaRecord {
+            bundle_id: "Code.EXE".into(),
+            name: "Visual Studio Code".into(),
+            path: PathBuf::from(r"C:\Apps\Code.exe"),
+            aumid: None,
+        };
+        assert!(upsert_app_meta_in_map(&mut map, &code_rec, false, 100));
+        assert!(map.contains_key("code.exe"));
+
+        // Unchanged metadata returns false (no disk persistence needed) while bumping recency.
+        assert!(!upsert_app_meta_in_map(&mut map, &code_rec, false, 120));
+        assert_eq!(map["code.exe"].last_used_ms, 120);
+
+        // Packaged AUMID preserves its AUMID field and supports pinning.
+        let chatgpt_rec = AppMetaRecord {
+            bundle_id: "OpenAI.Codex_2p2nqsd0c76g0!App".into(),
+            name: "ChatGPT".into(),
+            path: PathBuf::new(),
+            aumid: Some("OpenAI.Codex_2p2nqsd0c76g0!App".into()),
+        };
+        assert!(upsert_app_meta_in_map(&mut map, &chatgpt_rec, true, 150));
+        assert_eq!(
+            map["openai.codex_2p2nqsd0c76g0!app"].aumid.as_deref(),
+            Some("OpenAI.Codex_2p2nqsd0c76g0!App")
+        );
+
+        // Pinning uses case-insensitive lookup and skips redundant persistence when unchanged.
+        assert!(set_app_meta_pinned_in_map(&mut map, "CODE.EXE", true, 200));
+        assert!(map["code.exe"].pinned);
+        assert_eq!(map["code.exe"].last_used_ms, 200);
+        assert!(!set_app_meta_pinned_in_map(&mut map, "code.exe", true, 300));
+        assert!(!set_app_meta_pinned_in_map(
+            &mut map,
+            "missing.exe",
+            true,
+            300
+        ));
+
+        // Fill up to MAX_APP_META_ENTRIES and verify pinned entries survive eviction over newer unpinned entries.
+        for i in 2..MAX_APP_META_ENTRIES {
+            let rec = AppMetaRecord {
+                bundle_id: format!("app-{i:03}.exe"),
+                name: format!("App {i}"),
+                path: PathBuf::from(r"C:\Apps\app.exe"),
+                aumid: None,
+            };
+            upsert_app_meta_in_map(&mut map, &rec, false, 300 + i as u64);
+        }
+        assert_eq!(map.len(), MAX_APP_META_ENTRIES);
+        upsert_app_meta_in_map(
+            &mut map,
+            &AppMetaRecord {
+                bundle_id: "newest.exe".into(),
+                name: "Newest".into(),
+                path: PathBuf::from(r"C:\Apps\newest.exe"),
+                aumid: None,
+            },
+            false,
+            9999,
+        );
+        assert!(map.contains_key("code.exe"));
+        assert!(map.contains_key("openai.codex_2p2nqsd0c76g0!app"));
+        assert!(!map.contains_key("app-002.exe"));
+
+        // After unpinning, oldest unpinned entry (`code.exe` at t=200) becomes eligible for eviction.
+        assert!(set_app_meta_pinned_in_map(&mut map, "code.exe", false, 500));
+        assert!(!map["code.exe"].pinned);
+        upsert_app_meta_in_map(
+            &mut map,
+            &AppMetaRecord {
+                bundle_id: "evictor.exe".into(),
+                name: "Evictor".into(),
+                path: PathBuf::from(r"C:\Apps\evictor.exe"),
+                aumid: None,
+            },
+            false,
+            10_000,
+        );
+        assert!(!map.contains_key("code.exe"));
+
+        // Verify recency order (descending last_used_ms, tie-broken alphabetically by bundle_id).
+        let mut small = HashMap::new();
+        for (id, name, ts) in [("b.exe", "B", 50), ("a.exe", "A", 50), ("c.exe", "C", 80)] {
+            upsert_app_meta_in_map(
+                &mut small,
+                &AppMetaRecord {
+                    bundle_id: id.into(),
+                    name: name.into(),
+                    path: PathBuf::from(id),
+                    aumid: None,
+                },
+                false,
+                ts,
+            );
+        }
+        let ordered: Vec<String> = recent_app_meta_from_map(&small)
+            .into_iter()
+            .map(|r| r.bundle_id)
+            .collect();
+        assert_eq!(ordered, vec!["c.exe", "a.exe", "b.exe"]);
     }
 }

@@ -373,7 +373,7 @@ describe('shared clipboard host and platform capabilities', () => {
     expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
   });
 
-  it('aligns Windows Settings heights, top-10px toast position, auto scrollbar-gutter, hidden-tray error copy, and Clipboard Formats labels', async () => {
+  it('aligns Windows Settings heights, top-10px toast position, auto scrollbar-gutter, hidden-tray error copy, and 2-tab Ignore layout', async () => {
     const stylesCss = readFileSync('src/styles.css', 'utf8');
     const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
     const style = document.createElement('style');
@@ -382,6 +382,8 @@ describe('shared clipboard host and platform capabilities', () => {
     try {
       portable('windows');
       bridge.snapshot.capabilities.clipboardWrite = true;
+      bridge.snapshot.capabilities.ignoredPasteboardTypes = false;
+      bridge.snapshot.capabilities.excludedAppCandidates = true;
       bridge.snapshot.showInMenuBar = false;
       bridge.snapshot.shortcutErrors = ['Alt+KeyC'];
       await mount('settings');
@@ -407,11 +409,10 @@ describe('shared clipboard host and platform capabilities', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 522 }]));
 
-      // E-08: Windows Ignore tab shows "Clipboard Formats" without macOS Pasteboard/Universal Clipboard copy.
-      const formatsTab = await screen.findByRole('tab', { name: 'Clipboard Formats' });
-      expect(screen.queryByRole('tab', { name: 'Pasteboard Types' })).toBeNull();
-      fireEvent.click(formatsTab);
-      expect(await screen.findByText('No ignored clipboard formats')).toBeTruthy();
+      // Windows Ignore tab hides Pasteboard Types and shows only Apps + Text Regex.
+      const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
+      expect(within(ignoreTabs).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Apps', 'Text Regex']);
+      expect(screen.queryByRole('tab', { name: /Pasteboard|Format/i })).toBeNull();
 
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 462 }]));
@@ -804,5 +805,415 @@ describe('shared clipboard host and platform capabilities', () => {
     } finally {
       style.remove();
     }
+  });
+
+  it('hides Pasteboard Types on Windows Ignore page, falls back from ignoredTypes deep-link, and uses a 2-column segmented control', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+    try {
+      portable('windows');
+      bridge.snapshot.capabilities.clipboardWrite = true;
+      bridge.snapshot.capabilities.ignoredPasteboardTypes = false;
+      bridge.snapshot.capabilities.excludedAppCandidates = true;
+      bridge.snapshot.initialSettingsPage = 'ignoredTypes';
+      const fallbackInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((name, args) => {
+        if (name === 'clipboard_options_get') {
+          return Promise.resolve({ excludedApps: [], ignoredPasteboardTypes: [], ignoredRegexps: [], pasteAsPlainText: false });
+        }
+        return fallbackInvoke(name, args);
+      });
+      await mount('settings');
+
+      const tablist = await screen.findByRole('tablist', { name: 'Ignore' });
+      const tabs = within(tablist).getAllByRole('tab');
+      expect(tabs.map((tab) => tab.textContent)).toEqual(['Apps', 'Text Regex']);
+      expect(tablist.style.getPropertyValue('--seg-count')).toBe('2');
+      expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
+      expect(within(tablist).queryByRole('tab', { name: /Pasteboard|Format/i })).toBeNull();
+      expect(document.querySelector('[data-setting-key="clipboard.excludedApps"]')).not.toBeNull();
+      expect(document.querySelector('[data-setting-key="clipboard.ignoredTypes"]')).toBeNull();
+
+      // Arrow key wraps cleanly across the 2 tabs.
+      fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
+      expect(tablist.style.getPropertyValue('--seg-index')).toBe('1');
+      expect(document.querySelector('[data-setting-key="clipboard.ignoredRegex"]')).not.toBeNull();
+      fireEvent.keyDown(tabs[1], { key: 'ArrowRight' });
+      expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
+      expect(document.querySelector('[data-setting-key="clipboard.excludedApps"]')).not.toBeNull();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('opens the Windows excluded app picker with running/installed groups, packaged AUMIDs, progressive icons, search, keyboard navigation, and Browse fallback', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+    try {
+      portable('windows');
+      bridge.snapshot.capabilities.clipboardWrite = true;
+      bridge.snapshot.capabilities.ignoredPasteboardTypes = false;
+      bridge.snapshot.capabilities.excludedAppCandidates = true;
+      bridge.snapshot.initialSettingsPage = 'ignore';
+      let excludedApps = [{ bundleId: '1password.exe', name: '1Password' }];
+      let failCandidates = true;
+      const candidates = [
+        { bundleId: '1password.exe', name: '1Password', iconDataUrl: 'data:image/png;base64,AA==', running: true },
+        { bundleId: 'code.exe', name: 'Visual Studio Code', iconDataUrl: 'data:image/png;base64,BB==', running: true },
+        { bundleId: 'openai.codex_2p2nqsd0c76g0!app', name: 'ChatGPT', running: false },
+        { bundleId: 'keepassxc.exe', name: 'KeePassXC', running: false },
+      ];
+      const fallbackInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((name, args) => {
+        if (name === 'clipboard_options_get') {
+          return Promise.resolve({ excludedApps: [...excludedApps], ignoredPasteboardTypes: [], ignoredRegexps: [], pasteAsPlainText: false });
+        }
+        if (name === 'clipboard_excluded_app_candidates') {
+          if (failCandidates) {
+            failCandidates = false;
+            return Promise.reject('clipboard_manage_apps');
+          }
+          return Promise.resolve(candidates);
+        }
+        if (name === 'clipboard_excluded_app_icons') {
+          return Promise.resolve({
+            'openai.codex_2p2nqsd0c76g0!app': 'data:image/png;base64,CC==',
+          });
+        }
+        if (name === 'clipboard_excluded_app_add') {
+          const { bundleId, name: appName } = args as { bundleId: string; name: string };
+          if (!excludedApps.some((app) => app.bundleId === bundleId)) {
+            excludedApps = [...excludedApps, { bundleId, name: appName }];
+          }
+          return Promise.resolve([...excludedApps]);
+        }
+        if (name === 'clipboard_excluded_app_pick') {
+          excludedApps = [...excludedApps, { bundleId: 'bitwarden.exe', name: 'Bitwarden' }];
+          return Promise.resolve([...excludedApps]);
+        }
+        return fallbackInvoke(name, args);
+      });
+
+      await mount('settings');
+      const addButton = await screen.findByRole('button', { name: 'Add App' });
+      await waitFor(() => expect((addButton as HTMLButtonElement).disabled).toBe(false));
+
+      // Opening modal on Windows calls clipboard_excluded_app_candidates, not native file picker directly.
+      addButton.focus();
+      fireEvent.click(addButton);
+      const dialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+      expect(calls('clipboard_excluded_app_pick')).toHaveLength(0);
+
+      // Failed load shows inline fallback and Retry re-fetches candidates.
+      await screen.findByText('Couldn’t load apps — retry or browse manually');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Retry' }));
+      await within(dialog).findByText('Running');
+      expect(within(dialog).getByText('Installed Apps')).toBeTruthy();
+
+      // Packaged MSIX candidate displays cleaned package name (`openai.codex`) and progressively hydrates its icon.
+      const chatgptRow = within(dialog).getByRole('button', { name: /ChatGPT/ });
+      expect(chatgptRow.querySelector('.ignore-app-picker-id')?.textContent).toBe('openai.codex');
+      await waitFor(() => expect(calls('clipboard_excluded_app_icons')).toHaveLength(1));
+      expect(calls('clipboard_excluded_app_icons')[0]?.[1]).toEqual({
+        bundleIds: ['openai.codex_2p2nqsd0c76g0!app', 'keepassxc.exe'],
+      });
+      await waitFor(() => expect(chatgptRow.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,CC=='));
+
+      // Verify real-CSS cascade inside the picker modal (including explicit SVG sizes over @layer base 16px).
+      const browseBtn = within(dialog).getByRole('button', { name: 'Browse…' });
+      expect(getComputedStyle(browseBtn).marginInlineEnd).toBe('auto');
+      const heading = within(dialog).getByRole('heading', { name: 'Add Ignored App' });
+      expect(getComputedStyle(heading).display).toBe('flex');
+      expect(getComputedStyle(heading).alignItems).toBe('center');
+      expect(getComputedStyle(heading).gap).toBe('7px');
+      const searchIcon = dialog.querySelector<SVGSVGElement>('.ignore-app-picker-search-icon')!;
+      expect(getComputedStyle(searchIcon).width).toBe('13px');
+      expect(getComputedStyle(searchIcon).height).toBe('13px');
+      const browseIcon = browseBtn.querySelector<SVGSVGElement>('svg')!;
+      expect(getComputedStyle(browseIcon).width).toBe('13px');
+      expect(getComputedStyle(browseIcon).height).toBe('13px');
+      const pickerList = dialog.querySelector<HTMLElement>('.ignore-app-picker-list')!;
+      expect(getComputedStyle(pickerList).paddingLeft).toBe('0px');
+      expect(getComputedStyle(pickerList).paddingRight).toBe('0px');
+      expect(getComputedStyle(pickerList).scrollbarWidth).toBe('none');
+
+      // Already-excluded app shows Added badge (11px SVG), is disabled, and rows are tabIndex=-1.
+      const addedRow = within(dialog).getByRole('button', { name: /1Password/ }) as HTMLButtonElement;
+      expect(addedRow.disabled).toBe(true);
+      expect(addedRow.tabIndex).toBe(-1);
+      expect(addedRow.textContent).toContain('Added');
+      expect(getComputedStyle(addedRow).opacity).toBe('0.52');
+      const badgeIcon = addedRow.querySelector<SVGSVGElement>('.ignore-app-picker-badge svg')!;
+      expect(getComputedStyle(badgeIcon).width).toBe('11px');
+      expect(getComputedStyle(badgeIcon).height).toBe('11px');
+
+      // Search input receives initial focus, overrides .settings-text-input dimensions, and Enter on empty query is a no-op.
+      const searchInput = within(dialog).getByPlaceholderText('Search apps or process name') as HTMLInputElement;
+      expect(document.activeElement).toBe(searchInput);
+      expect(getComputedStyle(searchInput).height).toBe('28px');
+      expect(getComputedStyle(searchInput).textAlign).toBe('start');
+      fireEvent.keyDown(searchInput, { key: 'Enter' });
+      expect(calls('clipboard_excluded_app_add')).toHaveLength(0);
+
+      // Search filters by process name (bundleId), hides empty Running group, and clear button (10px SVG) restores list.
+      fireEvent.change(searchInput, { target: { value: 'keepassxc.exe' } });
+      expect(within(dialog).queryByText('Running')).toBeNull();
+      expect(within(dialog).getByText('Installed Apps')).toBeTruthy();
+      const clearBtn = within(dialog).getByRole('button', { name: 'Clear Search' });
+      const clearIcon = clearBtn.querySelector<SVGSVGElement>('svg')!;
+      expect(getComputedStyle(clearIcon).width).toBe('10px');
+      expect(getComputedStyle(clearIcon).height).toBe('10px');
+
+      fireEvent.change(searchInput, { target: { value: 'does-not-exist' } });
+      expect(within(dialog).getByText('No matching apps')).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Clear Search' }));
+      expect(searchInput.value).toBe('');
+      expect(document.activeElement).toBe(searchInput);
+
+      // ArrowDown skips disabled 1Password and highlights Visual Studio Code, then ChatGPT, then KeePassXC.
+      const codeRow = within(dialog).getByRole('button', { name: /Visual Studio Code/ });
+      const activeChatgptRow = within(dialog).getByRole('button', { name: /ChatGPT/ });
+      const keepassRow = within(dialog).getByRole('button', { name: /KeePassXC/ });
+      expect(codeRow.tabIndex).toBe(-1);
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+      expect(codeRow.dataset.active).toBe('true');
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+      expect(activeChatgptRow.dataset.active).toBe('true');
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+      expect(keepassRow.dataset.active).toBe('true');
+
+      // Blurring search input (e.g. Tab to Browse/Cancel) clears keyboard row highlight to prevent dual highlight.
+      fireEvent.blur(searchInput);
+      expect(keepassRow.dataset.active).toBeUndefined();
+
+      // Moving mouse anywhere on the dialog clears keyboard active highlight; ArrowUp wraps and Enter commits KeePassXC.
+      fireEvent.focus(searchInput);
+      fireEvent.keyDown(searchInput, { key: 'ArrowUp' });
+      expect(keepassRow.dataset.active).toBe('true');
+      const surface = dialog.querySelector<HTMLElement>('.ignore-app-picker-surface')!;
+      fireEvent.pointerMove(surface, { pointerType: 'mouse', clientX: 40, clientY: 60 });
+      expect(keepassRow.dataset.active).toBeUndefined();
+
+      // Typing a packaged AUMID substring and pressing Enter commits canonical AUMID.
+      fireEvent.change(searchInput, { target: { value: '2p2nqsd0c76g0' } });
+      fireEvent.keyDown(searchInput, { key: 'Enter' });
+      await waitFor(() => expect(calls('clipboard_excluded_app_add').at(-1)?.[1]).toEqual({
+        bundleId: 'openai.codex_2p2nqsd0c76g0!app',
+        name: 'ChatGPT',
+      }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+      expect(screen.getByText('ChatGPT')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add App' }));
+
+      // Re-open picker and directly click Visual Studio Code row.
+      fireEvent.click(screen.getByRole('button', { name: 'Add App' }));
+      const clickDialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+      fireEvent.click(await within(clickDialog).findByRole('button', { name: /Visual Studio Code/ }));
+      await waitFor(() => expect(calls('clipboard_excluded_app_add').at(-1)?.[1]).toEqual({
+        bundleId: 'code.exe',
+        name: 'Visual Studio Code',
+      }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+      expect(screen.getByText('Visual Studio Code')).toBeTruthy();
+
+      // Re-open picker and click Browse… to fall back to native file picker.
+      fireEvent.click(screen.getByRole('button', { name: 'Add App' }));
+      const reopened = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+      fireEvent.click(within(reopened).getByRole('button', { name: 'Browse…' }));
+      await waitFor(() => expect(calls('clipboard_excluded_app_pick')).toHaveLength(1));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+      expect(screen.getByText('Bitwarden')).toBeTruthy();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('handles empty candidate list, Escape during scan vs in-flight submission lock, and add errors in Windows app picker', async () => {
+    portable('windows');
+    bridge.snapshot.capabilities.clipboardWrite = true;
+    bridge.snapshot.capabilities.ignoredPasteboardTypes = false;
+    bridge.snapshot.capabilities.excludedAppCandidates = true;
+    bridge.snapshot.initialSettingsPage = 'ignore';
+    const deferred: { scan?: (list: unknown[]) => void; add?: (list: unknown[]) => void } = {};
+    let rejectAddCode: string | null = null;
+    let scanPhase: 'pending' | 'empty' | 'ready' = 'pending';
+    const fallbackInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({ excludedApps: [], ignoredPasteboardTypes: [], ignoredRegexps: [], pasteAsPlainText: false });
+      }
+      if (name === 'clipboard_excluded_app_candidates') {
+        if (scanPhase === 'pending') {
+          return new Promise((resolve) => { deferred.scan = resolve; });
+        }
+        if (scanPhase === 'empty') return Promise.resolve([]);
+        return Promise.resolve([{ bundleId: 'notepad.exe', name: 'Notepad', running: true }]);
+      }
+      if (name === 'clipboard_excluded_app_add') {
+        if (rejectAddCode) return Promise.reject(rejectAddCode);
+        return new Promise((resolve) => { deferred.add = resolve; });
+      }
+      return fallbackInvoke(name, args);
+    });
+
+    await mount('settings');
+    const addButton = await screen.findByRole('button', { name: 'Add App' });
+    await waitFor(() => expect((addButton as HTMLButtonElement).disabled).toBe(false));
+
+    // Escape dismisses cleanly even while read-only candidate scan is still loading, restoring focus.
+    addButton.focus();
+    fireEvent.click(addButton);
+    const scanningDialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+    expect(scanningDialog.getAttribute('aria-busy')).toBe('true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+    expect(document.activeElement).toBe(addButton);
+    deferred.scan?.([]);
+
+    // Empty candidate list displays empty-state hint without trailing period; Cancel closes cleanly.
+    scanPhase = 'empty';
+    fireEvent.click(addButton);
+    const emptyDialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+    await within(emptyDialog).findByText('No apps detected — use Browse below to select one');
+    fireEvent.click(within(emptyDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+
+    // Submission errors keep modal open and surface distinct error toasts.
+    scanPhase = 'ready';
+    rejectAddCode = 'clipboard_exclusions_full';
+    fireEvent.click(addButton);
+    const errDialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+    fireEvent.click(await within(errDialog).findByRole('button', { name: /Notepad/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Ignore rule limit reached.');
+    expect(screen.getByRole('dialog', { name: 'Add Ignored App' })).toBeTruthy();
+
+    // In-flight submission locks Cancel/Browse/rows and blocks Escape until resolved.
+    rejectAddCode = null;
+    fireEvent.click(within(errDialog).getByRole('button', { name: /Notepad/ }));
+    await waitFor(() => expect((within(errDialog).getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true));
+    expect((within(errDialog).getByRole('button', { name: 'Browse…' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('dialog', { name: 'Add Ignored App' })).toBeTruthy();
+    act(() => { deferred.add?.([{ bundleId: 'notepad.exe', name: 'Notepad' }]); });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+    expect(screen.getByText('Notepad')).toBeTruthy();
+  });
+
+  it('hydrates icons in chunks, survives batch failure, cancels on unmount, and matches mixed-case packaged AUMIDs', async () => {
+    portable('windows');
+    bridge.snapshot.capabilities.clipboardWrite = true;
+    bridge.snapshot.capabilities.ignoredPasteboardTypes = false;
+    bridge.snapshot.capabilities.excludedAppCandidates = true;
+    bridge.snapshot.initialSettingsPage = 'ignore';
+
+    const manyCandidates = [
+      { bundleId: 'openai.codex_2p2nqsd0c76g0!app', name: 'ChatGPT', running: false },
+      ...Array.from({ length: 34 }, (_, idx) => ({
+        bundleId: `app-${String(idx).padStart(2, '0')}.exe`,
+        name: `App ${String(idx).padStart(2, '0')}`,
+        running: false,
+      })),
+    ];
+    let iconCallCount = 0;
+    const deferredBatch1: { resolve?: (icons: Record<string, string>) => void } = {};
+    let holdFirstBatch = false;
+    const fallbackInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({
+          excludedApps: [{ bundleId: 'OpenAI.Codex_2p2nqsd0c76g0!App', name: 'ChatGPT' }],
+          ignoredPasteboardTypes: [],
+          ignoredRegexps: [],
+          pasteAsPlainText: false,
+        });
+      }
+      if (name === 'clipboard_excluded_app_candidates') {
+        return Promise.resolve(manyCandidates);
+      }
+      if (name === 'clipboard_excluded_app_icons') {
+        iconCallCount += 1;
+        if (holdFirstBatch) {
+          return new Promise((resolve) => { deferredBatch1.resolve = resolve; });
+        }
+        if (iconCallCount === 1) return Promise.reject('icon_batch_failed');
+        const { bundleIds } = args as { bundleIds: string[] };
+        return Promise.resolve(Object.fromEntries(bundleIds.map((id) => [id, `data:image/png;base64,${id}`])));
+      }
+      return fallbackInvoke(name, args);
+    });
+
+    await mount('settings');
+    const addButton = await screen.findByRole('button', { name: 'Add App' });
+    await waitFor(() => expect((addButton as HTMLButtonElement).disabled).toBe(false));
+
+    // Open picker: mixed-case excluded AUMID matches lowercased candidate; batch 1 rejects while batch 2 still hydrates!
+    fireEvent.click(addButton);
+    const dialog = await screen.findByRole('dialog', { name: 'Add Ignored App' });
+    const chatgptRow = await within(dialog).findByRole('button', { name: /ChatGPT/ }) as HTMLButtonElement;
+    expect(chatgptRow.disabled).toBe(true);
+    expect(chatgptRow.textContent).toContain('Added');
+    const lastRow = within(dialog).getByRole('button', { name: /App 33/ });
+    await waitFor(() => expect(lastRow.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,app-33.exe'));
+    expect(calls('clipboard_excluded_app_icons')).toHaveLength(2);
+    expect((calls('clipboard_excluded_app_icons')[0]?.[1] as { bundleIds: string[] }).bundleIds).toHaveLength(32);
+    expect((calls('clipboard_excluded_app_icons')[1]?.[1] as { bundleIds: string[] }).bundleIds).toHaveLength(3);
+
+    // Close picker and reopen with a pending batch 1; closing mid-flight cancels batch 2 cleanly.
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+    holdFirstBatch = true;
+    const callsBefore = calls('clipboard_excluded_app_icons').length;
+    fireEvent.click(addButton);
+    await screen.findByRole('dialog', { name: 'Add Ignored App' });
+    await waitFor(() => expect(calls('clipboard_excluded_app_icons')).toHaveLength(callsBefore + 1));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
+    act(() => { deferredBatch1.resolve?.({ 'app-00.exe': 'data:image/png;base64,late' }); });
+    await Promise.resolve();
+    expect(calls('clipboard_excluded_app_icons')).toHaveLength(callsBefore + 1);
+  });
+
+  it('keeps macOS 3-tab Ignore page and direct native file picker without mounting the candidate modal', async () => {
+    bridge.snapshot.initialSettingsPage = 'ignore';
+    const fallbackInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === 'clipboard_options_get') {
+        return Promise.resolve({
+          excludedApps: [{ bundleId: 'com.apple.Passwords', name: 'Passwords' }],
+          ignoredPasteboardTypes: ['com.apple.is-remote-clipboard'],
+          ignoredRegexps: [],
+          pasteAsPlainText: false,
+        });
+      }
+      if (name === 'clipboard_excluded_app_pick') {
+        return Promise.resolve([
+          { bundleId: 'com.apple.Passwords', name: 'Passwords' },
+          { bundleId: 'com.agilebits.onepassword7', name: '1Password' },
+        ]);
+      }
+      return fallbackInvoke(name, args);
+    });
+
+    await mount('settings');
+    const tablist = await screen.findByRole('tablist', { name: 'Ignore' });
+    expect(within(tablist).getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Apps',
+      'Pasteboard Types',
+      'Text Regex',
+    ]);
+    expect(tablist.style.getPropertyValue('--seg-count')).toBe('3');
+
+    const addButton = await screen.findByRole('button', { name: 'Add App' });
+    await waitFor(() => expect((addButton as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(addButton);
+    await waitFor(() => expect(calls('clipboard_excluded_app_pick')).toHaveLength(1));
+    expect(calls('clipboard_excluded_app_candidates')).toHaveLength(0);
+    expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull();
   });
 });
