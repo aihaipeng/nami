@@ -14,11 +14,11 @@ description: >-
 
 ## 1. 单 `main` 并行协同与防冲突纪律
 
-1. **开工前同步与变更扫描**：改动共享层（`src/`、`src-tauri/src/commands/`、`src-tauri/src/database/`、`src-tauri/src/platform/mod.rs`、`src-tauri/src/shortcuts.rs`、`src-tauri/src/portable_windows.rs`）前，先检查远端状态与近期跨端提交：
+1. **开工前同步与上次 CI 回查**：改动共享层（`src/`、`src-tauri/src/commands/`、`src-tauri/src/database/`、`src-tauri/src/platform/mod.rs`、`src-tauri/src/shortcuts.rs`、`src-tauri/src/portable_windows.rs`）前，先检查远端近期跨端提交与上一次双端 CI 状态：
    ```bash
-   git fetch origin && git log --oneline -n 10 --stat origin/main
+   git fetch origin && git log --oneline -n 10 --stat origin/main && gh run list --branch main --limit 3
    ```
-   确认另一端刚刚调整过的契约、CSS token、能力字段或生命周期状态；如工作区与近期改动重叠，先对齐再编码。
+   确认另一端刚刚调整过的契约、CSS token、能力字段或生命周期状态，且若上次双端 CI 存在失败则先拉取日志优先补修；如工作区与近期改动重叠，先对齐再编码。推送后不阻塞等待 CI，统一留待下次开工或提交前快速回查。
 2. **并行安全区与共享协调区**：
    - **自由并行区**：`src-tauri/src/platform/macos/` 与 `src-tauri/src/platform/windows/`，纯 OS 实现可独立并行演进。
    - **共享协调区**：`src/`、共享 Rust 业务及 `platform/mod.rs`。共享区改动须小步快合，优先通过 `app_snapshot.capabilities`、`platform::*` 接口或 `html[data-platform=...]` 选择器隔离平台差异。

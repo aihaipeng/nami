@@ -4,10 +4,35 @@ Nami 是基于 Tauri 2、Rust 与 React/TypeScript 构建的本地优先跨平�
 
 ## 1. 架构与模块边界
 
-- **前端层（`src/`）**：React + TypeScript 界面，分为剪贴板（`clipboard/`）、翻译（`translation/`）、设置（`settings/`）、共享契约与国际化（`shared/`）及主题（`themes/`）。
-- **后端业务层（`src-tauri/src/`）**：剪贴板分类与打开（`clipboard/`）、SQLite 存储与检索（`database/`）、翻译引擎（`translation/`）、网页预览（`link_preview/`）、IPC 命令（`commands/`）与窗口调度。
-- **平台抽象层（`src-tauri/src/platform/`）**：所有 OS 原生调用严格收口于 `platform/macos/` 与 `platform/windows/`，对外通过 `platform/mod.rs` 暴露统一契约。
+```text
+Nami/
+├── src/                           # React + TypeScript 前端界面
+│   ├── clipboard/                 # 剪贴板列表、详情预览、编辑器与书签交互
+│   ├── translation/               # 独立翻译窗与划词/截图翻译交互
+│   ├── settings/                  # 设置窗（同步渲染，禁止内部 lazy/Suspense）
+│   ├── shared/                    # 共享契约、能力类型、快捷键、i18n 与基础组件
+│   └── themes/                    # 内置主题 JSON（同时供 Vite 与 Rust build.rs 编译）
+├── src-tauri/                     # Tauri 2 + Rust 后端
+│   └── src/
+│       ├── commands/              # IPC 命令入口（须同步注册 manifest 与 Webview ACL）
+│       ├── clipboard/             # 内容分类、文本识别与目标打开
+│       ├── database/              # SQLite 持久化、FTS 检索、迁移自愈与容量策略
+│       ├── translation/           # 翻译引擎、偏好配置与受控回退链
+│       ├── link_preview/          # 网页元数据抓取、安全校验与有界缓存
+│       ├── windows/               # macOS 原生窗口与分栏宿主
+│       ├── portable_windows.rs    # Windows 窗口宿主与 DWM 生命周期协调
+│       └── platform/              # OS 抽象层（mod.rs 为唯一对外契约）
+│           ├── macos/             # macOS 原生实现（AppKit / Vision / TCC）
+│           └── windows/           # Windows 原生实现（Win32 / DWM / WIC / OCR / UIPI）
+├── .agents/skills/                # 跨端共享项目规范、审查 SOP 与经验库
+├── .githooks/                     # 本地提交前（pre-commit）与推送前（pre-push）门禁
+├── tools/                         # 本地签名、双端构建安装、OCR 模型同步与基准脚本
+└── tests/                         # 前端、原生与工具链/仓库不变量测试
+```
+
+- **OS 调用收口**：所有平台原生调用必须严格收敛于 `platform/macos/` 与 `platform/windows/`，通过 `platform/mod.rs` 暴露统一契约，禁止业务层直接依赖 OS 原生 API。
 - **能力驱动分支**：前端与共享业务层必须依据 `app_snapshot.capabilities` 判定运行时能力，禁止仅以 `isTauri()` 或平台猜测决定功能行为。
+- **跨层契约一致**：新增或变更 IPC 命令须同步维护 `commands/`、`src-tauri/build.rs`、`permissions/p0.toml` 与 `capabilities/*.json`；修改浮动窗口显示、隐藏或回收逻辑须同步核对 `windows/`（macOS）与 `portable_windows.rs`（Windows）。
 
 ## 2. 产品与工程红线
 
@@ -26,7 +51,7 @@ Nami 是基于 Tauri 2、Rust 与 React/TypeScript 构建的本地优先跨平�
 - [通用工程经验库](.agents/skills/nami-lessons/SKILL.md)：通用架构、并发、SQLite、性能、测试与工具链反模式。
 - [代码审查与交付规范](.agents/skills/nami-code-review/SKILL.md)：多子 Agent 并行审查、核验去噪、分级修复复测、文档/经验沉淀与双端 CI 闭环。
 
-- **单 `main` 同步纪律**：macOS 与 Windows 共享单一 `main` 主干开发。改动共享层（`src/`、`src-tauri/src/commands/`、`src-tauri/src/database/`、`src-tauri/src/platform/mod.rs`、`src-tauri/src/shortcuts.rs`、`src-tauri/src/portable_windows.rs`）前，先执行 `git fetch origin && git log --oneline -n 10 --stat origin/main` 确认另一端近期变更，小步提交并由 `.github/workflows/check.yml` 双端 CI 兜底；仅在跨天重构或双端需同时修改同一共享模块时临时使用短生命周期分支。
+- **单 `main` 同步与异步 CI 纪律**：macOS 与 Windows 共享单一 `main` 主干开发。改动共享层（`src/`、`src-tauri/src/commands/`、`src-tauri/src/database/`、`src-tauri/src/platform/mod.rs`、`src-tauri/src/shortcuts.rs`、`src-tauri/src/portable_windows.rs`）或准备提交前，先执行 `git fetch origin && git log --oneline -n 10 --stat origin/main && gh run list --branch main --limit 3` 确认另一端近期变更与上次双端 CI 状态（若上次 CI 失败则拉取日志优先修复）；推送后不阻塞等待 CI，直接继续后续开发，由 `.github/workflows/check.yml` 异步验证并在下次同步/提交前统一闭环；仅在跨天重构或双端需同时修改同一共享模块时临时使用短生命周期分支。
 - **平台领地与兼容保护**：纯平台代码分别收口于 `platform/macos/` 与 `platform/windows/`；共享层中的跨平台兼容逻辑、能力守卫与 `html[data-platform=...]` 规则须保留 `// Cross-platform:` 注释说明，代码重构或清理时不得以单平台视角误删。
 - **问题沉淀机制**：任一平台定位并修复缺陷或完成性能优化后，优先补充自动化回归测试或仓库不变量测试（`tests/tools/repo-invariants.test.ts`）；无法纯自动化拦截的约束，按领域分流沉淀至上述对应 Skill 随同提交。
 
@@ -48,5 +73,5 @@ Nami 是基于 Tauri 2、Rust 与 React/TypeScript 构建的本地优先跨平�
 ## 5. 仓库卫生与交付规范
 
 - **工作区与数据保护**：严禁覆盖、回退或清理无关的未提交改动与用户数据；未经明确要求，不执行 `git commit`、`git push` 或修改 Git 配置。
-- **审查与提交管理**：大规模、跨模块或核心链路改动收尾，以及提交推送前，必须按 [代码审查与交付规范](.agents/skills/nami-code-review/SKILL.md) 执行分级多视角代码审查、主 Agent 核验去噪、P0/P1 修复与复测、文档与经验沉淀、全量本机验收及双端 CI 闭环；仅纳入当前任务相关改动并按功能边界分批提交；提交信息使用简洁英文，仅描述项目变更；涉及共享层且需另一端联动验证时，可在正文附注 `Shared impact:` 与 `Other-OS verify:`。
+- **审查与提交管理**：大规模、跨模块或核心链路改动收尾，以及提交推送前，必须按 [代码审查与交付规范](.agents/skills/nami-code-review/SKILL.md) 执行分级多视角代码审查、主 Agent 核验去噪、P0/P1 修复与复测、文档与经验沉淀及全量本机验收；推送后不阻塞等待 CI，下次开工或提交前自动回查上次双端 CI 状态并在失败时优先统一修复。仅纳入当前任务相关改动并按功能边界分批提交；提交信息使用简洁英文，仅描述项目变更；涉及共享层且需另一端联动验证时，可在正文附注 `Shared impact:` 与 `Other-OS verify:`。
 - **变更汇报**：默认使用中文沟通（代码、命令、日志与标识符保留原文）。交付结果须清晰列出：变更摘要、实际执行的验证命令与结果、未执行或受限项及原因、以及需人工真机确认的检查点。

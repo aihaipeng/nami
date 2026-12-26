@@ -22,12 +22,13 @@ description: >-
   3. 用户明确要求代码审查、全面质量评估或重构把关。
 - **轻量审查（Fast Review）**：单文件小修、文案同步、纯文档或局部测试调整——跳过阶段 2 的多子 Agent 扇出，由主 Agent 直接完成精简自查、文档/经验检查，并执行阶段 5–6 的验证与交付流程。
 
-## 2. 阶段一：远端对齐与审查基线
+## 2. 阶段一：远端对齐、上次 CI 回查与审查基线
 
-1. 检查远端最新状态，避免基于过时契约评审：
+1. 检查远端最新提交与上一次双端 CI 状态（约 1 秒完成，不阻塞）：
    ```bash
-   git fetch origin && git log --oneline -n 10 --stat origin/main
+   git fetch origin && git log --oneline -n 10 --stat origin/main && gh run list --branch main --limit 3
    ```
+   若发现上一次推送在另一端（macOS 或 Windows）CI 失败，先执行 `gh run view <run-id> --log-failed` 定位根因，纳入本轮一并修复后再继续交付。
 2. 明确本次审查范围（`git status -u` 与目标 `git diff` 区间），严格限定于当前任务改动，不将无关未提交改动混入审查与修复范围。
 
 ## 3. 阶段二：多子 Agent 并行探索（只读）
@@ -88,8 +89,8 @@ description: >-
      - macOS / Windows 平台差异、能力矩阵、CI 与双端协同 → `.agents/skills/nami-cross-platform/SKILL.md`
      - 通用架构、SQLite、性能、并发、测试与工具链反模式 → `.agents/skills/nami-lessons/SKILL.md`
 
-## 7. 阶段六：静态门禁、分批提交、推送与双端 CI 闭环
+## 7. 阶段六：静态门禁、分批提交与非阻塞推送
 
 1. **授权前提**：未经用户明确要求，不执行 `git commit`、`git push` 或修改 Git 配置；先汇报审查摘要（含已修复的 P0/P1、保留的 P2 建议、文档/经验更新项及实测结果）。
 2. **分批提交与严格 `pre-push`**：获授权后核对 `git status -u` 与 `git diff`，仅暂存当前任务文件并按功能边界分批提交（简洁英文提交信息，共享层改动附注 `Shared impact:` 与 `Other-OS verify:`）；推送时依赖 `.githooks/pre-commit` 与严格 `.githooks/pre-push` 门禁二次校验，不得随意绕过。
-3. **双端 CI 闭环**：推送后通过 `gh run list --limit 3` / `gh run view <id>` 跟踪 `.github/workflows/check.yml` 下 `macOS` 与 `Windows` 双端流水线直至全绿；若另一平台暴露条件编译、路径或 Clippy 问题，拉取日志定位补修并按阶段五沉淀教训。
+3. **非阻塞 CI 策略（禁止推后干等）**：推送完成后立即结束交付、恢复后续开发，**默认不运行 `gh run watch` 阻塞等待 CI**（仅在修复 CI 流水线本身或用户明确要求盯跑时例外）。双端 CI（`.github/workflows/check.yml`）在后台异步执行，其结果统一在下一次开工或下一次提交推送前的阶段一中通过 `gh run list --branch main --limit 3` 自动回查；若发现失败则拉取日志优先统一修复，并按阶段五沉淀教训。
