@@ -1,4 +1,4 @@
-/** Fast incremental Git hooks that catch CI failures locally without running builds. */
+/** Strict Git hooks that enforce repo invariants on commit and full local quality gates on push. */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,17 +8,16 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const ZERO_SHA = '0'.repeat(40);
 export const FRONTEND_CONFIGS: ReadonlySet<string> = new Set([
+  'index.html',
   'package.json',
   'vite.config.ts',
   'tsconfig.json',
   'tsconfig.node.json',
 ]);
-const FRONTEND_RELATED_SUFFIXES: ReadonlySet<string> = new Set(['.ts', '.tsx', '.css', '.json']);
 
 export type PushRef = readonly [string, string, string, string];
 
 export interface GitHooksDeps {
-  readonly root?: string;
   readonly windows?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly gitLines?: (args: readonly string[], env: NodeJS.ProcessEnv) => string[];
@@ -130,16 +129,13 @@ export function planPreCommitCommands(
 
 export function planPrePushCommands(
   changedFiles: readonly string[],
-  options: { root?: string; windows?: boolean } = {},
+  options: { windows?: boolean } = {},
 ): string[][] {
-  const root = options.root ?? ROOT;
   const windows = options.windows ?? process.platform === 'win32';
   const npm = windows ? 'npm.cmd' : 'npm';
-  const commands: string[][] = [
-    [npm, 'exec', '--', 'vitest', 'run', '--project', 'tooling'],
-  ];
+  const commands: string[][] = [];
 
-  const frontendChanged = changedFiles.filter(
+  const frontendChanged = changedFiles.some(
     (filePath) =>
       filePath.startsWith('src/')
       || filePath.startsWith('tests/frontend/')
@@ -148,20 +144,22 @@ export function planPrePushCommands(
       || filePath.startsWith('tests/native/')
       || FRONTEND_CONFIGS.has(filePath),
   );
-  if (frontendChanged.length > 0) {
-    commands.push([npm, 'run', 'typecheck']);
-    const relatedTargets = frontendChanged.filter(
-      (filePath) =>
-        FRONTEND_RELATED_SUFFIXES.has(path.extname(filePath))
-        && fs.existsSync(path.join(root, filePath))
-        && fs.statSync(path.join(root, filePath)).isFile(),
-    );
-    if (relatedTargets.length > 0) {
-      commands.push([npm, 'exec', '--', 'vitest', 'related', '--run', '--passWithNoTests', ...relatedTargets]);
-    }
+  if (frontendChanged) {
+    // Full frontend build + all Vitest projects (includes the tooling/invariants project).
+    commands.push([npm, 'run', 'build']);
+    commands.push([npm, 'test']);
+  } else {
+    commands.push([npm, 'exec', '--', 'vitest', 'run', '--project', 'tooling']);
   }
 
-  if (changedFiles.some((filePath) => filePath.startsWith('src-tauri/'))) {
+  // `src-tauri/build.rs` compiles `src/themes/*.json` into Rust theme tables, so theme edits also gate Rust.
+  const rustChanged = changedFiles.some(
+    (filePath) =>
+      filePath.startsWith('src-tauri/')
+      || filePath.startsWith('src/themes/')
+      || filePath === 'rust-toolchain.toml',
+  );
+  if (rustChanged) {
     commands.push(['cargo', 'fmt', '--manifest-path', 'src-tauri/Cargo.toml', '--check']);
     commands.push([
       'cargo',
@@ -173,6 +171,19 @@ export function planPrePushCommands(
       '-D',
       'warnings',
     ]);
+    commands.push([
+      'cargo',
+      'clippy',
+      '--manifest-path',
+      'src-tauri/Cargo.toml',
+      '--all-targets',
+      '--all-features',
+      '--',
+      '-D',
+      'warnings',
+    ]);
+    commands.push(['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml']);
+    commands.push(['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--all-features']);
   }
 
   return commands;
@@ -234,7 +245,7 @@ export function runPrePush(env: NodeJS.ProcessEnv, stdinText: string = '', deps:
   }
 
   const changed = collectFn(refs, env);
-  return runFn(planPrePushCommands(changed, { root: deps.root, windows: deps.windows }), env);
+  return runFn(planPrePushCommands(changed, { windows: deps.windows }), env);
 }
 
 export function main(args: readonly string[] = process.argv.slice(2)): number {
