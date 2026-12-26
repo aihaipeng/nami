@@ -435,11 +435,16 @@ export function parseSmartMarkdown(trimmed: string): SmartMarkdown | null {
 }
 
 function findClosingDelimiter(text: string, from: number, delimiter: string): number {
+  const singleStar = delimiter === '*';
   let idx = text.indexOf(delimiter, from);
   while (idx !== -1) {
-    if (idx > from && text.charCodeAt(idx - 1) !== 92) { // not escaped
+    if (idx > from) {
       const before = text.charCodeAt(idx - 1);
-      if (before !== 32 && before !== 9) return idx;
+      // Reject escaped, whitespace-preceded, or (for single `*`) a trailing `*` whose
+      // preceding `*` was already rejected as part of a `**` run.
+      if (before !== 92 && before !== 32 && before !== 9 && (!singleStar || before !== 42)) {
+        return idx;
+      }
     }
     idx = text.indexOf(delimiter, idx + 1);
   }
@@ -595,8 +600,18 @@ function parseInlines(input: string, depth = 0): MarkdownInline[] {
       }
     }
 
-    // Emphasis (*...*) — deliberately avoids `_` to prevent breaking snake_case identifiers.
-    if (depth < MAX_INLINE_DEPTH && ch === '*' && input[i + 1] !== '*' && !noCloseDelims.has('*') && i + 1 < len && input[i + 1] !== ' ' && input[i + 1] !== '\t') {
+    // Emphasis (*...*) — deliberately avoids `_` to prevent breaking snake_case identifiers,
+    // and never splits the second `*` of an unmatched `**` delimiter run into a bogus opener.
+    if (
+      depth < MAX_INLINE_DEPTH
+      && ch === '*'
+      && input[i + 1] !== '*'
+      && (i === 0 || input[i - 1] !== '*')
+      && !noCloseDelims.has('*')
+      && i + 1 < len
+      && input[i + 1] !== ' '
+      && input[i + 1] !== '\t'
+    ) {
       const close = findClosingDelimiter(input, i + 1, '*');
       if (close !== -1) {
         flushPlain();

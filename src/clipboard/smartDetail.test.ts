@@ -785,7 +785,10 @@ describe('smartDetail', () => {
       expect(parseMarkdownBlocks('``` a '.repeat(10_000))).toHaveLength(1);
     });
     timed(() => {
-      expect(parseMarkdownBlocks('**a '.repeat(15_000))).toHaveLength(1);
+      const blocks = parseMarkdownBlocks('**a '.repeat(15_000));
+      expect(blocks).toHaveLength(1);
+      // Unmatched `**` runs must stay plain text rather than splitting into bogus `*...*` emphasis spans.
+      expect(blocks[0]?.type === 'paragraph' ? blocks[0].inlines : []).toHaveLength(1);
     });
     timed(() => {
       expect(parseMarkdownBlocks('~~a '.repeat(15_000))).toHaveLength(1);
