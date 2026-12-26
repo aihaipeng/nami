@@ -5431,6 +5431,7 @@ it('follows active Tab strictly regardless of left/right focus across OCR, File 
   const secondRowBtn = row('second').querySelector<HTMLButtonElement>('.history-row-select')!;
   act(() => secondRowBtn.focus());
   await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('second'));
+  await within(pane()).findByRole('tab', { name: 'Content' });
   fireEvent.keyDown(secondRowBtn, { key: 'Tab', code: 'Tab' });
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('const x = 1;'));
   expect(within(pane()).getByText('Showing first 64 KB · Copy or paste uses full file content')).toBeTruthy();
