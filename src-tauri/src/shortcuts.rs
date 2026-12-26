@@ -655,8 +655,16 @@ pub fn resolve_quick_translate_state(
     (quick_enabled, autofill)
 }
 
+fn primary_modifier_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "meta"
+    } else {
+        "control"
+    }
+}
+
 fn is_native_close_binding(binding: &KeyBinding) -> bool {
-    cfg!(target_os = "macos") && binding.code == "KeyW" && binding.modifiers == ["meta"]
+    binding.code == "KeyW" && binding.modifiers == [primary_modifier_name()]
 }
 
 fn validate_window_reservation(binding: &KeyBinding) -> Result<(), String> {
@@ -667,7 +675,7 @@ fn validate_window_reservation(binding: &KeyBinding) -> Result<(), String> {
 }
 
 pub fn validate_quick_paste_reservation(binding: &KeyBinding) -> Result<(), String> {
-    if cfg!(target_os = "macos") && binding.modifiers == ["meta"] {
+    if binding.modifiers == [primary_modifier_name()] {
         if let Some(rest) = binding.code.strip_prefix("Digit") {
             if matches!(rest.as_bytes(), [b'1'..=b'9']) {
                 return Err("shortcut_reserved_quick_paste".into());
@@ -913,12 +921,12 @@ mod tests {
         assert_eq!(translation.open_translation.as_ref(), Some(&legacy_open));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn fixed_clipboard_digits_reserve_the_panel_across_global_and_window_actions() {
-        let shortcuts = TranslationShortcuts::defaults("meta");
+        let primary = primary_modifier_name();
+        let shortcuts = TranslationShortcuts::defaults(primary);
         for digit_code in ["Digit1", "Digit4", "Digit5", "Digit9"] {
-            let digit = KeyBinding::new(digit_code, &["meta"]);
+            let digit = KeyBinding::new(digit_code, &[primary]);
             assert_eq!(
                 assign_shortcut(
                     &shortcuts,
@@ -933,9 +941,9 @@ mod tests {
                 Err("invalid_argument".into())
             );
         }
-        assert!(validate_quick_paste_reservation(&KeyBinding::new("Digit0", &["meta"])).is_ok());
+        assert!(validate_quick_paste_reservation(&KeyBinding::new("Digit0", &[primary])).is_ok());
         assert!(
-            validate_quick_paste_reservation(&KeyBinding::new("Digit5", &["meta", "shift"]))
+            validate_quick_paste_reservation(&KeyBinding::new("Digit5", &[primary, "shift"]))
                 .is_ok()
         );
     }
@@ -1153,12 +1161,12 @@ mod tests {
         .is_ok());
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn reserves_command_w_for_native_close_across_shortcut_domains() {
-        let translation = TranslationShortcuts::defaults("meta");
+        let primary = primary_modifier_name();
+        let translation = TranslationShortcuts::defaults(primary);
         let mut records = ClipboardRecordShortcuts::default();
-        let close = KeyBinding::new("KeyW", &["meta"]);
+        let close = KeyBinding::new("KeyW", &[primary]);
         let before = serde_json::to_value(&records).unwrap();
         assert_eq!(
             assign_shortcut(
@@ -1180,18 +1188,18 @@ mod tests {
         assert_eq!(serde_json::to_value(records).unwrap(), before);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn clears_only_reserved_bindings_when_loading_existing_shortcuts() {
-        let close = KeyBinding::new("KeyW", &["meta"]);
-        let mut translation = TranslationShortcuts::defaults("meta");
+        let primary = primary_modifier_name();
+        let close = KeyBinding::new("KeyW", &[primary]);
+        let mut translation = TranslationShortcuts::defaults(primary);
         translation.open_translation = Some(close.clone());
         let mut stored = serde_json::to_value(&translation).unwrap();
         stored["selection"] = serde_json::to_value(&close).unwrap();
         stored.as_object_mut().unwrap().remove("openTranslation");
         let restored = TranslationShortcuts::from_store(
             |key| (key == "translation_shortcuts").then(|| stored.to_string()),
-            "meta",
+            primary,
         );
         translation.open_translation = None;
         assert_eq!(restored, translation);
@@ -1211,8 +1219,13 @@ mod tests {
     #[test]
     fn rejects_duplicate_shortcuts_and_reserved_builtin_keys() {
         let shortcuts = TranslationShortcuts::defaults("meta");
+        let non_primary = if cfg!(target_os = "macos") {
+            "control"
+        } else {
+            "meta"
+        };
         for (code, modifiers) in [
-            ("KeyW", &["control"][..]),
+            ("KeyW", &[non_primary][..]),
             ("KeyW", &["meta", "shift"][..]),
             ("KeyZ", &["control", "shift"][..]),
             ("KeyZ", &["meta", "shift"][..]),

@@ -188,8 +188,8 @@ export function formatShortcutErrorList(errors: readonly string[], macos: boolea
 export function keycapLabels(binding: KeyBinding, macos: boolean, t: Translate) {
   const symbols = macos
     ? { control: '⌃', alt: '⌥', shift: '⇧', meta: '⌘' }
-    : { control: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Ctrl' };
-  const names: Record<string, string> = { Enter: '↵', Tab: 'Tab', Escape: 'Esc', Backspace: macos ? '⌫' : 'Backspace', Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: '\'', Comma: ',', Period: '.', Slash: '/' };
+    : { control: 'Ctrl', alt: 'Alt', shift: 'Shift', meta: 'Win' };
+  const names: Record<string, string> = { Enter: '↵', Tab: 'Tab', Escape: 'Esc', Backspace: '⌫', Space: 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: '\'', Comma: ',', Period: '.', Slash: '/' };
   const modifier = modifierKey(binding.code);
   const key = (modifier ? `${t(binding.code.endsWith('Left') ? 'shortcutLeft' : 'shortcutRight')} ${symbols[modifier]}` : names[binding.code]) ?? (binding.code.startsWith('Key') ? binding.code.slice(3) : binding.code.startsWith('Digit') ? binding.code.slice(5) : binding.code);
   return [...normalizeModifiers(binding.modifiers).map((modifier) => symbols[modifier]), key];
@@ -221,6 +221,46 @@ export function editsText(event: KeyboardEvent) {
 export function modifierKey(code: string): ShortcutModifier | undefined {
   if (!/^(Meta|Control|Alt|Shift)(Left|Right)$/.test(code)) return;
   return code.replace(/Left|Right/, '').toLowerCase() as ShortcutModifier;
+}
+
+export function createBlurRepeatGuard() {
+  let pendingKey: string | null = null;
+  let staleAfterBlurKey: string | null = null;
+
+  return {
+    arm(keyId: string) {
+      if (!keyId) return;
+      pendingKey = keyId;
+      staleAfterBlurKey = null;
+    },
+    onBlur() {
+      if (pendingKey) {
+        staleAfterBlurKey = pendingKey;
+        pendingKey = null;
+      }
+    },
+    onKeyUp(keyId: string) {
+      if (keyId && staleAfterBlurKey === keyId) {
+        staleAfterBlurKey = null;
+      }
+    },
+    isRepeat(event: Pick<KeyboardEvent, 'code' | 'key' | 'repeat'>): boolean {
+      const keyId = event.code || event.key;
+      if (!event.repeat) {
+        if (staleAfterBlurKey) staleAfterBlurKey = null;
+        return false;
+      }
+      if (keyId && staleAfterBlurKey === keyId) {
+        staleAfterBlurKey = null;
+        return false;
+      }
+      return true;
+    },
+    reset() {
+      pendingKey = null;
+      staleAfterBlurKey = null;
+    },
+  };
 }
 
 export function listenForModifierTaps() {

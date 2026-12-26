@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { initialSnapshot } from './contracts';
 import { clipboardGlobalBindings, clipboardPanelShortcuts, quickPasteDigitSlot } from './clipboardShortcuts';
 import { translator } from './i18n';
-import { defaultClipboardBinding, defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
+import { createBlurRepeatGuard, defaultClipboardBinding, defaultTranslationShortcuts, formatShortcutErrorList, keycapLabels, matchesBinding, shortcutError } from './shortcuts';
 
 describe('translation shortcuts', () => {
   const shortcuts = defaultTranslationShortcuts('meta');
@@ -20,13 +20,15 @@ describe('translation shortcuts', () => {
     expect(defaultTranslationShortcuts('control').focusSearch).toEqual({ code: 'KeyF', modifiers: ['control'] });
   });
 
-  it('formats Space, Tab, and Escape consistently as word keycaps', () => {
+  it('formats Space, Tab, Escape, and Backspace keycaps consistently across platforms', () => {
     const t = translator('en');
     expect(keycapLabels({ code: 'Space', modifiers: [] }, true, t)).toEqual(['Space']);
     expect(keycapLabels({ code: 'Tab', modifiers: [] }, true, t)).toEqual(['Tab']);
     expect(keycapLabels({ code: 'Escape', modifiers: [] }, true, t)).toEqual(['Esc']);
     expect(keycapLabels({ code: 'Space', modifiers: ['meta'] }, true, t)).toEqual(['⌘', 'Space']);
     expect(keycapLabels({ code: 'Space', modifiers: ['control'] }, false, t)).toEqual(['Ctrl', 'Space']);
+    expect(keycapLabels({ code: 'Backspace', modifiers: ['meta'] }, true, t)).toEqual(['⌘', '⌫']);
+    expect(keycapLabels({ code: 'Backspace', modifiers: ['control'] }, false, t)).toEqual(['Ctrl', '⌫']);
   });
 
   it('matches a keyboard event and rejects reserved, clipboard, and duplicate bindings', () => {
@@ -44,7 +46,7 @@ describe('translation shortcuts', () => {
   it('formats global shortcut registration errors into readable keycaps', () => {
     const t = translator('en');
     expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV', 'Alt+Space'], true, t)).toBe('⌃`, ⇧⌘V, ⌥Space');
-    expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV'], false, t)).toBe('Ctrl+`, Shift+Ctrl+V');
+    expect(formatShortcutErrorList(['control+Backquote', 'super+Shift+KeyV'], false, t)).toBe('Ctrl+`, Shift+Win+V');
     expect(formatShortcutErrorList(['', 'unknown+WeirdKey'], true, t)).toBe('unknown+WeirdKey');
   });
 
@@ -60,5 +62,35 @@ describe('translation shortcuts', () => {
     expect(panel.length).toBeGreaterThan(0);
     expect(panel.every((item) => !item.enabled && !item.globalConflict)).toBe(true);
     expect(quickPasteDigitSlot('Digit1', panel, disabledSnapshot)).toBeNull();
+  });
+
+  it('allows one stale repeat after a paste-induced blur while blocking genuine auto-repeats', () => {
+    const guard = createBlurRepeatGuard();
+    // Genuine held repeat without blur is blocked.
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: false })).toBe(false);
+    guard.arm('Enter');
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(true);
+
+    // After blur (e.g. target app took focus for paste), the first matching repeat is treated as fresh.
+    guard.onBlur();
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(false);
+    // Subsequent repeat without another blur is blocked.
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(true);
+
+    // Re-arming on consecutive pinned pastes keeps working across repeated blurs.
+    guard.arm('Enter');
+    guard.onBlur();
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(false);
+
+    // Receiving a keyup while focused or pressing another key clears the stale allowance.
+    guard.arm('Enter');
+    guard.onBlur();
+    guard.onKeyUp('Enter');
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(true);
+
+    guard.arm('Enter');
+    guard.onBlur();
+    expect(guard.isRepeat({ code: 'ArrowDown', key: 'ArrowDown', repeat: false })).toBe(false);
+    expect(guard.isRepeat({ code: 'Enter', key: 'Enter', repeat: true })).toBe(true);
   });
 });

@@ -112,7 +112,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           scrollActiveIntoView.current = true;
           setActive(matches.find((option) => option.code === value)?.code ?? matches[0]?.code ?? '');
         }} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey) return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             if (visible.length === 0) return;
             event.preventDefault();
@@ -125,7 +125,7 @@ export function SearchableDropdown({ value, onChange, label, items, t, side = 't
           }
         }} /></label>}
       <div ref={list} id={id} role="listbox" aria-label={label} className="language-options" data-scrollable={scrollable || undefined} onKeyDown={(event) => {
-        if (searchable || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (searchable || event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           if (visible.length === 0) return;
           event.preventDefault();

@@ -28,8 +28,8 @@ export function useClipboardEscape({
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!active || event.defaultPrevented || composing?.() || event.isComposing || event.keyCode === 229) return;
     if (!matchesBinding({ code: 'Escape', modifiers: [] }, event)) return;
-    // Local modals in this WebView handle Escape via their capture-phase listeners.
-    if (localModalOpen) return;
+    // Local modals in this WebView (including single-WebView detail modals) handle Escape themselves.
+    if (localModalOpen || document.querySelector('dialog[open], .clipboard-editor-layer')) return;
     event.preventDefault();
     if (event.repeat) return;
     // Cross-WebView modal (Note editor / Delete confirm) owns Escape before anything underneath.

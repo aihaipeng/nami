@@ -228,11 +228,11 @@ fn is_modifier_only_code(code: &str) -> bool {
     )
 }
 
-fn quit_accelerator() -> &'static str {
+fn quit_accelerator() -> Option<&'static str> {
     if cfg!(target_os = "macos") {
-        "Super+KeyQ"
+        Some("Super+KeyQ")
     } else {
-        "Control+KeyQ"
+        None
     }
 }
 
@@ -379,7 +379,7 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         None
     };
     let sep_quit = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", quit_text, true, Some(quit_accelerator()))?;
+    let quit = MenuItem::with_id(app, "quit", quit_text, true, quit_accelerator())?;
 
     let menu = Menu::with_items(app, &[&clipboard, &quick_translate])?;
     if let Some(screenshot_item) = &screenshot_translate {
@@ -447,10 +447,10 @@ pub(crate) fn sync(app: &AppHandle) {
         let _ = recording.set_enabled(snap.storage_available);
     }
     let _ = menu.quit.set_text(quit_text);
-    let _ = menu.quit.set_accelerator(Some(quit_accelerator()));
+    let _ = menu.quit.set_accelerator(quit_accelerator());
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
     match icon {
         nami::model::MenuBarIcon::Shell => tauri::include_image!("icons/tray-icon-shell.png"),
@@ -459,35 +459,6 @@ pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<
             tauri::include_image!("icons/tray-icon.png")
         }
     }
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn windows_tray_icon(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
-    let base = icon_image(icon);
-    let light_taskbar = {
-        #[cfg(not(feature = "portable-ui"))]
-        {
-            platform::system_taskbar_uses_light_theme()
-        }
-        #[cfg(feature = "portable-ui")]
-        {
-            false
-        }
-    };
-    let (r, g, b) = if light_taskbar {
-        (24u8, 24u8, 28u8)
-    } else {
-        (245u8, 245u8, 248u8)
-    };
-    let mut rgba = base.rgba().to_vec();
-    for px in rgba.as_chunks_mut::<4>().0 {
-        if px[3] > 0 {
-            px[0] = r;
-            px[1] = g;
-            px[2] = b;
-        }
-    }
-    tauri::image::Image::new_owned(rgba, base.width(), base.height())
 }
 
 pub(crate) fn apply_icon_mode(
@@ -508,8 +479,10 @@ pub(crate) fn apply_icon_mode(
             }
             #[cfg(target_os = "windows")]
             {
-                tray.set_icon(Some(windows_tray_icon(icon)))
-                    .map_err(|_| "tray_icon_failed".to_owned())?;
+                if let Some(app_icon) = app.default_window_icon() {
+                    tray.set_icon(Some(app_icon.clone()))
+                        .map_err(|_| "tray_icon_failed".to_owned())?;
+                }
             }
             sync(app);
         }
@@ -671,9 +644,14 @@ mod tests {
             Some("Shift+Super+KeyO")
         );
         assert_eq!(binding_accelerator(&KeyBinding::new("MetaLeft", &[])), None);
-        assert!(quit_accelerator()
-            .parse::<tauri_plugin_global_shortcut::Shortcut>()
-            .is_ok());
+        if cfg!(target_os = "macos") {
+            assert!(quit_accelerator()
+                .expect("macOS quit accelerator")
+                .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                .is_ok());
+        } else {
+            assert_eq!(quit_accelerator(), None);
+        }
     }
 
     #[test]

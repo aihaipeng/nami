@@ -490,7 +490,7 @@ export default function App() {
     const windowVisible = target === 'translation'
       ? snapshot.window.standaloneTranslationVisible
       : snapshot.window.clipboardVisible;
-    if (windowVisible && matchesBinding({ code: 'KeyW', modifiers: ['meta'] }, event)) {
+    if (windowVisible && matchesBinding({ code: 'KeyW', modifiers: [snapshot.capabilities.primaryModifier] }, event)) {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -508,6 +508,19 @@ export default function App() {
     window.addEventListener('keydown', keydown, true);
     return () => window.removeEventListener('keydown', keydown, true);
   }, [connected, target]);
+
+  useEffect(() => {
+    if (!native || snapshot.capabilities.platform !== 'windows') return;
+    const suppressDefaultContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (targetEl?.closest('input, textarea, [contenteditable="true"]')) return;
+      if (window.getSelection()?.toString()) return;
+      event.preventDefault();
+    };
+    window.addEventListener('contextmenu', suppressDefaultContextMenu);
+    return () => window.removeEventListener('contextmenu', suppressDefaultContextMenu);
+  }, [snapshot.capabilities.platform]);
 
   const activity = useCallback((delta: 1 | -1) => { setPending((count) => Math.max(0, count + delta)); }, []);
   const suppressActivityBeam = useCallback((delta: 1 | -1) => { setBeamSuppressed((count) => Math.max(0, count + delta)); }, []);

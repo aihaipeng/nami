@@ -77,7 +77,10 @@ export function ClipboardEditor({
   useEffect(() => {
     let active = true;
     setError(false);
-    void invoke<Detail>(saveTitle ? 'history_record_note' : 'clipboard_record_detail', { recordId }).then((value) => {
+    void invoke<Detail>(
+      saveTitle ? 'history_record_note' : 'clipboard_record_detail',
+      { recordId },
+    ).then((value) => {
       if (!active) return;
       setDetail(value); setTitle(value.title); setText(value.text);
     }).catch(() => { if (active) setError(true); });

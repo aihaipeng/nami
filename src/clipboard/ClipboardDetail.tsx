@@ -96,7 +96,7 @@ type ClipboardChangedPayload =
   | null
   | undefined;
 
-export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch }: ViewProps & { cacheClearEpoch?: number }) {
+export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch, embedded = false }: ViewProps & { cacheClearEpoch?: number; embedded?: boolean }) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
   const [detail, setDetail] = useState<ClipboardDetailData | null>(null);
@@ -422,7 +422,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         setFailed(null);
       }
       try {
-        const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id });
+        const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id, forPreview: true });
         if (!disposed && current === request) {
           cachePut(value);
           const prev = detailRef.current;
@@ -1163,7 +1163,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return () => window.removeEventListener('keydown', handleNativeDetailWindowKey);
   }, [active, snapshot.capabilities.nativeHistory]);
   useClipboardEscape({
-    active,
+    active: active && !embedded,
     windowState: snapshot.window,
     command,
     localModalOpen,

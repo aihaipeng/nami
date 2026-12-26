@@ -13,10 +13,17 @@ export function ClipboardHost(props: ViewProps) {
   const detailExpanded = clipboardRightVisible || state.rightExtent > 0;
   const fullCanvasWidth = state.clipboardWidth + state.clipboardDetailWidth;
   const windowsFullStage = native && snapshot.capabilities.platform === 'windows' && !snapshot.capabilities.nativeHistory;
-  // On Windows full-canvas stage, collapsed state always keeps `.history-clip` at x=0
-  // (`flex-direction: row`) so `child_x` stays 0 during drags and after left-detail collapse.
-  const effectiveDetailSide = windowsFullStage && !detailExpanded ? 'right' : detailSide;
-  const viewportLeft = windowsFullStage ? 0 : undefined;
+  // On Windows full-canvas stage, keep `data-detail-side` locked to the predicted/active
+  // `detailSide` in BOTH collapsed and expanded states so `.history-clip` sits at the exact
+  // right-anchored coordinates before left-side expand/collapse and never flips flex-direction
+  // mid-animation (eliminating 1-2 frame blank/flash races).
+  const listViewportLeft = windowsFullStage
+    ? (detailSide === 'left' ? state.clipboardDetailWidth : 0)
+    : undefined;
+  const listViewportWidth = windowsFullStage ? state.clipboardWidth : undefined;
+  const viewportLeft = windowsFullStage
+    ? (detailExpanded ? 0 : (listViewportLeft ?? 0))
+    : undefined;
   const viewportWidth = windowsFullStage
     ? (detailExpanded ? fullCanvasWidth : state.clipboardWidth)
     : undefined;
@@ -29,7 +36,7 @@ export function ClipboardHost(props: ViewProps) {
   useLayoutEffect(() => {
     const root = document.documentElement;
     root.style.setProperty('--wallpaper-canvas-width', `${fullCanvasWidth}px`);
-    root.dataset.detailSide = effectiveDetailSide;
+    root.dataset.detailSide = detailSide;
     if (viewportLeft !== undefined && viewportWidth !== undefined) {
       root.style.setProperty('--viewport-left', `${viewportLeft}px`);
       root.style.setProperty('--viewport-width', `${viewportWidth}px`);
@@ -37,13 +44,22 @@ export function ClipboardHost(props: ViewProps) {
       root.style.removeProperty('--viewport-left');
       root.style.removeProperty('--viewport-width');
     }
+    if (listViewportLeft !== undefined && listViewportWidth !== undefined) {
+      root.style.setProperty('--list-viewport-left', `${listViewportLeft}px`);
+      root.style.setProperty('--list-viewport-width', `${listViewportWidth}px`);
+    } else {
+      root.style.removeProperty('--list-viewport-left');
+      root.style.removeProperty('--list-viewport-width');
+    }
     return () => {
       root.style.removeProperty('--wallpaper-canvas-width');
       root.style.removeProperty('--viewport-left');
       root.style.removeProperty('--viewport-width');
+      root.style.removeProperty('--list-viewport-left');
+      root.style.removeProperty('--list-viewport-width');
       delete root.dataset.detailSide;
     };
-  }, [fullCanvasWidth, effectiveDetailSide, viewportLeft, viewportWidth]);
+  }, [fullCanvasWidth, detailSide, viewportLeft, viewportWidth, listViewportLeft, listViewportWidth]);
 
   const shellStyle = {
     '--history-width': `${state.clipboardWidth}px`,
@@ -55,7 +71,7 @@ export function ClipboardHost(props: ViewProps) {
   return (
     <div
       className={cn('translation-shell', state.clipboardVisible && 'with-history', !clipboardRightVisible && 'history-only')}
-      data-detail-side={effectiveDetailSide}
+      data-detail-side={detailSide}
       data-viewport-left={viewportLeft}
       data-viewport-width={viewportWidth}
       style={shellStyle}

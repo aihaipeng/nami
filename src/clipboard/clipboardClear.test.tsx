@@ -39,7 +39,7 @@ describe('clipboard clear history shortcut and copy', () => {
   it('formats and matches Option+Command+Backspace on macOS and Ctrl+Alt+Backspace elsewhere', () => {
     const en = translator('en');
     expect(keycapLabels(clipboardClearHistoryBinding('meta'), true, en)).toEqual(['⌥', '⌘', '⌫']);
-    expect(keycapLabels(clipboardClearHistoryBinding('control'), false, en)).toEqual(['Ctrl', 'Alt', 'Backspace']);
+    expect(keycapLabels(clipboardClearHistoryBinding('control'), false, en)).toEqual(['Ctrl', 'Alt', '⌫']);
 
     const macEvent = new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
     expect(isClipboardClearHistoryKey(macEvent, 'meta')).toBe(true);

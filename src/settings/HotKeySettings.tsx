@@ -12,6 +12,20 @@ import {
   type TranslationGlobalAction,
 } from './ShortcutCapture';
 
+export function shortcutFailureMessageKey(
+  hasItems: boolean,
+  showInMenuBar: boolean,
+  macos: boolean,
+) {
+  if (!showInMenuBar) {
+    return hasItems ? 'shortcutFailedWithItemsNoMenuBar' : 'shortcutFailedNoMenuBar';
+  }
+  if (!macos) {
+    return hasItems ? 'shortcutFailedWithItemsTray' : 'shortcutFailedTray';
+  }
+  return hasItems ? 'shortcutFailedWithItems' : 'shortcutFailed';
+}
+
 export function formatShortcutErrorMessage(
   errors: readonly string[],
   showInMenuBar: boolean,
@@ -20,20 +34,8 @@ export function formatShortcutErrorMessage(
 ): string {
   if (errors.length === 0) return '';
   const items = formatShortcutErrorList(errors, macos, t);
-  if (items.length > 0) {
-    const key = !macos
-      ? 'shortcutFailedWithItemsTray'
-      : showInMenuBar
-        ? 'shortcutFailedWithItems'
-        : 'shortcutFailedWithItemsNoMenuBar';
-    return t(key).replace('{items}', items);
-  }
-  const key = !macos
-    ? 'shortcutFailedTray'
-    : showInMenuBar
-      ? 'shortcutFailed'
-      : 'shortcutFailedNoMenuBar';
-  return t(key);
+  const key = shortcutFailureMessageKey(items.length > 0, showInMenuBar, macos);
+  return items.length > 0 ? t(key).replace('{items}', items) : t(key);
 }
 
 export function GlobalShortcutsSection({

@@ -298,6 +298,16 @@ export function AppearanceSettings({
     if (snapshot.storageError) {
       return <span className="settings-badge">{t('storageUnavailable')}</span>;
     }
+    if (isWindows) {
+      return <input
+        id="show-in-menu-bar"
+        type="checkbox"
+        className="settings-checkbox"
+        checked={snapshot.showInMenuBar}
+        aria-disabled={savingMenuBar || undefined}
+        onChange={(event) => void saveMenuBarIcon(event.target.checked ? 'default' : 'hidden')}
+      />;
+    }
     return (
       <div
         id="show-in-menu-bar"
@@ -663,7 +673,10 @@ export function AppearanceSettings({
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="appearance.showInMenuBar">
-          <SettingsField label={showInMenuBarLabel}>
+          <SettingsField
+            htmlFor={isWindows && showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
+            label={showInMenuBarLabel}
+          >
             {renderShowInMenuBarControl()}
           </SettingsField>
         </div>
