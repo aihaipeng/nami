@@ -78,9 +78,9 @@ pub(super) async fn clipboard_payload_paste_inner(
                 platform::clipboard_version(),
             ));
         };
-        if !platform::accessibility() {
+        if let Err(code) = platform::can_deliver_to_target(target) {
             return Err(OperationResult::failed(
-                "permission_required",
+                code,
                 None,
                 platform::clipboard_version(),
             ));
@@ -108,9 +108,7 @@ pub(super) async fn clipboard_payload_paste_inner(
             crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
         );
         let written_at = std::time::Instant::now();
-        let return_session = if platform::capabilities().native_history
-            && window_for_main.window().is_focused().unwrap_or(false)
-        {
+        let return_session = if window_focused_for_paste(&window_for_main.window()) {
             pinned_paste_session_for(&nami::lock_or_recover(&state.windows), caller_kind)
         } else {
             None

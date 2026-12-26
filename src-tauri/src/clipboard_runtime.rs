@@ -498,11 +498,17 @@ fn prepare_drag_payload_with_status(
                 .then(|| resolved[0].clone())
                 .filter(|path| path.is_file() && clipboard::is_raster_image_path(path));
             let preview_png = preview_image.as_deref().and_then(|path| {
-                #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+                #[cfg(all(
+                    any(target_os = "macos", target_os = "windows"),
+                    not(feature = "portable-ui")
+                ))]
                 {
                     platform::clipboard_image_preview_from_path(path, 192).ok()
                 }
-                #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+                #[cfg(any(
+                    not(any(target_os = "macos", target_os = "windows")),
+                    feature = "portable-ui"
+                ))]
                 {
                     let _ = path;
                     None

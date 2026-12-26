@@ -292,6 +292,21 @@ pub use unsupported::*;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 pub use windows::*;
 
+/// Verifies before modifying the clipboard, hiding Nami, or promoting a record
+/// that auto-paste keystrokes can actually be delivered to `target`.
+pub fn can_deliver_to_target(target: Target) -> Result<(), &'static str> {
+    if !accessibility() {
+        return Err("permission_required");
+    }
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if windows::target_blocked_by_uipi(target) {
+        return Err("permission_required");
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = target;
+    Ok(())
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {

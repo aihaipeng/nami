@@ -76,6 +76,17 @@ fn pinned_paste_session_for(
     }
 }
 
+pub(super) fn window_focused_for_paste(window: &tauri::Window) -> bool {
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        platform::is_window_foreground(window)
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    {
+        platform::capabilities().native_history && window.is_focused().unwrap_or(false)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PasteFocusReturn {
     session: PinnedPasteSession,

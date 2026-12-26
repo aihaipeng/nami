@@ -309,10 +309,19 @@ fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<Probed
     if has_no_ext && clipboard::detect_raster_image_extension(magic).is_none() {
         return None;
     }
-    #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+    #[cfg(any(
+        not(any(target_os = "macos", target_os = "windows")),
+        feature = "portable-ui"
+    ))]
     clipboard::detect_web_raster_mime(magic)?;
     file.seek(SeekFrom::Start(0)).ok()?;
 
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    let (width, height) = {
+        drop(file);
+        platform::image_dimensions_from_path(path).ok()?
+    };
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
     let (width, height) = platform::image_dimensions_from_file(&file).ok()?;
     if u64::from(width) * u64::from(height) > clipboard::MAX_LOCAL_IMAGE_PIXELS {
         return None;

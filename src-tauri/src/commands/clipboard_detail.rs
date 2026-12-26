@@ -65,10 +65,11 @@ pub async fn clipboard_record_detail(
     window: Webview,
     app: AppHandle,
     record_id: String,
+    for_preview: Option<bool>,
 ) -> Result<nami::clipboard::ClipboardDetail, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    let should_check_stale = cfg!(any(not(target_os = "macos"), feature = "portable-ui"))
-        || window.label() == "clipboard-detail";
+    let should_check_stale = for_preview == Some(true)
+        || (for_preview.is_none() && window.label() == "clipboard-detail");
     let check_stale = |app: &AppHandle, record_id: &str| -> bool {
         should_check_stale
             && is_detail_record_request_stale(
@@ -759,6 +760,26 @@ pub(crate) fn dismiss_translation_enlarged_preview(app: &AppHandle) {
     }
 }
 
+fn restore_enlarged_preview_host_focus(
+    app: AppHandle,
+    window_label: &'static str,
+    webview_labels: &'static [&'static str],
+) {
+    platform::defer_on_main(move || {
+        if let Some(win) = app.get_window(window_label) {
+            #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+            platform::activate_window_foreground(&win);
+            let _ = win.set_focus();
+        }
+        if let Some(view) = webview_labels
+            .iter()
+            .find_map(|label| app.get_webview(label))
+        {
+            let _ = view.set_focus();
+        }
+    });
+}
+
 fn translation_enlarged_preview_dismiss_callback(
     app: AppHandle,
 ) -> impl Fn(bool) + Send + Sync + 'static {
@@ -771,12 +792,7 @@ fn translation_enlarged_preview_dismiss_callback(
             Ordering::SeqCst,
         );
         if !clicked_outside {
-            if let Some(win) = app.get_window("translation") {
-                let _ = win.set_focus();
-            }
-            if let Some(view) = app.get_webview("translation") {
-                let _ = view.set_focus();
-            }
+            restore_enlarged_preview_host_focus(app.clone(), "translation", &["translation"]);
             return;
         }
         let app_for_main = app.clone();
@@ -804,15 +820,11 @@ fn enlarged_preview_dismiss_callback(app: AppHandle) -> impl Fn(bool) + Send + S
             Ordering::SeqCst,
         );
         if !clicked_outside {
-            if let Some(win) = app.get_window("clipboard") {
-                let _ = win.set_focus();
-            }
-            if let Some(view) = app
-                .get_webview("clipboard-detail")
-                .or_else(|| app.get_webview("clipboard"))
-            {
-                let _ = view.set_focus();
-            }
+            restore_enlarged_preview_host_focus(
+                app.clone(),
+                "clipboard",
+                &["clipboard-detail", "clipboard"],
+            );
             return;
         }
         let app_for_main = app.clone();
@@ -1108,9 +1120,9 @@ pub async fn translation_screenshot_paste(
                 platform::clipboard_version(),
             ));
         };
-        if !platform::accessibility() {
+        if let Err(code) = platform::can_deliver_to_target(target) {
             return Err(OperationResult::failed(
-                "permission_required",
+                code,
                 None,
                 platform::clipboard_version(),
             ));
@@ -1138,9 +1150,7 @@ pub async fn translation_screenshot_paste(
             crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
         );
         let written_at = std::time::Instant::now();
-        let return_session = if platform::capabilities().native_history
-            && window.window().is_focused().unwrap_or(false)
-        {
+        let return_session = if window_focused_for_paste(&window.window()) {
             pinned_paste_session_for(
                 &nami::lock_or_recover(&state.windows),
                 nami::model::WindowKind::Translation,

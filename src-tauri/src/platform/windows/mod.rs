@@ -22,13 +22,12 @@ mod target_and_paste;
 
 // Fallback stubs for macOS-only surfaces not applicable on Windows.
 #[allow(unused_imports)]
-pub use super::unsupported::{
-    apply_app_appearance, apply_app_theme, full_disk_access, is_main_thread,
-    open_translation_language_settings, release_allocator_memory, request_accessibility,
-    request_full_disk_access, request_screen_recording, ManualAccessibility,
-};
+pub(crate) use super::unsupported::clear_url_cache;
 #[allow(unused_imports)]
-pub(crate) use super::unsupported::{clear_url_cache, install_memory_pressure_handler};
+pub use super::unsupported::{
+    full_disk_access, is_main_thread, open_translation_language_settings, release_allocator_memory,
+    request_accessibility, request_full_disk_access, request_screen_recording, ManualAccessibility,
+};
 
 // Native Windows implementations.
 #[allow(unused_imports)]
@@ -44,14 +43,20 @@ pub(crate) use clipboard::{
 pub(crate) use drag_drop::start_clipboard_drag;
 pub(crate) use dwm::{
     activate_window_foreground, apply_floating_window_chrome, apply_settings_window_chrome,
-    attach_child_webview_host_subclass, clear_host_wallpaper_surface,
-    compute_windows_top_left_origin, cursor_inside_window_subrect, find_child_webview_hwnd,
-    is_window_foreground, set_child_stage_bounds_sync, set_host_left_motion,
-    set_webview_controller_size, set_webview_low_memory, set_window_and_child_stage_pos,
-    set_window_frame_atomic, should_use_acrylic_backdrop, suspend_webview,
-    sync_host_wallpaper_surface, system_taskbar_uses_light_theme, wait_vsync_frame,
+    attach_window_host_subclass, clear_floating_chrome_cache, clear_host_wallpaper_surface,
+    clipboard_hidden_by_blur_recently, compute_windows_top_left_origin,
+    configure_native_webview_settings, cursor_inside_window_subrect, find_child_webview_hwnd,
+    install_memory_pressure_handler, install_webview_process_failed_recovery, is_window_foreground,
+    monitor_scale_for_point, note_clipboard_blur_hide, primary_mouse_button_down, reduce_motion,
+    resolve_dark_appearance, set_child_stage_bounds_sync, set_host_left_motion,
+    set_host_wallpaper_right_aligned, set_shortcut_capture_active, set_webview_controller_size,
+    set_webview_low_memory, set_webview_visible, set_window_and_child_stage_pos,
+    set_window_frame_atomic, should_use_acrylic_backdrop, show_window_no_activate, suspend_webview,
+    sync_host_wallpaper_surface, wait_vsync_frame, HostSubclassHooks,
 };
 pub use dwm::{capture_window_anchor, visible_frame_for_point};
+#[allow(unused_imports)]
+pub(crate) use enlarged_preview::refresh_enlarged_preview_theme;
 #[allow(unused_imports)]
 pub use enlarged_preview::{
     close_enlarged_qr, close_enlarged_qr_if_hidden, enlarged_qr_visible, hide_enlarged_qr,
@@ -60,8 +65,9 @@ pub use enlarged_preview::{
 #[allow(unused_imports)]
 pub use imaging::{
     clipboard_image_enlarge_from_bytes, clipboard_image_enlarge_from_path, clipboard_image_preview,
-    clipboard_image_preview_encoded_from_path, clipboard_square_icon_thumb_from_path,
-    enlarged_preview_decode_budget, normalize_link_preview_image, transcode_tiff_to_png,
+    clipboard_image_preview_encoded_from_path, clipboard_image_preview_from_path,
+    clipboard_square_icon_thumb_from_path, enlarged_preview_decode_budget,
+    normalize_link_preview_image, transcode_tiff_to_png,
 };
 pub(crate) use imaging::{
     decode_bytes_to_bgra_for_ocr, decode_path_to_bgra_for_ocr, decode_wallpaper_pair,
@@ -79,9 +85,10 @@ pub use selection::{
 pub(crate) use settings_drop::{clear_settings_drop_targets, install_settings_drop_targets};
 #[allow(unused_imports)]
 pub use system::{
-    accessibility, file_icon_data_url, file_icon_data_url_for_extension, file_icon_ext_route,
-    file_icon_png_for_extension, file_icon_png_with_metadata, launch_at_login_enabled,
-    open_clipboard_target, save_clipboard_detail_width, save_clipboard_height, save_history_width,
+    accessibility, apply_app_appearance, apply_app_theme, file_icon_data_url,
+    file_icon_data_url_for_extension, file_icon_ext_route, file_icon_png_for_extension,
+    file_icon_png_with_metadata, launch_at_login_enabled, open_clipboard_target,
+    save_clipboard_detail_width, save_clipboard_height, save_history_width,
     save_translation_detail_width, save_translation_height, save_translation_list_width,
     save_translation_width, saved_window_sizes, screen_recording, set_launch_at_login,
 };
@@ -96,7 +103,7 @@ pub use target_and_paste::{
 };
 #[allow(unused_imports)]
 pub(crate) use target_and_paste::{
-    app_is_active, frontmost_is_self, hid_idle_duration, pick_excluded_app,
+    app_is_active, frontmost_is_self, hid_idle_duration, pick_excluded_app, target_blocked_by_uipi,
 };
 
 /// Returns the capability matrix for a native Windows build.

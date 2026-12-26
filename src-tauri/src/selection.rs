@@ -122,9 +122,24 @@ async fn selection_ax<T: Send + 'static>(
     })
     .await
     .map_err(|_| "main_thread_unavailable")??;
-    tauri::async_runtime::spawn_blocking(operation)
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        // Guard against hung target processes blocking Windows UI Automation indefinitely
+        // and locking `selection_busy` (mirrors macOS AXUIElement 250ms messaging timeout).
+        tokio::time::timeout(
+            std::time::Duration::from_millis(450),
+            tauri::async_runtime::spawn_blocking(operation),
+        )
         .await
+        .map_err(|_| "selection_focus_unavailable")?
         .map_err(|_| "selection_unavailable")
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    {
+        tauri::async_runtime::spawn_blocking(operation)
+            .await
+            .map_err(|_| "selection_unavailable")
+    }
 }
 
 fn selection_is_current(state: &AppState, revision: u64) -> bool {

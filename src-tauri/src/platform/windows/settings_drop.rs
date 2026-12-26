@@ -12,27 +12,31 @@ use std::collections::HashMap;
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use tauri::{AppHandle, Manager, Window};
 use windows::core::{implement, w, Ref, Result as WinResult, BOOL};
 use windows::Win32::Foundation::{HWND, LPARAM, POINTL};
 use windows::Win32::System::Com::{
-    CoTaskMemFree, IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL,
+    CoTaskMemFree, IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_HDROP,
-    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop, CF_DIB,
+    CF_DIBV5, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, IShellItemArray, SHCreateShellItemArrayFromDataObject, HDROP, SIGDN_FILESYSPATH,
+    DragQueryFileW, IShellItemArray, SHCreateShellItemArrayFromDataObject, FILEGROUPDESCRIPTORW,
+    HDROP, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, IsWindow};
 
+use super::clipboard::dib_to_bmp;
+use super::system::defer_on_main;
 use crate::AppState;
 
 struct RegisteredDropTargets {
@@ -44,6 +48,8 @@ struct RegisteredDropTargets {
 unsafe impl Send for RegisteredDropTargets {}
 
 static SETTINGS_DROP_TARGETS: OnceLock<Mutex<RegisteredDropTargets>> = OnceLock::new();
+static SETTINGS_DROP_HOVER_COUNT: AtomicUsize = AtomicUsize::new(0);
+static SETTINGS_DROP_LEAVE_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn registered_targets() -> &'static Mutex<RegisteredDropTargets> {
     SETTINGS_DROP_TARGETS.get_or_init(|| {
@@ -63,6 +69,16 @@ fn jfif_clipboard_format() -> u16 {
     *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("JFIF")) as u16 })
 }
 
+fn file_group_descriptor_format() -> u16 {
+    static FMT: OnceLock<u16> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("FileGroupDescriptorW")) as u16 })
+}
+
+fn file_contents_format() -> u16 {
+    static FMT: OnceLock<u16> = OnceLock::new();
+    *FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("FileContents")) as u16 })
+}
+
 fn hglobal_formatetc(cf: u16) -> FORMATETC {
     FORMATETC {
         cfFormat: cf,
@@ -70,6 +86,56 @@ fn hglobal_formatetc(cf: u16) -> FORMATETC {
         dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
+    }
+}
+
+fn enter_shared_hover(app: &AppHandle) {
+    SETTINGS_DROP_LEAVE_GEN.fetch_add(1, Ordering::SeqCst);
+    let prev = SETTINGS_DROP_HOVER_COUNT.fetch_add(1, Ordering::SeqCst);
+    if prev == 0 {
+        crate::commands::emit_wallpaper_drop_event(app, "wallpaper_drop_hover", true);
+    }
+}
+
+fn leave_shared_hover(app: &AppHandle) {
+    let prev = SETTINGS_DROP_HOVER_COUNT
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+            Some(v.saturating_sub(1))
+        })
+        .unwrap_or(0);
+    if prev <= 1 {
+        let gen = SETTINGS_DROP_LEAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_clone = app.clone();
+        // Crossing between top-level and WebView2 child HWNDs can fire Leave before Enter;
+        // debounce 30ms so the dropzone highlight never flickers across HWND boundaries.
+        let _ = std::thread::Builder::new()
+            .name("nami-drop-leave".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                if SETTINGS_DROP_HOVER_COUNT.load(Ordering::SeqCst) == 0
+                    && SETTINGS_DROP_LEAVE_GEN.load(Ordering::SeqCst) == gen
+                {
+                    defer_on_main(move || {
+                        if SETTINGS_DROP_HOVER_COUNT.load(Ordering::SeqCst) == 0
+                            && SETTINGS_DROP_LEAVE_GEN.load(Ordering::SeqCst) == gen
+                        {
+                            crate::commands::emit_wallpaper_drop_event(
+                                &app_clone,
+                                "wallpaper_drop_hover",
+                                false,
+                            );
+                        }
+                    });
+                }
+            });
+    }
+}
+
+fn reset_shared_hover(app: Option<&AppHandle>) {
+    SETTINGS_DROP_HOVER_COUNT.store(0, Ordering::SeqCst);
+    SETTINGS_DROP_LEAVE_GEN.fetch_add(1, Ordering::SeqCst);
+    if let Some(app) = app {
+        crate::commands::emit_wallpaper_drop_event(app, "wallpaper_drop_hover", false);
     }
 }
 
@@ -118,12 +184,131 @@ unsafe fn collect_hdrop_paths(data_obj: &IDataObject) -> Vec<PathBuf> {
     paths
 }
 
+unsafe fn read_virtual_dropped_file(
+    data_obj: &IDataObject,
+) -> Result<Option<(String, Vec<u8>)>, &'static str> {
+    let desc_cf = file_group_descriptor_format();
+    let contents_cf = file_contents_format();
+    if desc_cf == 0 || contents_cf == 0 {
+        return Ok(None);
+    }
+    let Ok(mut desc_medium) = data_obj.GetData(&hglobal_formatetc(desc_cf)) else {
+        return Ok(None);
+    };
+    let (item_count, raw_name) = {
+        let hglobal = desc_medium.u.hGlobal;
+        let size = GlobalSize(hglobal);
+        if size < std::mem::size_of::<FILEGROUPDESCRIPTORW>() {
+            ReleaseStgMedium(&mut desc_medium);
+            return Ok(None);
+        }
+        let ptr = GlobalLock(hglobal);
+        if ptr.is_null() {
+            ReleaseStgMedium(&mut desc_medium);
+            return Ok(None);
+        }
+        let fgd_ptr = ptr.cast::<FILEGROUPDESCRIPTORW>();
+        let count = std::ptr::addr_of!((*fgd_ptr).cItems).read_unaligned();
+        let first_desc = std::ptr::addr_of!((*fgd_ptr).fgd[0]).read_unaligned();
+        let name_slice = first_desc.cFileName;
+        let nul = name_slice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(name_slice.len());
+        let name = String::from_utf16_lossy(&name_slice[..nul]);
+        let _ = GlobalUnlock(hglobal);
+        (count, name)
+    };
+    ReleaseStgMedium(&mut desc_medium);
+    if item_count == 0 {
+        return Ok(None);
+    }
+    if item_count > 1 {
+        return Err("wallpaper_single_only");
+    }
+
+    let safe_name = std::path::Path::new(&raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\'))
+        .unwrap_or("dropped.img")
+        .to_owned();
+
+    let contents_fmt = FORMATETC {
+        cfFormat: contents_cf,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: 0,
+        tymed: TYMED_ISTREAM.0 as u32 | TYMED_HGLOBAL.0 as u32,
+    };
+    let Ok(mut contents_medium) = data_obj.GetData(&contents_fmt) else {
+        return Ok(None);
+    };
+    let max_bytes = crate::wallpaper::MAX_WALLPAPER_SOURCE_BYTES as usize;
+    let bytes_result: Result<Option<Vec<u8>>, &'static str> =
+        if (contents_medium.tymed & TYMED_ISTREAM.0 as u32) != 0 {
+            if let Some(stream) = contents_medium.u.pstm.as_ref() {
+                let mut out = Vec::new();
+                let mut chunk = [0u8; 64 * 1024];
+                loop {
+                    let mut read = 0u32;
+                    let hr = stream.Read(
+                        chunk.as_mut_ptr().cast::<c_void>(),
+                        chunk.len() as u32,
+                        Some(&mut read),
+                    );
+                    if read > 0 {
+                        if out.len().saturating_add(read as usize) > max_bytes {
+                            out.clear();
+                            ReleaseStgMedium(&mut contents_medium);
+                            return Err("wallpaper_too_large");
+                        }
+                        out.extend_from_slice(&chunk[..read as usize]);
+                    }
+                    if hr.is_err() || read == 0 {
+                        break;
+                    }
+                }
+                Ok((!out.is_empty()).then_some(out))
+            } else {
+                Ok(None)
+            }
+        } else if (contents_medium.tymed & TYMED_HGLOBAL.0 as u32) != 0 {
+            let hglobal = contents_medium.u.hGlobal;
+            let size = GlobalSize(hglobal);
+            if size > max_bytes {
+                ReleaseStgMedium(&mut contents_medium);
+                return Err("wallpaper_too_large");
+            }
+            if size == 0 {
+                Ok(None)
+            } else {
+                let ptr = GlobalLock(hglobal);
+                let out = if !ptr.is_null() {
+                    let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
+                    let _ = GlobalUnlock(hglobal);
+                    Some(bytes)
+                } else {
+                    None
+                };
+                Ok(out)
+            }
+        } else {
+            Ok(None)
+        };
+    ReleaseStgMedium(&mut contents_medium);
+    match bytes_result? {
+        Some(bytes) => Ok(Some((safe_name, bytes))),
+        None => Ok(None),
+    }
+}
+
 unsafe fn read_raw_dropped_image(data_obj: &IDataObject) -> Option<(&'static str, Vec<u8>)> {
-    let candidates = [
+    let encoded_candidates = [
         (png_clipboard_format(), "png"),
         (jfif_clipboard_format(), "jpg"),
     ];
-    for (cf, ext) in candidates {
+    for (cf, ext) in encoded_candidates {
         if cf == 0 {
             continue;
         }
@@ -155,11 +340,49 @@ unsafe fn read_raw_dropped_image(data_obj: &IDataObject) -> Option<(&'static str
             return Some((ext, bytes));
         }
     }
+
+    for dib_cf in [CF_DIBV5.0, CF_DIB.0] {
+        let fmt = hglobal_formatetc(dib_cf);
+        let Ok(mut medium) = data_obj.GetData(&fmt) else {
+            continue;
+        };
+        let hglobal = medium.u.hGlobal;
+        let size = GlobalSize(hglobal);
+        if size == 0 {
+            ReleaseStgMedium(&mut medium);
+            continue;
+        }
+        if size as u64 > crate::wallpaper::MAX_WALLPAPER_SOURCE_BYTES {
+            ReleaseStgMedium(&mut medium);
+            return Some(("__too_large__", Vec::new()));
+        }
+        let ptr = GlobalLock(hglobal);
+        let bmp = if !ptr.is_null() {
+            let slice = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
+            let out = dib_to_bmp(slice);
+            let _ = GlobalUnlock(hglobal);
+            out
+        } else {
+            None
+        };
+        ReleaseStgMedium(&mut medium);
+        if let Some(bmp) = bmp {
+            return Some(("bmp", bmp));
+        }
+    }
+
     None
 }
 
 unsafe fn has_supported_drop_payload(data_obj: &IDataObject) -> bool {
-    let formats = [CF_HDROP.0, png_clipboard_format(), jfif_clipboard_format()];
+    let formats = [
+        CF_HDROP.0,
+        png_clipboard_format(),
+        jfif_clipboard_format(),
+        CF_DIBV5.0,
+        CF_DIB.0,
+        file_group_descriptor_format(),
+    ];
     for cf in formats {
         if cf != 0 && data_obj.QueryGetData(&hglobal_formatetc(cf)).is_ok() {
             return true;
@@ -170,6 +393,26 @@ unsafe fn has_supported_drop_payload(data_obj: &IDataObject) -> bool {
 
 fn emit_drop_error(app: &AppHandle, code: &'static str) {
     crate::commands::emit_wallpaper_drop_event(app, "wallpaper_drop_error", code);
+}
+
+fn commit_dropped_bytes(app: &AppHandle, generation: u64, file_name: &str, bytes: &[u8]) {
+    let Ok(temp_dir) = crate::wallpaper::create_wallpaper_drop_temp_dir() else {
+        emit_drop_error(app, "wallpaper_io_failed");
+        return;
+    };
+    let file_path = temp_dir.join(file_name);
+    if std::fs::write(&file_path, bytes).is_err() {
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        emit_drop_error(app, "wallpaper_io_failed");
+        return;
+    }
+    crate::commands::emit_wallpaper_drop_event(app, "wallpaper_drop_busy", true);
+    crate::commands::finish_native_wallpaper_drop(
+        app.clone(),
+        generation,
+        file_path,
+        Some(temp_dir),
+    );
 }
 
 #[implement(IDropTarget)]
@@ -196,7 +439,9 @@ impl IDropTarget_Impl for SettingsDropTarget_Impl {
         _pt: &POINTL,
         pdwEffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
-        self.enter_is_valid.set(false);
+        if self.enter_is_valid.replace(false) {
+            leave_shared_hover(&self.app);
+        }
         if !self.is_drop_active() {
             unsafe {
                 *pdwEffect = DROPEFFECT_NONE;
@@ -213,7 +458,7 @@ impl IDropTarget_Impl for SettingsDropTarget_Impl {
             return Ok(());
         }
         self.enter_is_valid.set(true);
-        crate::commands::emit_wallpaper_drop_event(&self.app, "wallpaper_drop_hover", true);
+        enter_shared_hover(&self.app);
         unsafe {
             *pdwEffect = DROPEFFECT_COPY;
         }
@@ -239,7 +484,7 @@ impl IDropTarget_Impl for SettingsDropTarget_Impl {
 
     fn DragLeave(&self) -> WinResult<()> {
         if self.enter_is_valid.replace(false) {
-            crate::commands::emit_wallpaper_drop_event(&self.app, "wallpaper_drop_hover", false);
+            leave_shared_hover(&self.app);
         }
         Ok(())
     }
@@ -252,7 +497,7 @@ impl IDropTarget_Impl for SettingsDropTarget_Impl {
         pdwEffect: *mut DROPEFFECT,
     ) -> WinResult<()> {
         self.enter_is_valid.set(false);
-        crate::commands::emit_wallpaper_drop_event(&self.app, "wallpaper_drop_hover", false);
+        reset_shared_hover(Some(&self.app));
         if !self.is_drop_active() {
             unsafe {
                 *pdwEffect = DROPEFFECT_NONE;
@@ -288,28 +533,24 @@ impl IDropTarget_Impl for SettingsDropTarget_Impl {
             return Ok(());
         }
 
+        match unsafe { read_virtual_dropped_file(data_obj) } {
+            Ok(Some((file_name, bytes))) => {
+                commit_dropped_bytes(&self.app, generation, &file_name, &bytes);
+                return Ok(());
+            }
+            Err(code) => {
+                emit_drop_error(&self.app, code);
+                return Ok(());
+            }
+            Ok(None) => {}
+        }
+
         if let Some((ext, bytes)) = unsafe { read_raw_dropped_image(data_obj) } {
             if ext == "__too_large__" {
                 emit_drop_error(&self.app, "wallpaper_too_large");
                 return Ok(());
             }
-            let Ok(temp_dir) = crate::wallpaper::create_wallpaper_drop_temp_dir() else {
-                emit_drop_error(&self.app, "wallpaper_io_failed");
-                return Ok(());
-            };
-            let file_path = temp_dir.join(format!("dropped.{ext}"));
-            if std::fs::write(&file_path, &bytes).is_err() {
-                let _ = std::fs::remove_dir_all(&temp_dir);
-                emit_drop_error(&self.app, "wallpaper_io_failed");
-                return Ok(());
-            }
-            crate::commands::emit_wallpaper_drop_event(&self.app, "wallpaper_drop_busy", true);
-            crate::commands::finish_native_wallpaper_drop(
-                self.app.clone(),
-                generation,
-                file_path,
-                Some(temp_dir),
-            );
+            commit_dropped_bytes(&self.app, generation, &format!("dropped.{ext}"), &bytes);
             return Ok(());
         }
 
@@ -370,6 +611,7 @@ pub(crate) fn install_settings_drop_targets(app: &AppHandle, window: &Window) {
 
 /// Releases all registered Settings `IDropTarget` instances when the Settings window closes.
 pub(crate) fn clear_settings_drop_targets() {
+    reset_shared_hover(None);
     let drained: Vec<(isize, IDropTarget)> = nami::lock_or_recover(registered_targets())
         .targets
         .drain()
