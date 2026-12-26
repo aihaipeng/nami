@@ -707,11 +707,11 @@ async fn clipboard_record_update_inner(
     if let Some(old_text) = outcome.removed_link_text {
         crate::link_preview::purge_deleted_link_caches(app, vec![old_text], false).await;
     }
-    if let Some(invalidated_id) = outcome.invalidated_id {
-        crate::media::invalidate_preview_source(&invalidated_id);
+    if let Some(ref invalidated_id) = outcome.invalidated_id {
+        crate::media::invalidate_preview_source(invalidated_id);
         let (active_changed, exited_translate) = {
             let mut regions = nami::lock_or_recover(&state.windows);
-            regions.forget_clipboard_detail_mode(&invalidated_id)
+            regions.forget_clipboard_detail_mode(invalidated_id)
         };
         if exited_translate {
             state.clipboard_side_translation.clear();
@@ -720,7 +720,7 @@ async fn clipboard_record_update_inner(
             let mut pending = nami::lock_or_recover(&state.clipboard_translation);
             if pending
                 .as_ref()
-                .is_some_and(|context| context.record_id == invalidated_id)
+                .is_some_and(|context| context.record_id == *invalidated_id)
             {
                 pending.take();
             }
@@ -729,7 +729,12 @@ async fn clipboard_record_update_inner(
             let _ = on_main(app, |app| windows::emit_state(&app)).await;
         }
     }
-    crate::clipboard_runtime::changed_immediate(app)?;
+    match (deleting, outcome.invalidated_id.as_deref()) {
+        (true, Some(deleted_id)) => {
+            crate::clipboard_runtime::changed_record_deleted(app, deleted_id)?;
+        }
+        _ => crate::clipboard_runtime::changed_immediate(app)?,
+    }
     if !outcome.unreferenced_blobs.is_empty() {
         crate::clipboard_preferences::unlink_blobs_locked(app, outcome.unreferenced_blobs).await;
     }

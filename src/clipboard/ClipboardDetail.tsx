@@ -8,7 +8,7 @@ import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { HistoryList, scrollViewportPage } from '../shared/HistoryList';
-import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClearClipboardCommandHints, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { suppressHover } from '../shared/windowMoveGuard';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
@@ -92,7 +92,7 @@ let lastExternalCacheClearEpoch = 0;
 
 type ClipboardChangedPayload =
   | number
-  | { revision?: number; immediate?: boolean; id?: string; recordId?: string }
+  | { revision?: number; immediate?: boolean; id?: string; recordId?: string; deleted?: boolean }
   | null
   | undefined;
 
@@ -333,10 +333,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
           ? payloadObj.id
           : null;
       const immediate = Boolean(payloadObj?.immediate);
+      const deleted = Boolean(payloadObj?.deleted);
       const currentId = activeIdRef.current;
       if (changedId !== null) {
         invalidateRecordCaches(changedId);
-        if (changedId === currentId) {
+        if (changedId === currentId && !deleted) {
           void loadDetailRef.current?.(true);
         }
       } else if (immediate) {
@@ -1058,6 +1059,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     return false;
   }
   const localModalOpen = editing !== null || confirmDelete || pickingBookmark || creatingBookmark !== null;
+  useLayoutEffect(() => {
+    // Cross-platform: on single-webview Windows (embedded detail), clear Ctrl quick-paste badges
+    // synchronously whenever a detail modal mounts (including toolbar clicks) before records_editor_set echoes back.
+    if (embedded && localModalOpen) dispatchClearClipboardCommandHints();
+  }, [embedded, localModalOpen]);
   const detailActionBlocked = localModalOpen || Boolean(snapshot.window.recordsEditorOpen);
   const scrollDetail = useEffectEvent((direction: 'pageUp' | 'pageDown') => {
     const scroller = panel.current?.querySelector<HTMLElement>('.history-list');
