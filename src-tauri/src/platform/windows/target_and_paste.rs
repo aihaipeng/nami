@@ -4,13 +4,12 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::EnhancedStorage::{
     PKEY_AppUserModel_ID, PKEY_Link_Arguments, PKEY_Link_TargetParsingPath,
@@ -22,9 +21,6 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
-};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
@@ -45,10 +41,9 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, GA_ROOT, GWL_EXSTYLE, SW_RESTORE,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumChildWindows, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    GA_ROOT, SW_RESTORE,
 };
 
 use super::clipboard::clipboard_version;
@@ -61,10 +56,9 @@ use super::system::{
 
 const MAX_EXCLUDED_APP_CANDIDATES: usize = 512;
 const MAX_APPS_FOLDER_SCAN: usize = 1024;
-const MAX_PROCESS_SCAN: usize = 4096;
-const MAX_ENUM_TOP_WINDOWS: usize = 512;
 const MAX_SQUIRREL_DIR_SCAN: usize = 64;
-const INITIAL_ICON_EXTRACT_BUDGET: usize = 24;
+const INITIAL_ICON_EXTRACT_BUDGET: usize = 16;
+const APPS_FOLDER_CACHE_TTL: Duration = Duration::from_secs(30);
 // Official Windows SDK `propkey.h` key for `System.AppUserModel.PackageFamilyName`
 // (`{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 17`), sharing the AppUserModel fmtid.
 const PKEY_APP_USER_MODEL_PACKAGE_FAMILY_NAME: PROPERTYKEY = PROPERTYKEY {
@@ -81,10 +75,22 @@ pub struct Target {
     pub pid: u32,
 }
 
+struct AppsFolderCache {
+    fetched_at: Instant,
+    entries: Vec<AppMetaRecord>,
+}
+
 static LAST_FOREIGN_TARGET: OnceLock<Mutex<Option<Target>>> = OnceLock::new();
+static APPS_FOLDER_CACHE: OnceLock<Mutex<Option<AppsFolderCache>>> = OnceLock::new();
 static EXPECTED_ACTIVATE_HWND: AtomicIsize = AtomicIsize::new(0);
 static SYNTHESIZED_CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static EXCLUDED_APP_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn clear_apps_folder_cache() {
+    if let Some(lock) = APPS_FOLDER_CACHE.get() {
+        *nami::lock_or_recover(lock) = None;
+    }
+}
 
 pub(super) fn consume_expected_foreground_activation(hwnd: HWND) -> bool {
     let raw = hwnd.0 as isize;
@@ -846,20 +852,6 @@ pub fn target_app_info(target: Target) -> Option<serde_json::Value> {
         .map(|identity| build_source_app_presentation(&identity))
 }
 
-fn window_is_cloaked(hwnd: HWND) -> bool {
-    let mut cloaked: u32 = 0;
-    let ok = unsafe {
-        DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&mut cloaked as *mut u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        )
-        .is_ok()
-    };
-    ok && cloaked != 0
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AppsFolderCandidate {
     record: AppMetaRecord,
@@ -1113,58 +1105,35 @@ fn enumerate_apps_folder_entries(
     .unwrap_or_default()
 }
 
-/// Collects lowercased `.exe` names and packaged AUMIDs of currently running processes
-/// so tray-minimized installed apps (e.g. WeChat, PixPin, Steam, TranslucentTB) are
-/// accurately promoted to the Running section without exposing background OS services.
-fn collect_running_process_keys() -> HashSet<String> {
-    let mut running = HashSet::new();
-    let self_pid = std::process::id();
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return running;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snapshot, &mut entry).is_ok() {
-            for _ in 0..MAX_PROCESS_SCAN {
-                let pid = entry.th32ProcessID;
-                if pid != 0 && pid != self_pid {
-                    let nul = entry
-                        .szExeFile
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(entry.szExeFile.len());
-                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..nul])
-                        .trim()
-                        .to_ascii_lowercase();
-                    if !exe_name.is_empty() && !is_system_shell_overlay_bundle(&exe_name) {
-                        running.insert(exe_name);
-                        if let Some(aumid) = process_aumid(pid) {
-                            running.insert(aumid.to_ascii_lowercase());
-                        }
-                    }
-                }
-                if Process32NextW(snapshot, &mut entry).is_err() {
-                    break;
-                }
+fn enumerate_apps_folder_entries_cached(
+    self_bundle: Option<String>,
+    self_aumid: Option<String>,
+) -> Vec<AppMetaRecord> {
+    let lock = APPS_FOLDER_CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = nami::lock_or_recover(lock);
+        if let Some(cached) = guard.as_ref() {
+            if cached.fetched_at.elapsed() < APPS_FOLDER_CACHE_TTL {
+                return cached.entries.clone();
             }
         }
-        let _ = CloseHandle(snapshot);
     }
-    running
+    let entries = enumerate_apps_folder_entries(self_bundle, self_aumid);
+    let mut guard = nami::lock_or_recover(lock);
+    *guard = Some(AppsFolderCache {
+        fetched_at: Instant::now(),
+        entries: entries.clone(),
+    });
+    entries
 }
 
 fn assemble_excluded_app_candidates(
     apps_folder: Vec<AppMetaRecord>,
-    running_visible: Vec<AppMetaRecord>,
-    running_process_keys: &HashSet<String>,
     recent: Vec<AppMetaRecord>,
     self_bundle: Option<&str>,
     self_aumid: Option<&str>,
     is_valid_recent_path: impl Fn(&Path) -> bool,
-) -> Vec<(AppMetaRecord, bool)> {
+) -> Vec<AppMetaRecord> {
     let is_excluded_self_or_overlay = |bundle_id: &str| {
         is_system_shell_overlay_bundle(bundle_id)
             || self_bundle == Some(bundle_id)
@@ -1172,36 +1141,20 @@ fn assemble_excluded_app_candidates(
     };
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut running_items: Vec<AppMetaRecord> = Vec::new();
-    let mut installed_items: Vec<AppMetaRecord> = Vec::new();
+    let mut items: Vec<AppMetaRecord> = Vec::with_capacity(apps_folder.len());
 
-    // 1. Authoritative Windows `AppsFolder` catalog: keep official localized names/icons and
-    //    promote any app whose `.exe` or packaged AUMID is currently running (including tray apps).
+    // 1. Authoritative Windows `AppsFolder` catalog: localized names & icons for
+    //    installed Win32 programs and packaged MSIX/Store/UWP applications.
     for mut record in apps_folder {
         record.bundle_id = record.bundle_id.to_ascii_lowercase();
         if is_excluded_self_or_overlay(&record.bundle_id) || !seen.insert(record.bundle_id.clone())
         {
             continue;
         }
-        let is_running = running_process_keys.contains(&record.bundle_id);
-        if is_running {
-            running_items.push(record);
-        } else {
-            installed_items.push(record);
-        }
+        items.push(record);
     }
 
-    // 2. Visible top-level running apps not registered in `AppsFolder` (e.g. portable green apps).
-    for mut record in running_visible {
-        record.bundle_id = record.bundle_id.to_ascii_lowercase();
-        if is_excluded_self_or_overlay(&record.bundle_id) || !seen.insert(record.bundle_id.clone())
-        {
-            continue;
-        }
-        running_items.push(record);
-    }
-
-    // 3. Recently-copied local Win32 portable apps not present in `AppsFolder` or running windows.
+    // 2. Recently-copied local Win32 portable apps not registered in `AppsFolder`.
     for mut record in recent {
         record.bundle_id = record.bundle_id.to_ascii_lowercase();
         if record.aumid.is_some()
@@ -1213,177 +1166,50 @@ fn assemble_excluded_app_candidates(
             continue;
         }
         seen.insert(record.bundle_id.clone());
-        installed_items.push(record);
+        items.push(record);
     }
 
-    let sort_records = |items: &mut Vec<AppMetaRecord>| {
-        items.sort_by(|left, right| {
-            left.name
-                .to_ascii_lowercase()
-                .cmp(&right.name.to_ascii_lowercase())
-                .then_with(|| left.bundle_id.cmp(&right.bundle_id))
-        });
-    };
-    sort_records(&mut running_items);
-    sort_records(&mut installed_items);
-
-    let mut combined: Vec<(AppMetaRecord, bool)> = Vec::with_capacity(
-        (running_items.len() + installed_items.len()).min(MAX_EXCLUDED_APP_CANDIDATES),
-    );
-    for record in running_items {
-        if combined.len() >= MAX_EXCLUDED_APP_CANDIDATES {
-            break;
-        }
-        combined.push((record, true));
-    }
-    for record in installed_items {
-        if combined.len() >= MAX_EXCLUDED_APP_CANDIDATES {
-            break;
-        }
-        combined.push((record, false));
-    }
-    combined
+    items.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+            .then_with(|| left.bundle_id.cmp(&right.bundle_id))
+    });
+    items.truncate(MAX_EXCLUDED_APP_CANDIDATES);
+    items
 }
 
 pub(crate) fn list_excluded_app_candidates(
 ) -> Vec<crate::clipboard_preferences::ExcludedAppCandidate> {
-    struct EnumState {
-        self_pid: u32,
-        hwnds: Vec<(HWND, u32)>,
-    }
-    unsafe extern "system" fn enum_top_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let state = &mut *(lparam.0 as *mut EnumState);
-        if state.hwnds.len() >= MAX_ENUM_TOP_WINDOWS {
-            return BOOL(0);
-        }
-        let pid = hwnd_pid(hwnd);
-        if pid == 0 || pid == state.self_pid {
-            return BOOL(1);
-        }
-        if !IsWindowVisible(hwnd).as_bool() {
-            return BOOL(1);
-        }
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
-            return BOOL(1);
-        }
-        if is_taskbar_or_tray_hwnd(hwnd) || window_is_cloaked(hwnd) {
-            return BOOL(1);
-        }
-        if GetWindowTextLengthW(hwnd) <= 0 {
-            return BOOL(1);
-        }
-        state.hwnds.push((hwnd, pid));
-        BOOL(1)
-    }
-
     let self_bundle = self_bundle_id();
     let self_aumid_id = self_aumid();
-    let apps_folder = enumerate_apps_folder_entries(self_bundle.clone(), self_aumid_id.clone());
-    let apps_folder_bundles: HashSet<String> = apps_folder
-        .iter()
-        .map(|record| record.bundle_id.to_ascii_lowercase())
-        .collect();
-    let mut running_process_keys = collect_running_process_keys();
-
-    let mut enum_state = EnumState {
-        self_pid: std::process::id(),
-        hwnds: Vec::new(),
-    };
-    unsafe {
-        let _ = EnumWindows(
-            Some(enum_top_window),
-            LPARAM((&mut enum_state as *mut EnumState) as isize),
-        );
-    }
-
-    let mut seen_non_frame_pids: HashSet<u32> = HashSet::new();
-    let mut seen_visible_bundles: HashSet<String> = HashSet::new();
-    let mut running_visible: Vec<AppMetaRecord> = Vec::new();
-
-    for (hwnd, pid) in enum_state.hwnds {
-        let Some(raw_exe) = process_exe_path(pid) else {
-            continue;
-        };
-        let is_uwp_frame = raw_exe
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("applicationframehost.exe"));
-        let (resolved_pid, exe_path) = if is_uwp_frame {
-            let uwp_pid = unwrap_uwp_application_frame_pid(hwnd, pid).or_else(|| {
-                let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-                (!root.0.is_null() && root != hwnd)
-                    .then(|| unwrap_uwp_application_frame_pid(root, pid))
-                    .flatten()
-            });
-            match uwp_pid.and_then(|p| process_exe_path(p).map(|path| (p, path))) {
-                Some(pair) => pair,
-                None => continue,
-            }
-        } else {
-            if !seen_non_frame_pids.insert(pid) {
-                continue;
-            }
-            (pid, raw_exe)
-        };
-        let aumid = process_aumid(resolved_pid);
-        let Some(identity) = ProcessIdentity::from_exe_and_aumid(exe_path, aumid) else {
-            continue;
-        };
-        if is_system_shell_overlay_bundle(&identity.exe_bundle_id)
-            || self_bundle.as_deref() == Some(identity.exe_bundle_id.as_str())
-            || self_aumid_id.as_deref() == Some(identity.bundle_id.as_str())
-        {
-            continue;
-        }
-        running_process_keys.insert(identity.bundle_id.clone());
-        running_process_keys.insert(identity.exe_bundle_id);
-        if apps_folder_bundles.contains(&identity.bundle_id)
-            || !seen_visible_bundles.insert(identity.bundle_id.clone())
-        {
-            continue;
-        }
-        let name = exe_display_name(&identity.exe_path);
-        running_visible.push(AppMetaRecord {
-            bundle_id: identity.bundle_id,
-            name,
-            path: identity.exe_path,
-            aumid: identity.aumid,
-        });
-    }
-
+    let apps_folder =
+        enumerate_apps_folder_entries_cached(self_bundle.clone(), self_aumid_id.clone());
     let recent_records = recent_app_meta_entries();
     let assembled = assemble_excluded_app_candidates(
         apps_folder,
-        running_visible,
-        &running_process_keys,
         recent_records,
         self_bundle.as_deref(),
         self_aumid_id.as_deref(),
         |path| super::super::is_local_volume_path(path) && path.is_file(),
     );
 
-    let catalog_records: Vec<AppMetaRecord> =
-        assembled.iter().map(|(record, _)| record.clone()).collect();
-    replace_discovered_app_catalog(&catalog_records);
+    replace_discovered_app_catalog(&assembled);
 
-    let icon_sources: Vec<Option<AppIconSource>> = assembled
-        .iter()
-        .map(|(record, _)| AppIconSource::from_record(record))
-        .collect();
+    let icon_sources: Vec<Option<AppIconSource>> =
+        assembled.iter().map(AppIconSource::from_record).collect();
     let icons = application_icon_data_urls_for_sources(&icon_sources, INITIAL_ICON_EXTRACT_BUDGET);
 
     assembled
         .into_iter()
         .zip(icons)
-        .map(|((record, running), icon_data_url)| {
-            crate::clipboard_preferences::ExcludedAppCandidate {
+        .map(
+            |(record, icon_data_url)| crate::clipboard_preferences::ExcludedAppCandidate {
                 bundle_id: record.bundle_id,
                 name: record.name,
                 icon_data_url,
-                running,
-            }
-        })
+            },
+        )
         .collect()
 }
 
@@ -2115,7 +1941,7 @@ mod tests {
     }
 
     #[test]
-    fn assemble_excluded_app_candidates_merges_apps_folder_tray_running_portable_and_recent() {
+    fn assemble_excluded_app_candidates_merges_apps_folder_and_local_portable_recent() {
         let apps_folder = vec![
             AppMetaRecord {
                 bundle_id: "weixin.exe".into(),
@@ -2142,35 +1968,14 @@ mod tests {
                 aumid: None,
             },
         ];
-        // Tray-minimized Win32 (`weixin.exe`) + running packaged (`openai.codex...`) promoted via running process set.
-        let running_process_keys: HashSet<String> = [
-            "weixin.exe".to_owned(),
-            "openai.codex_2p2nqsd0c76g0!app".to_owned(),
-        ]
-        .into_iter()
-        .collect();
-        // Visible portable app not in AppsFolder + duplicate visible WeChat (must preserve AppsFolder localized name).
-        let running_visible = vec![
+        let recent = vec![
+            // Duplicate of AppsFolder entry must preserve localized AppsFolder name.
             AppMetaRecord {
-                bundle_id: "weixin.exe".into(),
+                bundle_id: "WEIXIN.EXE".into(),
                 name: "Weixin".into(),
                 path: PathBuf::from(r"D:\software\WeChat\Weixin.exe"),
                 aumid: None,
             },
-            AppMetaRecord {
-                bundle_id: "portabletool.exe".into(),
-                name: "Portable Tool".into(),
-                path: PathBuf::from(r"D:\Portable\PortableTool.exe"),
-                aumid: None,
-            },
-            AppMetaRecord {
-                bundle_id: "svchost.exe".into(),
-                name: "Service".into(),
-                path: PathBuf::from(r"C:\Windows\System32\svchost.exe"),
-                aumid: None,
-            },
-        ];
-        let recent = vec![
             AppMetaRecord {
                 bundle_id: "offline.exe".into(),
                 name: "Offline".into(),
@@ -2183,6 +1988,12 @@ mod tests {
                 path: PathBuf::from(r"D:\Portable\KeePassXC.exe"),
                 aumid: None,
             },
+            AppMetaRecord {
+                bundle_id: "svchost.exe".into(),
+                name: "Service".into(),
+                path: PathBuf::from(r"C:\Windows\System32\svchost.exe"),
+                aumid: None,
+            },
             // Uninstalled packaged app in recent history must NOT reappear as ghost entry.
             AppMetaRecord {
                 bundle_id: "old.pkg_1234567890abc!app".into(),
@@ -2192,40 +2003,23 @@ mod tests {
             },
         ];
 
-        let assembled = assemble_excluded_app_candidates(
-            apps_folder,
-            running_visible,
-            &running_process_keys,
-            recent,
-            Some("nami.exe"),
-            None,
-            |path| !path.to_string_lossy().starts_with(r"\\"),
-        );
+        let assembled =
+            assemble_excluded_app_candidates(apps_folder, recent, Some("nami.exe"), None, |path| {
+                !path.to_string_lossy().starts_with(r"\\")
+            });
 
-        let running_entries: Vec<(&str, &str)> = assembled
+        let entries: Vec<(&str, &str)> = assembled
             .iter()
-            .filter(|(_, is_run)| *is_run)
-            .map(|(r, _)| (r.bundle_id.as_str(), r.name.as_str()))
-            .collect();
-        let installed_entries: Vec<(&str, &str)> = assembled
-            .iter()
-            .filter(|(_, is_run)| !*is_run)
-            .map(|(r, _)| (r.bundle_id.as_str(), r.name.as_str()))
+            .map(|r| (r.bundle_id.as_str(), r.name.as_str()))
             .collect();
 
         assert_eq!(
-            running_entries,
-            vec![
-                ("openai.codex_2p2nqsd0c76g0!app", "ChatGPT"),
-                ("portabletool.exe", "Portable Tool"),
-                ("weixin.exe", "微信"),
-            ]
-        );
-        assert_eq!(
-            installed_entries,
+            entries,
             vec![
                 ("7zfm.exe", "7-Zip File Manager"),
+                ("openai.codex_2p2nqsd0c76g0!app", "ChatGPT"),
                 ("keepassxc.exe", "KeePassXC"),
+                ("weixin.exe", "微信"),
             ]
         );
     }

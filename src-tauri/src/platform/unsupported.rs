@@ -228,7 +228,7 @@ pub(crate) fn load_excluded_app_candidate_icons(
 ) -> std::collections::HashMap<String, String> {
     std::collections::HashMap::new()
 }
-pub(crate) fn set_excluded_app_pinned(_: &str, _: bool, _: bool) {}
+pub(crate) fn set_excluded_apps_pinned(_: &[String], _: bool, _: bool) {}
 pub fn write_clipboard(_: &super::ClipboardPayload) -> Result<i64, (&'static str, Option<i64>)> {
     Err((UNAVAILABLE, None))
 }

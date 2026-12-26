@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AppWindow, Check, FolderOpen, Minus, Plus, Search, X } from 'lucide-react';
+import { AppWindow, Check, Minus, Plus, Search, X } from 'lucide-react';
 import type { ViewProps } from '../App';
+import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
 import {
   hasExcludedAppCandidates,
   hasIgnoredPasteboardTypes,
@@ -9,6 +10,11 @@ import {
 } from '../shared/contracts';
 import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { getLastPointerPosition, isDragRegionEvent, suppressHover } from '../shared/windowMoveGuard';
+import {
+  filterAndRankAppCandidates,
+  indexAppCandidates,
+  type IndexedAppCandidate,
+} from './appFuzzySearch';
 import {
   DEFAULT_IGNORED_PASTEBOARD_TYPES,
   type ExcludedApp,
@@ -29,10 +35,10 @@ function isRuleFormatError(err: unknown) {
     || code === 'clipboard_invalid_regex';
 }
 
-function ExcludedAppIcon({ url }: { url?: string }) {
+function ExcludedAppIcon({ url, size = 14 }: { url?: string; size?: number }) {
   const [failed, setFailed] = useState<string>();
   return url && url !== failed
-    ? <img className="clipboard-excluded-icon" src={url} alt="" onError={() => setFailed(url)} />
+    ? <img className="clipboard-excluded-icon" src={url} alt="" width={size} height={size} decoding="sync" onError={() => setFailed(url)} />
     : <AppWindow className="clipboard-excluded-icon clipboard-icon-fallback" aria-hidden="true" />;
 }
 
@@ -484,137 +490,248 @@ function IgnoreRulePanel({
   </div>;
 }
 
-const ICON_HYDRATE_BATCH_SIZE = 32;
+const ICON_HYDRATE_BATCH_SIZE = 24;
+const PICKER_ROW_HEIGHT_PX = 32;
+const PICKER_ROW_GAP_PX = 1;
+const PICKER_ROW_STRIDE_PX = PICKER_ROW_HEIGHT_PX + PICKER_ROW_GAP_PX;
+const PICKER_OVERSCAN_ROWS = 5;
+const PICKER_DEFAULT_VIEWPORT_PX = 284;
+const PICKER_ACTIVITY_DELAY_MS = 250;
 
-function formatCandidateSecondaryId(bundleId: string): string {
-  const bang = bundleId.indexOf('!');
-  if (bang <= 0 || bang >= bundleId.length - 1 || bundleId.indexOf('!', bang + 1) !== -1) {
-    return bundleId;
-  }
-  const family = bundleId.slice(0, bang);
-  const underscore = family.lastIndexOf('_');
-  if (underscore > 0 && /^[A-Za-z0-9]{13}$/.test(family.slice(underscore + 1))) {
-    return family.slice(0, underscore);
-  }
-  return bundleId;
-}
+const ExcludedAppPickerRow = memo(function ExcludedAppPickerRow({
+  entry,
+  index,
+  iconUrl,
+  added,
+  selected,
+  active,
+  submitting,
+  addedLabel,
+  onToggle,
+}: {
+  entry: IndexedAppCandidate<ExcludedAppCandidate>;
+  index: number;
+  iconUrl?: string;
+  added: boolean;
+  selected: boolean;
+  active: boolean;
+  submitting: boolean;
+  addedLabel: string;
+  onToggle: (candidate: ExcludedAppCandidate) => void;
+}) {
+  const { item, secondaryId } = entry;
+  return <li
+    className="ignore-app-picker-virtual-item"
+    role="presentation"
+    style={{ top: `${index * PICKER_ROW_STRIDE_PX}px` }}
+  >
+    <button
+      type="button"
+      role="option"
+      tabIndex={-1}
+      className="ignore-app-picker-row"
+      data-app-bundle={item.bundleId}
+      data-selected={selected ? 'true' : undefined}
+      data-active={active ? 'true' : undefined}
+      aria-selected={selected}
+      disabled={added || submitting}
+      onMouseDown={(event) => { event.preventDefault(); }}
+      onClick={() => onToggle(item)}
+    >
+      <ExcludedAppIcon url={iconUrl} size={16} />
+      <span className="ignore-app-picker-row-main">
+        <span className="ignore-app-picker-name">{item.name}</span>
+        <span className="ignore-app-picker-id">{secondaryId}</span>
+      </span>
+      {added ? (
+        <span className="ignore-app-picker-badge">
+          <Check size={11} strokeWidth={2.2} aria-hidden="true" />
+          <span>{addedLabel}</span>
+        </span>
+      ) : selected ? (
+        <span className="ignore-app-picker-check" aria-hidden="true">
+          <Check size={13} strokeWidth={2.4} />
+        </span>
+      ) : null}
+    </button>
+  </li>;
+});
 
 function ExcludedAppPickerDialog({
   t,
+  initialCandidates,
   excludedBundleIds,
   submitting,
-  onSelect,
+  onConfirm,
   onBrowse,
   onClose,
 }: {
   t: ViewProps['t'];
+  initialCandidates: readonly ExcludedAppCandidate[];
   excludedBundleIds: ReadonlySet<string>;
   submitting: boolean;
-  onSelect: (candidate: ExcludedAppCandidate) => Promise<void>;
+  onConfirm: (candidates: readonly ExcludedAppCandidate[]) => Promise<void>;
   onBrowse: () => void;
   onClose: () => void;
 }) {
-  const [candidates, setCandidates] = useState<ExcludedAppCandidate[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [reloadCount, setReloadCount] = useState(0);
+  const indexedCandidates = useMemo(
+    () => indexAppCandidates(initialCandidates),
+    [initialCandidates],
+  );
+  const [hydratedIcons, setHydratedIcons] = useState<Record<string, string>>({});
   const [query, setQuery] = useState('');
+  const [selectedBundleIds, setSelectedBundleIds] = useState<Set<string>>(() => new Set());
   const [activeBundleId, setActiveBundleId] = useState<string | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(PICKER_DEFAULT_VIEWPORT_PX);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const requestedIconsRef = useRef<Set<string>>(new Set());
   const pointerPosRef = useRef<{ x: number; y: number } | null>(getLastPointerPosition());
+  const excludedRef = useRef(excludedBundleIds);
+  excludedRef.current = excludedBundleIds;
+  const submittingRef = useRef(submitting);
+  submittingRef.current = submitting;
 
   useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setLoadError(false);
-    void invoke<ExcludedAppCandidate[]>('clipboard_excluded_app_candidates')
-      .then((list) => {
-        if (!active) return;
-        const normalized = Array.isArray(list) ? list : [];
-        setCandidates(normalized);
-        setLoading(false);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
-        const missingIds = normalized
-          .filter((item) => !item.iconDataUrl)
-          .map((item) => item.bundleId);
-        if (missingIds.length === 0) return;
-
-        void (async () => {
-          for (let offset = 0; offset < missingIds.length; offset += ICON_HYDRATE_BATCH_SIZE) {
-            if (!active) return;
-            const batch = missingIds.slice(offset, offset + ICON_HYDRATE_BATCH_SIZE);
-            try {
-              const icons = await invoke<Record<string, string>>('clipboard_excluded_app_icons', {
-                bundleIds: batch,
-              });
-              if (!active || !icons || Object.keys(icons).length === 0) continue;
-              setCandidates((prev) => prev.map((item) => {
-                if (item.iconDataUrl) return item;
-                const hydrated = Object.hasOwn(icons, item.bundleId) && typeof icons[item.bundleId] === 'string'
-                  ? icons[item.bundleId]
-                  : undefined;
-                return hydrated ? { ...item, iconDataUrl: hydrated } : item;
-              }));
-            } catch {
-              // Best-effort progressive icons; fallback glyph stays visible without blocking picker.
-            }
-          }
-        })();
-      }, () => {
-        if (!active) return;
-        setLoadError(true);
-        setLoading(false);
-      });
-    return () => { active = false; };
-  }, [reloadCount]);
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const syncHeight = () => {
+      const next = el.clientHeight > 0 ? el.clientHeight : PICKER_DEFAULT_VIEWPORT_PX;
+      setViewportHeight((prev) => (prev === next ? prev : next));
+    };
+    syncHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const normalizedQuery = query.trim().toLowerCase();
-  const filtered = useMemo(() => {
-    if (!normalizedQuery) return candidates;
-    return candidates.filter((item) => (
-      item.name.toLowerCase().includes(normalizedQuery)
-      || item.bundleId.toLowerCase().includes(normalizedQuery)
-    ));
-  }, [candidates, normalizedQuery]);
+  const searching = normalizedQuery.length > 0;
 
-  const runningItems = useMemo(() => filtered.filter((item) => item.running), [filtered]);
-  const installedItems = useMemo(() => filtered.filter((item) => !item.running), [filtered]);
-
-  const selectableItems = useMemo(
-    () => [...runningItems, ...installedItems].filter(
-      (item) => !excludedBundleIds.has(item.bundleId.toLowerCase()),
-    ),
-    [runningItems, installedItems, excludedBundleIds],
+  const filtered = useMemo(
+    () => filterAndRankAppCandidates(indexedCandidates, query),
+    [indexedCandidates, query],
   );
 
   useEffect(() => {
-    if (activeBundleId !== null && !selectableItems.some((item) => item.bundleId === activeBundleId)) {
+    if (listRef.current && listRef.current.scrollTop !== 0) {
+      listRef.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [normalizedQuery]);
+
+  const effectiveViewport = viewportHeight > 0 ? viewportHeight : PICKER_DEFAULT_VIEWPORT_PX;
+  const visibleCount = Math.ceil(effectiveViewport / PICKER_ROW_STRIDE_PX);
+  const rawStart = Math.floor(scrollTop / PICKER_ROW_STRIDE_PX);
+  const startIndex = Math.max(0, rawStart - PICKER_OVERSCAN_ROWS);
+  const endIndex = Math.min(filtered.length, rawStart + visibleCount + PICKER_OVERSCAN_ROWS);
+  const totalHeight = filtered.length > 0
+    ? filtered.length * PICKER_ROW_STRIDE_PX - PICKER_ROW_GAP_PX
+    : 0;
+
+  // Viewport-demand icon hydration: only request icons for rows entering the active slice.
+  useEffect(() => {
+    if (startIndex >= endIndex) return;
+    const missing: string[] = [];
+    for (let i = startIndex; i < endIndex && missing.length < ICON_HYDRATE_BATCH_SIZE; i += 1) {
+      const candidate = filtered[i]?.item;
+      if (!candidate || candidate.iconDataUrl) continue;
+      if (Object.hasOwn(hydratedIcons, candidate.bundleId)) continue;
+      if (requestedIconsRef.current.has(candidate.bundleId)) continue;
+      requestedIconsRef.current.add(candidate.bundleId);
+      missing.push(candidate.bundleId);
+    }
+    if (missing.length === 0) return;
+
+    void invoke<Record<string, string>>('clipboard_excluded_app_icons', { bundleIds: missing })
+      .then((icons) => {
+        if (!mountedRef.current || !icons || Object.keys(icons).length === 0) return;
+        setHydratedIcons((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [bundleId, dataUrl] of Object.entries(icons)) {
+            if (typeof dataUrl === 'string' && dataUrl.length > 0 && next[bundleId] !== dataUrl) {
+              next[bundleId] = dataUrl;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {
+        // Best-effort icons; fallback glyph stays visible without blocking picker.
+      });
+  }, [filtered, startIndex, endIndex, hydratedIcons]);
+
+  const selectableEntries = useMemo(
+    () => filtered
+      .map((entry, filteredIndex) => ({ entry, filteredIndex }))
+      .filter(({ entry }) => !excludedBundleIds.has(entry.bundleIdLower)),
+    [filtered, excludedBundleIds],
+  );
+
+  const selectedCandidates = useMemo(
+    () => initialCandidates.filter((item) => {
+      const key = item.bundleId.toLowerCase();
+      return selectedBundleIds.has(key) && !excludedBundleIds.has(key);
+    }),
+    [initialCandidates, selectedBundleIds, excludedBundleIds],
+  );
+
+  useEffect(() => {
+    if (activeBundleId !== null && !selectableEntries.some(({ entry }) => entry.item.bundleId === activeBundleId)) {
       setActiveBundleId(null);
     }
-  }, [activeBundleId, selectableItems]);
+  }, [activeBundleId, selectableEntries]);
 
-  function scrollCandidateIntoView(bundleId: string) {
-    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('.ignore-app-picker-row');
-    const match = buttons
-      ? Array.from(buttons).find((btn) => btn.dataset.appBundle === bundleId)
-      : null;
-    match?.scrollIntoView({ block: 'nearest' });
+  const toggleCandidateSelection = useCallback((candidate: ExcludedAppCandidate) => {
+    const key = candidate.bundleId.toLowerCase();
+    if (submittingRef.current || excludedRef.current.has(key)) return;
+    setSelectedBundleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  function scrollIndexIntoView(filteredIndex: number) {
+    const container = listRef.current;
+    if (!container) return;
+    const itemTop = filteredIndex * PICKER_ROW_STRIDE_PX;
+    const itemBottom = itemTop + PICKER_ROW_HEIGHT_PX;
+    const viewHeight = container.clientHeight > 0 ? container.clientHeight : PICKER_DEFAULT_VIEWPORT_PX;
+    if (itemTop < container.scrollTop) {
+      container.scrollTop = itemTop;
+      setScrollTop(itemTop);
+    } else if (itemBottom > container.scrollTop + viewHeight) {
+      const nextTop = Math.max(0, itemBottom - viewHeight);
+      container.scrollTop = nextTop;
+      setScrollTop(nextTop);
+    }
   }
 
   function stepActive(delta: 1 | -1) {
-    if (selectableItems.length === 0) return;
+    if (selectableEntries.length === 0) return;
     suppressHover();
     const currentIndex = activeBundleId === null
       ? -1
-      : selectableItems.findIndex((item) => item.bundleId === activeBundleId);
+      : selectableEntries.findIndex(({ entry }) => entry.item.bundleId === activeBundleId);
     const nextIndex = currentIndex < 0
-      ? (delta > 0 ? 0 : selectableItems.length - 1)
-      : (currentIndex + delta + selectableItems.length) % selectableItems.length;
-    const next = selectableItems[nextIndex];
+      ? (delta > 0 ? 0 : selectableEntries.length - 1)
+      : (currentIndex + delta + selectableEntries.length) % selectableEntries.length;
+    const next = selectableEntries[nextIndex];
     if (!next) return;
-    setActiveBundleId(next.bundleId);
-    scrollCandidateIntoView(next.bundleId);
+    setActiveBundleId(next.entry.item.bundleId);
+    scrollIndexIntoView(next.filteredIndex);
   }
 
   function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
@@ -633,13 +750,30 @@ function ExcludedAppPickerDialog({
       return;
     }
     if (event.key === 'Enter' && !submitting) {
-      const target = activeBundleId !== null
-        ? selectableItems.find((item) => item.bundleId === activeBundleId)
-        : (normalizedQuery.length > 0 ? selectableItems[0] : undefined);
-      if (target) {
+      if (activeBundleId !== null) {
+        const target = selectableEntries.find(({ entry }) => entry.item.bundleId === activeBundleId);
+        if (target) {
+          event.preventDefault();
+          event.stopPropagation();
+          toggleCandidateSelection(target.entry.item);
+        }
+        return;
+      }
+      if (searching && selectableEntries.length > 0) {
+        const first = selectableEntries[0].entry;
         event.preventDefault();
         event.stopPropagation();
-        void onSelect(target);
+        if (selectedBundleIds.has(first.bundleIdLower)) {
+          if (selectedCandidates.length > 0) void onConfirm(selectedCandidates);
+        } else {
+          toggleCandidateSelection(first.item);
+        }
+        return;
+      }
+      if (selectedCandidates.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        void onConfirm(selectedCandidates);
       }
     }
   }
@@ -652,53 +786,38 @@ function ExcludedAppPickerDialog({
     if (activeBundleId !== null) setActiveBundleId(null);
   }
 
-  function renderGroup(label: string, items: readonly ExcludedAppCandidate[]) {
-    if (items.length === 0) return null;
-    return <div className="ignore-app-picker-group">
-      <div className="ignore-app-picker-group-label">{label}</div>
-      <ul className="ignore-app-picker-group-list" role="list">
-        {items.map((candidate) => {
-          const added = excludedBundleIds.has(candidate.bundleId.toLowerCase());
-          const active = !added && activeBundleId === candidate.bundleId;
-          return <li key={candidate.bundleId}>
-            <button
-              type="button"
-              tabIndex={-1}
-              className="ignore-app-picker-row"
-              data-app-bundle={candidate.bundleId}
-              data-active={active ? 'true' : undefined}
-              disabled={added || submitting}
-              onMouseDown={(event) => { event.preventDefault(); }}
-              onClick={() => {
-                if (added || submitting) return;
-                void onSelect(candidate);
-              }}
-            >
-              <ExcludedAppIcon url={candidate.iconDataUrl} />
-              <span className="ignore-app-picker-row-main">
-                <span className="ignore-app-picker-name">{candidate.name}</span>
-                <span className="ignore-app-picker-id">{formatCandidateSecondaryId(candidate.bundleId)}</span>
-              </span>
-              {added && (
-                <span className="ignore-app-picker-badge">
-                  <Check size={11} strokeWidth={2.2} aria-hidden="true" />
-                  <span>{t('ignoreAppPickerAdded')}</span>
-                </span>
-              )}
-            </button>
-          </li>;
-        })}
-      </ul>
-    </div>;
+  const addedLabel = t('ignoreAppPickerAdded');
+  const visibleRows: ReactNode[] = [];
+  for (let i = startIndex; i < endIndex; i += 1) {
+    const entry = filtered[i];
+    const added = excludedBundleIds.has(entry.bundleIdLower);
+    const selected = !added && selectedBundleIds.has(entry.bundleIdLower);
+    const active = !added && activeBundleId === entry.item.bundleId;
+    const iconUrl = entry.item.iconDataUrl ?? hydratedIcons[entry.item.bundleId];
+    visibleRows.push(
+      <ExcludedAppPickerRow
+        key={entry.item.bundleId}
+        entry={entry}
+        index={i}
+        iconUrl={iconUrl}
+        added={added}
+        selected={selected}
+        active={active}
+        submitting={submitting}
+        addedLabel={addedLabel}
+        onToggle={toggleCandidateSelection}
+      />,
+    );
   }
 
   return <SettingsDialog
+    className="ignore-app-picker-dialog"
     title={t('ignoreAppPickerTitle')}
     icon={<AppWindow size={15} strokeWidth={1.8} />}
     onClose={onClose}
-    loading={loading || submitting}
+    loading={submitting}
     dismissDisabled={submitting}
-    loadingLabel={submitting ? t('working') : t('ignoreAppPickerLoading')}
+    loadingLabel={t('working')}
   >
     <div className="ignore-app-picker-surface" onPointerMove={handleDialogPointerMove}>
       <div className="ignore-app-picker-body">
@@ -734,27 +853,26 @@ function ExcludedAppPickerDialog({
           )}
         </div>
 
-        <div ref={listRef} className="ignore-app-picker-list" data-dialog-arrow-owner="true">
-          {loadError ? (
+        <div
+          ref={listRef}
+          className="ignore-app-picker-list"
+          data-dialog-arrow-owner="true"
+          onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        >
+          {filtered.length === 0 ? (
             <div className="ignore-app-picker-empty">
-              <span>{t('ignoreAppPickerLoadFailed')}</span>
-              <button
-                type="button"
-                className="settings-action"
-                onClick={() => setReloadCount((count) => count + 1)}
-              >
-                {t('retry')}
-              </button>
-            </div>
-          ) : !loading && filtered.length === 0 ? (
-            <div className="ignore-app-picker-empty">
-              {normalizedQuery.length > 0 ? t('ignoreAppPickerNoMatches') : t('ignoreAppPickerEmpty')}
+              {searching ? t('ignoreAppPickerNoMatches') : t('ignoreAppPickerEmpty')}
             </div>
           ) : (
-            <>
-              {renderGroup(t('ignoreAppPickerRunning'), runningItems)}
-              {renderGroup(t('ignoreAppPickerInstalled'), installedItems)}
-            </>
+            <ul
+              className="ignore-app-picker-virtual-list"
+              role="listbox"
+              aria-multiselectable="true"
+              aria-label={t('ignoreAppPickerTitle')}
+              style={{ height: `${totalHeight}px` }}
+            >
+              {visibleRows}
+            </ul>
           )}
         </div>
       </div>
@@ -766,7 +884,7 @@ function ExcludedAppPickerDialog({
           disabled={submitting}
           onClick={onBrowse}
         >
-          <FolderOpen size={13} strokeWidth={1.8} aria-hidden="true" />
+          <Plus size={13} strokeWidth={2} aria-hidden="true" />
           <span>{t('ignoreAppPickerBrowse')}</span>
         </button>
         <button
@@ -777,6 +895,17 @@ function ExcludedAppPickerDialog({
         >
           {t('clipboardCancel')}
         </button>
+        <button
+          type="button"
+          className="settings-action ignore-app-picker-confirm"
+          disabled={selectedCandidates.length === 0 || submitting}
+          onClick={() => {
+            if (selectedCandidates.length === 0 || submitting) return;
+            void onConfirm(selectedCandidates);
+          }}
+        >
+          {t('bookmarkPickerConfirm')}
+        </button>
       </div>
     </div>
   </SettingsDialog>;
@@ -786,16 +915,22 @@ function IgnoreAppsPanel({
   t,
   state,
   useCandidatesPicker,
+  activity,
 }: {
   t: ViewProps['t'];
   state: OptionsState;
   useCandidatesPicker: boolean;
+  activity?: ActivityTracker;
 }) {
   const toast = useSettingsToast();
   const [busy, setBusy] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [pickerCandidates, setPickerCandidates] = useState<ExcludedAppCandidate[] | null>(null);
   const [selectedBundleId, setSelectedBundleId] = useState<string | null>(null);
   const pending = useRef(false);
+  const loadingCandidatesRef = useRef(false);
+  const scanTokenRef = useRef(0);
+  const mountedRef = useRef(true);
   const add = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const apps = state.options?.excludedApps;
@@ -803,6 +938,14 @@ function IgnoreAppsPanel({
     () => new Set((apps ?? []).map((app) => app.bundleId.toLowerCase())),
     [apps],
   );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scanTokenRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedBundleId !== null && (!apps || !apps.some((app) => app.bundleId === selectedBundleId))) {
@@ -842,6 +985,34 @@ function IgnoreAppsPanel({
     }
   }
 
+  async function openCandidatesPicker() {
+    if (pending.current || loadingCandidatesRef.current) return;
+    loadingCandidatesRef.current = true;
+    setLoadingCandidates(true);
+    const token = ++scanTokenRef.current;
+    let endActivity: () => void = () => {};
+    const activityTimer = window.setTimeout(() => {
+      if (mountedRef.current && scanTokenRef.current === token) {
+        endActivity = beginActivity(activity);
+      }
+    }, PICKER_ACTIVITY_DELAY_MS);
+    try {
+      const list = await invoke<ExcludedAppCandidate[]>('clipboard_excluded_app_candidates');
+      if (!mountedRef.current || scanTokenRef.current !== token) return;
+      setPickerCandidates(Array.isArray(list) ? list : []);
+    } catch {
+      if (!mountedRef.current || scanTokenRef.current !== token) return;
+      toast.error(t('ignoreAppPickerLoadFailed'));
+    } finally {
+      window.clearTimeout(activityTimer);
+      endActivity();
+      if (mountedRef.current && scanTokenRef.current === token) {
+        loadingCandidatesRef.current = false;
+        setLoadingCandidates(false);
+      }
+    }
+  }
+
   async function changeApp(bundleId?: string, trigger?: HTMLButtonElement) {
     await runAppMutation(
       () => (bundleId
@@ -856,13 +1027,18 @@ function IgnoreAppsPanel({
     );
   }
 
-  async function addCandidate(candidate: ExcludedAppCandidate) {
+  async function addCandidates(selected: readonly ExcludedAppCandidate[]) {
+    if (selected.length === 0) return;
     const ok = await runAppMutation(() => invoke<ExcludedApp[]>('clipboard_excluded_app_add', {
-      bundleId: candidate.bundleId,
-      name: candidate.name,
+      apps: selected.map((candidate) => ({
+        bundleId: candidate.bundleId,
+        name: candidate.name,
+      })),
     }));
-    if (ok) setPickerOpen(false);
+    if (ok) setPickerCandidates(null);
   }
+
+  const actionsBusy = busy || loadingCandidates;
 
   return <div className="settings-group settings-ignore-card settings-search-row" data-setting-key="clipboard.excludedApps">
     <div className="settings-field clipboard-ignore-row">
@@ -875,11 +1051,11 @@ function IgnoreAppsPanel({
           ref={add}
           className="settings-toolbar-action-btn"
           disabled={!apps}
-          aria-disabled={busy || undefined}
+          aria-disabled={actionsBusy || undefined}
           aria-label={t('clipboardAddApp')}
           onClick={() => {
-            if (pending.current || busy) return;
-            if (useCandidatesPicker) setPickerOpen(true);
+            if (pending.current || loadingCandidatesRef.current || busy) return;
+            if (useCandidatesPicker) void openCandidatesPicker();
             else void changeApp();
           }}
         >
@@ -889,10 +1065,10 @@ function IgnoreAppsPanel({
           type="button"
           className="settings-toolbar-action-btn"
           disabled={!apps || !selectedBundleId}
-          aria-disabled={busy || undefined}
+          aria-disabled={actionsBusy || undefined}
           aria-label={t('clipboardRemoveSelectedApp')}
           onClick={(event) => {
-            if (!selectedBundleId) return;
+            if (!selectedBundleId || loadingCandidatesRef.current) return;
             void changeApp(selectedBundleId, event.currentTarget);
           }}
         >
@@ -913,9 +1089,9 @@ function IgnoreAppsPanel({
               data-app-bundle={bundleId}
               data-selected={isSelected ? 'true' : undefined}
               aria-pressed={isSelected}
-              aria-disabled={busy || undefined}
+              aria-disabled={actionsBusy || undefined}
               onClick={() => {
-                if (busy) return;
+                if (actionsBusy) return;
                 setSelectedBundleId(bundleId);
               }}
               onKeyDown={(event) => {
@@ -928,7 +1104,7 @@ function IgnoreAppsPanel({
                   focusAppButton(nextBundleId);
                   return;
                 }
-                if ((event.key === 'Backspace' || event.key === 'Delete') && selectedBundleId === bundleId && !busy) {
+                if ((event.key === 'Backspace' || event.key === 'Delete') && selectedBundleId === bundleId && !actionsBusy) {
                   event.preventDefault();
                   void changeApp(bundleId, event.currentTarget);
                 }
@@ -945,18 +1121,19 @@ function IgnoreAppsPanel({
       <div className="settings-rule-empty">{t('ignoreAppsEmpty')}</div>
     )}
 
-    {pickerOpen && (
+    {pickerCandidates !== null && (
       <ExcludedAppPickerDialog
         t={t}
+        initialCandidates={pickerCandidates}
         excludedBundleIds={excludedBundleIds}
         submitting={busy}
-        onSelect={addCandidate}
+        onConfirm={addCandidates}
         onBrowse={() => {
           if (pending.current) return;
-          setPickerOpen(false);
+          setPickerCandidates(null);
           void changeApp();
         }}
-        onClose={() => { if (!pending.current) setPickerOpen(false); }}
+        onClose={() => { if (!pending.current) setPickerCandidates(null); }}
       />
     )}
   </div>;
@@ -1176,7 +1353,7 @@ export function IgnoreTabSettings({
   if (!canCapture) {
     body = <p className="settings-callout">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</p>;
   } else if (effectiveSubTab === 'apps') {
-    body = <IgnoreAppsPanel t={t} state={state} useCandidatesPicker={useCandidatesPicker} />;
+    body = <IgnoreAppsPanel t={t} state={state} useCandidatesPicker={useCandidatesPicker} activity={activity} />;
   } else if (effectiveSubTab === 'types' && supportsIgnoredTypes) {
     body = <IgnoreRulePanel
       settingKey="clipboard.ignoredTypes"

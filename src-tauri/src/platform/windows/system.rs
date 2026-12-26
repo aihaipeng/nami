@@ -539,16 +539,34 @@ pub(super) fn lookup_cached_source_presentation(
     ))
 }
 
-pub(crate) fn set_excluded_app_pinned(bundle_id: &str, pinned: bool, refresh_from_catalog: bool) {
+pub(crate) fn set_excluded_apps_pinned(
+    bundle_ids: &[String],
+    pinned: bool,
+    refresh_from_catalog: bool,
+) {
+    if bundle_ids.is_empty() {
+        return;
+    }
     let now = now_epoch_ms();
-    let discovered = (pinned && refresh_from_catalog)
-        .then(|| lookup_discovered_app(bundle_id))
-        .flatten();
+    let discovered: Vec<Option<AppMetaRecord>> = bundle_ids
+        .iter()
+        .map(|bundle_id| {
+            (pinned && refresh_from_catalog)
+                .then(|| lookup_discovered_app(bundle_id))
+                .flatten()
+        })
+        .collect();
     let changed = with_app_meta_map(|map| {
-        if let Some(record) = discovered {
-            return upsert_app_meta_in_map(map, &record, true, now);
+        let mut any_changed = false;
+        for (bundle_id, record) in bundle_ids.iter().zip(discovered) {
+            let updated = if let Some(record) = record {
+                upsert_app_meta_in_map(map, &record, true, now)
+            } else {
+                set_app_meta_pinned_in_map(map, bundle_id, pinned, now)
+            };
+            any_changed |= updated;
         }
-        set_app_meta_pinned_in_map(map, bundle_id, pinned, now)
+        any_changed
     });
     if changed {
         flush_app_meta_to_disk();
@@ -1631,13 +1649,14 @@ pub(crate) fn application_icon_data_url_for_path(path: &Path) -> Option<String> 
     Some(encode_png_data_url(&png))
 }
 
-/// Attaches cached icons for all `sources` and extracts up to `extract_uncached_limit`
-/// misses in a single STA COM session so opening the picker stays fast while warm
-/// opens return 100% of icons immediately. Failed lookups are negatively cached for
-/// `NEGATIVE_ICON_CACHE_TTL` so iconless apps are not repeatedly re-queried.
+/// Attaches cached icons for all `sources` and extracts uncached misses within the
+/// leading `extract_prefix_limit` items in a single STA COM session so cold opens cover
+/// the initial viewport while warm re-opens do zero off-screen COM extraction.
+/// Failed lookups are negatively cached for `NEGATIVE_ICON_CACHE_TTL` so iconless apps
+/// are not repeatedly re-queried.
 pub(super) fn application_icon_data_urls_for_sources(
     sources: &[Option<AppIconSource>],
-    extract_uncached_limit: usize,
+    extract_prefix_limit: usize,
 ) -> Vec<Option<String>> {
     if sources.is_empty() {
         return Vec::new();
@@ -1653,7 +1672,7 @@ pub(super) fn application_icon_data_urls_for_sources(
             let key = source.cache_key();
             if let Some(hit) = cache.get_cloned(&key) {
                 pngs[idx] = hit;
-            } else if misses.len() < extract_uncached_limit {
+            } else if idx < extract_prefix_limit {
                 misses.push((idx, key, source.clone()));
             }
         }
@@ -1928,11 +1947,13 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
 
 pub(crate) fn clear_icon_caches() {
     nami::lock_or_recover(icon_png_cache()).clear();
+    super::target_and_paste::clear_apps_folder_cache();
 }
 
 #[allow(dead_code)]
 pub(crate) fn trim_icon_caches_idle() {
     nami::lock_or_recover(icon_png_cache()).clear();
+    super::target_and_paste::clear_apps_folder_cache();
 }
 
 #[allow(dead_code)]

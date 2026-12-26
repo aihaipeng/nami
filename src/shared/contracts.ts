@@ -164,7 +164,6 @@ export interface ExcludedAppCandidate {
   bundleId: string;
   name: string;
   iconDataUrl?: string;
-  running: boolean;
 }
 
 export function hasGlobalShortcuts(capabilities: PlatformCapabilities): boolean {

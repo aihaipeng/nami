@@ -27,7 +27,7 @@ disable-model-invocation: false
 | 原生外观能力 | `native_history / native_chrome / native_material = true` | 均为 `false`（DWM + Acrylic/自绘背景 + `data-platform="windows"`） | 均为 `false` |
 | 主修饰键（`primary_modifier`） | `"meta"`（`⌘`） | `"control"`（`Ctrl`） | `"control"` |
 | 桌面集成能力 | 剪贴板、投递、拖拽、划词、OCR、截图翻译、放大预览、开机自启、托盘开关均为 `true` | 同左（WIC 成像 + PP-OCRv5/WinRT OCR + OLE 拖拽） | 均为 `false` |
-| 平台专有能力 | `apple_translation`、`menu_bar_recent_copy`、`ignored_pasteboard_types`、TCC 权限（辅助功能/录屏/完全磁盘访问） | 上述均为 `false`；启用 `excluded_app_candidates`（`FOLDERID_AppsFolder` + 运行中/托盘进程补充 + 渐进图标水合 + `GetApplicationUserModelId` MSIX 匹配 + Squirrel `.lnk` 解析 + Owner 代理回退）；高权限目标受 UIPI 拦截（`target_blocked_by_uipi` → `permission_required`） | 均为 `false` |
+| 平台专有能力 | `apple_translation`、`menu_bar_recent_copy`、`ignored_pasteboard_types`、TCC 权限（辅助功能/录屏/完全磁盘访问） | 上述均为 `false`；启用 `excluded_app_candidates`（`FOLDERID_AppsFolder` + 30s 短 TTL 目录缓存 + 视口按需图标水合 + 零依赖模糊搜索 + `GetApplicationUserModelId` MSIX 匹配 + Squirrel `.lnk` 解析 + Owner 代理回退）；高权限目标受 UIPI 拦截（`target_blocked_by_uipi` → `permission_required`） | 均为 `false` |
 | 本地安装产物 | `/Applications/Nami.app`（固定本地签名证书） | `%LOCALAPPDATA%\Programs\Nami\Nami.exe`（同步 ONNX DLL 与 `models/ocr`） | `npm run tauri -- build --no-bundle` |
 | 运行时数据目录 | `~/Library/Application Support/dev.local.nami/` | `%APPDATA%\dev.local.nami\`（窗口尺寸位于 `%LOCALAPPDATA%\dev.local.nami\window-sizes.json`） | Tauri `app_data_dir()` |
 

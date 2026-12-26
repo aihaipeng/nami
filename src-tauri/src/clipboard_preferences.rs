@@ -18,6 +18,14 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
 const MAX_EXCLUDED_APPS: usize = 256;
+const MAX_EXCLUDED_APP_ADD_BATCH: usize = 512;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExcludedAppInput {
+    pub bundle_id: String,
+    pub name: String,
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +43,6 @@ pub(crate) struct ExcludedAppCandidate {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon_data_url: Option<String>,
-    pub running: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -747,7 +754,7 @@ async fn with_app_presentation(apps: Vec<ExcludedApp>) -> Vec<ExcludedApp> {
 
 async fn change_exclusions_with_pin(
     app: &AppHandle,
-    pin_update: Option<(String, bool, bool)>,
+    pin_update: Option<(Vec<String>, bool, bool)>,
     edit: impl FnOnce(&mut Vec<ExcludedApp>) -> Result<(), String>,
 ) -> Result<Vec<ExcludedApp>, String> {
     let state = app.state::<AppState>();
@@ -762,9 +769,9 @@ async fn change_exclusions_with_pin(
     })
     .await?;
     nami::lock_or_recover(&state.clipboard_options).excluded_apps = apps.clone();
-    if let Some((pin_id, pinned, refresh_from_catalog)) = pin_update {
+    if let Some((pin_ids, pinned, refresh_from_catalog)) = pin_update {
         let _ = tauri::async_runtime::spawn_blocking(move || {
-            platform::set_excluded_app_pinned(&pin_id, pinned, refresh_from_catalog);
+            platform::set_excluded_apps_pinned(&pin_ids, pinned, refresh_from_catalog);
         })
         .await;
     }
@@ -809,20 +816,32 @@ fn normalize_excluded_app_input(
     Ok(selected)
 }
 
+fn add_excluded_apps_to_list(
+    apps: &mut Vec<ExcludedApp>,
+    candidates: Vec<ExcludedApp>,
+) -> Result<(), String> {
+    let mut staged: Vec<ExcludedApp> = Vec::with_capacity(candidates.len());
+    for selected in candidates {
+        let duplicate = apps
+            .iter()
+            .chain(staged.iter())
+            .any(|app| app.bundle_id.eq_ignore_ascii_case(&selected.bundle_id));
+        if !duplicate {
+            staged.push(selected);
+        }
+    }
+    if apps.len().saturating_add(staged.len()) > MAX_EXCLUDED_APPS {
+        return Err("clipboard_exclusions_full".into());
+    }
+    apps.extend(staged);
+    Ok(())
+}
+
 fn add_excluded_app_to_list(
     apps: &mut Vec<ExcludedApp>,
     selected: ExcludedApp,
 ) -> Result<(), String> {
-    if !apps
-        .iter()
-        .any(|app| app.bundle_id.eq_ignore_ascii_case(&selected.bundle_id))
-    {
-        if apps.len() >= MAX_EXCLUDED_APPS {
-            return Err("clipboard_exclusions_full".into());
-        }
-        apps.push(selected);
-    }
-    Ok(())
+    add_excluded_apps_to_list(apps, vec![selected])
 }
 
 fn remove_excluded_app_from_list(
@@ -861,8 +880,8 @@ pub async fn clipboard_excluded_app_pick(
     if !valid_app(&selected) {
         return Err("clipboard_invalid_app".into());
     }
-    let pinned_id = selected.bundle_id.clone();
-    let apps = change_exclusions_with_pin(&app, Some((pinned_id, true, false)), |apps| {
+    let pinned_ids = vec![selected.bundle_id.clone()];
+    let apps = change_exclusions_with_pin(&app, Some((pinned_ids, true, false)), |apps| {
         add_excluded_app_to_list(apps, selected)
     })
     .await?;
@@ -906,18 +925,28 @@ pub async fn clipboard_excluded_app_icons(
 pub async fn clipboard_excluded_app_add(
     window: Webview,
     app: AppHandle,
-    bundle_id: String,
-    name: String,
+    apps: Vec<ExcludedAppInput>,
 ) -> Result<Vec<ExcludedApp>, String> {
     authorize(&window, &["settings"])?;
     require_excluded_app_candidates_capability(&platform::capabilities())?;
-    let selected = normalize_excluded_app_input(&bundle_id, &name, cfg!(target_os = "windows"))?;
-    let pinned_id = selected.bundle_id.clone();
-    let apps = change_exclusions_with_pin(&app, Some((pinned_id, true, true)), |apps| {
-        add_excluded_app_to_list(apps, selected)
+    if apps.is_empty() || apps.len() > MAX_EXCLUDED_APP_ADD_BATCH {
+        return Err("invalid_argument".into());
+    }
+    let normalized = apps
+        .into_iter()
+        .map(|entry| {
+            normalize_excluded_app_input(&entry.bundle_id, &entry.name, cfg!(target_os = "windows"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let pinned_ids: Vec<String> = normalized
+        .iter()
+        .map(|item| item.bundle_id.clone())
+        .collect();
+    let next = change_exclusions_with_pin(&app, Some((pinned_ids, true, true)), |existing| {
+        add_excluded_apps_to_list(existing, normalized)
     })
     .await?;
-    Ok(with_app_presentation(apps).await)
+    Ok(with_app_presentation(next).await)
 }
 
 #[tauri::command]
@@ -933,9 +962,11 @@ pub async fn clipboard_excluded_app_remove(
     if !valid_bundle_id(&bundle_id) {
         return Err("invalid_argument".into());
     }
-    let apps = change_exclusions_with_pin(&app, Some((bundle_id.clone(), false, false)), |apps| {
-        remove_excluded_app_from_list(apps, &bundle_id)
-    })
+    let apps = change_exclusions_with_pin(
+        &app,
+        Some((vec![bundle_id.clone()], false, false)),
+        |apps| remove_excluded_app_from_list(apps, &bundle_id),
+    )
     .await?;
     Ok(with_app_presentation(apps).await)
 }
@@ -3342,6 +3373,53 @@ mod tests {
         super::remove_excluded_app_from_list(&mut apps, "CODE.EXE").unwrap();
         assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS - 1);
         assert!(!apps.iter().any(|app| app.bundle_id == "code.exe"));
+
+        // Batch add deduplicates case-insensitively within the batch and rejects overflow atomically
+        // without mutating `apps` partially.
+        assert_eq!(
+            super::add_excluded_apps_to_list(
+                &mut apps,
+                vec![
+                    super::ExcludedApp {
+                        bundle_id: "batch-a.exe".into(),
+                        name: "Batch A".into(),
+                        icon_data_url: None,
+                    },
+                    super::ExcludedApp {
+                        bundle_id: "batch-b.exe".into(),
+                        name: "Batch B".into(),
+                        icon_data_url: None,
+                    },
+                ],
+            ),
+            Err("clipboard_exclusions_full".to_owned())
+        );
+        assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS - 1);
+        assert!(!apps.iter().any(|app| app.bundle_id == "batch-a.exe"));
+
+        super::add_excluded_apps_to_list(
+            &mut apps,
+            vec![
+                super::ExcludedApp {
+                    bundle_id: "batch-a.exe".into(),
+                    name: "Batch A".into(),
+                    icon_data_url: None,
+                },
+                super::ExcludedApp {
+                    bundle_id: "BATCH-A.EXE".into(),
+                    name: "Batch A Duplicate".into(),
+                    icon_data_url: None,
+                },
+                super::ExcludedApp {
+                    bundle_id: "app-1.exe".into(),
+                    name: "Existing".into(),
+                    icon_data_url: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS);
+        assert!(apps.iter().any(|app| app.bundle_id == "batch-a.exe"));
     }
 
     #[test]

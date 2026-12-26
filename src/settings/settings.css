@@ -2620,7 +2620,28 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 /* Windows Excluded App Picker Modal */
+.settings-dialog.ignore-app-picker-dialog {
+  width: min(368px, calc(100vw - 32px));
+  height: min(416px, calc(100% - 32px));
+  overflow: hidden;
+  contain: layout style;
+}
+
+.settings-dialog.ignore-app-picker-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ignore-app-picker-surface {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .ignore-app-picker-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2631,6 +2652,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   position: relative;
   display: flex;
   align-items: center;
+  flex: none;
 }
 
 .ignore-app-picker-search-icon {
@@ -2679,15 +2701,13 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .ignore-app-picker-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   margin-inline: -8px;
-  padding: 2px 0;
-  max-height: min(244px, calc(100vh - 210px));
-  min-height: 92px;
+  padding: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   /* Cross-platform: match BookmarkPickerDialog/language-options and avoid Chromium 121+
      WebView2 `scrollbar-width: thin` stepper arrows squeezing picker rows on Windows. */
   scrollbar-width: none;
@@ -2699,40 +2719,32 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   height: 0;
 }
 
-.ignore-app-picker-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ignore-app-picker-group-label {
-  padding: 2px 8px 3px;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 14px;
-  color: var(--s-text-tertiary);
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.ignore-app-picker-group-list {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+.ignore-app-picker-virtual-list {
+  position: relative;
   margin: 0;
   padding: 0;
   list-style: none;
+  width: 100%;
+}
+
+.ignore-app-picker-virtual-item {
+  position: absolute;
+  inset-inline: 0;
+  height: 32px;
+  contain: layout style paint;
 }
 
 .ignore-app-picker-row {
   appearance: none;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
+  height: 32px;
   min-height: 32px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
+  padding: 0 8px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -2755,8 +2767,23 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   background: var(--s-selection-10);
 }
 
+.ignore-app-picker-row[data-selected="true"]:not(:disabled) {
+  background: var(--s-accent-bg);
+}
+
+.ignore-app-picker-row[data-selected="true"][data-hovered="true"]:not(:disabled),
+.ignore-app-picker-row[data-selected="true"][data-active="true"]:not(:disabled) {
+  background: var(--s-accent-bg);
+  box-shadow: inset 0 0 0 var(--hairline) var(--s-accent-border);
+}
+
 .ignore-app-picker-row:not(:disabled):active {
   background: var(--s-control-bg-active);
+}
+
+.ignore-app-picker-row[data-selected="true"]:not(:disabled):active {
+  background: var(--s-accent-bg);
+  box-shadow: inset 0 0 0 var(--hairline) var(--s-accent-border);
 }
 
 .ignore-app-picker-row:disabled {
@@ -2794,6 +2821,21 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   color: var(--s-text-tertiary);
 }
 
+.ignore-app-picker-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--s-accent-soft);
+}
+
+.ignore-app-picker-check > svg {
+  width: 13px;
+  height: 13px;
+}
+
 .ignore-app-picker-badge {
   flex: none;
   display: inline-flex;
@@ -2809,8 +2851,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .ignore-app-picker-empty {
-  flex: 1;
-  min-height: 88px;
+  height: 100%;
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
@@ -3123,27 +3164,27 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   background: var(--s-control-bg-active);
 }
 
-.settings-shell .settings-dialog-actions .wallpaper-confirm-action:not(:disabled, [aria-disabled=true]) {
+.settings-shell .settings-dialog-actions :is(.wallpaper-confirm-action, .ignore-app-picker-confirm):not(:disabled, [aria-disabled=true]) {
   background: var(--s-accent);
   color: #ffffff;
 }
 
-.settings-shell .settings-dialog-actions .wallpaper-confirm-action:not(:disabled, [aria-disabled=true])[data-hovered=true] {
+.settings-shell .settings-dialog-actions :is(.wallpaper-confirm-action, .ignore-app-picker-confirm):not(:disabled, [aria-disabled=true])[data-hovered=true] {
   filter: brightness(1.06);
   background: var(--s-accent);
 }
 
-.settings-shell .settings-dialog-actions .wallpaper-confirm-action:not(:disabled, [aria-disabled=true]):active {
+.settings-shell .settings-dialog-actions :is(.wallpaper-confirm-action, .ignore-app-picker-confirm):not(:disabled, [aria-disabled=true]):active {
   filter: brightness(0.95);
   background: var(--s-accent);
 }
 
-:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-dialog-actions .wallpaper-confirm-action:not(:disabled, [aria-disabled=true]):focus-visible {
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-dialog-actions :is(.wallpaper-confirm-action, .ignore-app-picker-confirm):not(:disabled, [aria-disabled=true]):focus-visible {
   filter: brightness(1.06);
   background: var(--s-accent);
 }
 
-.settings-shell .settings-dialog-actions .wallpaper-confirm-action:is(:disabled, [aria-disabled=true]) {
+.settings-shell .settings-dialog-actions :is(.wallpaper-confirm-action, .ignore-app-picker-confirm):is(:disabled, [aria-disabled=true]) {
   opacity: 0.55;
   background: var(--s-control-bg);
   color: var(--s-text-secondary);
@@ -3207,13 +3248,18 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   --s-slider-fill: var(--s-switch-unfocused-on);
 }
 
-.settings-shell[data-window-focused=false] .settings-action:not(.settings-about-icon-btn, .wallpaper-confirm-action) {
+.settings-shell[data-window-focused=false] .settings-action:not(.settings-about-icon-btn, .wallpaper-confirm-action, .ignore-app-picker-confirm) {
   color: var(--s-text-secondary);
 }
 
 /* ==========================================================================
  * Motion & Accessibility Media Queries
  * ========================================================================== */
+
+@keyframes ignore-app-picker-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .settings-checkbox::after {
@@ -3243,6 +3289,11 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   }
   .settings-dialog[open] {
     animation: clipboard-confirm-in 160ms cubic-bezier(.2, .8, .2, 1);
+  }
+  /* Cross-platform: Windows WebView2 1x ClearType snaps when scale(.98) tears down at 160ms;
+     fade opacity only on the dense fixed-size app picker so rows and bars never jitter. */
+  .settings-dialog.ignore-app-picker-dialog[open] {
+    animation: ignore-app-picker-in 140ms ease-out;
   }
   .storage-usage-segment {
     transition: width 180ms ease-out;

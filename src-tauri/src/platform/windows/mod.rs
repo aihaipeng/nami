@@ -95,8 +95,8 @@ pub use system::{
 #[allow(unused_imports)]
 pub(crate) use system::{
     application_icon_data_url, application_icon_png, application_presentation, clear_icon_caches,
-    defer_on_main, load_excluded_app_candidate_icons, set_excluded_app_pinned, set_main_app_handle,
-    trim_icon_caches_idle,
+    defer_on_main, load_excluded_app_candidate_icons, set_excluded_apps_pinned,
+    set_main_app_handle, trim_icon_caches_idle,
 };
 pub use target_and_paste::{
     activate, capture_selection_target, capture_target, paste_keys_down, paste_keys_up,

@@ -177,8 +177,8 @@ pub(crate) fn load_excluded_app_candidate_icons(
     std::collections::HashMap::new()
 }
 
-pub(crate) fn set_excluded_app_pinned(
-    _bundle_id: &str,
+pub(crate) fn set_excluded_apps_pinned(
+    _bundle_ids: &[String],
     _pinned: bool,
     _refresh_from_catalog: bool,
 ) {
