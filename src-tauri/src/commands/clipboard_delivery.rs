@@ -77,9 +77,9 @@ pub async fn clipboard_record_use(
                 false,
             ));
         };
-        if !platform::accessibility() {
+        if let Err(code) = platform::can_deliver_to_target(target) {
             return Err((
-                OperationResult::failed("permission_required", None, platform::clipboard_version()),
+                OperationResult::failed(code, None, platform::clipboard_version()),
                 false,
             ));
         }
@@ -104,9 +104,7 @@ pub async fn clipboard_record_use(
             crate::tray_menu::format_recent_copy_title_for_payload(&payload).as_deref(),
         );
         let written_at = std::time::Instant::now();
-        let return_session = if platform::capabilities().native_history
-            && window.window().is_focused().unwrap_or(false)
-        {
+        let return_session = if window_focused_for_paste(&window.window()) {
             pinned_paste_session_for(
                 &nami::lock_or_recover(&state.windows),
                 nami::model::WindowKind::Clipboard,

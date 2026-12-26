@@ -288,7 +288,8 @@ pub(crate) fn media_url(path: &str) -> String {
 }
 
 pub(crate) fn rewrite_source_app_icon(id: i64, value: &mut serde_json::Value) {
-    let dynamic_bundle_icons = platform::capabilities().native_history;
+    let caps = platform::capabilities();
+    let dynamic_bundle_icons = caps.native_history || caps.platform == "windows";
     let Some(object) = value.as_object_mut() else {
         return;
     };
@@ -2485,7 +2486,8 @@ mod tests {
             Some(media_url("/icon/7").as_str())
         );
         assert!(page.sources[&8].get("iconDataUrl").is_none());
-        if platform::capabilities().native_history {
+        let caps = platform::capabilities();
+        if caps.native_history || caps.platform == "windows" {
             assert_eq!(
                 page.sources[&9]["iconDataUrl"].as_str(),
                 Some(media_url("/icon/9").as_str())

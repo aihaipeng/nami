@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use windows::core::PCWSTR;
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -16,19 +16,20 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Ole::{
-    CF_BITMAP, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT, CF_ENHMETAFILE, CF_HDROP,
-    CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT,
+    CF_BITMAP, CF_DIB, CF_DIBV5, CF_DSPBITMAP, CF_DSPENHMETAFILE, CF_DSPMETAFILEPICT,
+    CF_ENHMETAFILE, CF_HDROP, CF_METAFILEPICT, CF_OWNERDISPLAY, CF_PALETTE, CF_UNICODETEXT,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextPattern2,
-    UIA_TextPattern2Id, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomation6, IUIAutomationTextPattern,
+    IUIAutomationTextPattern2, UIA_TextPattern2Id, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, VK_C};
 
 use super::super::unsupported::ManualAccessibility;
 use super::clipboard::clipboard_version;
 use super::target_and_paste::{
-    activate, build_ctrl_chord_inputs, key_is_down, target_alive, target_blocked_by_uipi, Target,
+    activate, build_ctrl_chord_inputs, key_is_down, target_alive, target_blocked_by_uipi,
+    target_focused, Target,
 };
 
 pub(crate) const MAX_SELECTION_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
@@ -166,6 +167,8 @@ fn is_essential_snapshot_format(fmt: u32) -> bool {
         || fmt == format_html()
         || fmt == format_rtf()
         || fmt == format_png()
+        || fmt == u32::from(CF_DIB.0)
+        || fmt == u32::from(CF_DIBV5.0)
 }
 
 fn decode_utf16le_trimmed(raw: &[u8]) -> Option<String> {
@@ -247,6 +250,7 @@ fn snapshot_clipboard() -> Result<CopySnapshot, &'static str> {
     let count = unsafe { CountClipboardFormats() };
     let initial_has_items = count > 0;
 
+    let mut degraded = false;
     let mut fmt_ids = Vec::new();
     let mut current = 0u32;
     loop {
@@ -254,27 +258,26 @@ fn snapshot_clipboard() -> Result<CopySnapshot, &'static str> {
         if current == 0 {
             break;
         }
-        if !is_non_hglobal_clipboard_format(current) {
+        if is_non_hglobal_clipboard_format(current) {
+            // Non-HGLOBAL handles (e.g. CF_BITMAP / CF_ENHMETAFILE) cannot be losslessly
+            // serialized via GlobalLock; mark degraded so restore never wipes the clipboard
+            // if no HGLOBAL formats were captured.
+            degraded = true;
+        } else {
             fmt_ids.push(current);
         }
     }
     fmt_ids.sort_by_key(|&fmt| !is_essential_snapshot_format(fmt));
 
     let mut remaining = MAX_SELECTION_SNAPSHOT_BYTES;
-    let mut degraded = false;
     let mut formats = Vec::with_capacity(fmt_ids.len());
     let mut captured_unicode: Option<Vec<u8>> = None;
 
     for fmt in fmt_ids {
         let Some(bytes) = read_format_bytes_open(fmt, remaining) else {
-            // Check whether format existed and exceeded remaining budget.
-            unsafe {
-                if let Ok(handle) = GetClipboardData(fmt) {
-                    if GlobalSize(HGLOBAL(handle.0)) > remaining {
-                        degraded = true;
-                    }
-                }
-            }
+            // Mark degraded whenever an existing clipboard format could not be read
+            // (e.g. delayed-rendered failure or larger than remaining budget).
+            degraded = true;
             continue;
         };
         if !try_reserve_budget(bytes.len(), &mut remaining, &mut degraded) {
@@ -311,17 +314,20 @@ fn snapshot_clipboard() -> Result<CopySnapshot, &'static str> {
 }
 
 fn restore_clipboard(saved: &CopySnapshot, transient: bool) -> Result<i64, &'static str> {
-    if saved.degraded && saved.formats.is_empty() {
+    if (saved.degraded || saved.initial_has_items) && saved.formats.is_empty() {
         return Ok(clipboard_version());
     }
-    let _guard = ClipboardGuard::open()?;
-    unsafe { EmptyClipboard() }.map_err(|_| "clipboard_restore_failed")?;
-    for (fmt, bytes) in &saved.formats {
-        write_format_bytes_open(*fmt, bytes)?;
+    {
+        let _guard = ClipboardGuard::open()?;
+        unsafe { EmptyClipboard() }.map_err(|_| "clipboard_restore_failed")?;
+        for (fmt, bytes) in &saved.formats {
+            write_format_bytes_open(*fmt, bytes)?;
+        }
+        if transient {
+            write_transient_markers_open();
+        }
     }
-    if transient {
-        write_transient_markers_open();
-    }
+    // Read sequence number after CloseClipboard() so synthesized formats are included.
     Ok(clipboard_version())
 }
 
@@ -336,6 +342,12 @@ fn with_uia_focused<T>(
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|_| "selection_unavailable")?;
+    if let Ok(uia6) = uia.cast::<IUIAutomation6>() {
+        unsafe {
+            let _ = uia6.SetConnectionTimeout(250);
+            let _ = uia6.SetTransactionTimeout(250);
+        }
+    }
     let focused = unsafe { uia.GetFocusedElement() }.map_err(|_| "selection_focus_unavailable")?;
     f(&focused)
 }
@@ -377,8 +389,15 @@ pub fn secure_input() -> bool {
     .unwrap_or(false)
 }
 
-pub fn selected_text(_target: Option<Target>) -> Result<String, &'static str> {
+pub fn selected_text(target: Option<Target>) -> Result<String, &'static str> {
     with_uia_focused(|focused| {
+        if let Some(expected) = target {
+            if let Ok(pid) = unsafe { focused.CurrentProcessId() } {
+                if pid > 0 && pid as u32 != expected.pid {
+                    return Err("selection_focus_unavailable");
+                }
+            }
+        }
         if unsafe { focused.CurrentIsPassword() }
             .map(|b| b.as_bool())
             .unwrap_or(false)
@@ -440,7 +459,15 @@ fn send_copy_keys(target: Option<Target>) -> Result<(), &'static str> {
 
 pub fn resend_selection_copy(target: Option<Target>) -> Result<(), &'static str> {
     if let Some(target) = target {
-        let _ = activate(target);
+        if !activate(target) {
+            return Err("target_unavailable");
+        }
+        for _ in 0..15 {
+            if target_focused(target) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     send_copy_keys(target)
 }
@@ -474,20 +501,15 @@ pub fn read_selection_payload() -> SelectionRead {
 
 pub fn read_selection_payload_if_changed(
     initial_version: i64,
-    initial_has_items: bool,
-    initial_utf8_fingerprint: Option<(usize, u64)>,
+    _initial_has_items: bool,
+    _initial_utf8_fingerprint: Option<(usize, u64)>,
 ) -> Option<SelectionRead> {
-    let current_version = clipboard_version();
-    if current_version == initial_version {
-        let payload = read_selection_payload();
-        let current_fp = payload
-            .text
-            .as_ref()
-            .map(|t| utf8_edge_fingerprint(t.as_bytes()));
-        if (initial_has_items || !payload.has_items) && current_fp == initial_utf8_fingerprint {
-            return None;
-        }
-        return Some(payload);
+    // Never acquire the global Win32 `OpenClipboard` lock while the sequence number is
+    // unchanged: polling OpenClipboard every 10ms contends directly with the target app's
+    // Ctrl+C clipboard write. On Win32, EmptyClipboard/SetClipboardData always advances
+    // `GetClipboardSequenceNumber()` even when copying identical text.
+    if clipboard_version() == initial_version {
+        return None;
     }
     Some(read_selection_payload())
 }

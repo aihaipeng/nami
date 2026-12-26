@@ -431,7 +431,10 @@ impl AppState {
     }
 
     pub(crate) fn clipboard_can_present(&self) -> bool {
-        #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows"),
+            not(feature = "portable-ui")
+        ))]
         if self.clipboard_destroying.load(Ordering::SeqCst) {
             return false;
         }
@@ -1123,7 +1126,10 @@ fn main() {
             shortcut_capture::install_window_shortcuts(app.handle());
             #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
             platform::install_frontmost_tracker();
-            #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+            #[cfg(all(
+                any(target_os = "macos", target_os = "windows"),
+                not(feature = "portable-ui")
+            ))]
             {
                 let pressure_app = app.handle().clone();
                 platform::install_memory_pressure_handler(move || {
@@ -1416,6 +1422,30 @@ fn main() {
                         }
                         #[cfg(not(target_os = "macos"))]
                         {
+                            #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+                            {
+                                // Clicking the Windows tray icon activates Shell_TrayWnd on
+                                // MouseDown, which immediately hides an unpinned clipboard window
+                                // via blur before MouseUp arrives. Treat a recent blur-hide as
+                                // completing the toggle-close rather than bouncing back open.
+                                static LAST_TRAY_CLICK_MS: std::sync::Mutex<
+                                    Option<std::time::Instant>,
+                                > = std::sync::Mutex::new(None);
+                                let now = std::time::Instant::now();
+                                let debounced = {
+                                    let mut guard = nami::lock_or_recover(&LAST_TRAY_CLICK_MS);
+                                    let too_fast = guard.is_some_and(|prev| {
+                                        now.duration_since(prev).as_millis() < 220
+                                    });
+                                    if !too_fast {
+                                        *guard = Some(now);
+                                    }
+                                    too_fast
+                                };
+                                if debounced || platform::clipboard_hidden_by_blur_recently(350) {
+                                    return;
+                                }
+                            }
                             tauri::async_runtime::spawn(async move {
                                 let main_app = app.clone();
                                 let _ = app.run_on_main_thread(move || {
@@ -1509,7 +1539,7 @@ fn main() {
                 .icon(tray_menu::icon_image(startup_icon))
                 .icon_as_template(true);
             #[cfg(target_os = "windows")]
-            let tray = tray.icon(tray_menu::windows_tray_icon(startup_icon));
+            let tray = tray.icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let tray = tray
                 .title("N")

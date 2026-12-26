@@ -1,11 +1,12 @@
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::core::{w, BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED, HWND, LPARAM};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -21,16 +22,18 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_CONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_V,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    BringWindowToTop, EnumChildWindows, GetClassNameW, GetForegroundWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow,
+    SW_RESTORE,
 };
 
 use super::clipboard::clipboard_version;
@@ -43,6 +46,17 @@ pub struct Target {
 }
 
 static LAST_FOREIGN_TARGET: OnceLock<Mutex<Option<Target>>> = OnceLock::new();
+static EXPECTED_ACTIVATE_HWND: AtomicIsize = AtomicIsize::new(0);
+static SYNTHESIZED_CTRL_DOWN: AtomicBool = AtomicBool::new(false);
+static EXCLUDED_APP_PICKER_OPEN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn consume_expected_foreground_activation(hwnd: HWND) -> bool {
+    let raw = hwnd.0 as isize;
+    raw != 0
+        && EXPECTED_ACTIVATE_HWND
+            .compare_exchange(raw, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+}
 
 fn last_foreign_slot() -> &'static Mutex<Option<Target>> {
     LAST_FOREIGN_TARGET.get_or_init(|| Mutex::new(None))
@@ -67,19 +81,54 @@ pub(crate) fn app_is_active() -> bool {
     frontmost_is_self()
 }
 
+fn is_taskbar_or_tray_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+    )
+}
+
+fn is_taskbar_or_tray_hwnd(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    let class_name = String::from_utf16_lossy(&buf[..len as usize]);
+    is_taskbar_or_tray_class(&class_name)
+}
+
+fn foreign_target_from_hwnd(hwnd: HWND) -> Option<Target> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let pid = hwnd_pid(hwnd);
+    if pid == 0 || pid == std::process::id() || is_taskbar_or_tray_hwnd(hwnd) {
+        return None;
+    }
+    Some(Target {
+        hwnd: hwnd.0 as isize,
+        pid,
+    })
+}
+
+pub(super) fn record_foreground_hwnd(hwnd: HWND) {
+    if let Some(target) = foreign_target_from_hwnd(hwnd) {
+        *nami::lock_or_recover(last_foreign_slot()) = Some(target);
+    }
+}
+
 pub fn capture_target() -> Option<Target> {
     let hwnd = unsafe { GetForegroundWindow() };
-    let self_pid = std::process::id();
-    if !hwnd.0.is_null() {
-        let pid = hwnd_pid(hwnd);
-        if pid != 0 && pid != self_pid {
-            let target = Target {
-                hwnd: hwnd.0 as isize,
-                pid,
-            };
-            *nami::lock_or_recover(last_foreign_slot()) = Some(target);
-            return Some(target);
-        }
+    if let Some(target) = foreign_target_from_hwnd(hwnd) {
+        *nami::lock_or_recover(last_foreign_slot()) = Some(target);
+        return Some(target);
     }
     let cached = *nami::lock_or_recover(last_foreign_slot());
     cached.filter(|target| target_alive(*target))
@@ -109,6 +158,9 @@ pub fn activate(target: Target) -> bool {
     if !target_alive(target) {
         return false;
     }
+    // Suppress async `EVENT_SYSTEM_FOREGROUND` from bumping `ACTIVATION_EPOCH` for this
+    // intentional handoff so pinned paste focus-return does not falsely abort.
+    EXPECTED_ACTIVATE_HWND.store(target.hwnd, Ordering::SeqCst);
     let hwnd = HWND(target.hwnd as *mut _);
     unsafe {
         if IsIconic(hwnd).as_bool() {
@@ -133,7 +185,16 @@ pub fn activate(target: Target) -> bool {
         if attached {
             let _ = AttachThreadInput(cur_thread, fg_thread, false);
         }
-        ok || target_focused(target)
+        let succeeded = ok || target_focused(target);
+        if !succeeded {
+            let _ = EXPECTED_ACTIVATE_HWND.compare_exchange(
+                target.hwnd,
+                0,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+        }
+        succeeded
     }
 }
 
@@ -171,14 +232,19 @@ fn process_is_elevated(process_handle: windows::Win32::Foundation::HANDLE) -> Op
     }
 }
 
-pub(super) fn target_blocked_by_uipi(target: Target) -> bool {
+pub(crate) fn target_blocked_by_uipi(target: Target) -> bool {
     unsafe {
         let self_elevated = process_is_elevated(GetCurrentProcess()).unwrap_or(false);
         if self_elevated {
             return false;
         }
-        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target.pid) else {
-            return false;
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, target.pid) {
+            Ok(h) => h,
+            Err(_) => {
+                // Non-elevated process denied limited query access to target (e.g. PPL or
+                // high-integrity admin process) cannot deliver UIPI SendInput keystrokes.
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
         };
         let target_elevated = process_is_elevated(handle).unwrap_or(false);
         let _ = CloseHandle(handle);
@@ -236,6 +302,10 @@ fn release_modifier_pair(
     }
 }
 
+fn ctrl_is_down(is_down: &impl Fn(VIRTUAL_KEY) -> bool) -> bool {
+    is_down(VK_CONTROL) || is_down(VK_LCONTROL) || is_down(VK_RCONTROL)
+}
+
 /// Builds a clean `Ctrl+<key>` sequence matching macOS `CGEventSetFlags(Command)`:
 /// presses `VK_CONTROL` before releasing any held Alt/Shift/Win modifiers so
 /// releasing Alt never triggers Win32 `WM_SYSCOMMAND(SC_KEYMENU)` menu-bar focus.
@@ -245,7 +315,7 @@ pub(super) fn build_ctrl_chord_inputs(
     is_down: impl Fn(VIRTUAL_KEY) -> bool,
 ) -> Vec<INPUT> {
     let mut inputs = Vec::with_capacity(10);
-    let ctrl_already_down = is_down(VK_CONTROL);
+    let ctrl_already_down = ctrl_is_down(&is_down);
     if !ctrl_already_down {
         inputs.push(key_input(VK_CONTROL, false));
     }
@@ -266,7 +336,16 @@ pub(super) fn build_ctrl_chord_inputs(
     inputs
 }
 
+fn build_paste_release_inputs(synthesized_ctrl: bool) -> Vec<INPUT> {
+    if synthesized_ctrl {
+        vec![key_input(VK_V, true), key_input(VK_CONTROL, true)]
+    } else {
+        vec![key_input(VK_V, true)]
+    }
+}
+
 pub fn paste_keys_down(target: Target, expected_version: i64) -> Result<(), &'static str> {
+    SYNTHESIZED_CTRL_DOWN.store(false, Ordering::SeqCst);
     if clipboard_version() != expected_version {
         return Err("clipboard_changed");
     }
@@ -276,16 +355,19 @@ pub fn paste_keys_down(target: Target, expected_version: i64) -> Result<(), &'st
     if target_blocked_by_uipi(target) {
         return Err("permission_required");
     }
+    let synthesized_ctrl = !ctrl_is_down(&key_is_down);
     let inputs = build_ctrl_chord_inputs(VK_V, false, key_is_down);
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err("paste_failed");
     }
+    SYNTHESIZED_CTRL_DOWN.store(synthesized_ctrl, Ordering::SeqCst);
     Ok(())
 }
 
 pub fn paste_keys_up() -> Result<(), &'static str> {
-    let inputs = [key_input(VK_V, true), key_input(VK_CONTROL, true)];
+    let synthesized_ctrl = SYNTHESIZED_CTRL_DOWN.swap(false, Ordering::SeqCst);
+    let inputs = build_paste_release_inputs(synthesized_ctrl);
     let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err("paste_failed");
@@ -427,14 +509,68 @@ fn exe_identity_and_name(path: &Path) -> Option<(String, String)> {
     Some((bundle_id, display))
 }
 
+/// Resolves the true UWP package process when `hwnd` is hosted by `ApplicationFrameHost.exe`.
+fn unwrap_uwp_application_frame_pid(hwnd: HWND, host_pid: u32) -> Option<u32> {
+    struct SearchState {
+        host_pid: u32,
+        self_pid: u32,
+        core_window_pid: Option<u32>,
+        fallback_pid: Option<u32>,
+    }
+    unsafe extern "system" fn enum_child(child: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut SearchState);
+        let child_pid = hwnd_pid(child);
+        if child_pid != 0 && child_pid != state.host_pid && child_pid != state.self_pid {
+            let mut class_buf = [0u16; 64];
+            let len = GetClassNameW(child, &mut class_buf);
+            let is_core_window = len > 0
+                && String::from_utf16_lossy(&class_buf[..len as usize])
+                    == "Windows.UI.Core.CoreWindow";
+            if is_core_window {
+                state.core_window_pid = Some(child_pid);
+                return BOOL(0);
+            }
+            if state.fallback_pid.is_none() {
+                state.fallback_pid = Some(child_pid);
+            }
+        }
+        BOOL(1)
+    }
+    let mut state = SearchState {
+        host_pid,
+        self_pid: std::process::id(),
+        core_window_pid: None,
+        fallback_pid: None,
+    };
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(hwnd),
+            Some(enum_child),
+            LPARAM((&mut state as *mut SearchState) as isize),
+        );
+    }
+    state.core_window_pid.or(state.fallback_pid)
+}
+
 pub(crate) fn source_app_for_hwnd(hwnd: HWND) -> (Option<String>, Option<serde_json::Value>) {
     let pid = hwnd_pid(hwnd);
     if pid == 0 || pid == std::process::id() {
         return (None, None);
     }
-    let Some(exe_path) = process_exe_path(pid) else {
+    let Some(mut exe_path) = process_exe_path(pid) else {
         return (None, None);
     };
+    if exe_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("applicationframehost.exe"))
+    {
+        if let Some(uwp_pid) = unwrap_uwp_application_frame_pid(hwnd, pid) {
+            if let Some(uwp_exe) = process_exe_path(uwp_pid) {
+                exe_path = uwp_exe;
+            }
+        }
+    }
     let Some((bundle_id, name)) = exe_identity_and_name(&exe_path) else {
         return (None, None);
     };
@@ -456,24 +592,38 @@ pub fn target_app_info(target: Target) -> Option<serde_json::Value> {
 }
 
 pub(crate) fn pick_excluded_app(
-    _window: &tauri::Window,
-    _dark: bool,
+    window: &tauri::Window,
+    zh: bool,
     callback: impl FnOnce(Result<Option<crate::clipboard_preferences::ExcludedApp>, String>)
         + Send
         + 'static,
 ) -> Result<(), String> {
-    std::thread::Builder::new()
+    if EXCLUDED_APP_PICKER_OPEN
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("picker_busy".to_owned());
+    }
+    let owner_raw = window.hwnd().ok().map(|h| h.0 as isize).unwrap_or(0);
+    if std::thread::Builder::new()
         .name("nami-pick-excluded-app".into())
         .spawn(move || {
-            let result = pick_excluded_app_blocking();
+            let result = pick_excluded_app_blocking(owner_raw, zh);
+            EXCLUDED_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
             callback(result);
         })
-        .map_err(|_| "picker_failed".to_owned())?;
+        .is_err()
+    {
+        EXCLUDED_APP_PICKER_OPEN.store(false, Ordering::SeqCst);
+        return Err("picker_failed".to_owned());
+    }
     Ok(())
 }
 
-fn pick_excluded_app_blocking() -> Result<Option<crate::clipboard_preferences::ExcludedApp>, String>
-{
+fn pick_excluded_app_blocking(
+    owner_raw: isize,
+    zh: bool,
+) -> Result<Option<crate::clipboard_preferences::ExcludedApp>, String> {
     unsafe {
         let com_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let should_uninit = com_init.is_ok();
@@ -481,13 +631,26 @@ fn pick_excluded_app_blocking() -> Result<Option<crate::clipboard_preferences::E
             let dialog: IFileOpenDialog =
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
                     .map_err(|_| "picker_failed".to_owned())?;
+            let title = if zh {
+                w!("选择要忽略的应用")
+            } else {
+                w!("Choose App to Ignore")
+            };
+            let _ = dialog.SetTitle(title);
             let filters = [COMDLG_FILTERSPEC {
-                pszName: w!("Applications (*.exe)"),
-                pszSpec: w!("*.exe"),
+                pszName: if zh {
+                    w!("应用程序 (*.exe;*.lnk)")
+                } else {
+                    w!("Applications (*.exe;*.lnk)")
+                },
+                pszSpec: w!("*.exe;*.lnk"),
             }];
             let _ = dialog.SetFileTypes(&filters);
+            // Omitting `FOS_NODEREFERENCELINKS` lets the Shell dialog automatically resolve
+            // Start Menu / Desktop `.lnk` shortcuts to their target `.exe`.
             let _ = dialog.SetOptions(FOS_FILEMUSTEXIST);
-            if dialog.Show(None).is_err() {
+            let owner = (owner_raw != 0).then_some(HWND(owner_raw as *mut c_void));
+            if dialog.Show(owner).is_err() {
                 return Ok(None);
             }
             let Ok(item) = dialog.GetResult() else {
@@ -499,10 +662,17 @@ fn pick_excluded_app_blocking() -> Result<Option<crate::clipboard_preferences::E
             let path_str = pwstr.to_string().unwrap_or_default();
             CoTaskMemFree(Some(pwstr.0.cast()));
             let path = PathBuf::from(&path_str);
+            if !path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                return Err("clipboard_invalid_app".into());
+            }
             let Some((bundle_id, name)) = exe_identity_and_name(&path) else {
                 return Err("clipboard_invalid_app".into());
             };
-            register_app_exe_path(&bundle_id, &path, &name);
+            super::system::register_app_exe_path_pinned(&bundle_id, &path, &name);
             let icon_data_url = application_icon_data_url_for_path(&path);
             Ok(Some(crate::clipboard_preferences::ExcludedApp {
                 bundle_id,
@@ -561,5 +731,35 @@ mod tests {
                 (VK_V.0, 0),
             ]
         );
+    }
+
+    #[test]
+    fn paste_release_inputs_only_release_ctrl_when_synthesized() {
+        let with_ctrl: Vec<u16> = build_paste_release_inputs(true)
+            .iter()
+            .map(|i| unsafe { i.Anonymous.ki.wVk.0 })
+            .collect();
+        assert_eq!(with_ctrl, vec![VK_V.0, VK_CONTROL.0]);
+
+        let held_ctrl: Vec<u16> = build_paste_release_inputs(false)
+            .iter()
+            .map(|i| unsafe { i.Anonymous.ki.wVk.0 })
+            .collect();
+        assert_eq!(held_ctrl, vec![VK_V.0]);
+    }
+
+    #[test]
+    fn taskbar_and_tray_classes_are_filtered_while_desktop_and_apps_remain_targets() {
+        for tray_class in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "TopLevelWindowForOverflowXamlIsland",
+        ] {
+            assert!(is_taskbar_or_tray_class(tray_class));
+        }
+        for app_class in ["Notepad", "Chrome_WidgetWin_1", "Progman", "WorkerW"] {
+            assert!(!is_taskbar_or_tray_class(app_class));
+        }
     }
 }

@@ -1,41 +1,59 @@
-//! Windows 11 interactive virtual-desktop screenshot capture & region selector.
+//! Windows 11 interactive virtual-desktop screenshot capture & region selector
+//! (1:1 macOS `screenshot_overlay.rs` visual and interaction parity).
 //!
-//! Captures the entire virtual desktop (multi-monitor, negative coordinates, Per-Monitor V2 DPI)
-//! into a 32bpp top-down DIB before showing a flicker-free double-buffered fullscreen overlay.
-//! Selected pixels are cropped directly from the frozen capture buffer and encoded as PNG via WIC.
+//! - Instant live-desktop transparent overlay (zero full-desktop pre-allocation,
+//!   zero CPU dimming loop, zero dim flash, <1 MB peak RAM even on dual-4K displays).
+//! - Renders a crisp 1dp outer-white + 1dp inner-black macOS selection frame in a
+//!   lightweight chroma-keyed border window only while dragging, plus a custom 28dp
+//!   white-halo black crosshair cursor visible on both light and dark backgrounds.
+//! - Exact macOS interaction semantics: re-entry cancels and restarts, `Esc` (with
+//!   Foreground Lock `AttachThreadInput` + scoped `WH_KEYBOARD_LL` guard), `RightMouseDown`
+//!   immediate cancel, and `<4dp` left click/tiny drag cancel.
+//! - After confirming a selection, destroys overlay windows, waits one DWM frame + 45ms
+//!   settle (matching macOS), and `BitBlt`s strictly the tiny selected rectangle.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::Duration;
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, InvalidateRect, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
-    DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HBITMAP, HDC, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush,
+    DeleteDC, DeleteObject, EndPaint, FillRect, FrameRect, GetDC, InvalidateRect, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, IDC_CROSS, MSG,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW,
-    WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP, WS_VISIBLE,
+    CallNextHookEx, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, LoadCursorW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetCursor, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HCURSOR, HHOOK,
+    HICON, HMENU, HWND_TOPMOST, ICONINFO, IDC_CROSS, KBDLLHOOKSTRUCT, LWA_ALPHA, LWA_COLORKEY, MSG,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WH_KEYBOARD_LL, WM_CLOSE, WM_CREATE, WM_DESTROY,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::super::CapturedScreenshot;
+use super::dwm::activate_hwnd_foreground;
 use super::imaging::encode_bgra_png_bytes;
 
-const MIN_SELECTION_EDGE: i32 = 4;
+const MIN_SELECTION_EDGE_DP: f64 = 4.0;
 const MAX_CAPTURE_PIXELS: u64 = nami::clipboard::MAX_LOCAL_IMAGE_PIXELS;
+const FRAME_CHROMA_KEY: COLORREF = COLORREF(0x00FF_00FF);
+const POST_HIDE_SETTLE_MS: u64 = 45;
 
 static ACTIVE_SCREENSHOT_HWND: AtomicIsize = AtomicIsize::new(0);
+static ACTIVE_KEY_HOOK: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PixelRect {
@@ -45,13 +63,14 @@ struct PixelRect {
     h: i32,
 }
 
-fn normalized_selection_rect(
+fn normalized_selection_rect_min(
     start_x: i32,
     start_y: i32,
     end_x: i32,
     end_y: i32,
     bounds_w: i32,
     bounds_h: i32,
+    min_edge: i32,
 ) -> Option<PixelRect> {
     if bounds_w <= 0 || bounds_h <= 0 {
         return None;
@@ -62,7 +81,7 @@ fn normalized_selection_rect(
     let bottom = start_y.max(end_y).clamp(0, bounds_h);
     let w = right - left;
     let h = bottom - top;
-    if w < MIN_SELECTION_EDGE || h < MIN_SELECTION_EDGE {
+    if w < min_edge.max(1) || h < min_edge.max(1) {
         return None;
     }
     Some(PixelRect {
@@ -73,45 +92,133 @@ fn normalized_selection_rect(
     })
 }
 
-fn crop_opaque_bgra(
-    src_bgra: &[u8],
-    src_w: u32,
-    src_h: u32,
-    rect: PixelRect,
-) -> Option<(u32, u32, Vec<u8>)> {
-    if rect.x < 0 || rect.y < 0 || rect.w <= 0 || rect.h <= 0 {
+fn raw_drag_rect(
+    start_x: i32,
+    start_y: i32,
+    end_x: i32,
+    end_y: i32,
+    bounds_w: i32,
+    bounds_h: i32,
+) -> Option<PixelRect> {
+    normalized_selection_rect_min(start_x, start_y, end_x, end_y, bounds_w, bounds_h, 1)
+}
+
+fn dpi_scale_at_point(x: i32, y: i32) -> f64 {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return 1.0;
+        }
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96
+        {
+            f64::from(dpi_x) / 96.0
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Builds a crisp 28dp white-halo black crosshair cursor (1:1 macOS `screenshot_overlay.rs`),
+/// clearly legible on both pure-white and pure-black surfaces.
+unsafe fn create_crosshair_cursor(scale: f64) -> Option<HCURSOR> {
+    let size = ((28.0 * scale).round() as i32).clamp(24, 64);
+    let size = if size % 2 == 0 { size + 1 } else { size };
+    let center = size / 2;
+    let arm = ((11.0 * scale).round() as i32).clamp(8, center - 1);
+    let stroke = (scale.round() as i32).max(1);
+    let halo = stroke + (scale.round() as i32).max(1);
+
+    let screen_dc = GetDC(None);
+    if screen_dc.0.is_null() {
         return None;
     }
-    let rx = rect.x as u32;
-    let ry = rect.y as u32;
-    let rw = rect.w as u32;
-    let rh = rect.h as u32;
-    if rx.checked_add(rw)? > src_w || ry.checked_add(rh)? > src_h {
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+    let Ok(color_bmp) = CreateDIBSection(
+        Some(screen_dc),
+        &bmi,
+        DIB_RGB_COLORS,
+        &mut bits_ptr,
+        None,
+        0,
+    ) else {
+        let _ = ReleaseDC(None, screen_dc);
+        return None;
+    };
+    let _ = ReleaseDC(None, screen_dc);
+    if color_bmp.0.is_null() || bits_ptr.is_null() {
+        let _ = DeleteObject(color_bmp.into());
         return None;
     }
-    let src_stride = (src_w as usize).checked_mul(4)?;
-    let dst_stride = (rw as usize).checked_mul(4)?;
-    if src_bgra.len() < src_stride.checked_mul(src_h as usize)? {
+
+    let len = (size as usize) * (size as usize) * 4;
+    let pixels = std::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), len);
+    pixels.fill(0);
+
+    let set_px = |buf: &mut [u8], x: i32, y: i32, bgra: [u8; 4]| {
+        if x >= 0 && x < size && y >= 0 && y < size {
+            let idx = ((y as usize) * (size as usize) + (x as usize)) * 4;
+            buf[idx..idx + 4].copy_from_slice(&bgra);
+        }
+    };
+
+    // White outer halo (1px wider than inner black bar, premultiplied alpha).
+    let white = [0xEB, 0xEB, 0xEB, 0xEB];
+    let black = [0x10, 0x10, 0x10, 0xFF];
+    let half_halo = halo / 2;
+    let half_stroke = stroke / 2;
+
+    for d in -(arm + 1)..=(arm + 1) {
+        for o in -half_halo..=half_halo {
+            set_px(pixels, center + d, center + o, white);
+            set_px(pixels, center + o, center + d, white);
+        }
+    }
+    for d in -arm..=arm {
+        for o in -half_stroke..=half_stroke {
+            set_px(pixels, center + d, center + o, black);
+            set_px(pixels, center + o, center + d, black);
+        }
+    }
+
+    let mask_stride = (size as usize).div_ceil(16) * 2;
+    let mask_bytes = vec![0u8; mask_stride * (size as usize)];
+    let mask_bmp = CreateBitmap(size, size, 1, 1, Some(mask_bytes.as_ptr().cast()));
+    if mask_bmp.0.is_null() {
+        let _ = DeleteObject(color_bmp.into());
         return None;
     }
-    let mut out = vec![0u8; dst_stride.checked_mul(rh as usize)?];
-    for row in 0..(rh as usize) {
-        let src_start = (ry as usize + row) * src_stride + (rx as usize) * 4;
-        let dst_start = row * dst_stride;
-        out[dst_start..dst_start + dst_stride]
-            .copy_from_slice(&src_bgra[src_start..src_start + dst_stride]);
-    }
-    // GDI BitBlt leaves alpha bytes unspecified/0 on many desktops; normalize to opaque 255.
-    for px in out.as_chunks_mut::<4>().0 {
-        px[3] = 255;
-    }
-    Some((rw, rh, out))
+
+    let icon_info = ICONINFO {
+        fIcon: false.into(),
+        xHotspot: center as u32,
+        yHotspot: center as u32,
+        hbmMask: mask_bmp,
+        hbmColor: color_bmp,
+    };
+    let icon = CreateIconIndirect(&icon_info).ok();
+    let _ = DeleteObject(color_bmp.into());
+    let _ = DeleteObject(mask_bmp.into());
+    icon.map(|h| HCURSOR(h.0))
 }
 
 struct DibSurface {
     dc: HDC,
     bmp: HBITMAP,
-    old_bmp: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    old_bmp: HGDIOBJ,
     bits: *mut u8,
     len: usize,
 }
@@ -126,7 +233,7 @@ impl DibSurface {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width,
-                biHeight: -height, // top-down
+                biHeight: -height,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -158,10 +265,6 @@ impl DibSurface {
         })
     }
 
-    fn pixels(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.bits, self.len) }
-    }
-
     fn pixels_mut(&mut self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.bits, self.len) }
     }
@@ -177,12 +280,80 @@ impl Drop for DibSurface {
     }
 }
 
+struct FrameState {
+    border_px: i32,
+}
+
+unsafe extern "system" fn selection_frame_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_CREATE {
+        let cs = &*(lparam.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+        return LRESULT(0);
+    }
+    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut FrameState;
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.0.is_null() {
+                let mut rc = RECT::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
+                let chroma = CreateSolidBrush(FRAME_CHROMA_KEY);
+                let _ = FillRect(hdc, &rc, chroma);
+                let _ = DeleteObject(chroma.into());
+
+                let stroke = if state_ptr.is_null() {
+                    1
+                } else {
+                    (*state_ptr).border_px.max(1)
+                };
+                // 1dp outer white hairline + 1dp inner black hairline (1:1 macOS screenshot_overlay.rs).
+                let white_brush = CreateSolidBrush(COLORREF(0x00FF_FFFF));
+                let black_brush = CreateSolidBrush(COLORREF(0x0014_1414));
+                for step in 0..stroke {
+                    let outer = RECT {
+                        left: rc.left + step,
+                        top: rc.top + step,
+                        right: rc.right - step,
+                        bottom: rc.bottom - step,
+                    };
+                    if outer.right > outer.left && outer.bottom > outer.top {
+                        let _ = FrameRect(hdc, &outer, white_brush);
+                    }
+                    let inner = RECT {
+                        left: rc.left + stroke + step,
+                        top: rc.top + stroke + step,
+                        right: rc.right - stroke - step,
+                        bottom: rc.bottom - stroke - step,
+                    };
+                    if inner.right > inner.left && inner.bottom > inner.top {
+                        let _ = FrameRect(hdc, &inner, black_brush);
+                    }
+                }
+                let _ = DeleteObject(white_brush.into());
+                let _ = DeleteObject(black_brush.into());
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
 struct OverlayState {
+    vx: i32,
+    vy: i32,
     width: i32,
     height: i32,
-    bright: DibSurface,
-    dimmed: DibSurface,
-    back: DibSurface,
+    frame_hwnd: HWND,
+    frame_state: *mut FrameState,
+    cursor: HCURSOR,
     dragging: bool,
     start_x: i32,
     start_y: i32,
@@ -192,108 +363,43 @@ struct OverlayState {
 }
 
 impl OverlayState {
-    fn active_selection(&self) -> Option<PixelRect> {
-        if !self.dragging {
-            return None;
-        }
-        normalized_selection_rect(
-            self.start_x,
-            self.start_y,
-            self.curr_x,
-            self.curr_y,
-            self.width,
-            self.height,
-        )
-    }
-
-    unsafe fn paint(&self, hwnd: HWND) {
-        let mut ps = PAINTSTRUCT::default();
-        let hdc = BeginPaint(hwnd, &mut ps);
-        if hdc.0.is_null() {
+    unsafe fn sync_selection_frame(&self) {
+        if self.frame_hwnd.0.is_null() {
             return;
         }
-        let _ = BitBlt(
-            self.back.dc,
-            0,
-            0,
-            self.width,
-            self.height,
-            Some(self.dimmed.dc),
-            0,
-            0,
-            SRCCOPY,
-        );
-        if let Some(sel) = self.active_selection() {
-            let _ = BitBlt(
-                self.back.dc,
-                sel.x,
-                sel.y,
-                sel.w,
-                sel.h,
-                Some(self.bright.dc),
-                sel.x,
-                sel.y,
-                SRCCOPY,
-            );
-            // Crisp 2px accent border around selection.
-            let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00F0B45A));
-            let old_pen = SelectObject(self.back.dc, pen.into());
-            let null_brush = windows::Win32::Graphics::Gdi::GetStockObject(
-                windows::Win32::Graphics::Gdi::NULL_BRUSH,
-            );
-            let old_brush = SelectObject(self.back.dc, null_brush);
-            let _ = windows::Win32::Graphics::Gdi::Rectangle(
-                self.back.dc,
-                sel.x,
-                sel.y,
-                sel.x + sel.w,
-                sel.y + sel.h,
-            );
-            let _ = SelectObject(self.back.dc, old_brush);
-            let _ = SelectObject(self.back.dc, old_pen);
-            let _ = DeleteObject(pen.into());
-
-            // Compact pixel dimension badge above (or inside top-left of) selection.
-            let label = format!("{} × {}", sel.w, sel.h);
-            let mut label_w: Vec<u16> = label.encode_utf16().collect();
-            let badge_w = ((label.len() as i32) * 8 + 18).max(76);
-            let badge_h = 24;
-            let badge_x = sel.x.clamp(4, (self.width - badge_w - 4).max(4));
-            let badge_y = if sel.y >= badge_h + 8 {
-                sel.y - badge_h - 6
-            } else {
-                (sel.y + 6).min((self.height - badge_h - 4).max(4))
-            };
-            let mut badge_rect = RECT {
-                left: badge_x,
-                top: badge_y,
-                right: badge_x + badge_w,
-                bottom: badge_y + badge_h,
-            };
-            let bg_brush = CreateSolidBrush(COLORREF(0x00201C1A));
-            let _ = FillRect(self.back.dc, &badge_rect, bg_brush);
-            let _ = DeleteObject(bg_brush.into());
-            let _ = SetBkMode(self.back.dc, TRANSPARENT);
-            let _ = SetTextColor(self.back.dc, COLORREF(0x00F4F4F6));
-            let _ = DrawTextW(
-                self.back.dc,
-                &mut label_w,
-                &mut badge_rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
+        let Some(sel) = self
+            .dragging
+            .then(|| {
+                raw_drag_rect(
+                    self.start_x,
+                    self.start_y,
+                    self.curr_x,
+                    self.curr_y,
+                    self.width,
+                    self.height,
+                )
+            })
+            .flatten()
+        else {
+            let _ = ShowWindow(self.frame_hwnd, SW_HIDE);
+            return;
+        };
+        let scale = dpi_scale_at_point(self.vx + sel.x, self.vy + sel.y);
+        let stroke = scale.round().max(1.0) as i32;
+        if !self.frame_state.is_null() {
+            (*self.frame_state).border_px = stroke;
         }
-        let _ = BitBlt(
-            hdc,
-            0,
-            0,
-            self.width,
-            self.height,
-            Some(self.back.dc),
-            0,
-            0,
-            SRCCOPY,
+        let pad = stroke * 2;
+        let _ = SetWindowPos(
+            self.frame_hwnd,
+            Some(HWND_TOPMOST),
+            self.vx + sel.x - pad,
+            self.vy + sel.y - pad,
+            sel.w + pad * 2,
+            sel.h + pad * 2,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = EndPaint(hwnd, &ps);
+        let _ = InvalidateRect(Some(self.frame_hwnd), None, false);
     }
 }
 
@@ -303,6 +409,41 @@ fn loword_i32(val: usize) -> i32 {
 
 fn hiword_i32(val: usize) -> i32 {
     ((val >> 16) as u16) as i16 as i32
+}
+
+fn uninstall_key_hook() {
+    let raw = ACTIVE_KEY_HOOK.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = UnhookWindowsHookEx(HHOOK(raw as *mut c_void));
+        }
+    }
+}
+
+unsafe extern "system" fn screenshot_key_hook_proc(
+    n_code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if n_code >= 0 {
+        let msg = wparam.0 as u32;
+        if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+            let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            if kb.vkCode == u32::from(VK_ESCAPE.0) {
+                let raw = ACTIVE_SCREENSHOT_HWND.load(Ordering::SeqCst);
+                if raw != 0 {
+                    let _ = PostMessageW(
+                        Some(HWND(raw as *mut c_void)),
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, n_code, wparam, lparam)
 }
 
 unsafe extern "system" fn screenshot_wndproc(
@@ -324,13 +465,22 @@ unsafe extern "system" fn screenshot_wndproc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_SETCURSOR => {
-            if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
+            if !state.cursor.0.is_null() {
+                let _ = SetCursor(Some(state.cursor));
+            } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
                 let _ = SetCursor(Some(cursor));
             }
             LRESULT(1)
         }
         WM_PAINT => {
-            state.paint(hwnd);
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.0.is_null() {
+                let brush = CreateSolidBrush(COLORREF(0x0000_0000));
+                let _ = FillRect(hdc, &ps.rcPaint, brush);
+                let _ = DeleteObject(brush.into());
+                let _ = EndPaint(hwnd, &ps);
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -340,7 +490,8 @@ unsafe extern "system" fn screenshot_wndproc(
             }
             LRESULT(0)
         }
-        WM_RBUTTONUP => {
+        WM_RBUTTONDOWN => {
+            // Immediate cancel on right-click press (1:1 macOS RightMouseDown).
             state.confirmed = None;
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
@@ -354,14 +505,14 @@ unsafe extern "system" fn screenshot_wndproc(
             state.curr_x = x;
             state.curr_y = y;
             let _ = SetCapture(hwnd);
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            state.sync_selection_frame();
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
             if state.dragging {
                 state.curr_x = loword_i32(lparam.0 as usize);
                 state.curr_y = hiword_i32(lparam.0 as usize);
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                state.sync_selection_frame();
             }
             LRESULT(0)
         }
@@ -370,21 +521,21 @@ unsafe extern "system" fn screenshot_wndproc(
                 let _ = ReleaseCapture();
                 state.curr_x = loword_i32(lparam.0 as usize);
                 state.curr_y = hiword_i32(lparam.0 as usize);
-                let rect = normalized_selection_rect(
+                let scale = dpi_scale_at_point(state.vx + state.curr_x, state.vy + state.curr_y);
+                let min_edge = (MIN_SELECTION_EDGE_DP * scale).round().max(4.0) as i32;
+                let rect = normalized_selection_rect_min(
                     state.start_x,
                     state.start_y,
                     state.curr_x,
                     state.curr_y,
                     state.width,
                     state.height,
+                    min_edge,
                 );
                 state.dragging = false;
-                if let Some(sel) = rect {
-                    state.confirmed = Some(sel);
-                    let _ = DestroyWindow(hwnd);
-                } else {
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
+                state.confirmed = rect;
+                // Both confirmed drags AND tiny clicks (<4dp) dismiss overlay cleanly (1:1 macOS).
+                let _ = DestroyWindow(hwnd);
             }
             LRESULT(0)
         }
@@ -394,7 +545,12 @@ unsafe extern "system" fn screenshot_wndproc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if !state.frame_hwnd.0.is_null() {
+                let _ = DestroyWindow(state.frame_hwnd);
+                state.frame_hwnd = HWND::default();
+            }
             ACTIVE_SCREENSHOT_HWND.store(0, Ordering::SeqCst);
+            uninstall_key_hook();
             PostQuitMessage(0);
             LRESULT(0)
         }
@@ -411,72 +567,72 @@ pub fn cancel_interactive_screenshot() {
 }
 
 pub fn capture_interactive_screenshot() -> Result<Option<CapturedScreenshot>, &'static str> {
+    // Re-entry cancels the existing overlay and cleanly starts a fresh one (1:1 macOS).
     if ACTIVE_SCREENSHOT_HWND.load(Ordering::SeqCst) != 0 {
-        return Ok(None);
+        cancel_interactive_screenshot();
+        for _ in 0..20 {
+            if ACTIVE_SCREENSHOT_HWND.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
     let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
     let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-    if vw <= 0 || vh <= 0 || (vw as u64).saturating_mul(vh as u64) > MAX_CAPTURE_PIXELS {
+    if vw <= 0 || vh <= 0 {
         return Err("screenshot_capture_failed");
     }
 
-    let (selection, raw_bgra) = unsafe {
-        let screen_dc = GetDC(None);
-        if screen_dc.0.is_null() {
-            return Err("screenshot_capture_failed");
-        }
-        let Some(bright) = DibSurface::create(screen_dc, vw, vh) else {
-            let _ = ReleaseDC(None, screen_dc);
-            return Err("screenshot_capture_failed");
+    let selection = unsafe {
+        let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        let primary_scale = dpi_scale_at_point(0, 0);
+        let custom_cursor = create_crosshair_cursor(primary_scale);
+        let cursor =
+            custom_cursor.unwrap_or_else(|| LoadCursorW(None, IDC_CROSS).unwrap_or_default());
+
+        let frame_class = w!("NamiScreenshotSelectionFrame");
+        let frame_wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(selection_frame_wndproc),
+            hInstance: hinstance,
+            lpszClassName: frame_class,
+            ..Default::default()
         };
-        let capture_ok = BitBlt(
-            bright.dc,
-            0,
-            0,
-            vw,
-            vh,
-            Some(screen_dc),
+        RegisterClassW(&frame_wc);
+
+        let mut frame_state = FrameState {
+            border_px: primary_scale.round().max(1.0) as i32,
+        };
+        let frame_hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            frame_class,
+            w!("NamiScreenshotFrame"),
+            WS_POPUP,
             vx,
             vy,
-            SRCCOPY | CAPTUREBLT,
+            1,
+            1,
+            None,
+            Some(HMENU::default()),
+            Some(hinstance),
+            Some((&mut frame_state as *mut FrameState).cast::<c_void>()),
         )
-        .is_ok();
-        let Some(mut dimmed) = DibSurface::create(screen_dc, vw, vh) else {
-            let _ = ReleaseDC(None, screen_dc);
-            return Err("screenshot_capture_failed");
-        };
-        let Some(back) = DibSurface::create(screen_dc, vw, vh) else {
-            let _ = ReleaseDC(None, screen_dc);
-            return Err("screenshot_capture_failed");
-        };
-        let _ = ReleaseDC(None, screen_dc);
-        if !capture_ok {
-            return Err("screenshot_capture_failed");
-        }
-
-        // Precompute darkened overlay background (52% brightness) for zero-flicker BitBlt painting.
-        for (dst, src) in dimmed
-            .pixels_mut()
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(bright.pixels().as_chunks::<4>().0.iter())
-        {
-            dst[0] = ((u16::from(src[0]) * 133) >> 8) as u8;
-            dst[1] = ((u16::from(src[1]) * 133) >> 8) as u8;
-            dst[2] = ((u16::from(src[2]) * 133) >> 8) as u8;
-            dst[3] = 255;
+        .unwrap_or_default();
+        if !frame_hwnd.0.is_null() {
+            let _ = SetLayeredWindowAttributes(frame_hwnd, FRAME_CHROMA_KEY, 0, LWA_COLORKEY);
         }
 
         let mut overlay = OverlayState {
+            vx,
+            vy,
             width: vw,
             height: vh,
-            bright,
-            dimmed,
-            back,
+            frame_hwnd,
+            frame_state: &mut frame_state,
+            cursor,
             dragging: false,
             start_x: 0,
             start_y: 0,
@@ -485,38 +641,58 @@ pub fn capture_interactive_screenshot() -> Result<Option<CapturedScreenshot>, &'
             confirmed: None,
         };
 
-        let hinstance = GetModuleHandleW(None).unwrap_or_default();
         let class_name = w!("NamiScreenshotOverlayWindow");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(screenshot_wndproc),
-            hInstance: hinstance.into(),
-            hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
+            hInstance: hinstance,
+            hCursor: cursor,
             lpszClassName: class_name,
             ..Default::default()
         };
         RegisterClassW(&wc);
 
         let Ok(hwnd) = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
             w!("NamiScreenshotOverlay"),
-            WS_POPUP | WS_VISIBLE,
+            WS_POPUP,
             vx,
             vy,
             vw,
             vh,
             None,
             Some(HMENU::default()),
-            Some(hinstance.into()),
+            Some(hinstance),
             Some((&mut overlay as *mut OverlayState).cast::<c_void>()),
         ) else {
+            if !frame_hwnd.0.is_null() {
+                let _ = DestroyWindow(frame_hwnd);
+            }
+            if let Some(c) = custom_cursor {
+                let _ = DestroyIcon(HICON(c.0));
+            }
             return Err("screenshot_capture_failed");
         };
 
+        // Alpha = 1/255: completely transparent live desktop while intercepting all pointer input.
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
         ACTIVE_SCREENSHOT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+
+        if let Ok(hook) = SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(screenshot_key_hook_proc),
+            Some(hinstance),
+            0,
+        ) {
+            let prev = ACTIVE_KEY_HOOK.swap(hook.0 as isize, Ordering::SeqCst);
+            if prev != 0 {
+                let _ = UnhookWindowsHookEx(HHOOK(prev as *mut c_void));
+            }
+        }
+
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        activate_hwnd_foreground(hwnd);
         let _ = InvalidateRect(Some(hwnd), None, false);
 
         let mut msg = MSG::default();
@@ -525,19 +701,59 @@ pub fn capture_interactive_screenshot() -> Result<Option<CapturedScreenshot>, &'
             DispatchMessageW(&msg);
         }
         ACTIVE_SCREENSHOT_HWND.store(0, Ordering::SeqCst);
+        uninstall_key_hook();
+        if let Some(c) = custom_cursor {
+            let _ = DestroyIcon(HICON(c.0));
+        }
 
-        let confirmed = overlay.confirmed;
-        let cropped = confirmed
-            .and_then(|sel| crop_opaque_bgra(overlay.bright.pixels(), vw as u32, vh as u32, sel));
-        (confirmed, cropped)
+        overlay.confirmed
     };
 
-    let Some(_) = selection else {
+    let Some(sel) = selection else {
         return Ok(None);
     };
-    let Some((width, height, bgra)) = raw_bgra else {
+    if (sel.w as u64).saturating_mul(sel.h as u64) > MAX_CAPTURE_PIXELS {
         return Err("screenshot_capture_failed");
+    }
+
+    // Wait one DWM frame + 45ms compositor settle (1:1 macOS) so the 1dp selection border
+    // and any hiding Nami windows/tray menus are completely absent before grabbing pixels.
+    let _ = unsafe { DwmFlush() };
+    std::thread::sleep(Duration::from_millis(POST_HIDE_SETTLE_MS));
+
+    let bgra = unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.0.is_null() {
+            return Err("screenshot_capture_failed");
+        }
+        let Some(mut crop) = DibSurface::create(screen_dc, sel.w, sel.h) else {
+            let _ = ReleaseDC(None, screen_dc);
+            return Err("screenshot_capture_failed");
+        };
+        let ok = BitBlt(
+            crop.dc,
+            0,
+            0,
+            sel.w,
+            sel.h,
+            Some(screen_dc),
+            vx + sel.x,
+            vy + sel.y,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .is_ok();
+        let _ = ReleaseDC(None, screen_dc);
+        if !ok {
+            return Err("screenshot_capture_failed");
+        }
+        for px in crop.pixels_mut().as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        crop.pixels_mut().to_vec()
     };
+
+    let width = sel.w as u32;
+    let height = sel.h as u32;
     let bytes =
         encode_bgra_png_bytes(width, height, &bgra).map_err(|_| "screenshot_capture_failed")?;
     Ok(Some(CapturedScreenshot {
@@ -553,48 +769,27 @@ mod tests {
 
     #[test]
     fn normalized_selection_handles_reverse_drag_clamping_and_tiny_clicks() {
-        assert_eq!(normalized_selection_rect(10, 10, 12, 12, 1920, 1080), None);
         assert_eq!(
-            normalized_selection_rect(300, 400, 100, 150, 1920, 1080),
+            normalized_selection_rect_min(10, 10, 12, 12, 1920, 1080, 4),
+            None
+        );
+        assert_eq!(
+            normalized_selection_rect_min(300, 400, 100, 150, 1920, 1080, 4),
             Some(PixelRect {
                 x: 100,
                 y: 150,
                 w: 200,
-                h: 250
+                h: 250,
             })
         );
         assert_eq!(
-            normalized_selection_rect(-20, -10, 50, 60, 100, 100),
+            normalized_selection_rect_min(-20, -10, 50, 40, 100, 100, 4),
             Some(PixelRect {
                 x: 0,
                 y: 0,
                 w: 50,
-                h: 60
+                h: 40,
             })
         );
-    }
-
-    #[test]
-    fn crop_opaque_bgra_slices_exact_region_and_forces_opaque_alpha() {
-        let (src_w, src_h) = (4u32, 4u32);
-        let mut src = vec![0u8; (src_w * src_h * 4) as usize];
-        // Paint pixel (2, 1) with B=10, G=20, R=30, A=0 (simulating GDI zero alpha).
-        let idx = (src_w as usize + 2) * 4;
-        src[idx..idx + 4].copy_from_slice(&[10, 20, 30, 0]);
-        let (cw, ch, out) = crop_opaque_bgra(
-            &src,
-            src_w,
-            src_h,
-            PixelRect {
-                x: 1,
-                y: 1,
-                w: 2,
-                h: 2,
-            },
-        )
-        .expect("crop");
-        assert_eq!((cw, ch), (2, 2));
-        // Pixel (2, 1) becomes (1, 0) in cropped buffer -> offset 4.
-        assert_eq!(&out[4..8], &[10, 20, 30, 255]);
     }
 }

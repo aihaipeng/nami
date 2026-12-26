@@ -410,6 +410,8 @@ pub async fn translation_shortcut_capture(
     on_main(&app, move |app| {
         #[cfg(target_os = "macos")]
         crate::shortcut_capture::set_active(&app, active);
+        #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+        crate::platform::set_shortcut_capture_active(active);
         app.state::<AppState>()
             .shortcuts_suspended
             .store(active, Ordering::SeqCst);

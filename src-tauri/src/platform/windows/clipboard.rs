@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -63,6 +63,7 @@ static WAKE_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static LISTENER_STARTED: OnceLock<()> = OnceLock::new();
 static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
 static ACTIVATION_EPOCH: AtomicU64 = AtomicU64::new(1);
+static CLIPBOARD_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 
 pub fn activation_epoch() -> u64 {
     ACTIVATION_EPOCH.load(Ordering::Acquire)
@@ -71,13 +72,16 @@ pub fn activation_epoch() -> u64 {
 unsafe extern "system" fn foreground_event_proc(
     _hook: HWINEVENTHOOK,
     _event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _id_object: i32,
     _id_child: i32,
     _event_thread: u32,
     _event_time: u32,
 ) {
-    ACTIVATION_EPOCH.fetch_add(1, Ordering::Release);
+    if !super::target_and_paste::consume_expected_foreground_activation(hwnd) {
+        ACTIVATION_EPOCH.fetch_add(1, Ordering::Release);
+    }
+    super::target_and_paste::record_foreground_hwnd(hwnd);
 }
 
 fn observer_slot() -> &'static Mutex<Option<ClipboardObserver>> {
@@ -126,6 +130,15 @@ pub(crate) fn ensure_single_instance_or_activate() -> bool {
             let _ = windows::Win32::Foundation::CloseHandle(mutex);
             if let Ok(hwnd) = FindWindowW(w!("NamiClipboardListenerWindow"), PCWSTR::null()) {
                 if !hwnd.0.is_null() {
+                    let mut pid = 0u32;
+                    let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                        hwnd,
+                        Some(&mut pid),
+                    );
+                    if pid != 0 {
+                        let _ =
+                            windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+                    }
                     let _ = PostMessageW(Some(hwnd), WM_APP_REOPEN, WPARAM(0), LPARAM(0));
                 }
             }
@@ -254,6 +267,8 @@ fn run_clipboard_listener_loop() {
         if AddClipboardFormatListener(hwnd).is_err() {
             return;
         }
+        CLIPBOARD_OWNER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        super::target_and_paste::record_foreground_hwnd(GetForegroundWindow());
         let fg_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -280,16 +295,21 @@ fn run_clipboard_listener_loop() {
         if !fg_hook.0.is_null() {
             let _ = UnhookWinEvent(fg_hook);
         }
+        CLIPBOARD_OWNER_HWND.store(0, Ordering::SeqCst);
     }
 }
 
-struct ClipboardGuard;
+struct ClipboardGuard {
+    owner: Option<HWND>,
+}
 
 impl ClipboardGuard {
     fn open() -> Result<Self, &'static str> {
+        let raw_owner = CLIPBOARD_OWNER_HWND.load(Ordering::SeqCst);
+        let owner = (raw_owner != 0).then_some(HWND(raw_owner as *mut std::ffi::c_void));
         for attempt in 0..OPEN_CLIPBOARD_RETRIES {
-            if unsafe { OpenClipboard(None) }.is_ok() {
-                return Ok(Self);
+            if unsafe { OpenClipboard(owner) }.is_ok() {
+                return Ok(Self { owner });
             }
             if attempt + 1 < OPEN_CLIPBOARD_RETRIES {
                 std::thread::sleep(OPEN_CLIPBOARD_RETRY_DELAY);
@@ -505,7 +525,7 @@ pub(crate) fn format_cf_html(html: &[u8]) -> Vec<u8> {
 }
 
 /// Wraps raw Windows `CF_DIB` / `CF_DIBV5` bytes with a 14-byte `BITMAPFILEHEADER` so WIC can decode it.
-fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() < 40 {
         return None;
     }
@@ -876,69 +896,152 @@ fn set_clipboard_hdrop(paths: &[String]) -> Result<(), &'static str> {
 }
 
 pub fn write_text(text: &str) -> Result<i64, (&'static str, Option<i64>)> {
-    let _guard = ClipboardGuard::open().map_err(|e| (e, None))?;
-    unsafe { EmptyClipboard() }.map_err(|_| ("clipboard_write", None))?;
-    set_clipboard_unicode(text).map_err(|e| (e, None))?;
-    Ok(clipboard_version())
+    let owner = {
+        let guard = ClipboardGuard::open().map_err(|e| (e, None))?;
+        unsafe { EmptyClipboard() }.map_err(|_| ("clipboard_write", None))?;
+        set_clipboard_unicode(text).map_err(|e| (e, None))?;
+        guard.owner
+    };
+    let version = clipboard_version();
+    if let Some(expected_owner) = owner {
+        if let Ok(actual_owner) = unsafe { GetClipboardOwner() } {
+            if actual_owner != expected_owner {
+                return Err(("clipboard_changed", Some(version)));
+            }
+        }
+    }
+    Ok(version)
 }
 
 pub fn write_clipboard(payload: &ClipboardPayload) -> Result<i64, (&'static str, Option<i64>)> {
     write_clipboard_preverified(payload)
 }
 
+fn write_image_formats_open(bytes: &[u8]) -> Result<(), &'static str> {
+    let png = if super::super::clipboard_common::png_bytes(bytes) {
+        bytes.to_vec()
+    } else {
+        encode_image_to_png_via_wic(bytes).ok_or("clipboard_image_format")?
+    };
+    set_clipboard_bytes(format_png(), &png)?;
+    if let Some(dib) = encode_image_to_dib_via_wic(&png) {
+        set_clipboard_bytes(u32::from(CF_DIB.0), &dib)?;
+    }
+    Ok(())
+}
+
 pub fn write_clipboard_preverified(
     payload: &ClipboardPayload,
 ) -> Result<i64, (&'static str, Option<i64>)> {
-    let _guard = ClipboardGuard::open().map_err(|e| (e, None))?;
-    unsafe { EmptyClipboard() }.map_err(|_| ("clipboard_write", None))?;
-    match payload {
-        ClipboardPayload::Text(text) => {
-            set_clipboard_unicode(text).map_err(|e| (e, None))?;
-        }
-        ClipboardPayload::RichText { text, formatting } => {
-            set_clipboard_unicode(text).map_err(|e| (e, None))?;
-            if let Some(html) = &formatting.html {
-                let cf_html = format_cf_html(html);
-                let _ = set_clipboard_bytes(format_html(), &cf_html);
+    let owner = {
+        let guard = ClipboardGuard::open().map_err(|e| (e, None))?;
+        unsafe { EmptyClipboard() }.map_err(|_| ("clipboard_write", None))?;
+        match payload {
+            ClipboardPayload::Text(text) => {
+                set_clipboard_unicode(text).map_err(|e| (e, None))?;
             }
-            if let Some(rtf) = &formatting.rtf {
-                let mut nul_terminated = rtf.clone();
-                if nul_terminated.last() != Some(&0) {
-                    nul_terminated.push(0);
+            ClipboardPayload::RichText { text, formatting } => {
+                set_clipboard_unicode(text).map_err(|e| (e, None))?;
+                if let Some(html) = &formatting.html {
+                    let cf_html = format_cf_html(html);
+                    set_clipboard_bytes(format_html(), &cf_html).map_err(|e| (e, None))?;
                 }
-                let _ = set_clipboard_bytes(format_rtf(), &nul_terminated);
+                if let Some(rtf) = &formatting.rtf {
+                    let mut nul_terminated = rtf.clone();
+                    if nul_terminated.last() != Some(&0) {
+                        nul_terminated.push(0);
+                    }
+                    set_clipboard_bytes(format_rtf(), &nul_terminated).map_err(|e| (e, None))?;
+                }
+            }
+            ClipboardPayload::Image { bytes, .. }
+            | ClipboardPayload::FilesImage {
+                bytes,
+                image_fallback: true,
+                ..
+            } => {
+                write_image_formats_open(bytes).map_err(|e| (e, None))?;
+            }
+            ClipboardPayload::FilesImage {
+                paths,
+                bytes,
+                image_fallback: false,
+                ..
+            } => {
+                // Mirror macOS: write both CF_HDROP (file paste) and PNG/CF_DIB (image paste)
+                // so Explorer receives the file while bitmap-only apps receive the image pixels.
+                set_clipboard_hdrop(paths).map_err(|e| (e, None))?;
+                if !bytes.is_empty() {
+                    let _ = write_image_formats_open(bytes);
+                }
+            }
+            ClipboardPayload::Files(paths) => {
+                set_clipboard_hdrop(paths).map_err(|e| (e, None))?;
             }
         }
-        ClipboardPayload::Image { bytes, .. }
-        | ClipboardPayload::FilesImage {
-            bytes,
-            image_fallback: true,
-            ..
-        } => {
-            let png = if super::super::clipboard_common::png_bytes(bytes) {
-                bytes.clone()
-            } else {
-                encode_image_to_png_via_wic(bytes).unwrap_or_else(|| bytes.clone())
-            };
-            set_clipboard_bytes(format_png(), &png).map_err(|e| (e, None))?;
-            if let Some(dib) = encode_image_to_dib_via_wic(&png) {
-                let _ = set_clipboard_bytes(u32::from(CF_DIB.0), &dib);
+        guard.owner
+    };
+    // Read sequence number after CloseClipboard() so synthesized text/DIB formats
+    // (CF_LOCALE/CF_TEXT/CF_OEMTEXT, CF_BITMAP/CF_DIBV5) are reflected in version.
+    let version = clipboard_version();
+    if let Some(expected_owner) = owner {
+        if let Ok(actual_owner) = unsafe { GetClipboardOwner() } {
+            if actual_owner != expected_owner {
+                return Err(("clipboard_changed", Some(version)));
             }
-        }
-        ClipboardPayload::Files(paths)
-        | ClipboardPayload::FilesImage {
-            paths,
-            image_fallback: false,
-            ..
-        } => {
-            set_clipboard_hdrop(paths).map_err(|e| (e, None))?;
         }
     }
-    Ok(clipboard_version())
+    Ok(version)
 }
 
+/// Pre-transcodes non-PNG image payloads to PNG on the calling worker thread so
+/// `export_png` succeeds for JPEG/WebP/TIFF drag-outs and main-thread clipboard writes
+/// never stall on WIC decoding/encoding.
 pub fn prepare_image_paste(payload: ClipboardPayload) -> ClipboardPayload {
-    payload
+    match payload {
+        ClipboardPayload::Image { bytes, extension } => {
+            if super::super::clipboard_common::png_bytes(&bytes) {
+                ClipboardPayload::Image { bytes, extension }
+            } else if let Some(png) = encode_image_to_png_via_wic(&bytes) {
+                ClipboardPayload::Image {
+                    bytes: png,
+                    extension: "png".into(),
+                }
+            } else {
+                ClipboardPayload::Image { bytes, extension }
+            }
+        }
+        ClipboardPayload::FilesImage {
+            paths,
+            bytes,
+            extension,
+            image_fallback,
+        } => {
+            if bytes.is_empty() || super::super::clipboard_common::png_bytes(&bytes) {
+                ClipboardPayload::FilesImage {
+                    paths,
+                    bytes,
+                    extension,
+                    image_fallback,
+                }
+            } else if let Some(png) = encode_image_to_png_via_wic(&bytes) {
+                ClipboardPayload::FilesImage {
+                    paths,
+                    bytes: png,
+                    extension: "png".into(),
+                    image_fallback,
+                }
+            } else {
+                ClipboardPayload::FilesImage {
+                    paths,
+                    bytes,
+                    extension,
+                    image_fallback,
+                }
+            }
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]

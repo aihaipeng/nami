@@ -2,42 +2,71 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nami::model::{
     clamp_window_origin, AppearanceMode, PlacementAnchor, ScreenPoint, ScreenRect,
     WindowPositionMode,
 };
 use webview2_com_sys::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Controller, ICoreWebView2_19, ICoreWebView2_3,
+    ICoreWebView2, ICoreWebView2Controller, ICoreWebView2ProcessFailedEventArgs,
+    ICoreWebView2ProcessFailedEventHandler, ICoreWebView2ProcessFailedEventHandler_Impl,
+    ICoreWebView2Settings3, ICoreWebView2_19, ICoreWebView2_3,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
 };
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::core::{s, w, Interface, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMSBT_NONE,
     DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC,
-    DeleteObject, EndPaint, GetDC, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ReleaseDC,
-    SelectObject, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+    BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush,
+    DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW, InvalidateRect,
+    MonitorFromPoint, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Memory::{
+    CreateMemoryResourceNotification, LowMemoryResourceNotification,
 };
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, WaitForSingleObject, INFINITE,
+};
+use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowExW, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IsChild, IsWindowVisible,
-    SetForegroundWindow, SetWindowPos, GUITHREADINFO, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, WM_ERASEBKGND, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY,
-    WM_PAINT, WM_SETFOCUS, WM_WINDOWPOSCHANGED, WVR_ALIGNRIGHT, WVR_ALIGNTOP,
+    BringWindowToTop, FindWindowExW, GetClientRect, GetCursor, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, IsChild, IsWindowVisible,
+    SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, GUITHREADINFO,
+    HCURSOR, SC_KEYMENU, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_ACTIVATEAPP, WM_DPICHANGED, WM_ENTERSIZEMOVE,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_MOUSEMOVE, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
+    WVR_ALIGNRIGHT, WVR_ALIGNTOP,
 };
+
+static SHORTCUT_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Enables/disables blocking `WM_SYSCOMMAND(SC_KEYMENU)` on Nami windows while
+/// the Settings shortcut recorder is actively capturing keys (so Alt / F10 never
+/// activate the Windows system menu and blur the recorder).
+pub(crate) fn set_shortcut_capture_active(active: bool) {
+    SHORTCUT_CAPTURE_ACTIVE.store(active, Ordering::SeqCst);
+}
 
 fn wide_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -70,8 +99,8 @@ pub(crate) fn system_uses_dark_theme() -> bool {
     read_personalize_dword("AppsUseLightTheme", 1) == 0
 }
 
-pub(crate) fn system_taskbar_uses_light_theme() -> bool {
-    read_personalize_dword("SystemUsesLightTheme", 0) != 0
+pub(crate) fn system_transparency_enabled() -> bool {
+    read_personalize_dword("EnableTransparency", 1) != 0
 }
 
 pub(crate) fn resolve_dark_appearance(mode: AppearanceMode) -> bool {
@@ -82,20 +111,134 @@ pub(crate) fn resolve_dark_appearance(mode: AppearanceMode) -> bool {
     }
 }
 
+/// Queries Windows' "Animation effects" accessibility setting (`SPI_GETCLIENTAREAANIMATION`).
+/// Returns `true` when the user has disabled system animations (mirrors macOS `reduce_motion`).
+pub(crate) fn reduce_motion() -> bool {
+    let mut enabled: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut i32).cast::<c_void>()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && enabled == 0
+}
+
+/// Returns whether the logical primary mouse button is physically pressed,
+/// honoring Windows' left-handed button swap (`SM_SWAPBUTTON`).
+pub(crate) fn primary_mouse_button_down() -> bool {
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(i32::from(vk.0)) as u16 & 0x8000) != 0
+    }
+}
+
 fn hwnd_of(window: &tauri::Window) -> Option<HWND> {
     let raw = window.hwnd().ok()?;
     Some(HWND(raw.0))
 }
 
 /// Returns whether DWM Acrylic backdrop should be active on Windows floating windows.
-/// Disabled when a custom wallpaper is active or opacity is 100%, matching macOS vibrancy occlusion.
+/// Disabled when a custom wallpaper is active, opacity is 100%, or Windows transparency
+/// effects are turned off — matching macOS vibrancy occlusion & reduced-transparency.
 pub(crate) fn should_use_acrylic_backdrop(has_wallpaper: bool, opacity: u8) -> bool {
-    !has_wallpaper
+    should_use_acrylic_backdrop_with_system(has_wallpaper, opacity, system_transparency_enabled())
+}
+
+pub(crate) fn should_use_acrylic_backdrop_with_system(
+    has_wallpaper: bool,
+    opacity: u8,
+    transparency_enabled: bool,
+) -> bool {
+    transparency_enabled
+        && !has_wallpaper
         && nami::theme::normalize_window_opacity(opacity) < nami::theme::MAX_WINDOW_OPACITY
 }
 
-/// Applies native Windows 11 rounded corners, immersive dark mode, and Acrylic backdrop
-/// to a frameless floating window (`clipboard` / `translation`).
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut c_void,
+    cb_data: usize,
+}
+
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+const WCA_ACCENT_POLICY: u32 = 19;
+const ACCENT_DISABLED: u32 = 0;
+const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+fn set_window_composition_attribute_fn() -> Option<SetWindowCompositionAttributeFn> {
+    static FN_PTR: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
+    *FN_PTR.get_or_init(|| unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let proc = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            SetWindowCompositionAttributeFn,
+        >(proc))
+    })
+}
+
+unsafe fn apply_active_acrylic_accent(hwnd: HWND, enable: bool) -> bool {
+    let Some(set_wca) = set_window_composition_attribute_fn() else {
+        return false;
+    };
+    let mut policy = if enable {
+        AccentPolicy {
+            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+            accent_flags: 0,
+            // 1/255 alpha activates live DWM acrylic blur even when unfocused
+            // (matching macOS `EffectState::Active`) while letting Nami's CSS
+            // `--glass-surface` control exact 0-100% tint opacity cleanly.
+            gradient_color: 0x0100_0000,
+            animation_id: 0,
+        }
+    } else {
+        AccentPolicy {
+            accent_state: ACCENT_DISABLED,
+            accent_flags: 0,
+            gradient_color: 0,
+            animation_id: 0,
+        }
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: (&mut policy as *mut AccentPolicy).cast::<c_void>(),
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    set_wca(hwnd, &mut data) != 0
+}
+
+static APPLIED_FLOATING_CHROME: OnceLock<Mutex<HashMap<isize, (bool, bool)>>> = OnceLock::new();
+
+fn applied_floating_chrome() -> &'static Mutex<HashMap<isize, (bool, bool)>> {
+    APPLIED_FLOATING_CHROME.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn clear_floating_chrome_cache() {
+    nami::lock_or_recover(applied_floating_chrome()).clear();
+}
+
+/// Applies native Windows 11 rounded corners, immersive dark mode, and always-active
+/// Acrylic backdrop to a frameless floating window (`clipboard` / `translation`).
+/// Cached per `(hwnd, dark, use_acrylic)` so dragging the opacity slider across `1..99%`
+/// never re-invokes DWM attributes redundantly.
 pub(crate) fn apply_floating_window_chrome(
     window: &tauri::Window,
     mode: AppearanceMode,
@@ -104,13 +247,16 @@ pub(crate) fn apply_floating_window_chrome(
     let Some(hwnd) = hwnd_of(window) else {
         return;
     };
-    let dark: u32 = u32::from(resolve_dark_appearance(mode));
+    let is_dark = resolve_dark_appearance(mode);
+    {
+        let mut cache = nami::lock_or_recover(applied_floating_chrome());
+        if cache.get(&(hwnd.0 as isize)) == Some(&(is_dark, use_acrylic)) {
+            return;
+        }
+        cache.insert(hwnd.0 as isize, (is_dark, use_acrylic));
+    }
+    let dark: u32 = u32::from(is_dark);
     let corner = DWMWCP_ROUND.0 as u32;
-    let backdrop = if use_acrylic {
-        DWMSBT_TRANSIENTWINDOW.0 as u32
-    } else {
-        DWMSBT_NONE.0 as u32
-    };
     let margins = MARGINS {
         cxLeftWidth: -1,
         cxRightWidth: -1,
@@ -131,17 +277,39 @@ pub(crate) fn apply_floating_window_chrome(
             std::mem::size_of::<u32>() as u32,
         );
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const u32).cast::<c_void>(),
-            std::mem::size_of::<u32>() as u32,
-        );
+        let none_backdrop = DWMSBT_NONE.0 as u32;
+        if use_acrylic {
+            // Clear Win11 focus-dependent system backdrop first, then apply always-active
+            // Acrylic via SWCA so pinned floating windows stay frosted when unfocused.
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&none_backdrop as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            if !apply_active_acrylic_accent(hwnd, true) {
+                let fallback = DWMSBT_TRANSIENTWINDOW.0 as u32;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&fallback as *const u32).cast::<c_void>(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        } else {
+            let _ = apply_active_acrylic_accent(hwnd, false);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&none_backdrop as *const u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
 }
 
-/// Syncs immersive dark title bar and seamless Win11 caption color (`--s-page-bg`)
-/// on standard decorated windows (such as `settings`).
+/// Syncs immersive dark title bar, seamless Win11 caption color (`--s-page-bg`), and
+/// host `WM_ERASEBKGND` brush color on standard decorated windows (such as `settings`).
 pub(crate) fn apply_settings_window_chrome(window: &tauri::Window, mode: AppearanceMode) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
@@ -153,6 +321,11 @@ pub(crate) fn apply_settings_window_chrome(window: &tauri::Window, mode: Appeara
     // Light --s-page-bg: #f4f4f6 -> 0x00F6F4F4; text #16171a -> 0x001A1716
     let caption_color: u32 = if is_dark { 0x0017_1616 } else { 0x00F6_F4F4 };
     let text_color: u32 = if is_dark { 0x00F2_F0F0 } else { 0x001A_1716 };
+    if let Some(state) = host_stage_state(hwnd) {
+        state
+            .solid_bg_colorref
+            .store(0xFF00_0000 | caption_color, Ordering::SeqCst);
+    }
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -301,10 +474,14 @@ unsafe fn fill_transparent_32bpp(hdc: HDC, rect: RECT) {
 
 struct ChildStageHostState {
     left_animating: AtomicBool,
+    right_aligned: AtomicBool,
+    locked_cursor: AtomicIsize,
     pending_child_x: AtomicI32,
     child_hwnd: AtomicIsize,
     has_wallpaper: AtomicBool,
     needs_transparent_clear: AtomicBool,
+    /// Optional opaque `0xFF00_0000 | COLORREF` background brush for decorated windows (Settings).
+    solid_bg_colorref: AtomicU32,
     wallpaper: Mutex<Option<HostWallpaperDib>>,
 }
 
@@ -312,10 +489,13 @@ impl Default for ChildStageHostState {
     fn default() -> Self {
         Self {
             left_animating: AtomicBool::new(false),
+            right_aligned: AtomicBool::new(false),
+            locked_cursor: AtomicIsize::new(0),
             pending_child_x: AtomicI32::new(0),
             child_hwnd: AtomicIsize::new(0),
             has_wallpaper: AtomicBool::new(false),
             needs_transparent_clear: AtomicBool::new(false),
+            solid_bg_colorref: AtomicU32::new(0),
             wallpaper: Mutex::new(None),
         }
     }
@@ -334,11 +514,63 @@ fn host_stage_state(hwnd: HWND) -> Option<Arc<ChildStageHostState>> {
         .cloned()
 }
 
+pub(crate) struct HostSubclassHooks {
+    pub on_move: Option<Box<dyn Fn()>>,
+    pub on_focus: Option<Box<dyn Fn()>>,
+    pub on_enter_size_move: Option<Box<dyn Fn()>>,
+    pub on_sizing_edge: Option<Box<dyn Fn(u32)>>,
+    pub on_exit_size_move: Option<Box<dyn Fn()>>,
+    pub on_mouse_leave: Option<Box<dyn Fn()>>,
+    pub on_app_deactivate: Option<Box<dyn Fn()>>,
+    pub on_dpi_changed: Option<Box<dyn Fn(f64)>>,
+}
+
 struct ChildWebviewHostCallbacks {
-    on_move: Box<dyn Fn()>,
-    on_focus: Box<dyn Fn()>,
+    hooks: HostSubclassHooks,
     in_focus: Cell<bool>,
+    tracking_mouse_leave: Cell<bool>,
+    sizing_edge_notified: Cell<bool>,
     state: Arc<ChildStageHostState>,
+}
+
+/// Computes the source rectangle inside `dib` (`dib_w × dib_h`) for painting `client_w × client_h`
+/// without horizontal squashing when the window is transiently taller/wider than the cached DIB.
+pub(crate) fn compute_wallpaper_cover_source_rect(
+    dib_w: i32,
+    dib_h: i32,
+    client_w: i32,
+    client_h: i32,
+    right_aligned: bool,
+) -> (i32, i32, i32, i32) {
+    let dw = dib_w.max(1);
+    let dh = dib_h.max(1);
+    let cw = client_w.max(1);
+    let ch = client_h.max(1);
+    if cw <= dw && ch <= dh {
+        let src_x = if right_aligned { (dw - cw).max(0) } else { 0 };
+        return (src_x, 0, cw, ch);
+    }
+    let client_aspect = f64::from(cw) / f64::from(ch);
+    let dib_aspect = f64::from(dw) / f64::from(dh);
+    if client_aspect <= dib_aspect {
+        // Client is relatively narrower/taller: preserve full dib height and crop width proportionally.
+        let src_w = (f64::from(dh) * client_aspect)
+            .round()
+            .clamp(1.0, f64::from(dw)) as i32;
+        let src_x = if right_aligned {
+            (dw - src_w).max(0)
+        } else {
+            0
+        };
+        (src_x, 0, src_w, dh)
+    } else {
+        // Client is relatively wider: preserve full dib width and crop height symmetrically.
+        let src_h = (f64::from(dw) / client_aspect)
+            .round()
+            .clamp(1.0, f64::from(dh)) as i32;
+        let src_y = ((dh - src_h) / 2).max(0);
+        (0, src_y, dw, src_h)
+    }
 }
 
 unsafe extern "system" fn child_webview_host_subclass_proc(
@@ -383,13 +615,133 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                 }
             }
         }
+        WM_SETCURSOR => {
+            if !callbacks.is_null() {
+                let state = &(*callbacks).state;
+                if state.left_animating.load(Ordering::SeqCst) {
+                    let locked = state.locked_cursor.load(Ordering::SeqCst);
+                    if locked != 0 {
+                        let _ = SetCursor(Some(HCURSOR(locked as *mut c_void)));
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+        WM_ENTERSIZEMOVE => {
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                cb.sizing_edge_notified.set(false);
+                if let Some(f) = cb.hooks.on_enter_size_move.as_ref() {
+                    f();
+                }
+            }
+        }
+        WM_SIZING => {
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                if !cb.sizing_edge_notified.replace(true) {
+                    if let Some(f) = cb.hooks.on_sizing_edge.as_ref() {
+                        f(wparam.0 as u32);
+                    }
+                }
+            }
+        }
+        WM_EXITSIZEMOVE => {
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                cb.sizing_edge_notified.set(false);
+                if let Some(f) = cb.hooks.on_exit_size_move.as_ref() {
+                    f();
+                }
+            }
+        }
+        WM_MOUSEMOVE => {
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                if cb.hooks.on_mouse_leave.is_some() && !cb.tracking_mouse_leave.replace(true) {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+            }
+        }
+        WM_MOUSELEAVE => {
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                cb.tracking_mouse_leave.set(false);
+                if let Some(f) = cb.hooks.on_mouse_leave.as_ref() {
+                    // Only reset hover when cursor actually exited the host client rect
+                    // (ignore transitions from host border into child WebView2).
+                    let mut client = RECT::default();
+                    let mut pt = POINT::default();
+                    let inside = GetClientRect(hwnd, &mut client).is_ok()
+                        && GetCursorPos(&mut pt).is_ok()
+                        && {
+                            let mut tl = POINT {
+                                x: client.left,
+                                y: client.top,
+                            };
+                            let mut br = POINT {
+                                x: client.right,
+                                y: client.bottom,
+                            };
+                            ClientToScreen(hwnd, &mut tl).as_bool()
+                                && ClientToScreen(hwnd, &mut br).as_bool()
+                                && pt.x >= tl.x
+                                && pt.x < br.x
+                                && pt.y >= tl.y
+                                && pt.y < br.y
+                        };
+                    if !inside {
+                        f();
+                    }
+                }
+            }
+        }
+        WM_SYSCOMMAND => {
+            if (wparam.0 & 0xFFF0) == SC_KEYMENU as usize
+                && SHORTCUT_CAPTURE_ACTIVE.load(Ordering::SeqCst)
+            {
+                return LRESULT(0);
+            }
+        }
+        WM_ACTIVATEAPP => {
+            if wparam.0 == 0 && !callbacks.is_null() {
+                let cb = &*callbacks;
+                if let Some(f) = cb.hooks.on_app_deactivate.as_ref() {
+                    f();
+                }
+            }
+        }
+        WM_DPICHANGED => {
+            let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+            if !callbacks.is_null() {
+                let cb = &*callbacks;
+                if let Some(f) = cb.hooks.on_dpi_changed.as_ref() {
+                    let dpi = (wparam.0 & 0xFFFF) as u32;
+                    let scale = if dpi >= 96 {
+                        f64::from(dpi) / 96.0
+                    } else {
+                        1.0
+                    };
+                    f(scale);
+                }
+            }
+            return res;
+        }
         WM_MOVE | WM_MOVING => {
             if !callbacks.is_null() {
                 let cb = &*callbacks;
                 // During left-side detail motion `parent_x + child_x` stays invariant on
                 // screen; avoid pushing transient pre-shift coordinates to WebView2.
                 if !cb.state.left_animating.load(Ordering::SeqCst) {
-                    (cb.on_move)();
+                    if let Some(f) = cb.hooks.on_move.as_ref() {
+                        f();
+                    }
                 }
             }
         }
@@ -400,6 +752,23 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                     || state.needs_transparent_clear.load(Ordering::SeqCst)
                 {
                     return LRESULT(1);
+                }
+                let solid = state.solid_bg_colorref.load(Ordering::SeqCst);
+                if solid != 0 {
+                    let hdc = HDC(wparam.0 as *mut c_void);
+                    if !hdc.0.is_null() {
+                        let mut rc = RECT::default();
+                        if GetClientRect(hwnd, &mut rc).is_ok() {
+                            let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(
+                                solid & 0x00FF_FFFF,
+                            ));
+                            if !brush.0.is_null() {
+                                let _ = FillRect(hdc, &rc, brush);
+                                let _ = DeleteObject(brush.into());
+                                return LRESULT(1);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -414,36 +783,64 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                         if let Some(dib) = guard.as_ref() {
                             let mut client = RECT::default();
                             let _ = GetClientRect(hwnd, &mut client);
+                            let client_w = (client.right - client.left).max(1);
+                            let client_h = (client.bottom - client.top).max(1);
                             let dst_w = (ps.rcPaint.right - ps.rcPaint.left).max(0);
                             let dst_h = (ps.rcPaint.bottom - ps.rcPaint.top).max(0);
+                            let right_aligned = state.right_aligned.load(Ordering::SeqCst)
+                                || state.left_animating.load(Ordering::SeqCst);
                             if dst_w > 0 && dst_h > 0 {
-                                let copy_w = dst_w.min((dib.width - ps.rcPaint.left).max(0));
-                                let copy_h = dst_h.min((dib.height - ps.rcPaint.top).max(0));
-                                if copy_w > 0 && copy_h > 0 {
-                                    let _ = BitBlt(
-                                        hdc,
-                                        ps.rcPaint.left,
-                                        ps.rcPaint.top,
-                                        copy_w,
-                                        copy_h,
-                                        Some(dib.dc),
-                                        ps.rcPaint.left,
-                                        ps.rcPaint.top,
-                                        SRCCOPY,
+                                if client_w <= dib.width && client_h <= dib.height {
+                                    // Fast 1:1 path: anchor at right edge for left-detail mode so
+                                    // WVR_ALIGNRIGHT pixel preservation and WM_PAINT share one
+                                    // coordinate frame with zero smearing or settle jump.
+                                    let base_src_x = if right_aligned {
+                                        (dib.width - client_w).max(0)
+                                    } else {
+                                        0
+                                    };
+                                    let src_x = (base_src_x + ps.rcPaint.left)
+                                        .clamp(0, dib.width.saturating_sub(1));
+                                    let src_y =
+                                        ps.rcPaint.top.clamp(0, dib.height.saturating_sub(1));
+                                    let copy_w = dst_w.min((dib.width - src_x).max(0));
+                                    let copy_h = dst_h.min((dib.height - src_y).max(0));
+                                    if copy_w > 0 && copy_h > 0 {
+                                        let _ = BitBlt(
+                                            hdc,
+                                            ps.rcPaint.left,
+                                            ps.rcPaint.top,
+                                            copy_w,
+                                            copy_h,
+                                            Some(dib.dc),
+                                            src_x,
+                                            src_y,
+                                            SRCCOPY,
+                                        );
+                                    }
+                                } else {
+                                    // Aspect-preserving cover fallback during transient vertical
+                                    // drag-resize or DPI change before async DIB rebuild finishes.
+                                    let (sx, sy, sw, sh) = compute_wallpaper_cover_source_rect(
+                                        dib.width,
+                                        dib.height,
+                                        client_w,
+                                        client_h,
+                                        right_aligned,
                                     );
-                                }
-                                if copy_w < dst_w || copy_h < dst_h {
+                                    let _ = SetStretchBltMode(hdc, HALFTONE);
+                                    let _ = SetBrushOrgEx(hdc, 0, 0, None);
                                     let _ = StretchBlt(
                                         hdc,
                                         0,
                                         0,
-                                        (client.right - client.left).max(1),
-                                        (client.bottom - client.top).max(1),
+                                        client_w,
+                                        client_h,
                                         Some(dib.dc),
-                                        0,
-                                        0,
-                                        dib.width.max(1),
-                                        dib.height.max(1),
+                                        sx,
+                                        sy,
+                                        sw,
+                                        sh,
                                         SRCCOPY,
                                     );
                                 }
@@ -471,14 +868,17 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
             }
             if !callbacks.is_null() {
                 let cb = &*callbacks;
-                if !cb.in_focus.replace(true) {
-                    (cb.on_focus)();
-                    cb.in_focus.set(false);
+                if let Some(f) = cb.hooks.on_focus.as_ref() {
+                    if !cb.in_focus.replace(true) {
+                        f();
+                        cb.in_focus.set(false);
+                    }
                 }
             }
         }
         WM_NCDESTROY => {
             nami::lock_or_recover(host_stage_states()).remove(&(hwnd.0 as isize));
+            nami::lock_or_recover(applied_floating_chrome()).remove(&(hwnd.0 as isize));
             let removed =
                 RemoveWindowSubclass(hwnd, Some(child_webview_host_subclass_proc), uid_subclass)
                     .as_bool();
@@ -491,24 +891,20 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-/// Attaches a lightweight Win32 subclass to a `WindowBuilder + add_child` host window.
-/// Handles visibility-guarded `WM_SETFOCUS`, `WM_MOVE`/`WM_MOVING`, zero-jitter right-edge
-/// anchoring (`WM_NCCALCSIZE` + `WM_WINDOWPOSCHANGED`) during left-side detail motion, and
-/// native full-canvas wallpaper painting (`WM_PAINT`), while leaving `WM_SIZE` untouched so
-/// the child WebView2 keeps its pinned stage dimensions.
-pub(crate) fn attach_child_webview_host_subclass(
-    window: &tauri::Window,
-    on_move: impl Fn() + 'static,
-    on_focus: impl Fn() + 'static,
-) {
+/// Attaches the unified Win32 host subclass to a Nami window (`clipboard`, `translation`,
+/// or `settings`), supporting visibility-guarded focus forwarding, native wallpaper painting,
+/// left-detail right-edge anchoring + cursor lock, live dual-pane resize detection,
+/// `WM_MOUSELEAVE` hover reset, `WM_ACTIVATEAPP` instant external blur, and `WM_DPICHANGED`.
+pub(crate) fn attach_window_host_subclass(window: &tauri::Window, hooks: HostSubclassHooks) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
     };
     let state = Arc::new(ChildStageHostState::default());
     let data = Box::into_raw(Box::new(ChildWebviewHostCallbacks {
-        on_move: Box::new(on_move),
-        on_focus: Box::new(on_focus),
+        hooks,
         in_focus: Cell::new(false),
+        tracking_mouse_leave: Cell::new(false),
+        sizing_edge_notified: Cell::new(false),
         state: Arc::clone(&state),
     }));
     let installed = unsafe {
@@ -541,17 +937,38 @@ pub(crate) fn set_host_left_motion(
         if let Some(child) = child_hwnd {
             state.child_hwnd.store(child, Ordering::SeqCst);
         }
+        if active {
+            let cur = unsafe { GetCursor() };
+            state.locked_cursor.store(cur.0 as isize, Ordering::SeqCst);
+        } else {
+            state.locked_cursor.store(0, Ordering::SeqCst);
+        }
         state.left_animating.store(active, Ordering::SeqCst);
     }
 }
 
+pub(crate) fn set_host_wallpaper_right_aligned(window: &tauri::Window, right_aligned: bool) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    if let Some(state) = host_stage_state(hwnd) {
+        let prev = state.right_aligned.swap(right_aligned, Ordering::SeqCst);
+        if prev != right_aligned && state.has_wallpaper.load(Ordering::SeqCst) {
+            unsafe {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+    }
+}
+
 /// Synchronizes a floating host window's native full-canvas wallpaper DIB (1:1 macOS
-/// `WallpaperSurface` equivalent anchored at `(0, 0)` with fixed `canvas_w_phys × canvas_h_phys`).
+/// `WallpaperSurface` equivalent with fixed `canvas_w_phys × canvas_h_phys`).
 pub(crate) fn sync_host_wallpaper_surface(
     window: &tauri::Window,
     wallpaper_path: Option<&Path>,
     canvas_w_phys: u32,
     canvas_h_phys: u32,
+    right_aligned: bool,
 ) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
@@ -559,6 +976,7 @@ pub(crate) fn sync_host_wallpaper_surface(
     let Some(state) = host_stage_state(hwnd) else {
         return;
     };
+    let align_changed = state.right_aligned.swap(right_aligned, Ordering::SeqCst) != right_aligned;
     let Some(path) = wallpaper_path else {
         clear_host_wallpaper_surface(window);
         return;
@@ -572,6 +990,11 @@ pub(crate) fn sync_host_wallpaper_surface(
                 && existing.width == target_w as i32
                 && existing.height == target_h as i32
             {
+                if align_changed {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
                 return;
             }
         }
@@ -654,12 +1077,112 @@ pub(crate) fn set_webview_low_memory(controller: &ICoreWebView2Controller, low: 
     }
 }
 
-/// Suspends or resumes a hidden WebView2 via `ICoreWebView2_3::TrySuspend` / `Resume`
-/// to immediately drop idle RAM while keeping fast warm wake-up.
+/// Applies desktop-native WebView2 settings (disables Edge browser accelerator keys like
+/// Ctrl+P/Ctrl+R/F5/Ctrl+F, zoom control, and status bar so Nami behaves like a native app).
+pub(crate) fn configure_native_webview_settings(controller: &ICoreWebView2Controller) {
+    unsafe {
+        if let Ok(core) = controller.CoreWebView2() {
+            if let Ok(settings) = core.Settings() {
+                let _ = settings.SetIsZoomControlEnabled(false);
+                let _ = settings.SetIsStatusBarEnabled(false);
+                let _ = settings.SetAreDevToolsEnabled(cfg!(debug_assertions));
+                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                }
+            }
+        }
+    }
+}
+
+const PROCESS_FAILED_RELOAD_WINDOW: Duration = Duration::from_secs(30);
+const PROCESS_FAILED_MAX_RELOADS: usize = 3;
+
+#[windows_core::implement(ICoreWebView2ProcessFailedEventHandler)]
+struct ProcessFailedHandler {
+    should_skip: Box<dyn Fn() -> bool>,
+    reloads: Mutex<Vec<Instant>>,
+}
+
+impl ICoreWebView2ProcessFailedEventHandler_Impl for ProcessFailedHandler_Impl {
+    fn Invoke(
+        &self,
+        sender: windows_core::Ref<ICoreWebView2>,
+        args: windows_core::Ref<ICoreWebView2ProcessFailedEventArgs>,
+    ) -> windows_core::Result<()> {
+        if (self.should_skip)() {
+            return Ok(());
+        }
+        let kind = args
+            .as_ref()
+            .and_then(|a| {
+                let mut kind = Default::default();
+                unsafe { a.ProcessFailedKind(&mut kind).ok().map(|()| kind) }
+            })
+            .unwrap_or(COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED);
+        if kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+            && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+            && kind != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+        {
+            return Ok(());
+        }
+        let now = Instant::now();
+        {
+            let mut reloads = nami::lock_or_recover(&self.reloads);
+            reloads.retain(|ts| now.saturating_duration_since(*ts) <= PROCESS_FAILED_RELOAD_WINDOW);
+            if reloads.len() >= PROCESS_FAILED_MAX_RELOADS {
+                return Ok(());
+            }
+            reloads.push(now);
+        }
+        if let Some(core) = sender.as_ref() {
+            let _ = unsafe { core.Reload() };
+        }
+        Ok(())
+    }
+}
+
+/// Installs rate-limited automatic recovery when a WebView2 renderer process exits
+/// unexpectedly (mirrors macOS `on_web_content_process_terminate`).
+pub(crate) fn install_webview_process_failed_recovery(
+    controller: &ICoreWebView2Controller,
+    should_skip: impl Fn() -> bool + 'static,
+) {
+    unsafe {
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let handler: ICoreWebView2ProcessFailedEventHandler = ProcessFailedHandler {
+            should_skip: Box::new(should_skip),
+            reloads: Mutex::new(Vec::new()),
+        }
+        .into();
+        let mut token: i64 = 0;
+        let _ = core.add_ProcessFailed(&handler, &mut token);
+    }
+}
+
+/// Toggles WebView2 controller visibility without immediately calling `TrySuspend`,
+/// keeping hot warm wakes instant and avoiding cross-window stalls under single-renderer mode.
+pub(crate) fn set_webview_visible(controller: &ICoreWebView2Controller, visible: bool) {
+    unsafe {
+        if visible {
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                    let _ = core3.Resume();
+                }
+            }
+            let _ = controller.SetIsVisible(true);
+        } else {
+            let _ = controller.SetIsVisible(false);
+        }
+    }
+}
+
+/// Suspends or resumes a hidden WebView2 via `ICoreWebView2_3::TrySuspend` / `Resume`.
+/// Should only be invoked during 10s warm reclaim when all Nami windows are hidden.
 pub(crate) fn suspend_webview(controller: &ICoreWebView2Controller, suspend: bool) {
     unsafe {
         if suspend {
-            // WebView2 requires `IsVisible == FALSE` before `TrySuspend`.
             let _ = controller.SetIsVisible(false);
             if let Ok(core) = controller.CoreWebView2() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
@@ -667,14 +1190,20 @@ pub(crate) fn suspend_webview(controller: &ICoreWebView2Controller, suspend: boo
                 }
             }
         } else {
-            if let Ok(core) = controller.CoreWebView2() {
-                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                    let _ = core3.Resume();
-                }
-            }
-            let _ = controller.SetIsVisible(true);
+            set_webview_visible(controller, true);
         }
     }
+}
+
+/// Shows a window without stealing foreground focus (`SW_SHOWNOACTIVATE`, mirrors macOS `orderFront:`).
+pub(crate) fn show_window_no_activate(window: &tauri::Window) -> bool {
+    let Some(hwnd) = hwnd_of(window) else {
+        return false;
+    };
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    true
 }
 
 /// Returns whether `window` is currently visible and owns the Win32 foreground window
@@ -692,13 +1221,12 @@ pub(crate) fn is_window_foreground(window: &tauri::Window) -> bool {
     }
 }
 
-/// Brings `window` to the foreground, falling back to `AttachThreadInput` when
-/// Windows' Foreground Lock rejects a plain `SetForegroundWindow` call after
-/// background shortcut or screenshot-overlay handoff (matching macOS `activate_application`).
-pub(crate) fn activate_window_foreground(window: &tauri::Window) {
-    let Some(hwnd) = hwnd_of(window) else {
+/// Brings a raw Win32 `HWND` to the foreground, falling back to `AttachThreadInput` when
+/// Windows' Foreground Lock rejects a plain `SetForegroundWindow` call.
+pub(crate) fn activate_hwnd_foreground(hwnd: HWND) {
+    if hwnd.0.is_null() {
         return;
-    };
+    }
     unsafe {
         if SetForegroundWindow(hwnd).as_bool() {
             return;
@@ -722,6 +1250,16 @@ pub(crate) fn activate_window_foreground(window: &tauri::Window) {
             let _ = AttachThreadInput(cur_thread, fg_thread, false);
         }
     }
+}
+
+/// Brings `window` to the foreground, falling back to `AttachThreadInput` when
+/// Windows' Foreground Lock rejects a plain `SetForegroundWindow` call after
+/// background shortcut or screenshot-overlay handoff (matching macOS `activate_application`).
+pub(crate) fn activate_window_foreground(window: &tauri::Window) {
+    let Some(hwnd) = hwnd_of(window) else {
+        return;
+    };
+    activate_hwnd_foreground(hwnd);
 }
 
 /// Finds the child `WRY_WEBVIEW` container `HWND` inside a Tauri `Window`.
@@ -801,7 +1339,8 @@ pub(crate) fn set_window_frame_atomic(
 }
 
 /// Checks whether the mouse cursor currently lies inside the clipboard list pane's
-/// screen rectangle (accounting for left-side detail offset).
+/// screen client rectangle (accounting for left-side detail offset and excluding
+/// Win32's invisible `WS_THICKFRAME` resize border).
 pub(crate) fn cursor_inside_window_subrect(
     window: &tauri::Window,
     sub_x_phys: i32,
@@ -811,17 +1350,28 @@ pub(crate) fn cursor_inside_window_subrect(
         return false;
     };
     unsafe {
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err() {
+        let mut client = RECT::default();
+        if GetClientRect(hwnd, &mut client).is_err() {
+            return false;
+        }
+        let mut tl = POINT {
+            x: client.left,
+            y: client.top,
+        };
+        let mut br = POINT {
+            x: client.right,
+            y: client.bottom,
+        };
+        if !ClientToScreen(hwnd, &mut tl).as_bool() || !ClientToScreen(hwnd, &mut br).as_bool() {
             return false;
         }
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt).is_err() {
             return false;
         }
-        let left = rect.left + sub_x_phys.max(0);
-        let right = (left + sub_width_phys.max(0)).min(rect.right);
-        pt.x >= left && pt.x <= right && pt.y >= rect.top && pt.y <= rect.bottom
+        let left = tl.x + sub_x_phys.max(0);
+        let right = (left + sub_width_phys.max(0)).min(br.x);
+        pt.x >= left && pt.x < right && pt.y >= tl.y && pt.y < br.y
     }
 }
 
@@ -829,6 +1379,59 @@ pub(crate) fn cursor_inside_window_subrect(
 pub(crate) fn wait_vsync_frame() {
     if unsafe { DwmFlush() }.is_err() {
         std::thread::sleep(Duration::from_millis(16));
+    }
+}
+
+/// Installs a low-memory system resource notification listener (`LowMemoryResourceNotification`)
+/// that invokes `callback` with cooldown throttling when Windows enters low physical memory.
+pub(crate) fn install_memory_pressure_handler(callback: impl Fn() + Send + Sync + 'static) {
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("nami-win32-memory-pressure".into())
+        .spawn(move || unsafe {
+            let Ok(handle) = CreateMemoryResourceNotification(LowMemoryResourceNotification) else {
+                return;
+            };
+            if handle.is_invalid() {
+                return;
+            }
+            loop {
+                if WaitForSingleObject(handle, INFINITE).0 != 0 {
+                    break;
+                }
+                callback();
+                // Cooldown so sustained low memory does not spin purge loops.
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            let _ = CloseHandle(handle);
+        });
+}
+
+/// Returns the effective DPI scale factor (`>= 1.0`) of the monitor nearest to `point`.
+pub(crate) fn monitor_scale_for_point(point: ScreenPoint) -> Option<f64> {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return None;
+    }
+    let pt = POINT {
+        x: point.x.round() as i32,
+        y: point.y.round() as i32,
+    };
+    unsafe {
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon.0.is_null() {
+            return None;
+        }
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x >= 96
+        {
+            Some(f64::from(dpi_x) / 96.0)
+        } else {
+            Some(1.0)
+        }
     }
 }
 
@@ -951,6 +1554,26 @@ pub fn capture_window_anchor(mode: WindowPositionMode) -> Option<PlacementAnchor
     })
 }
 
+/// Monotonic millisecond timestamp of the most recent blur-driven hide of the clipboard window,
+/// used by tray left-click handling to distinguish a click that just closed the window from
+/// a fresh click meant to open it.
+static LAST_CLIPBOARD_BLUR_HIDE_MS: AtomicU64 = AtomicU64::new(0);
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn monotonic_ms() -> u64 {
+    let origin = MONOTONIC_EPOCH.get_or_init(Instant::now);
+    origin.elapsed().as_millis() as u64
+}
+
+pub(crate) fn note_clipboard_blur_hide() {
+    LAST_CLIPBOARD_BLUR_HIDE_MS.store(monotonic_ms().max(1), Ordering::SeqCst);
+}
+
+pub(crate) fn clipboard_hidden_by_blur_recently(within_ms: u64) -> bool {
+    let ts = LAST_CLIPBOARD_BLUR_HIDE_MS.load(Ordering::SeqCst);
+    ts != 0 && monotonic_ms().saturating_sub(ts) <= within_ms
+}
+
 /// Computes a top-left physical-pixel window origin on Windows for all 4 position modes,
 /// clamped inside the target monitor's work area.
 pub(crate) fn compute_windows_top_left_origin(
@@ -1053,13 +1676,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acrylic_backdrop_is_disabled_for_wallpaper_or_full_opacity() {
-        assert!(should_use_acrylic_backdrop(false, 0));
-        assert!(should_use_acrylic_backdrop(false, 72));
-        assert!(should_use_acrylic_backdrop(false, 99));
-        assert!(!should_use_acrylic_backdrop(false, 100));
-        assert!(!should_use_acrylic_backdrop(true, 0));
-        assert!(!should_use_acrylic_backdrop(true, 45));
+    fn acrylic_backdrop_is_disabled_for_wallpaper_full_opacity_or_reduced_transparency() {
+        assert!(should_use_acrylic_backdrop_with_system(false, 0, true));
+        assert!(should_use_acrylic_backdrop_with_system(false, 72, true));
+        assert!(should_use_acrylic_backdrop_with_system(false, 99, true));
+        assert!(!should_use_acrylic_backdrop_with_system(false, 100, true));
+        assert!(!should_use_acrylic_backdrop_with_system(true, 0, true));
+        assert!(!should_use_acrylic_backdrop_with_system(true, 45, true));
+        assert!(!should_use_acrylic_backdrop_with_system(false, 45, false));
+    }
+
+    #[test]
+    fn wallpaper_cover_source_rect_preserves_aspect_and_alignment() {
+        // Normal fast path (client fits inside full-canvas DIB).
+        assert_eq!(
+            compute_wallpaper_cover_source_rect(880, 640, 380, 640, false),
+            (0, 0, 380, 640)
+        );
+        assert_eq!(
+            compute_wallpaper_cover_source_rect(880, 640, 380, 640, true),
+            (500, 0, 380, 640)
+        );
+        // Transient vertical drag-resize (client taller than DIB): must NOT squash 880 into 380.
+        let (sx_l, sy_l, sw_l, sh_l) =
+            compute_wallpaper_cover_source_rect(880, 640, 380, 800, false);
+        assert_eq!((sx_l, sy_l, sh_l), (0, 0, 640));
+        assert_eq!(sw_l, 304); // 640 * (380/800) = 304
+        let (sx_r, sy_r, sw_r, sh_r) =
+            compute_wallpaper_cover_source_rect(880, 640, 380, 800, true);
+        assert_eq!((sx_r, sy_r, sw_r, sh_r), (880 - 304, 0, 304, 640));
     }
 
     #[test]
