@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount, windowState } from './harness';
 import { defaultTranslationShortcuts } from '../../src/shared/shortcuts';
 import { HistoryFooter } from '../../src/shared/HistoryFooter';
+import { SETTINGS_OVERLAY_SCROLLBAR_IDLE_MS } from '../../src/settings/SettingsOverlayScrollbar';
 import { translator } from '../../src/shared/i18n';
 import { useFaviconStatus } from '../../src/clipboard/linkPreview';
 import { ClipboardMedia, ImagePreview } from '../../src/clipboard/ClipboardMedia';
@@ -391,8 +392,11 @@ describe('shared clipboard host and platform capabilities', () => {
       // E-04 + F-01: real CSS verification on Windows Settings shell & content.
       const shell = document.querySelector<HTMLElement>('.settings-shell')!;
       expect(shell.dataset.hasTitlebar).toBe('false');
+      const viewport = document.querySelector<HTMLElement>('.settings-content-viewport')!;
+      expect(getComputedStyle(viewport).position).toBe('relative');
       const content = document.querySelector<HTMLElement>('.settings-content')!;
       expect(getComputedStyle(content).scrollbarGutter).toBe('auto');
+      expect(getComputedStyle(content).scrollbarWidth).toBe('none');
       const toastHost = document.querySelector<HTMLElement>('.settings-toast-host')!;
       expect(getComputedStyle(toastHost).top).toBe('10px');
 
@@ -452,6 +456,351 @@ describe('shared clipboard host and platform capabilities', () => {
       const inputEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
       search.dispatchEvent(inputEvent);
       expect(inputEvent.defaultPrevented).toBe(false);
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('uses a zero-layout-shift macOS-style overlay scrollbar on Windows Settings that stays hidden until scroll and fades out after idle', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    const observed = new Set<{ target: Element; callback: ResizeObserverCallback }>();
+    const triggerResize = (target?: Element) => {
+      for (const entry of [...observed]) {
+        if (!target || entry.target === target) {
+          entry.callback([], {} as ResizeObserver);
+        }
+      }
+    };
+    vi.stubGlobal('ResizeObserver', class {
+      private callback: ResizeObserverCallback;
+      private entries: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe(target: Element) {
+        const record = { target, callback: this.callback };
+        this.entries.push(record);
+        observed.add(record);
+      }
+      unobserve(target: Element) {
+        this.entries = this.entries.filter((entry) => {
+          if (entry.target === target) {
+            observed.delete(entry);
+            return false;
+          }
+          return true;
+        });
+      }
+      disconnect() {
+        for (const entry of this.entries) observed.delete(entry);
+        this.entries = [];
+      }
+    });
+
+    const setScrollGeometry = (el: HTMLElement, clientHeight: number, scrollHeight: number, scrollTop = 0) => {
+      Object.defineProperties(el, {
+        clientHeight: { configurable: true, value: clientHeight },
+        scrollHeight: { configurable: true, value: scrollHeight },
+      });
+      el.scrollTop = scrollTop;
+    };
+
+    try {
+      portable('windows');
+      const view = await mount('settings');
+      await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
+
+      vi.useFakeTimers();
+      try {
+        // Non-overflowing page (including 1px fractional-DPI rounding slack) never mounts or shows scrollbar.
+        const initialContent = document.querySelector<HTMLElement>('.settings-content')!;
+        setScrollGeometry(initialContent, 478, 479, 0);
+        act(() => triggerResize(initialContent));
+        fireEvent.wheel(initialContent, { deltaY: 80 });
+        expect(screen.queryByRole('scrollbar')).toBeNull();
+
+        // Dynamic overflow first discovered on wheel before ResizeObserver fires still mounts AND reveals immediately.
+        setScrollGeometry(initialContent, 478, 900, 0);
+        fireEvent.wheel(initialContent, { deltaY: 40 });
+        const dynamicBar = screen.getByRole('scrollbar', { name: 'Scroll General' });
+        expect(dynamicBar.classList.contains('visible')).toBe(true);
+
+        // Switch to Appearance (tall/overflowing page with wallpapers or expanded smart views).
+        fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+        const appearanceContent = document.querySelector<HTMLElement>('.settings-content')!;
+        const appearancePage = document.querySelector<HTMLElement>('.settings-page')!;
+        expect(appearanceContent.dataset.resizing).toBe('true');
+        expect(getComputedStyle(appearanceContent).scrollbarWidth).toBe('none');
+
+        setScrollGeometry(appearanceContent, 600, 1200, 0);
+        act(() => triggerResize(appearancePage));
+
+        // Scrollbar exists in DOM for overflowing page with overlay positioning, but stays hidden on open/tab switch.
+        const scrollbar = screen.getByRole('scrollbar', { name: 'Scroll Appearance' });
+        const thumb = scrollbar.querySelector<HTMLElement>('.settings-overlay-scrollbar-thumb')!;
+        const barStyle = getComputedStyle(scrollbar);
+        expect(barStyle.position).toBe('absolute');
+        expect(barStyle.right).toBe('2px');
+        expect(barStyle.width).toBe('12px');
+        expect(scrollbar.tabIndex).toBe(-1);
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        expect(barStyle.pointerEvents).toBe('none');
+        expect(getComputedStyle(thumb).opacity).toBe('0');
+
+        // During the 260ms height-resize lock, wheel must not flash; scroll updates geometry silently.
+        fireEvent.wheel(appearanceContent, { deltaY: 60 });
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        appearanceContent.scrollTop = 90;
+        fireEvent.scroll(appearanceContent);
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        act(() => vi.advanceTimersByTime(32));
+        expect(scrollbar.getAttribute('aria-valuenow')).toBe('90');
+
+        // Once the resize lock clears, scrollbar still remains hidden (zero flicker / layout shift).
+        act(() => vi.advanceTimersByTime(228));
+        expect(appearanceContent.getAttribute('data-resizing')).toBeNull();
+        expect(getComputedStyle(appearanceContent).scrollbarWidth).toBe('none');
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+
+        // Hovering the hidden scrollbar edge must not wake it up without scrolling.
+        fireEvent.pointerEnter(scrollbar);
+        fireEvent.pointerMove(scrollbar);
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+
+        // Real user scroll reveals the overlay scrollbar and updates thumb imperatively via rAF without re-render.
+        const firstSection = appearancePage.querySelector('section')!;
+        appearanceContent.scrollTop = 180;
+        fireEvent.scroll(appearanceContent);
+        expect(scrollbar.classList.contains('visible')).toBe(true);
+        expect(getComputedStyle(scrollbar).pointerEvents).toBe('auto');
+        expect(getComputedStyle(thumb).opacity).toBe('1');
+        const rafFlushMs = 32;
+        act(() => vi.advanceTimersByTime(rafFlushMs));
+        expect(scrollbar.getAttribute('aria-valuemax')).toBe('600');
+        expect(scrollbar.getAttribute('aria-valuenow')).toBe('180');
+        expect(thumb.style.transform).toMatch(/^translate3d\(0(px)?,\s*88\.2px,\s*0(px)?\)$/);
+        expect(thumb.style.height).toBe('294px');
+        expect(appearancePage.querySelector('section')).toBe(firstSection);
+
+        // Fades out automatically after fixed idle interval (1000ms from the scroll event).
+        act(() => vi.advanceTimersByTime(SETTINGS_OVERLAY_SCROLLBAR_IDLE_MS - rafFlushMs - 1));
+        expect(scrollbar.classList.contains('visible')).toBe(true);
+        act(() => vi.advanceTimersByTime(1));
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        expect(getComputedStyle(scrollbar).pointerEvents).toBe('none');
+        expect(getComputedStyle(thumb).opacity).toBe('0');
+
+        // Pinch-to-zoom (ctrl+wheel) and wheel from inside an open modal dialog (even Text node) do not wake scrollbar.
+        fireEvent.wheel(appearanceContent, { deltaY: 60, ctrlKey: true });
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        const modal = document.createElement('dialog');
+        modal.setAttribute('open', '');
+        const textNode = document.createTextNode('Modal text');
+        modal.appendChild(textNode);
+        appearanceContent.appendChild(modal);
+        textNode.dispatchEvent(new WheelEvent('wheel', { deltaY: 60, bubbles: true }));
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+        modal.remove();
+
+        // Boundary wheel at top reveals the scrollbar on overflowing pages; dragging color overrides hover color.
+        appearanceContent.scrollTop = 0;
+        fireEvent.wheel(appearanceContent, { deltaY: -40 });
+        expect(scrollbar.classList.contains('visible')).toBe(true);
+        fireEvent.pointerEnter(scrollbar);
+        expect(scrollbar.dataset.hovered).toBe('true');
+        const hoveredBg = getComputedStyle(thumb).backgroundColor;
+        scrollbar.setAttribute('data-dragging', 'true');
+        const draggingBg = getComputedStyle(thumb).backgroundColor;
+        expect(draggingBg).not.toBe(hoveredBg);
+        scrollbar.removeAttribute('data-dragging');
+
+        // Switching tabs immediately hides the scrollbar and leaves no leaked timers on unmount.
+        fireEvent.click(screen.getByRole('button', { name: 'About' }));
+        expect(screen.queryByRole('scrollbar')).toBeNull();
+        view.unmount();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      style.remove();
+    }
+  });
+
+  it('supports track-click jump, thumb drag capture cleanup, keyboard scroll, hover dismissal guards, and content shrink unmount on Windows Settings', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    const observed = new Set<{ target: Element; callback: ResizeObserverCallback }>();
+    const triggerResize = (target?: Element) => {
+      for (const entry of [...observed]) {
+        if (!target || entry.target === target) {
+          entry.callback([], {} as ResizeObserver);
+        }
+      }
+    };
+    vi.stubGlobal('ResizeObserver', class {
+      private callback: ResizeObserverCallback;
+      private entries: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
+      constructor(callback: ResizeObserverCallback) { this.callback = callback; }
+      observe(target: Element) {
+        const record = { target, callback: this.callback };
+        this.entries.push(record);
+        observed.add(record);
+      }
+      unobserve(target: Element) {
+        this.entries = this.entries.filter((entry) => {
+          if (entry.target === target) {
+            observed.delete(entry);
+            return false;
+          }
+          return true;
+        });
+      }
+      disconnect() {
+        for (const entry of this.entries) observed.delete(entry);
+        this.entries = [];
+      }
+    });
+
+    try {
+      portable('windows');
+      const view = await mount('settings');
+      await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
+
+      vi.useFakeTimers();
+      try {
+        const content = document.querySelector<HTMLElement>('.settings-content')!;
+        const page = document.querySelector<HTMLElement>('.settings-page')!;
+        Object.defineProperties(content, {
+          clientHeight: { configurable: true, value: 400 },
+          scrollHeight: { configurable: true, value: 1000 },
+        });
+        content.scrollTop = 0;
+        act(() => triggerResize(page));
+
+        const scrollbar = screen.getByRole('scrollbar', { name: 'Scroll General' });
+        const thumb = scrollbar.querySelector<HTMLElement>('.settings-overlay-scrollbar-thumb')!;
+        Object.defineProperty(scrollbar, 'clientHeight', { configurable: true, value: 388 });
+        scrollbar.getBoundingClientRect = () => ({
+          top: 6, bottom: 394, left: 566, right: 578, width: 12, height: 388, x: 566, y: 6, toJSON() { return {}; },
+        });
+
+        // Reveal via wheel, then verify track click (outside thumb) jumps scrollTop immediately.
+        fireEvent.wheel(content, { deltaY: 40 });
+        expect(scrollbar.classList.contains('visible')).toBe(true);
+        fireEvent.pointerDown(scrollbar, { pointerId: 3, button: 0, clientX: 572, clientY: 320 });
+        expect(content.scrollTop).toBeGreaterThan(200);
+        // Unrelated pointerId must not terminate the active drag.
+        fireEvent.pointerUp(scrollbar, { pointerId: 99, clientX: 400, clientY: 320 });
+        expect(scrollbar.dataset.dragging).toBe('true');
+        fireEvent.pointerUp(scrollbar, { pointerId: 3, clientX: 400, clientY: 320 });
+        expect(scrollbar.dataset.dragging).toBeUndefined();
+
+        // Thumb drag updates scrollTop smoothly and releases pointer capture when aborted by tab switch.
+        const releasedIds: number[] = [];
+        let capturedId: number | null = null;
+        scrollbar.setPointerCapture = (id: number) => { capturedId = id; };
+        scrollbar.hasPointerCapture = (id: number) => capturedId === id;
+        scrollbar.releasePointerCapture = (id: number) => {
+          releasedIds.push(id);
+          if (capturedId === id) capturedId = null;
+        };
+        const beforeThumbDrag = content.scrollTop;
+        fireEvent.pointerDown(thumb, { pointerId: 7, button: 0, clientX: 572, clientY: 220 });
+        fireEvent.pointerMove(scrollbar, { pointerId: 7, clientX: 572, clientY: 120 });
+        expect(content.scrollTop).toBeLessThan(beforeThumbDrag);
+        act(() => vi.advanceTimersByTime(32));
+        expect(scrollbar.getAttribute('aria-valuenow')).toBe(String(Math.round(content.scrollTop)));
+
+        // Hover dismissal guards: window blur / non-modifier keydown / window move clear hover and resume auto-hide.
+        fireEvent.pointerUp(scrollbar, { pointerId: 7, clientX: 572, clientY: 120 });
+        fireEvent.pointerEnter(scrollbar);
+        expect(scrollbar.dataset.hovered).toBe('true');
+        fireEvent(window, new Event('blur'));
+        expect(scrollbar.dataset.hovered).toBeUndefined();
+        act(() => vi.advanceTimersByTime(SETTINGS_OVERLAY_SCROLLBAR_IDLE_MS));
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+
+        // Hover remains suppressed while hoverInactive is set after blur; touch pointer is also ignored.
+        fireEvent.wheel(content, { deltaY: 40 });
+        fireEvent.pointerEnter(scrollbar);
+        expect(scrollbar.dataset.hovered).toBeUndefined();
+        // Moving the mouse inside the viewport lifts hoverInactive; touch hover is still ignored, mouse hover applies, and keydown clears it.
+        fireEvent.pointerMove(scrollbar, { pointerType: 'touch', clientX: 572, clientY: 100 });
+        expect(scrollbar.dataset.hovered).toBeUndefined();
+        fireEvent.pointerMove(scrollbar, { pointerType: 'mouse', clientX: 572, clientY: 100 });
+        expect(scrollbar.dataset.hovered).toBe('true');
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+        expect(scrollbar.dataset.hovered).toBeUndefined();
+
+        // Keyboard focus pauses auto-hide; ArrowDown/PageDown/ArrowUp/PageUp scroll; Home/End are ignored.
+        content.scrollTop = 0;
+        fireEvent.focus(scrollbar);
+        act(() => vi.advanceTimersByTime(SETTINGS_OVERLAY_SCROLLBAR_IDLE_MS + 500));
+        expect(scrollbar.classList.contains('visible')).toBe(true);
+        fireEvent.keyDown(scrollbar, { key: 'End' });
+        expect(content.scrollTop).toBe(0);
+        fireEvent.keyDown(scrollbar, { key: 'ArrowDown' });
+        expect(content.scrollTop).toBe(40);
+        fireEvent.keyDown(scrollbar, { key: 'PageDown' });
+        expect(content.scrollTop).toBe(380);
+        fireEvent.keyDown(scrollbar, { key: 'Home' });
+        expect(content.scrollTop).toBe(380);
+        fireEvent.keyDown(scrollbar, { key: 'ArrowUp' });
+        expect(content.scrollTop).toBe(340);
+        fireEvent.keyDown(scrollbar, { key: 'PageUp' });
+        expect(content.scrollTop).toBe(0);
+        fireEvent.blur(scrollbar);
+        act(() => vi.advanceTimersByTime(SETTINGS_OVERLAY_SCROLLBAR_IDLE_MS));
+        expect(scrollbar.classList.contains('visible')).toBe(false);
+
+        // Content shrink unmounts scrollbar and cleans up active drag + pointer capture.
+        fireEvent.wheel(content, { deltaY: 40 });
+        fireEvent.pointerDown(thumb, { pointerId: 12, button: 0, clientX: 572, clientY: 20 });
+        expect(capturedId).toBe(12);
+        Object.defineProperty(content, 'scrollHeight', { configurable: true, value: 400 });
+        act(() => triggerResize(page));
+        expect(screen.queryByRole('scrollbar')).toBeNull();
+        expect(releasedIds).toContain(12);
+
+        view.unmount();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      vi.stubGlobal('ResizeObserver', OriginalResizeObserver);
+      style.remove();
+    }
+  });
+
+  it('keeps native macOS overlay scrollbar on macOS Settings without mounting the Windows custom overlay scrollbar', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+    try {
+      await mount('settings');
+      await waitFor(() => expect(calls('settings_ready')).toHaveLength(1));
+      const content = document.querySelector<HTMLElement>('.settings-content')!;
+      expect(getComputedStyle(content).scrollbarGutter).toBe('stable');
+      Object.defineProperties(content, {
+        clientHeight: { configurable: true, value: 400 },
+        scrollHeight: { configurable: true, value: 900 },
+      });
+      fireEvent.scroll(content);
+      expect(screen.queryByRole('scrollbar')).toBeNull();
     } finally {
       style.remove();
     }

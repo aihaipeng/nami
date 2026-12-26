@@ -51,7 +51,7 @@ description: >-
 
 1. **禁止硬编码 `0.5px` 细线，统一使用 `var(--hairline)`**：`src/styles.css` 在 1x DPI 下默认 `--hairline: 1px`，仅在 `2dppx` 及以上屏幕降为 `.5px`。Windows 100% 缩放屏下硬编码 `0.5px` 描边或内高光会发虚甚至消失，新增样式一律使用 `var(--hairline)`。
 2. **字体栈必须同时覆盖双端正文与符号字体**：正文、快捷键标签与不可见字符（如 `↵`）在 Apple 系统字体之后须保留 `'Segoe UI Variable'`、`'Segoe UI'`、`'Segoe UI Symbol'`；等宽字体须保留 `'Cascadia Mono'` 与 `Consolas`，避免 Windows 缺字形或行高抖动。
-3. **保留 Windows 非原生分栏布局与滚动条覆盖**：`html[data-platform=windows]:not([data-native-history=true])` 下的 `clipboard.css` / `settings.css` 规则负责定制 6px 细滚动条、单窗口双栏对齐及基于 `--list-viewport-left` / `--list-viewport-width` 的 `<dialog>` 居中边界。新增可滚动容器或顶层弹窗时须同步纳入对应选择器，且不得误删已有平台覆盖。
+3. **保留 Windows 非原生分栏布局与滚动条覆盖**：`html[data-platform=windows]:not([data-native-history=true])` 下的 `clipboard.css` 规则负责定制 6px 细滚动条、单窗口双栏对齐及基于 `--list-viewport-left` / `--list-viewport-width` 的 `<dialog>` 居中边界；Windows 设置窗则在 `html[data-platform=windows] .settings-content` 下隐藏原生占位滚动条（`scrollbar-width: none`）并挂载零占位浮层滚动条（`SettingsOverlayScrollbar`），确保切换任意 Tab 或内容动态溢出时页面宽度 0px 变化且与 macOS 叠加滚动条体验一致。新增可滚动容器或顶层弹窗时须同步纳入对应选择器，且不得误删已有平台覆盖。
 4. **窗口透明度与减弱透明语义**：窗口透明度支持 `0–100%`（`resolveWindowTintAlpha` 仅在无壁纸且无原生背景时保留 `0.3` 下限）；`@media (prefers-reduced-transparency: reduce)` 须同时覆写 `--glass-surface`、`--window-tint-gradient` 与 `--popover-glass`。
 5. **设置窗保持同步渲染**：`src/settings/` 内禁止使用 `lazy()`、`Suspense` 或动态 `import()`（已由 `tests/tools/repo-invariants.test.ts` 拦截），防止切页闪烁。
 6. **默认右键菜单抑制边界**：Windows WebView2 在普通界面区域抑制浏览器默认右键菜单（`src/App.tsx`），但必须放行 `input`、`textarea`、`[contenteditable="true"]` 以及已有文本选区，避免破坏常规复制粘贴。
