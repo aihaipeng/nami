@@ -376,10 +376,7 @@ impl Default for ClipboardOptions {
             } else {
                 Vec::new()
             },
-            ignored_pasteboard_types: nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            ignored_pasteboard_types: default_ignored_pasteboard_types(),
             ignored_regexps: Vec::new(),
             ignore_secrets: false,
             compiled_regexps: Vec::new(),
@@ -666,12 +663,35 @@ pub(crate) fn matches_text_filter(
     regexps.iter().any(|regex| regex.is_match(haystack))
 }
 
+fn default_ignored_pasteboard_types() -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 fn valid_bundle_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 255
-        && id
-            .bytes()
+    if id.is_empty() || id.len() > 255 || id != id.trim() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if id.contains("..") {
+            return false;
+        }
+        id.chars().all(|ch| {
+            !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        id.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+    }
 }
 
 fn valid_app(app: &ExcludedApp) -> bool {
@@ -983,10 +1003,7 @@ pub async fn clipboard_ignored_type_update(
 }
 
 fn reset_ignored_pasteboard_types_list() -> Vec<String> {
-    nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    default_ignored_pasteboard_types()
 }
 
 #[tauri::command]
@@ -2599,14 +2616,17 @@ mod tests {
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert_eq!(
             fresh.ignored_pasteboard_types,
-            nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
+            super::default_ignored_pasteboard_types()
         );
-        assert!(fresh.ignores_pasteboard_type("Pasteboard generator type"));
-        assert!(fresh.ignores_pasteboard_type("com.agilebits.onepassword"));
-        assert!(fresh.ignores_pasteboard_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
+        if cfg!(target_os = "macos") {
+            assert!(fresh.ignores_pasteboard_type("Pasteboard generator type"));
+            assert!(fresh.ignores_pasteboard_type("com.agilebits.onepassword"));
+            assert!(
+                fresh.ignores_pasteboard_type(nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE)
+            );
+        } else {
+            assert!(fresh.ignored_pasteboard_types.is_empty());
+        }
         assert!(!fresh.ignore_secrets);
 
         // Saving an explicit empty list must stay empty after reload and never resurrect defaults.
@@ -2643,16 +2663,28 @@ mod tests {
     #[test]
     fn reset_ignored_pasteboard_types_restores_all_defaults_including_universal_clipboard() {
         let restored = super::reset_ignored_pasteboard_types_list();
-        assert_eq!(
-            restored,
-            nami::clipboard::DEFAULT_IGNORED_PASTEBOARD_TYPES
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        );
-        assert!(restored
-            .iter()
-            .any(|item| item == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
+        assert_eq!(restored, super::default_ignored_pasteboard_types());
+        if cfg!(target_os = "macos") {
+            assert!(restored
+                .iter()
+                .any(|item| item == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
+        }
+    }
+
+    #[test]
+    fn valid_bundle_id_accepts_platform_appropriate_app_identifiers() {
+        assert!(super::valid_bundle_id("com.apple.Safari"));
+        assert!(super::valid_bundle_id("notepad.exe"));
+        assert!(!super::valid_bundle_id(""));
+        assert!(!super::valid_bundle_id(" "));
+        assert!(!super::valid_bundle_id("../evil.exe"));
+        assert!(!super::valid_bundle_id("dir/app.exe"));
+        if cfg!(target_os = "windows") {
+            assert!(super::valid_bundle_id("my app (x64).exe"));
+            assert!(super::valid_bundle_id("腾讯会议.exe"));
+            assert!(!super::valid_bundle_id(r"C:\app.exe"));
+            assert!(!super::valid_bundle_id("bad:name.exe"));
+        }
     }
 
     #[test]

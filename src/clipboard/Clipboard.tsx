@@ -18,7 +18,7 @@ import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/H
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardClearHistoryKey, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, isQuickPasteModifier, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
-import { matchesBinding } from '../shared/shortcuts';
+import { createBlurRepeatGuard, matchesBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
 import { ClipboardRow, estimateClipboardRowHeight, resolveClipboardErrorKey, type ClipboardRowHandlers } from './ClipboardRow';
@@ -212,6 +212,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   keepSearchOnHideRef.current = keepSearchOnHide;
   const keepFilterOnHideRef = useRef(keepFilterOnHide);
   keepFilterOnHideRef.current = keepFilterOnHide;
+  const blurRepeatGuard = useMemo(() => createBlurRepeatGuard(), []);
   const browser = useRecordBrowser(
     snapshot.window.recordsSession,
     active,
@@ -545,11 +546,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
     wasModalBlocked.current = modalBlocked;
   }, [editorBlocked, pendingDelete, rearmPointerHover]);
+  const detailTranslateActive = Boolean(snapshot.window.clipboardDetailVisible && snapshot.window.clipboardDetailTranslate);
   useEffect(() => {
-    if (editorBlocked || pendingDelete) setCommandHeld(false);
-  }, [editorBlocked, pendingDelete]);
+    if (editorBlocked || pendingDelete || detailTranslateActive) setCommandHeld(false);
+  }, [editorBlocked, pendingDelete, detailTranslateActive]);
   useEffect(() => {
-    if (!active) { setCommandHeld(false); return; }
+    if (!active || detailTranslateActive) { setCommandHeld(false); return; }
     const primaryModKey = snapshot.capabilities.primaryModifier === 'meta' ? 'Meta' : 'Control';
     const down = (event: KeyboardEvent) => {
       if (event.key === primaryModKey && isQuickPasteModifier(event, snapshot.capabilities.primaryModifier)) setCommandHeld(true);
@@ -565,13 +567,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('keyup', up, true);
       window.removeEventListener('blur', reset);
     };
-  }, [active, snapshot.capabilities.primaryModifier]);
+  }, [active, detailTranslateActive, snapshot.capabilities.primaryModifier]);
   const resetTransientState = useCallback(() => {
     ++operation.current;
     ++feedbackEpoch.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
     middlePressId.current = null;
+    blurRepeatGuard.reset();
     setCommandHeld(false);
     setEditing(null);
     setGroupDialog(null);
@@ -1313,6 +1316,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
     const action = clipboardKeyAction(shortcuts, key);
+    const keyRepeat = blurRepeatGuard.isRepeat(key);
     const globalBinding = clipboardGlobalBindings(snapshot).some((binding) => matchesBinding(binding, key));
     if (!action && globalBinding) return;
 
@@ -1363,7 +1367,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (quickSlot !== null) {
       key.preventDefault();
       const id = quickPasteCandidates[quickSlot - 1];
-      if (!key.repeat && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError && id) void useRecord(id, 'paste');
+      if (!keyRepeat && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError && id) {
+        blurRepeatGuard.arm(key.code || key.key);
+        void useRecord(id, 'paste');
+      }
       return;
     }
 
@@ -1452,7 +1459,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
     if (!action && enter) {
       if (plain || target instanceof HTMLButtonElement) key.preventDefault();
-      if (record && !key.repeat && plain) {
+      if (record && !keyRepeat && plain) {
+        blurRepeatGuard.arm(key.code || key.key);
         if (delegateDetailCopyOrPaste(record.id, 'paste')) return;
         previewRecord(record.id, true);
         void useRecord(record.id, 'activate');
@@ -1481,11 +1489,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         return;
       }
       key.preventDefault();
-      if (key.repeat || !usableShortcut(action)) return;
+      if ((action === 'pastePlain' ? keyRepeat : key.repeat) || !usableShortcut(action)) return;
       if (action === 'openTarget') { if (record.kind !== 'image' || record.hasFilePaths) void openRecordTarget(record.id); }
       else if (action === 'pastePlain') {
-        if (record.kind === 'text') { previewRecord(record.id, true); void useRecord(record.id, 'pastePlain'); }
-        else if (record.kind === 'files' || (record.kind === 'image' && record.hasFilePaths)) { previewRecord(record.id, true); void useRecord(record.id, 'pastePaths'); }
+        if (record.kind === 'text') { blurRepeatGuard.arm(key.code || key.key); previewRecord(record.id, true); void useRecord(record.id, 'pastePlain'); }
+        else if (record.kind === 'files' || (record.kind === 'image' && record.hasFilePaths)) { blurRepeatGuard.arm(key.code || key.key); previewRecord(record.id, true); void useRecord(record.id, 'pastePaths'); }
       }
       else if (action === 'note') setEditing({ id: record.id });
       else if (action === 'translate') {
@@ -1526,15 +1534,22 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
   });
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      blurRepeatGuard.reset();
+      return;
+    }
     const keydown = (event: KeyboardEvent) => handleClipboardKeyDown(event);
     const keyup = (event: KeyboardEvent) => {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         flushRepeatSelect();
       }
+      blurRepeatGuard.onKeyUp(event.code || event.key);
     };
     const copy = (event: ClipboardEvent) => handleClipboardCopy(event);
-    const blur = () => flushRepeatSelect();
+    const blur = () => {
+      flushRepeatSelect();
+      blurRepeatGuard.onBlur();
+    };
     window.addEventListener('keydown', keydown);
     window.addEventListener('keyup', keyup);
     window.addEventListener('copy', copy);
@@ -1545,7 +1560,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       window.removeEventListener('copy', copy);
       window.removeEventListener('blur', blur);
     };
-  }, [active, flushRepeatSelect]);
+  }, [active, blurRepeatGuard, flushRepeatSelect]);
   useEffect(() => {
     if (!active) return;
     const onLocalFeedback = (event: Event) => {

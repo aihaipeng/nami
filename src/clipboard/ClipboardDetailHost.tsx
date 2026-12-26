@@ -75,6 +75,7 @@ export function ClipboardDetailHost({
               native={native}
               activity={activity}
               cacheClearEpoch={cacheClearEpoch}
+              embedded={embedded}
             />
           </Suspense>
         )}

@@ -627,10 +627,12 @@ export function IgnoreTabSettings({
   const storageUnavailable = Boolean(snapshot.storageError);
   const state = useClipboardOptions(canManage, activity);
 
+  const macos = snapshot.capabilities.platform === 'macos';
   const ignoredTypes = state.options?.ignoredPasteboardTypes ?? [];
   const ignoredRegexps = state.options?.ignoredRegexps ?? [];
-  const isDefaultIgnoredTypes = ignoredTypes.length === DEFAULT_IGNORED_PASTEBOARD_TYPES.length
-    && DEFAULT_IGNORED_PASTEBOARD_TYPES.every((item) => ignoredTypes.includes(item));
+  const defaultIgnoredTypes: readonly string[] = macos ? DEFAULT_IGNORED_PASTEBOARD_TYPES : [];
+  const isDefaultIgnoredTypes = ignoredTypes.length === defaultIgnoredTypes.length
+    && defaultIgnoredTypes.every((item) => ignoredTypes.includes(item));
 
   const [typeOpen, setTypeOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
@@ -643,10 +645,12 @@ export function IgnoreTabSettings({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  const invalidTypeKey = macos ? 'clipboardInvalidPasteboardType' : 'clipboardInvalidFormat';
+
   function handleRuleError(
     err: unknown,
     setInvalid: (value: boolean) => void,
-    invalidKey: 'clipboardInvalidPasteboardType' | 'clipboardInvalidRegex',
+    invalidKey: 'clipboardInvalidPasteboardType' | 'clipboardInvalidFormat' | 'clipboardInvalidRegex',
     candidateValue?: string,
   ) {
     if (errorCode(err) === 'clipboard_exclusions_full') toast.error(t('clipboardExclusionsFull'));
@@ -673,7 +677,7 @@ export function IgnoreTabSettings({
       setTypeDraft('');
       return value;
     } catch (err) {
-      handleRuleError(err, setTypeInvalid, 'clipboardInvalidPasteboardType');
+      handleRuleError(err, setTypeInvalid, invalidTypeKey);
       return null;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -683,7 +687,7 @@ export function IgnoreTabSettings({
     const value = nextValue.trim();
     if (!value) {
       setTypeInvalid(true);
-      toast.error(t('clipboardInvalidPasteboardType'));
+      toast.error(t(invalidTypeKey));
       return null;
     }
     pending.current = true;
@@ -694,7 +698,7 @@ export function IgnoreTabSettings({
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       return value;
     } catch (err) {
-      handleRuleError(err, setTypeInvalid, 'clipboardInvalidPasteboardType');
+      handleRuleError(err, setTypeInvalid, invalidTypeKey);
       return null;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -784,9 +788,10 @@ export function IgnoreTabSettings({
     } finally { pending.current = false; setBusy(false); }
   }
 
-  const segmentTabs: readonly { id: IgnoreSubTab; labelKey: 'ignoreTabApps' | 'ignoreTabTypes' | 'ignoreTabRegex' }[] = [
+  const typesTabLabelKey = macos ? 'ignoreTabTypes' : 'ignoreTabFormats';
+  const segmentTabs: readonly { id: IgnoreSubTab; labelKey: 'ignoreTabApps' | 'ignoreTabTypes' | 'ignoreTabFormats' | 'ignoreTabRegex' }[] = [
     { id: 'apps', labelKey: 'ignoreTabApps' },
-    { id: 'types', labelKey: 'ignoreTabTypes' },
+    { id: 'types', labelKey: typesTabLabelKey },
     { id: 'regex', labelKey: 'ignoreTabRegex' },
   ];
   const segmentRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -816,14 +821,14 @@ export function IgnoreTabSettings({
     body = <IgnoreRulePanel
       settingKey="clipboard.ignoredTypes"
       headingId="clipboard-ignored-types-heading"
-      heading={t('ignoreTabTypes')}
-      helpTip={t('clipboardIgnoredTypesNote')}
-      emptyText={t('ignoreTypesEmpty')}
-      addLabel={t('clipboardAddType')}
-      removeLabel={t('clipboardRemoveSelectedType')}
+      heading={t(typesTabLabelKey)}
+      helpTip={t(macos ? 'clipboardIgnoredTypesNote' : 'clipboardIgnoredFormatsNote')}
+      emptyText={t(macos ? 'ignoreTypesEmpty' : 'ignoreFormatsEmpty')}
+      addLabel={t(macos ? 'clipboardAddType' : 'clipboardAddFormat')}
+      removeLabel={t(macos ? 'clipboardRemoveSelectedType' : 'clipboardRemoveSelectedFormat')}
       resetLabel={t('clipboardResetTypes')}
       resetDisabled={isDefaultIgnoredTypes}
-      placeholder={t('clipboardIgnoredTypesPlaceholder')}
+      placeholder={t(macos ? 'clipboardIgnoredTypesPlaceholder' : 'clipboardIgnoredFormatsPlaceholder')}
       items={ignoredTypes}
       editLabel={(value) => t('clipboardEditType').replace('{type}', value)}
       open={typeOpen}

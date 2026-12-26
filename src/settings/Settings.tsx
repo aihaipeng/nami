@@ -28,7 +28,7 @@ import { AboutBrandLogo } from './AboutBrandLogo';
 import { AppearanceSettings } from './AppearanceSettings';
 import { ClipboardOptionsCacheContext, type ClipboardOptionsCache } from './ClipboardOptions';
 import { ClipboardTabSettings } from './ClipboardSettings';
-import { GlobalShortcutsSection } from './HotKeySettings';
+import { GlobalShortcutsSection, shortcutFailureMessageKey } from './HotKeySettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { IgnoreTabSettings, type IgnoreSubTab } from './IgnoreSettings';
 import { SettingsModalBeamContext } from './SettingsDialog';
@@ -79,6 +79,23 @@ export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   data: 487,
   about: 500,
 };
+
+// Mirrors Rust `windows_common::settings_initial_height_for_page` on Windows:
+// deducts the 38px virtual titlebar (Windows uses the native OS caption bar),
+// macOS-only System Permissions on General (-55px), and Recent Copy on Appearance (-40px).
+export const WINDOWS_SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
+  general: 478,
+  appearance: 754,
+  clipboard: 780,
+  ignore: 522,
+  translation: 532,
+  data: 449,
+  about: 462,
+};
+
+function settingsHeightForPage(page: SettingsPage, platform: string): number {
+  return platform === 'windows' ? WINDOWS_SETTINGS_PAGE_HEIGHTS[page] : SETTINGS_PAGE_HEIGHTS[page];
+}
 
 const TABS: readonly { value: SettingsPage; titleKey: MessageKey; icon: typeof SettingsIcon }[] = [
   { value: 'general', titleKey: 'general', icon: SettingsIcon },
@@ -213,6 +230,8 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const clipboardOptionsCacheRef = useRef<ClipboardOptionsCache>({});
   const pageRef = useRef(page);
   pageRef.current = page;
+  const platformRef = useRef(snapshot.capabilities.platform);
+  platformRef.current = snapshot.capabilities.platform;
 
   const canManageRecords = native && !snapshot.storageError;
   const hasShortcutErrors = snapshot.shortcutErrors.length > 0;
@@ -238,7 +257,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const notifyReady = () => {
       if (notified) return;
       notified = true;
-      const height = SETTINGS_PAGE_HEIGHTS[pageRef.current];
+      const height = settingsHeightForPage(pageRef.current, platformRef.current);
       readySentRef.current = true;
       lastReportedHeightRef.current = height;
       void invoke('settings_ready', { height }).catch(() => {});
@@ -259,7 +278,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   useLayoutEffect(() => {
     if (!native || !readySentRef.current) return;
-    const nextHeight = SETTINGS_PAGE_HEIGHTS[page];
+    const nextHeight = settingsHeightForPage(page, snapshot.capabilities.platform);
     if (lastReportedHeightRef.current === nextHeight) return;
     lastReportedHeightRef.current = nextHeight;
     contentRef.current?.setAttribute('data-resizing', 'true');
@@ -276,7 +295,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       }
       contentRef.current?.removeAttribute('data-resizing');
     };
-  }, [native, page]);
+  }, [native, page, snapshot.capabilities.platform]);
 
   useEffect(() => {
     if (!native) return;
@@ -391,6 +410,17 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (
+        snapshot.capabilities.platform !== 'macos'
+        && !event.repeat
+        && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+        && (event.code === 'KeyW' || event.key.toLowerCase() === 'w')
+        && !document.querySelector('[data-recording]')
+      ) {
+        event.preventDefault();
+        requestWindowClose();
+        return;
+      }
       if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
         if (isBlockingOverlayOpen() || isEditableFocused(event.target)) return;
         event.preventDefault();
@@ -399,7 +429,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [native]);
+  }, [native, snapshot.capabilities.platform]);
 
   useLayoutEffect(() => {
     toast.clear();
@@ -479,15 +509,11 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const activeTabIndex = Math.max(0, TABS.findIndex((tab) => tab.value === page));
   const tabGlide = useSegmentedGlide(activeTabIndex);
   const shortcutWarningText = t(
-    snapshot.capabilities.platform !== 'macos'
-      ? 'shortcutFailedTray'
-      : snapshot.showInMenuBar
-        ? 'shortcutFailed'
-        : 'shortcutFailedNoMenuBar',
+    shortcutFailureMessageKey(false, snapshot.showInMenuBar, snapshot.capabilities.platform === 'macos'),
   );
   const showTitlebar = snapshot.capabilities.nativeChrome || snapshot.capabilities.platform === 'macos';
 
-  return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'}>
+  return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'} data-has-titlebar={showTitlebar ? 'true' : 'false'}>
     {showTitlebar && (
       <header className="settings-titlebar" data-tauri-drag-region />
     )}

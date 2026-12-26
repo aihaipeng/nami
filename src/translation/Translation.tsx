@@ -41,7 +41,7 @@ import { suppressHover } from '../shared/windowMoveGuard';
 import { clipboardCopyBinding, eventTargetElement, hasActiveTextSelection, isClipboardCopyKey } from '../shared/clipboardShortcuts';
 import { inputWithinLimits } from '../shared/input';
 import { displaySource, dragSourceSelection, editSource, sourceDragDelta } from '../shared/source';
-import { editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
+import { createBlurRepeatGuard, editsText, globalTranslationActions, keycapLabels, matchesBinding, modifierKey, shortcutTitles, type KeyBinding, type ShortcutAction } from '../shared/shortcuts';
 import {
   DEFAULT_TRANSLATION_RESULT_ORDER,
   hasEnlargedPreview,
@@ -429,6 +429,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     return translationShortcutEnabled(preferences, action) ? preferences.shortcuts[action] : null;
   };
   const primaryPressed = (event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>) => capabilities.primaryModifier === 'meta' ? event.metaKey : event.ctrlKey;
+  const blurRepeatGuard = useMemo(() => createBlurRepeatGuard(), []);
 
   const sourceLabel = `${languageName(source === 'auto' && detectedSource ? detectedSource : source, t)}${sourceSupported ? '' : ` (${t('languageUnavailable')})`}`;
   const primaryLabel = `${languageName(primary, t)}${primarySupported ? '' : ` (${t('languageUnavailable')})`}`;
@@ -1915,6 +1916,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   function handleStandaloneKeydown(event: globalThis.KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || composing.current || event.keyCode === 229 || contextMenu) return;
+    const keyRepeat = blurRepeatGuard.isRepeat(event);
     if (event.key === 'Escape' && (popup || shortcutsOpen)) {
       event.preventDefault();
       closePopup(false);
@@ -2006,7 +2008,8 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         return;
       }
       event.preventDefault();
-      if (!event.repeat && showPaste) {
+      if (!keyRepeat && showPaste) {
+        blurRepeatGuard.arm(event.code || event.key);
         void toolbarAction.run('paste', () => pasteCurrentItem(activeItem), { lockWhileDone: true });
       }
       return;
@@ -2063,21 +2066,34 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
     }
   });
   useEffect(() => {
-    if (!standaloneVisible) return;
+    if (!standaloneVisible) {
+      blurRepeatGuard.reset();
+      return;
+    }
     const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target;
       if (target instanceof Element && target.closest('.translation-panel, .floating-panel, .history-clip, .clipboard-right-panes')) return;
       standaloneKeydownRef.current(event);
     };
+    const onWindowKeyUp = (event: globalThis.KeyboardEvent) => {
+      blurRepeatGuard.onKeyUp(event.code || event.key);
+    };
+    const onWindowBlur = () => {
+      blurRepeatGuard.onBlur();
+    };
     const onWindowCopy = (event: ClipboardEvent) => handleStandaloneCopy(event);
     window.addEventListener('keydown', onWindowKeyDown);
+    window.addEventListener('keyup', onWindowKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('copy', onWindowCopy);
     return () => {
       window.removeEventListener('keydown', onWindowKeyDown);
+      window.removeEventListener('keyup', onWindowKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('copy', onWindowCopy);
     };
-  }, [standaloneVisible]);
+  }, [standaloneVisible, blurRepeatGuard]);
   useEffect(() => {
     if (!standaloneVisible || !popup) return;
     const onPopupKeyDown = (event: globalThis.KeyboardEvent) => handlePopupTabKey(event);
@@ -2298,7 +2314,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   const keyLabels = (binding: KeyBinding) => keycapLabels(binding, mac, t);
   const focusSearchBinding = shortcutBinding('focusSearch');
   const focusShortcutText = focusSearchBinding ? keyLabels(focusSearchBinding).join(mac ? '' : '+') : '';
-  const clearShortcutText = capabilities.primaryModifier === 'meta' ? '⌘⌫' : 'Ctrl+Backspace';
+  const clearShortcutText = capabilities.primaryModifier === 'meta' ? '⌘⌫' : 'Ctrl+⌫';
   const inputPlaceholder = inputFocused
     ? t('translationEmpty')
     : focusShortcutText
@@ -2348,7 +2364,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             }] : []),
           { key: 'switch-service', label: t('switchTranslationService'), chords: [labels({ code: 'Tab', modifiers: ['shift'] })] },
           { key: 'switch-language', label: t('switchLanguage'), chords: [labels({ code: 'Tab', modifiers: [] })] },
-          { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, mac ? '⌫' : 'Backspace']] },
+          { key: 'clear-input', label: t('clearSourceText'), chords: [[primaryModSymbol, '⌫']] },
           ...(isScreenshotMode && hasEnlargedPreview(capabilities)
             ? [{ key: 'zoom-screenshot', label: t('translationScreenshotZoom'), chords: [['Space']] }]
             : []),
@@ -2783,7 +2799,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
         {contextMenu && <RecordMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          width={mac ? 280 : 300}
+          width={280}
           items={buildContextMenuItems(contextMenu.item)}
           mac={mac}
           label={t('actions')}

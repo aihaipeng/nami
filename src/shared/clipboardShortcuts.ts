@@ -246,7 +246,7 @@ export function isQuickPasteDigitTaken(
   shortcuts: ReturnType<typeof clipboardPanelShortcuts>,
   snapshot: AppSnapshot,
 ) {
-  const binding: KeyBinding = { code: `Digit${digit}`, modifiers: ['meta'] };
+  const binding: KeyBinding = { code: `Digit${digit}`, modifiers: [snapshot.capabilities.primaryModifier] };
   return shortcuts.some(({ enabled, globalConflict, binding: local }) =>
     enabled && !globalConflict && local && sameClipboardBinding(local, binding))
     || clipboardGlobalBindings(snapshot).some((global) => Boolean(global && sameBinding(global, binding)))
