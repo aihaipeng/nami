@@ -153,6 +153,15 @@ pub struct LinkPreviewResult {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CachedDetailLinkPreview {
+    #[serde(flatten)]
+    pub preview: LinkPreviewResult,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_refresh: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FaviconPrefetchResult {
     pub ready: Vec<String>,
     pub missing: Vec<String>,
@@ -274,7 +283,7 @@ struct CacheWrites {
 }
 
 #[derive(Clone, Debug, Default)]
-struct CacheTicket {
+pub(crate) struct CacheTicket {
     owner: Arc<CacheWrites>,
     epoch: u64,
 }
@@ -295,7 +304,7 @@ impl CacheWrites {
 }
 
 impl CacheTicket {
-    fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         self.owner.epoch.load(Ordering::Acquire) == self.epoch
     }
 
@@ -419,6 +428,10 @@ impl LinkPreviewRuntime {
         if guard.as_ref().is_some_and(|(g, _)| *g == generation) {
             guard.take();
         }
+    }
+
+    pub(crate) fn cache_ticket(&self) -> CacheTicket {
+        self.cache_writes.ticket()
     }
 
     pub(crate) fn begin_request(&self, request_id: Option<u64>) -> DetailRequest {
@@ -1875,7 +1888,12 @@ fn remaining_ttl(meta: &CachedMeta, now: u64) -> u64 {
     }
 }
 
-fn meta_to_result(meta: &CachedMeta, origin_hash: &str, image_pending: bool) -> LinkPreviewResult {
+fn meta_to_result_at(
+    meta: &CachedMeta,
+    origin_hash: &str,
+    image_pending: bool,
+    now: u64,
+) -> LinkPreviewResult {
     let image_hash = meta.image_hash.as_deref().unwrap_or(origin_hash);
     LinkPreviewResult {
         title: meta.title.clone(),
@@ -1887,8 +1905,12 @@ fn meta_to_result(meta: &CachedMeta, origin_hash: &str, image_pending: bool) -> 
         }),
         final_url: meta.final_url.clone(),
         image_pending,
-        cache_ttl_secs: remaining_ttl(meta, now_secs()),
+        cache_ttl_secs: remaining_ttl(meta, now),
     }
+}
+
+fn meta_to_result(meta: &CachedMeta, origin_hash: &str, image_pending: bool) -> LinkPreviewResult {
+    meta_to_result_at(meta, origin_hash, image_pending, now_secs())
 }
 
 struct Stage2Job {
@@ -2123,6 +2145,93 @@ fn spawn_detail_stage2(app: &AppHandle, job: Stage2Job) -> bool {
     true
 }
 
+fn read_validated_cached_meta(
+    root: &Path,
+    origin_hash: &str,
+    now: u64,
+    touch_stale: bool,
+) -> Option<(CachedMeta, bool)> {
+    let mut meta = read_cached_meta(root, origin_hash)?;
+    if meta.version != META_CACHE_VERSION || meta.fetched_at_secs > now {
+        return None;
+    }
+    let mut missing = false;
+    if !meta.failed {
+        if meta.has_image {
+            let hash = meta.image_hash.as_deref().unwrap_or(origin_hash);
+            missing = !is_valid_hex_hash(hash) || !cache::preview_image_file_exists(root, hash);
+            if missing {
+                meta.has_image = false;
+                meta.image_hash = None;
+                meta.validator = None;
+            }
+        }
+        if touch_stale && !is_detail_meta_fresh(meta.fetched_at_secs, now) {
+            touch_detail_cache_lru(root, origin_hash);
+        }
+    }
+    Some((meta, missing))
+}
+
+fn needs_detail_background_refresh(meta: &CachedMeta, missing: bool, now: u64) -> bool {
+    missing
+        || !is_detail_meta_fresh(meta.fetched_at_secs, now)
+        || (meta.has_image
+            && meta.image_retry_after_secs != 0
+            && now >= meta.image_retry_after_secs)
+}
+
+fn lookup_cached_detail_preview_in(
+    root: &Path,
+    raw_text: &str,
+    now: u64,
+    policy: &FetchPolicy,
+) -> Option<CachedDetailLinkPreview> {
+    let url = prepare_preview_url(raw_text, policy)?;
+    let origin_hash = meta_url_hash(&url);
+    let (meta, missing) = read_validated_cached_meta(root, &origin_hash, now, false)?;
+    if meta.failed {
+        return should_serve_negative_cache(&meta, now).then(|| CachedDetailLinkPreview {
+            preview: LinkPreviewResult {
+                cache_ttl_secs: remaining_ttl(&meta, now),
+                ..Default::default()
+            },
+            needs_refresh: false,
+        });
+    }
+    let mut preview = meta_to_result_at(&meta, &origin_hash, false, now);
+    let needs_refresh = needs_detail_background_refresh(&meta, missing, now)
+        || pending_stage2_resume(&meta, now).is_some();
+    if needs_refresh {
+        preview.cache_ttl_secs = 0;
+    }
+    Some(CachedDetailLinkPreview {
+        preview,
+        needs_refresh,
+    })
+}
+
+pub(crate) fn lookup_cached_detail_preview(
+    root: &Path,
+    raw_text: &str,
+    ticket: &CacheTicket,
+) -> Option<CachedDetailLinkPreview> {
+    if !ticket.current() {
+        return None;
+    }
+    let policy = FetchPolicy {
+        writes: ticket.clone(),
+        #[cfg(test)]
+        allow_loopback: false,
+        #[cfg(test)]
+        oembed_override: None,
+        #[cfg(test)]
+        dns_override: None,
+    };
+    let hit = lookup_cached_detail_preview_in(root, raw_text, now_secs(), &policy)?;
+    ticket.current().then_some(hit)
+}
+
 pub(crate) async fn load_detail_preview(
     app: &AppHandle,
     record_id: String,
@@ -2158,27 +2267,7 @@ pub(crate) async fn load_detail_preview(
     let hash_for_read = origin_hash.clone();
     // One blocking hop for the entire disk hit, including validation of any shared image.
     let cached = tauri::async_runtime::spawn_blocking(move || {
-        let mut meta = read_cached_meta(&root_for_read, &hash_for_read)?;
-        if meta.version != META_CACHE_VERSION || meta.fetched_at_secs > now {
-            return None;
-        }
-        let mut missing = false;
-        if !meta.failed {
-            if meta.has_image {
-                let hash = meta.image_hash.as_deref().unwrap_or(&hash_for_read);
-                missing = !is_valid_hex_hash(hash)
-                    || !cache::preview_image_file_exists(&root_for_read, hash);
-                if missing {
-                    meta.has_image = false;
-                    meta.image_hash = None;
-                    meta.validator = None;
-                }
-            }
-            if !is_detail_meta_fresh(meta.fetched_at_secs, now) {
-                touch_detail_cache_lru(&root_for_read, &hash_for_read);
-            }
-        }
-        Some((meta, missing))
+        read_validated_cached_meta(&root_for_read, &hash_for_read, now, true)
     })
     .await
     .ok()
@@ -2195,12 +2284,7 @@ pub(crate) async fn load_detail_preview(
         }
         if !meta.failed {
             let mut result = meta_to_result(&meta, &origin_hash, false);
-            if missing
-                || !is_detail_meta_fresh(meta.fetched_at_secs, now)
-                || (meta.has_image
-                    && meta.image_retry_after_secs != 0
-                    && now >= meta.image_retry_after_secs)
-            {
+            if needs_detail_background_refresh(&meta, missing, now) {
                 result.cache_ttl_secs = 0;
                 spawn_background_refresh(
                     app,
@@ -5241,5 +5325,191 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         assert_eq!(server.join().unwrap(), 1);
         assert!(detect_raster_mime(&bytes).is_some());
+    }
+
+    #[test]
+    fn lookup_cached_detail_preview_covers_fresh_stale_negative_missing_stage2_and_invalidation() {
+        let root = std::env::temp_dir().join(format!("nami-lookup-lp-{}", uuid::Uuid::new_v4()));
+        let policy = FetchPolicy::default();
+        let now = 2_000_000u64;
+        let write_meta = |url: &str, meta: &CachedMeta| {
+            let parsed = prepare_preview_url(url, &policy).unwrap();
+            let hash = meta_url_hash(&parsed);
+            write_atomic_file(
+                &root.join("meta"),
+                &format!("{hash}.json"),
+                &serde_json::to_vec(meta).unwrap(),
+            )
+            .unwrap();
+            hash
+        };
+
+        // 1. Disk miss returns None.
+        assert!(
+            lookup_cached_detail_preview_in(&root, "https://example.org/miss", now, &policy)
+                .is_none()
+        );
+
+        // 2. Fresh hit with cover image returns preview without needs_refresh.
+        let cover_hash = "a".repeat(64);
+        write_atomic_file(
+            &root.join("images"),
+            &format!("{cover_hash}.img"),
+            &make_rgba_png(120, 64, 255),
+        )
+        .unwrap();
+        write_meta(
+            "https://www.npmjs.com/",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("npm | Home".into()),
+                final_url: None,
+                image_hash: Some(cover_hash.clone()),
+                has_image: true,
+                fetched_at_secs: now - 100,
+                ..CachedMeta::default()
+            },
+        );
+        let fresh_cover =
+            lookup_cached_detail_preview_in(&root, "https://www.npmjs.com/", now, &policy).unwrap();
+        assert!(!fresh_cover.needs_refresh);
+        assert_eq!(fresh_cover.preview.title.as_deref(), Some("npm | Home"));
+        assert!(fresh_cover
+            .preview
+            .image_url
+            .as_deref()
+            .is_some_and(|u| u.contains(&cover_hash)));
+        assert_eq!(
+            fresh_cover.preview.cache_ttl_secs,
+            LINK_PREVIEW_FRESH_TTL_SECS - 100
+        );
+
+        // 3. Fresh hit without cover image (title only) also serves immediately without refresh.
+        write_meta(
+            "https://news.ycombinator.com/",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Hacker News".into()),
+                has_image: false,
+                fetched_at_secs: now - 60,
+                ..CachedMeta::default()
+            },
+        );
+        let fresh_text =
+            lookup_cached_detail_preview_in(&root, "https://news.ycombinator.com/", now, &policy)
+                .unwrap();
+        assert!(!fresh_text.needs_refresh);
+        assert_eq!(fresh_text.preview.title.as_deref(), Some("Hacker News"));
+        assert!(fresh_text.preview.image_url.is_none());
+
+        // 4. Fresh negative cache serves empty preview without refresh; expired negative cache returns None.
+        write_meta(
+            "https://example.org/neg-fresh",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                failed: true,
+                negative_ttl_secs: NEGATIVE_TRANSIENT_TTL_SECS,
+                fetched_at_secs: now - 30,
+                ..CachedMeta::default()
+            },
+        );
+        let neg_fresh =
+            lookup_cached_detail_preview_in(&root, "https://example.org/neg-fresh", now, &policy)
+                .unwrap();
+        assert!(!neg_fresh.needs_refresh);
+        assert!(neg_fresh.preview.title.is_none());
+        assert_eq!(
+            neg_fresh.preview.cache_ttl_secs,
+            NEGATIVE_TRANSIENT_TTL_SECS - 30
+        );
+
+        write_meta(
+            "https://example.org/neg-expired",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                failed: true,
+                negative_ttl_secs: NEGATIVE_TRANSIENT_TTL_SECS,
+                fetched_at_secs: now - NEGATIVE_TRANSIENT_TTL_SECS - 1,
+                ..CachedMeta::default()
+            },
+        );
+        assert!(lookup_cached_detail_preview_in(
+            &root,
+            "https://example.org/neg-expired",
+            now,
+            &policy
+        )
+        .is_none());
+
+        // 5. Stale positive cache keeps title & image for instant render, marks needs_refresh with TTL 0.
+        write_meta(
+            "https://example.org/stale",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Stale Title".into()),
+                image_hash: Some(cover_hash),
+                has_image: true,
+                fetched_at_secs: now - LINK_PREVIEW_FRESH_TTL_SECS - 10,
+                ..CachedMeta::default()
+            },
+        );
+        let stale =
+            lookup_cached_detail_preview_in(&root, "https://example.org/stale", now, &policy)
+                .unwrap();
+        assert!(stale.needs_refresh);
+        assert_eq!(stale.preview.title.as_deref(), Some("Stale Title"));
+        assert!(stale.preview.image_url.is_some());
+        assert_eq!(stale.preview.cache_ttl_secs, 0);
+
+        // 6. Missing cover image file strips image_url, keeps title, and marks needs_refresh.
+        write_meta(
+            "https://example.org/missing-img",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Missing Cover".into()),
+                image_hash: Some("b".repeat(64)),
+                has_image: true,
+                fetched_at_secs: now - 10,
+                ..CachedMeta::default()
+            },
+        );
+        let missing_img =
+            lookup_cached_detail_preview_in(&root, "https://example.org/missing-img", now, &policy)
+                .unwrap();
+        assert!(missing_img.needs_refresh);
+        assert_eq!(missing_img.preview.title.as_deref(), Some("Missing Cover"));
+        assert!(missing_img.preview.image_url.is_none());
+        assert_eq!(missing_img.preview.cache_ttl_secs, 0);
+
+        // 7. Pending Stage 2 cover keeps title and marks needs_refresh with TTL 0.
+        write_meta(
+            "https://example.org/stage2",
+            &CachedMeta {
+                version: META_CACHE_VERSION,
+                title: Some("Pending Cover".into()),
+                has_image: false,
+                resolved_url: Some("https://example.org/stage2".into()),
+                pending_image_candidates: vec![CoverImageCandidate::primary(
+                    "https://example.org/og.png".into(),
+                )],
+                fetched_at_secs: now - 10,
+                ..CachedMeta::default()
+            },
+        );
+        let stage2 =
+            lookup_cached_detail_preview_in(&root, "https://example.org/stage2", now, &policy)
+                .unwrap();
+        assert!(stage2.needs_refresh);
+        assert_eq!(stage2.preview.title.as_deref(), Some("Pending Cover"));
+        assert_eq!(stage2.preview.cache_ttl_secs, 0);
+
+        // 8. Invalidated cache ticket returns None even when disk files exist.
+        let runtime = LinkPreviewRuntime::default();
+        let ticket = runtime.cache_ticket();
+        let _guard = runtime.cache_writes.invalidate();
+        drop(_guard);
+        assert!(lookup_cached_detail_preview(&root, "https://www.npmjs.com/", &ticket).is_none());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

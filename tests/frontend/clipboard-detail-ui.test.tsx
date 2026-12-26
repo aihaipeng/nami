@@ -7733,6 +7733,153 @@ describe('detail link preview lifecycle', () => {
     expect(result.current.activeLinkPreviewImage).toBe('/second');
     expect(result.current.linkPreviewLoading).toBe(false);
   });
+
+  it('serves cached link previews synchronously on the very first render frame across rapid switches (with and without cover images)', async () => {
+    clearDetailLinkPreviewCache();
+    const urlA = 'https://www.npmjs.com/';
+    const urlB = 'https://news.ycombinator.com/';
+    const coverA = 'nami-media://localhost/link-preview/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?v=1';
+    putCachedDetailLinkPreview(`0:link-a:${urlA}`, { title: 'npm | Home', imageUrl: coverA, finalUrl: null, cacheTtlSecs: 3600 });
+    putCachedDetailLinkPreview(`0:link-b:${urlB}`, { title: 'Hacker News', imageUrl: null, finalUrl: null, cacheTtlSecs: 3600 });
+
+    const observed: Array<{ id: string | null; title: string | null; image: string | null }> = [];
+    const { rerender } = renderHook(
+      (props: Parameters<typeof useDetailLinkPreview>[0]) => {
+        const value = useDetailLinkPreview(props);
+        observed.push({ id: props.currentId, title: value.activeLinkPreviewTitle, image: value.activeLinkPreviewImage });
+        return value;
+      },
+      { initialProps: { ...target, currentId: 'link-a', trimmedText: urlA } },
+    );
+
+    observed.length = 0;
+    rerender({ ...target, currentId: 'link-b', trimmedText: urlB });
+    // Switching to a cached text-only link must never emit an intermediate title=null bare-Link frame.
+    expect(observed.filter((frame) => frame.id === 'link-b')).not.toHaveLength(0);
+    expect(observed.filter((frame) => frame.id === 'link-b').every((frame) => frame.title === 'Hacker News' && frame.image === null)).toBe(true);
+
+    observed.length = 0;
+    rerender({ ...target, currentId: 'link-a', trimmedText: urlA });
+    // Switching back to a cached link with a cover image must never emit an intermediate image=null / title=null frame.
+    expect(observed.filter((frame) => frame.id === 'link-a')).not.toHaveLength(0);
+    expect(observed.filter((frame) => frame.id === 'link-a').every((frame) => frame.title === 'npm | Home' && frame.image === coverA)).toBe(true);
+    expect(calls(getCommand)).toHaveLength(0);
+    clearDetailLinkPreviewCache();
+  });
+
+  it('uses disk-cached linkPreview returned by clipboard_record_detail immediately on first render without redundant IPC', async () => {
+    clearDetailLinkPreviewCache();
+    const urlNpm = 'https://www.npmjs.com/';
+    const urlTextOnly = 'https://example.org/docs';
+    const coverNpm = 'nami-media://localhost/link-preview/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb?v=2';
+    records = [
+      {
+        ...first(),
+        id: 'first',
+        kind: 'text',
+        textSubtype: 'link',
+        text: urlNpm,
+        characterCount: urlNpm.length,
+        files: [],
+      },
+      {
+        ...first(),
+        id: 'second',
+        kind: 'text',
+        textSubtype: 'link',
+        text: urlTextOnly,
+        characterCount: urlTextOnly.length,
+        files: [],
+      },
+    ];
+    fetchDetail = async (id) => {
+      const base = structuredClone(records.find((r) => r.id === id)!);
+      if (id === 'first') {
+        return {
+          ...base,
+          linkPreview: { title: 'npm | Home', imageUrl: coverNpm, finalUrl: null, imagePending: false, cacheTtlSecs: 3600 },
+        } as ClipboardDetailData;
+      }
+      return {
+        ...base,
+        linkPreview: { title: 'Example Docs (Stale)', imageUrl: null, finalUrl: null, imagePending: false, cacheTtlSecs: 0, needsRefresh: true },
+      } as ClipboardDetailData;
+    };
+    const original = bridge.invoke.getMockImplementation()!;
+    let resolveStaleRefresh!: (value: unknown) => void;
+    bridge.invoke.mockImplementation((name, args) => {
+      if (name === getCommand) {
+        return new Promise((resolve) => { resolveStaleRefresh = resolve; });
+      }
+      return original(name, args);
+    });
+
+    bridge.snapshot.window = {
+      ...bridge.snapshot.window,
+      clipboardVisible: true,
+      clipboardDetailVisible: true,
+      clipboardDetailId: 'first',
+      rightExtent: bridge.snapshot.window.clipboardDetailWidth,
+    };
+    await mount('clipboard');
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+    // Fresh disk-cached preview renders cover + title immediately without invoking clipboard_link_preview_get.
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('npm | Home'));
+    expect(detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image')?.getAttribute('src')).toBe(coverNpm);
+    expect(calls(getCommand)).toHaveLength(0);
+
+    // Stale disk-cached preview renders stale title immediately (no bare Link flash) while refreshing via IPC.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'second' });
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Example Docs (Stale)'));
+    await waitFor(() => expect(calls(getCommand)).toHaveLength(1));
+    await act(async () => resolveStaleRefresh({ title: 'Example Docs (Fresh)', imageUrl: null, finalUrl: null, cacheTtlSecs: 3600 }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Example Docs (Fresh)'));
+
+    // Clearing cache invalidates embedded detail.linkPreview and forces re-fetch on next reload.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('npm | Home'));
+    expect(calls(getCommand)).toHaveLength(1);
+    await emit('clipboard_cache_cleared', null);
+    await waitFor(() => expect(calls(getCommand)).toHaveLength(2));
+    await act(async () => resolveStaleRefresh({ title: 'npm | Reloaded', imageUrl: null, finalUrl: null, cacheTtlSecs: 3600 }));
+    await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('npm | Reloaded'));
+    clearDetailLinkPreviewCache();
+  });
+
+  it('collapses cover image on error from synchronous cache hit and remembers cover dimensions in LinkPreviewCover', async () => {
+    const { LinkPreviewCover } = await import('../../src/clipboard/LinkPreviewCover');
+    clearDetailLinkPreviewCache();
+    const coverUrl = 'nami-media://localhost/link-preview/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc?v=1';
+    putCachedDetailLinkPreview(`0:first:${url}`, { title: 'Cached', imageUrl: coverUrl, finalUrl: null, cacheTtlSecs: 3600 });
+
+    const { result } = renderHook(useDetailLinkPreview, { initialProps: target });
+    expect(result.current.activeLinkPreviewImage).toBe(coverUrl);
+    act(() => result.current.markLinkPreviewImageFailed());
+    expect(result.current.activeLinkPreviewImage).toBeNull();
+
+    // First mount loads a 320x120 cover; remount reserves the remembered aspect ratio and max-height.
+    const onError = vi.fn();
+    const firstRender = render(<LinkPreviewCover src={coverUrl} alt="Cached" onError={onError} />);
+    const firstImg = firstRender.container.querySelector<HTMLImageElement>('.clipboard-link-preview-image')!;
+    Object.defineProperty(firstImg, 'naturalWidth', { value: 320, configurable: true });
+    Object.defineProperty(firstImg, 'naturalHeight', { value: 120, configurable: true });
+    fireEvent.load(firstImg);
+    firstRender.unmount();
+
+    const secondRender = render(<LinkPreviewCover src={coverUrl} alt="Cached" onError={onError} />);
+    const stage = secondRender.container.querySelector<HTMLElement>('.clipboard-link-preview-stage')!;
+    expect(stage.style.aspectRatio).toBe('320 / 120');
+    expect(stage.style.maxHeight).toBe('120px');
+    secondRender.unmount();
+
+    clearDetailLinkPreviewCache();
+    const afterClear = render(<LinkPreviewCover src={coverUrl} alt="Cached" onError={onError} />);
+    const clearedStage = afterClear.container.querySelector<HTMLElement>('.clipboard-link-preview-stage')!;
+    expect(clearedStage.style.aspectRatio).toBe('');
+    expect(clearedStage.style.maxHeight).toBe('');
+    afterClear.unmount();
+  });
 });
 
 it('renders access-denied files without missing strikethrough, styles the right-aligned red denied badge, maps denied feedback, and verifies real computed CSS', async () => {

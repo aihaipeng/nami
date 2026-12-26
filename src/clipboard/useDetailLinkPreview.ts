@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { DetailLinkPreviewPayload } from './detailViewDescriptors';
 import {
   clearDetailLinkPreviewCache,
   DETAIL_RETRY_TTL_SECS,
@@ -27,6 +28,7 @@ export function useDetailLinkPreview({
   currentId,
   trimmedText,
   translateActive,
+  initialPreview = null,
 }: {
   active: boolean;
   native: boolean;
@@ -35,6 +37,7 @@ export function useDetailLinkPreview({
   currentId: string | null;
   trimmedText: string | null;
   translateActive: boolean;
+  initialPreview?: DetailLinkPreviewPayload | null;
 }) {
   const [linkPreview, setLinkPreview] = useState<{ key: string; data: LinkPreviewData; imageFailed?: boolean } | null>(null);
   const [loadingKey, setLoadingKey] = useState<string | null>(null);
@@ -65,7 +68,38 @@ export function useDetailLinkPreview({
   const previewUrl = active && native && linkPreviewEnabled && isHttpLinkRecord && currentId !== null
     && !translateActive && trimmedText && trimmedText.length <= MAX_LINK_OR_EMAIL_UTF16 ? trimmedText : null;
   const linkPreviewKey = previewUrl !== null ? `${linkPreviewCacheEpoch}:${currentId}:${previewUrl}` : null;
-  const canListen = linkPreviewKey !== null;
+  const canListen = active && native && linkPreviewEnabled && !translateActive;
+  const hasInitialPreview = initialPreview !== null && initialPreview !== undefined;
+  const initialTitle = initialPreview?.title;
+  const initialImageUrl = initialPreview?.imageUrl;
+  const initialFinalUrl = initialPreview?.finalUrl;
+  const initialImagePending = Boolean(initialPreview?.imagePending);
+  const initialCacheTtlSecs = initialPreview?.cacheTtlSecs;
+  const initialNeedsRefresh = Boolean(initialPreview?.needsRefresh);
+  const seededPreview = useMemo(() => {
+    if (linkPreviewKey === null || !hasInitialPreview) return null;
+    return {
+      data: normalizeLinkPreviewData(
+        {
+          title: initialTitle,
+          imageUrl: initialImageUrl,
+          finalUrl: initialFinalUrl,
+          cacheTtlSecs: initialCacheTtlSecs,
+        },
+        initialImagePending,
+      ),
+      needsRefresh: initialNeedsRefresh,
+    };
+  }, [
+    linkPreviewKey,
+    hasInitialPreview,
+    initialTitle,
+    initialImageUrl,
+    initialFinalUrl,
+    initialImagePending,
+    initialCacheTtlSecs,
+    initialNeedsRefresh,
+  ]);
 
   useEffect(() => {
     if (!canListen) return;
@@ -87,17 +121,33 @@ export function useDetailLinkPreview({
       setLinkPreview(null);
       return;
     }
-    const cached = getCachedDetailLinkPreview(linkPreviewKey);
+    const key = linkPreviewKey;
+    const publish = (data: LinkPreviewData) => {
+      setLinkPreview((prev) => {
+        const imageFailed = prev?.key === key && prev.data.imageUrl === data.imageUrl && prev.imageFailed;
+        if (prev?.key === key && prev.data === data && prev.imageFailed === imageFailed) return prev;
+        return { key, data, imageFailed };
+      });
+    };
+    const cached = getCachedDetailLinkPreview(key);
     if (cached) {
-      setLinkPreview({ key: linkPreviewKey, data: cached });
+      publish(cached);
       return;
     }
-    setLinkPreview(null);
+    if (seededPreview && !seededPreview.needsRefresh) {
+      putCachedDetailLinkPreview(key, seededPreview.data);
+      publish(seededPreview.data);
+      return;
+    }
+    if (seededPreview) {
+      publish(seededPreview.data);
+    } else {
+      setLinkPreview(null);
+    }
     const recordId = currentId;
-    const key = linkPreviewKey;
     const requestId = ++nextRequestId;
     let phase: 'waiting' | 'first' | 'cover' | 'done' | 'stopped' = 'waiting';
-    let coverPending: LinkPreviewData | undefined;
+    let coverPending: LinkPreviewData | undefined = seededPreview?.data;
     let sendTimer: number | undefined;
     let loadingTimer: number | undefined;
     let deadline: number | undefined;
@@ -105,13 +155,6 @@ export function useDetailLinkPreview({
       window.clearTimeout(sendTimer);
       window.clearTimeout(loadingTimer);
       window.clearTimeout(deadline);
-    };
-    const publish = (data: LinkPreviewData) => {
-      setLinkPreview((prev) => ({
-        key,
-        data,
-        imageFailed: prev?.key === key && prev.data.imageUrl === data.imageUrl && prev.imageFailed,
-      }));
     };
     const finish = (data: LinkPreviewData) => {
       clearTimers();
@@ -172,7 +215,7 @@ export function useDetailLinkPreview({
         }
       } catch {
         if (phase === 'first') {
-          finish(normalizeLinkPreviewData({ cacheTtlSecs: DETAIL_RETRY_TTL_SECS }));
+          finish(normalizeLinkPreviewData({ ...coverPending, cacheTtlSecs: DETAIL_RETRY_TTL_SECS }));
           phase = 'stopped';
         }
       }
@@ -186,16 +229,27 @@ export function useDetailLinkPreview({
     }
     lastMiss.current = now;
     return target.stop;
-  }, [linkPreviewKey, currentId, previewUrl]);
+  }, [linkPreviewKey, currentId, previewUrl, seededPreview]);
 
-  const activePreview = linkPreviewKey && linkPreview?.key === linkPreviewKey ? linkPreview : null;
+  let activePreview: { key: string; data: LinkPreviewData; imageFailed?: boolean } | null = null;
+  if (linkPreviewKey) {
+    if (linkPreview?.key === linkPreviewKey) {
+      activePreview = linkPreview;
+    } else {
+      const immediate = getCachedDetailLinkPreview(linkPreviewKey) ?? seededPreview?.data ?? null;
+      if (immediate) activePreview = { key: linkPreviewKey, data: immediate };
+    }
+  }
   const activeLinkPreview = activePreview?.data ?? null;
   const activeLinkPreviewImage = activePreview?.imageFailed ? null : activeLinkPreview?.imageUrl ?? null;
   const markLinkPreviewImageFailed = useCallback(() => {
-    if (!activeLinkPreviewImage) return;
-    setLinkPreview((prev) => prev?.key === linkPreviewKey && prev.data.imageUrl === activeLinkPreviewImage
-      ? { ...prev, imageFailed: true } : prev);
-  }, [linkPreviewKey, activeLinkPreviewImage]);
+    if (!linkPreviewKey || !activeLinkPreview || !activeLinkPreviewImage) return;
+    setLinkPreview((prev) => {
+      const base = prev?.key === linkPreviewKey ? prev.data : activeLinkPreview;
+      if (base.imageUrl !== activeLinkPreviewImage) return prev;
+      return { key: linkPreviewKey, data: base, imageFailed: true };
+    });
+  }, [linkPreviewKey, activeLinkPreview, activeLinkPreviewImage]);
 
   return {
     linkPreviewKey,

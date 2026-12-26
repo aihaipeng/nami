@@ -138,11 +138,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [editRevision, setEditRevision] = useState(0);
   const invalidateLinkPreviewRecordRef = useRef<(recordId: string) => void>(() => {});
   const invalidateLinkPreviewEpochRef = useRef<() => void>(() => {});
+  const linkPreviewEpochRef = useRef(0);
   const smartViews = useMemo(
     () => resolveSmartViews(snapshot.clipboardControls.smartViews),
     [snapshot.clipboardControls.smartViews],
   );
   const linkPreviewEnabled = isEffectiveLinkPreviewEnabled(snapshot.clipboardControls);
+  const linkPreviewEnabledRef = useRef(linkPreviewEnabled);
+  linkPreviewEnabledRef.current = linkPreviewEnabled;
   const filePreviewEnabled = isResolvedSmartViewEnabled(smartViews, 'filePreview');
   const imageFilePreviewEnabled = isResolvedSmartViewEnabled(smartViews, 'imageFilePreview');
   const imagePaletteEnabled = isResolvedSmartViewEnabled(smartViews, 'imagePalette');
@@ -250,6 +253,15 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       setFileTextPreviewError(null);
     }
   }, [active, snapshot.window.recordsSession]);
+  const invalidateEmbeddedLinkPreviews = () => {
+    linkPreviewEpochRef.current += 1;
+    setDetail((prev) => (prev?.linkPreview ? { ...prev, linkPreview: undefined } : prev));
+  };
+  useEffect(() => {
+    if (linkPreviewEnabled) return;
+    clearDetailCache();
+    invalidateEmbeddedLinkPreviews();
+  }, [linkPreviewEnabled]);
   useEffect(() => {
     if (cacheClearEpoch === undefined) return;
     if (cacheClearEpoch === 0) {
@@ -259,6 +271,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (lastExternalCacheClearEpoch === cacheClearEpoch) return;
     lastExternalCacheClearEpoch = cacheClearEpoch;
     clearAllDetailCaches();
+    invalidateEmbeddedLinkPreviews();
     imageOcrRequestRef.current += 1;
     setImageOcr(null);
     invalidateLinkPreviewEpochRef.current();
@@ -269,6 +282,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const subscription = listen('clipboard_cache_cleared', () => {
       if (disposed) return;
       clearAllDetailCaches();
+      invalidateEmbeddedLinkPreviews();
       imageOcrRequestRef.current += 1;
       setImageOcr(null);
       invalidateLinkPreviewEpochRef.current();
@@ -332,6 +346,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         paletteCacheRef.current.clear();
         paletteRecord.current = null;
         setFileTextPreviewError(null);
+        invalidateEmbeddedLinkPreviews();
         invalidateLinkPreviewEpochRef.current();
         void loadDetailRef.current?.(true);
       } else if (currentId) {
@@ -422,8 +437,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         setFailed(null);
       }
       try {
-        const value = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id, forPreview: true });
+        const lpEpoch = linkPreviewEpochRef.current;
+        const rawValue = await invoke<ClipboardDetailData>('clipboard_record_detail', { recordId: id, forPreview: true });
         if (!disposed && current === request) {
+          const value = rawValue.linkPreview && (lpEpoch !== linkPreviewEpochRef.current || !linkPreviewEnabledRef.current)
+            ? { ...rawValue, linkPreview: undefined }
+            : rawValue;
           cachePut(value);
           const prev = detailRef.current;
           if (!prev || prev.id !== value.id || !sameFileEntries(prev.files, value.files) || prev.filesTotalCount !== value.filesTotalCount) {
@@ -1508,6 +1527,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     currentId: current?.id ?? null,
     trimmedText: recognizedText?.trimmed ?? null,
     translateActive,
+    initialPreview: current?.linkPreview ?? null,
   });
   invalidateLinkPreviewRecordRef.current = invalidateLinkPreviewRecord;
   invalidateLinkPreviewEpochRef.current = invalidateLinkPreviewEpoch;
@@ -1986,7 +2006,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
                   text: saved.text,
                   characterCount: countUnicodeScalars(saved.text),
                   textSubtype: classifyRecordTextSubtype(saved.text),
-                  ...(textChanged ? { openTargetKind: undefined } : {}),
+                  ...(textChanged ? { openTargetKind: undefined, linkPreview: undefined } : {}),
                 }
                 : {}),
             };

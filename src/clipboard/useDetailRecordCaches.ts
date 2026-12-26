@@ -53,7 +53,14 @@ function estimateSmartTabValueBytes(value: unknown, depth = 0): number {
 }
 
 function estimateDetailCacheBytes(record: ClipboardDetailData): number {
-  let total = (record.text.length + (record.ocrText?.length ?? 0) + (record.title?.length ?? 0)) * 2;
+  let total = (
+    record.text.length
+    + (record.ocrText?.length ?? 0)
+    + (record.title?.length ?? 0)
+    + (record.linkPreview?.title?.length ?? 0)
+    + (record.linkPreview?.imageUrl?.length ?? 0)
+    + (record.linkPreview?.finalUrl?.length ?? 0)
+  ) * 2;
   for (const file of record.files) {
     total += (file.path.length + file.name.length + (file.iconDataUrl?.length ?? 0)) * 2;
   }

@@ -60,13 +60,22 @@ pub(super) fn is_detail_record_request_stale(
             .is_some_and(|active| active != record_id)
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardDetailResponse {
+    #[serde(flatten)]
+    pub detail: nami::clipboard::ClipboardDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_preview: Option<crate::link_preview::CachedDetailLinkPreview>,
+}
+
 #[tauri::command]
 pub async fn clipboard_record_detail(
     window: Webview,
     app: AppHandle,
     record_id: String,
     for_preview: Option<bool>,
-) -> Result<nami::clipboard::ClipboardDetail, String> {
+) -> Result<ClipboardDetailResponse, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
     let should_check_stale = for_preview == Some(true)
         || (for_preview.is_none() && window.label() == "clipboard-detail");
@@ -155,15 +164,25 @@ pub async fn clipboard_record_detail(
     let root = crate::clipboard_runtime::image_root(&app)?;
     let state = app.state::<AppState>();
     let verified_cache = state.verified_image_cache.clone();
-    let (image_file_preview, file_preview) = {
+    let (image_file_preview, file_preview, link_preview_enabled) = {
         let options = nami::lock_or_recover(&state.clipboard_options);
         (
             options.effective_image_file_preview_enabled(),
             options.effective_file_preview_enabled(),
+            options.effective_link_preview_enabled(),
         )
     };
+    let link_preview_lookup = (for_preview == Some(true)
+        && link_preview_enabled
+        && detail.kind == "text"
+        && detail.text_subtype.as_deref() == Some("link"))
+    .then(|| {
+        crate::link_preview::cache_root(&app)
+            .map(|lp_root| (lp_root, state.link_preview.cache_ticket()))
+    })
+    .flatten();
     let resolve_open_target = platform::capabilities().clipboard_open_target;
-    let (detail, updated_dirs) = {
+    let (detail, link_preview, updated_dirs) = {
         let _fs_permit = detail_fs_semaphore()
             .acquire()
             .await
@@ -216,7 +235,10 @@ pub async fn clipboard_record_detail(
                     }
                 }
             }
-            Ok::<_, String>((detail, updated_dirs))
+            let link_preview = link_preview_lookup.and_then(|(lp_root, ticket)| {
+                crate::link_preview::lookup_cached_detail_preview(&lp_root, &detail.text, &ticket)
+            });
+            Ok::<_, String>((detail, link_preview, updated_dirs))
         })
         .await
         .map_err(|_| "storage_worker")??
@@ -227,7 +249,10 @@ pub async fn clipboard_record_detail(
         })
         .await;
     }
-    Ok(detail)
+    Ok(ClipboardDetailResponse {
+        detail,
+        link_preview,
+    })
 }
 
 #[cfg(all(
