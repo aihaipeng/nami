@@ -267,20 +267,28 @@ describe('shared clipboard host and platform capabilities', () => {
       expect(shell.dataset.viewportWidth).toBe('880');
 
       await windowState({ clipboardDetailVisible: false, rightExtent: 0, clipboardDetailSide: 'left' });
-      // Collapsed Windows full-canvas stage stays pinned at x=0 (`detailSide="right"`) so
-      // dragging across the screen never shifts wallpaper or desyncs child_x.
+      // Collapsed Windows full-canvas stage stays aligned with `clipboardDetailSide` so
+      // `.history-clip` sits at the exact right-anchored x=500 before left-side expand/collapse
+      // and never triggers a cross-process flex-direction flip race.
+      expect(document.documentElement.dataset.detailSide).toBe('left');
+      expect(shell.dataset.viewportLeft).toBe('500');
+      expect(shell.dataset.viewportWidth).toBe('380');
+      expect(document.documentElement.style.getPropertyValue('--viewport-left')).toBe('500px');
+      expect(document.documentElement.style.getPropertyValue('--viewport-width')).toBe('380px');
+      expect(document.documentElement.style.getPropertyValue('--list-viewport-left')).toBe('500px');
+      expect(document.documentElement.style.getPropertyValue('--list-viewport-width')).toBe('380px');
+      await windowState({ clipboardDetailVisible: false, rightExtent: 0, clipboardDetailSide: 'right' });
       expect(document.documentElement.dataset.detailSide).toBe('right');
       expect(shell.dataset.viewportLeft).toBe('0');
       expect(shell.dataset.viewportWidth).toBe('380');
-      expect(document.documentElement.style.getPropertyValue('--viewport-left')).toBe('0px');
-      expect(document.documentElement.style.getPropertyValue('--viewport-width')).toBe('380px');
+      expect(document.documentElement.style.getPropertyValue('--list-viewport-left')).toBe('0px');
       expect(document.title).toBe('Nami');
     } finally {
       style.remove();
     }
   });
 
-  it('hides macOS-only system permissions and recent-copy menu bar toggle on Windows while exposing System Tray icon control', async () => {
+  it('hides macOS-only system permissions and recent-copy menu bar toggle on Windows while exposing a System Tray switch', async () => {
     portable('windows');
     bridge.snapshot.capabilities.menuBarToggle = true;
     bridge.snapshot.capabilities.menuBarRecentCopy = false;
@@ -294,8 +302,18 @@ describe('shared clipboard host and platform capabilities', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const traySection = await screen.findByRole('region', { name: 'System Tray' });
-    expect(within(traySection).getByRole('radiogroup', { name: 'Show in System Tray' })).toBeTruthy();
+    expect(within(traySection).queryByRole('radiogroup', { name: 'Show in System Tray' })).toBeNull();
+    const trayToggle = within(traySection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in System Tray' });
+    expect(trayToggle.checked).toBe(true);
     expect(within(traySection).queryByRole('checkbox', { name: /Recent Copy/i })).toBeNull();
+
+    fireEvent.click(trayToggle);
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'hidden' }));
+    expect(trayToggle.checked).toBe(false);
+
+    fireEvent.click(trayToggle);
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'default' }));
+    expect(trayToggle.checked).toBe(true);
   });
 
   it('allows full 0% window tint transparency on Windows while keeping the 30% floor on Linux', async () => {
@@ -312,5 +330,130 @@ describe('shared clipboard host and platform capabilities', () => {
     await mount('clipboard');
     await emit('window_opacity_changed', 0);
     expect(document.documentElement.style.getPropertyValue('--window-tint-alpha')).toBe('0.3');
+  });
+
+  it('uses macOS menu widths and the ⌫ delete keycap on Windows', async () => {
+    portableClipboard('windows');
+    await mount('clipboard');
+    const row = await screen.findByRole('button', { name: 'Clipboard: Portable clip' });
+    fireEvent.contextMenu(row, { clientX: 80, clientY: 80 });
+    const menu = await screen.findByRole('menu', { name: 'Actions' });
+    expect(menu.style.width).toBe('216px');
+    const deleteItem = within(menu).getByRole('menuitem', { name: /Delete/i });
+    expect(deleteItem.textContent).toContain('⌫');
+    expect(deleteItem.textContent).not.toContain('Backspace');
+  });
+
+  it('blocks Ctrl+W from leaking in Windows clipboard without triggering window_hide', async () => {
+    portableClipboard('windows');
+    await mount('clipboard');
+    await screen.findByRole('button', { name: 'Clipboard: Portable clip' });
+    const clipboardEvent = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(clipboardEvent);
+    expect(clipboardEvent.defaultPrevented).toBe(true);
+    expect(calls('window_hide')).toHaveLength(0);
+  });
+
+  it('blocks Ctrl+W from leaking in Windows translation without triggering window_hide', async () => {
+    portable('windows');
+    bridge.snapshot.window.standaloneTranslationVisible = true;
+    await mount('translation');
+    const translationEvent = new KeyboardEvent('keydown', { key: 'w', code: 'KeyW', ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(translationEvent);
+    expect(translationEvent.defaultPrevented).toBe(true);
+    expect(calls('window_hide')).toHaveLength(0);
+  });
+
+  it('checks Windows Ctrl+1..9 quick-paste conflicts using primaryModifier instead of meta', async () => {
+    portableClipboard('windows');
+    bridge.snapshot.clipboardBinding = { code: 'Digit1', modifiers: ['control'] };
+    await mount('clipboard');
+    const row = await screen.findByRole('button', { name: 'Clipboard: Portable clip' });
+    expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
+  });
+
+  it('aligns Windows Settings heights, top-10px toast position, auto scrollbar-gutter, hidden-tray error copy, and Clipboard Formats labels', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${settingsCss}`;
+    document.head.appendChild(style);
+    try {
+      portable('windows');
+      bridge.snapshot.capabilities.clipboardWrite = true;
+      bridge.snapshot.showInMenuBar = false;
+      bridge.snapshot.shortcutErrors = ['Alt+KeyC'];
+      await mount('settings');
+
+      // E-03: Windows initial ready height matches Rust `settings_initial_height_for_page` (478).
+      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 478 }]]));
+
+      // E-04 + F-01: real CSS verification on Windows Settings shell & content.
+      const shell = document.querySelector<HTMLElement>('.settings-shell')!;
+      expect(shell.dataset.hasTitlebar).toBe('false');
+      const content = document.querySelector<HTMLElement>('.settings-content')!;
+      expect(getComputedStyle(content).scrollbarGutter).toBe('auto');
+      const toastHost = document.querySelector<HTMLElement>('.settings-toast-host')!;
+      expect(getComputedStyle(toastHost).top).toBe('10px');
+
+      // E-08: hidden tray shortcut error directs user to reopen Nami rather than a hidden tray.
+      expect(screen.getByRole('alert').textContent).toContain('Reopen Nami');
+
+      // E-03: switching tabs reports Windows-specific heights (deducting virtual titlebar).
+      fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 522 }]));
+
+      // E-08: Windows Ignore tab shows "Clipboard Formats" without macOS Pasteboard/Universal Clipboard copy.
+      const formatsTab = await screen.findByRole('tab', { name: 'Clipboard Formats' });
+      expect(screen.queryByRole('tab', { name: 'Pasteboard Types' })).toBeNull();
+      fireEvent.click(formatsTab);
+      expect(await screen.findByText('No ignored clipboard formats')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: 'About' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 462 }]));
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('constrains Windows ActivityBeam and ActionTooltip to visible viewport and suppresses default context menu on non-editable targets', async () => {
+    const stylesCss = readFileSync('src/styles.css', 'utf8');
+    const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+    const style = document.createElement('style');
+    style.textContent = `${stylesCss}\n${clipboardCss}`;
+    document.head.appendChild(style);
+    try {
+      portableClipboard('windows');
+      await mount('clipboard');
+      await windowState({ clipboardDetailVisible: false, rightExtent: 0, clipboardDetailSide: 'left' });
+
+      const surface = document.querySelector<HTMLElement>('.app-surface.clipboard')!;
+      const probeBeam = document.createElement('div');
+      probeBeam.className = 'activity-beam';
+      surface.appendChild(probeBeam);
+      const beamStyle = getComputedStyle(probeBeam);
+      expect(beamStyle.left).toBe('500px');
+      expect(beamStyle.width).toBe('380px');
+      probeBeam.remove();
+
+      const probeTip = document.createElement('div');
+      probeTip.className = 'action-tooltip';
+      document.body.appendChild(probeTip);
+      expect(getComputedStyle(probeTip).maxWidth).toBe('364px');
+      probeTip.remove();
+
+      // E-05: Windows suppresses default browser context menu on non-editable background.
+      const bgEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(bgEvent);
+      expect(bgEvent.defaultPrevented).toBe(true);
+
+      // Editable inputs keep their native context menu.
+      const search = screen.getByRole('searchbox');
+      const inputEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      search.dispatchEvent(inputEvent);
+      expect(inputEvent.defaultPrevented).toBe(false);
+    } finally {
+      style.remove();
+    }
   });
 });

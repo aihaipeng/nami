@@ -96,10 +96,10 @@ html:root[data-window="settings"][data-theme] {
   --s-warning-text: var(--s-fg-80);
   --s-popover-bg: #ffffff;
   --s-popover-border: rgb(0 0 0 / 11%);
-  --s-popover-highlight: inset 0 0 0 .5px rgb(0 0 0 / 8%);
+  --s-popover-highlight: inset 0 0 0 var(--hairline) rgb(0 0 0 / 8%);
   --s-popover-shadow: 0 12px 30px rgb(0 0 0 / 14%), 0 2px 6px rgb(0 0 0 / 7%);
   --s-dialog-bg: #ffffff;
-  --s-dialog-highlight: inset 0 0 0 .5px rgb(0 0 0 / 8%);
+  --s-dialog-highlight: inset 0 0 0 var(--hairline) rgb(0 0 0 / 8%);
   --s-dialog-border: rgb(0 0 0 / 10%);
   --s-dialog-shadow: 0 18px 48px rgb(0 0 0 / 18%), 0 2px 8px rgb(0 0 0 / 8%);
   --s-dialog-backdrop: rgb(0 0 0 / 26%);
@@ -226,10 +226,10 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   --s-warning-text: var(--s-fg-80);
   --s-popover-bg: #1e1e21;
   --s-popover-border: rgb(255 255 255 / 12%);
-  --s-popover-highlight: inset 0 0 0 .5px rgb(255 255 255 / 7.5%);
+  --s-popover-highlight: inset 0 0 0 var(--hairline) rgb(255 255 255 / 7.5%);
   --s-popover-shadow: 0 14px 36px rgb(0 0 0 / 60%), 0 2px 10px rgb(0 0 0 / 36%);
   --s-dialog-bg: #1c1c1e;
-  --s-dialog-highlight: inset 0 0 0 .5px rgb(255 255 255 / 7.5%);
+  --s-dialog-highlight: inset 0 0 0 var(--hairline) rgb(255 255 255 / 7.5%);
   --s-dialog-border: rgb(255 255 255 / 11%);
   --s-dialog-shadow: 0 22px 54px rgb(0 0 0 / 68%), 0 4px 14px rgb(0 0 0 / 42%);
   --s-dialog-backdrop: rgb(0 0 0 / 56%);
@@ -402,7 +402,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   height: 100%;
   background: var(--s-page-bg);
   color: var(--s-text-primary);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -580,6 +580,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   pointer-events: none;
 }
 
+.settings-shell[data-has-titlebar="false"] .settings-toast-host,
 .settings-shell:has(dialog[open]) .settings-toast-host {
   top: 10px;
 }
@@ -661,6 +662,30 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   scrollbar-gutter: stable;
   padding: 6px 20px 24px;
   background: var(--s-page-bg);
+}
+
+html[data-platform=windows] .settings-content {
+  scrollbar-gutter: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--s-fg-20) transparent;
+}
+
+html[data-platform=windows] .settings-content::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+html[data-platform=windows] .settings-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html[data-platform=windows] .settings-content::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--s-fg-20);
+}
+
+html[data-platform=windows] .settings-content::-webkit-scrollbar-thumb:active {
+  background: var(--s-fg-40);
 }
 
 .settings-content[data-resizing="true"] {
@@ -1337,6 +1362,7 @@ html:root[data-window="settings"] *:focus-visible {
 
 .settings-shortcut-keys {
   color: var(--s-accent-soft);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', 'Segoe UI Symbol', system-ui, sans-serif;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -1914,7 +1940,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-slider::-webkit-slider-runnable-track {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
   background: linear-gradient(
     to right,
@@ -1929,43 +1955,43 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   -webkit-appearance: none;
   appearance: none;
   width: 16px;
-  height: 10px;
-  margin-top: -3.5px;
+  height: 12px;
+  margin-top: -4px;
   border-radius: 999px;
   background: var(--s-slider-thumb-bg);
-  border: 0.5px solid var(--s-slider-thumb-border);
+  border: var(--hairline) solid var(--s-slider-thumb-border);
   box-shadow: var(--s-slider-thumb-shadow);
 }
 
 .settings-slider:not(:disabled):active::-webkit-slider-thumb {
   background: #ffffff;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 0.5px 0 rgb(255 255 255 / 80%);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 var(--hairline) 0 rgb(255 255 255 / 80%);
 }
 
 .settings-slider::-moz-range-track {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
   background: var(--s-slider-track);
 }
 
 .settings-slider::-moz-range-progress {
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
   background: var(--s-slider-fill);
 }
 
 .settings-slider::-moz-range-thumb {
   width: 16px;
-  height: 10px;
+  height: 12px;
   border-radius: 999px;
   background: var(--s-slider-thumb-bg);
-  border: 0.5px solid var(--s-slider-thumb-border);
+  border: var(--hairline) solid var(--s-slider-thumb-border);
   box-shadow: var(--s-slider-thumb-shadow);
 }
 
 .settings-slider:not(:disabled):active::-moz-range-thumb {
   background: #ffffff;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 0.5px 0 rgb(255 255 255 / 80%);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), inset 0 var(--hairline) 0 rgb(255 255 255 / 80%);
 }
 
 .settings-slider:disabled {
@@ -2370,7 +2396,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   min-height: 25px;
   padding-inline: 8px;
   text-align: start;
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
   font-size: 11.5px;
 }
 
@@ -2470,7 +2496,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
   font-size: 11.5px;
   color: var(--s-text-primary);
 }
