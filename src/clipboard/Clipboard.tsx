@@ -12,7 +12,13 @@ import { RecordToolbar } from '../shared/RecordToolbar';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { useRecordBrowser } from '../shared/useRecordBrowser';
 import { cn } from '../lib/utils';
-import { useClipboard, type ClipboardKind, type ClipboardRecord } from './useClipboard';
+import {
+  MAX_PENDING_DELETES,
+  useClipboard,
+  type ClipboardKind,
+  type ClipboardRecord,
+  type ClipboardUpdateOutcome,
+} from './useClipboard';
 import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_CLEAR_COMMAND_HINTS_EVENT, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
@@ -42,11 +48,56 @@ import './clipboard.css';
 const LazyClipboardEditor = lazy(() => import('./ClipboardEditor').then((module) => ({ default: module.ClipboardEditor })));
 const clipboardRecordKey = (record: ClipboardRecord) => record.id;
 const EMPTY_BOOKMARK_COLORS: readonly BookmarkColorId[] = Object.freeze([]);
-const DELETE_REPEAT_INITIAL_DELAY_MS = 260;
-const DELETE_REPEAT_STEP_INTERVAL_MS = 130;
-const DELETE_REPEAT_SETTLE_MS = 320;
+const EMPTY_QUICK_SLOT_MAP = new Map<string, string>();
+const MAX_BOOKMARK_COLOR_TUPLE_CACHE = 64;
+const bookmarkColorTupleCache = new Map<string, readonly BookmarkColorId[]>();
+function internBookmarkColors(colors: BookmarkColorId[]): readonly BookmarkColorId[] {
+  if (colors.length === 0) return EMPTY_BOOKMARK_COLORS;
+  const key = colors.join(',');
+  const existing = bookmarkColorTupleCache.get(key);
+  if (existing) return existing;
+  const frozen = Object.freeze(colors);
+  if (bookmarkColorTupleCache.size >= MAX_BOOKMARK_COLOR_TUPLE_CACHE) {
+    const oldest = bookmarkColorTupleCache.keys().next().value;
+    if (oldest !== undefined) bookmarkColorTupleCache.delete(oldest);
+  }
+  bookmarkColorTupleCache.set(key, frozen);
+  return frozen;
+}
+// 3-stage hold-delete acceleration curve:
+// - Items 2–4:  80ms/item (~12.5/s) — crisp controllable start
+// - Items 5–12: smooth linear ramp 80ms -> 25ms (~12.5/s -> 40/s)
+// - Items 13+:  25ms/item (~40/s, 100 items in ~2.5s)
+const DELETE_REPEAT_START_INTERVAL_MS = 80;
+const DELETE_REPEAT_MIN_INTERVAL_MS = 25;
+const DELETE_REPEAT_RAMP_START_COUNT = 4;
+const DELETE_REPEAT_RAMP_END_COUNT = 12;
+const DELETE_REPEAT_DEFAULT_OS_CADENCE_MS = 90;
+const DELETE_REPEAT_MIN_OS_CADENCE_MS = 30;
+const DELETE_REPEAT_MAX_OS_CADENCE_MS = 220;
+const DELETE_REPEAT_MAX_HEARTBEAT_BUDGET = 4;
+const DELETE_REPEAT_LOAD_WAIT_MS = 30;
+const DELETE_REPEAT_MAX_LOAD_WAIT_ATTEMPTS = 1;
+const DELETE_REPEAT_SETTLE_MS = 300;
 const DELETE_REPEAT_SINGLE_REFILL_MS = 550;
-const DELETE_REPEAT_LOW_WATER_RECORDS = 15;
+const DELETE_REPEAT_TOAST_REFRESH_MS = 600;
+const DELETE_REPEAT_LOW_WATER_RECORDS = 35;
+
+export function deleteRepeatStepIntervalMs(deletedCount: number): number {
+  if (deletedCount <= DELETE_REPEAT_RAMP_START_COUNT) {
+    return DELETE_REPEAT_START_INTERVAL_MS;
+  }
+  if (deletedCount >= DELETE_REPEAT_RAMP_END_COUNT) {
+    return DELETE_REPEAT_MIN_INTERVAL_MS;
+  }
+  const progress =
+    (deletedCount - DELETE_REPEAT_RAMP_START_COUNT)
+    / (DELETE_REPEAT_RAMP_END_COUNT - DELETE_REPEAT_RAMP_START_COUNT);
+  return Math.round(
+    DELETE_REPEAT_START_INTERVAL_MS
+    - progress * (DELETE_REPEAT_START_INTERVAL_MS - DELETE_REPEAT_MIN_INTERVAL_MS),
+  );
+}
 
 type NoteRevealState = { mode: 'pointer' | 'keyboard'; id: string } | null;
 
@@ -59,16 +110,22 @@ interface DeleteRepeatSession {
   fromSearch: boolean;
   startedPinned: boolean;
   lastStepAt: number;
+  lastToastAt: number;
+  lastHeartbeatAt: number | null;
+  osCadenceMs: number;
+  budgetRemaining: number;
   deletedCount: number;
+  deletedIds: Set<string>;
   repeatActive: boolean;
-  inFlight: boolean;
-  finishOnSettled: boolean;
-  lastDeletedId: string | null;
   stopped: boolean;
   settled: boolean;
   nextTargetId: string | null;
   survivingId: string | null;
+  loadWaitAttempts: number;
+  lastLoadWaitCount: number;
+  stepTimer: number | null;
   settleTimer: number | null;
+  epoch: number;
 }
 
 function matchesDeleteRepeatEvent(session: DeleteRepeatSession, event: KeyboardEvent): boolean {
@@ -96,6 +153,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [commandHeld, setCommandHeld] = useState(false);
   const commandHeldRef = useRef(false);
   commandHeldRef.current = commandHeld;
+  const [deleteBurstVisualActive, setDeleteBurstVisualActive] = useState(false);
   const filterOpenRef = useRef(false);
   const shortcutsOpenRef = useRef(false);
   const [kindFilter, setKindFilter] = useState<ClipboardKind | null>(null);
@@ -156,8 +214,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const handleFeedbackExpired = useCallback((seq: number) => {
     setFeedback((current) => (current?.seq === seq ? null : current));
   }, []);
-  const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string; suppressPreview?: boolean } | null>(null);
+  const refocus = useRef<{ id: string; previous: HTMLElement; neighbor?: string } | null>(null);
   const deleteRepeatSession = useRef<DeleteRepeatSession | null>(null);
+  const deleteFailureBatch = useRef<{
+    primaryId: string;
+    neighborIds: Set<string | null>;
+    tailNeighborId: string | null;
+    fromSearch: boolean;
+    epoch: number;
+    repeatSession?: DeleteRepeatSession;
+  } | null>(null);
+  const pendingRollbackFocus = useRef<{
+    id: string;
+    allowedNeighbors: ReadonlySet<string | null>;
+    allowSearchReturn: boolean;
+  } | null>(null);
   const editorReturn = useRef<{ kind: 'row'; id: string } | { kind: 'search' } | null>(null);
   const editorDeletedNeighbor = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -348,7 +419,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       const colors = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups)
         .map((id) => bookmarkColorById.get(id))
         .filter((color): color is BookmarkColorId => color !== undefined);
-      if (colors.length > 0) map.set(record.id, colors);
+      if (colors.length > 0) map.set(record.id, internBookmarkColors(colors));
     };
     for (const record of records) add(record);
     for (const record of clipboard.retainedRecords) add(record);
@@ -658,23 +729,18 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, [active, snapshot.capabilities.primaryModifier]);
   const settleDeleteBurstRef = useRef(clipboard.settleDeleteBurst);
   settleDeleteBurstRef.current = clipboard.settleDeleteBurst;
+  const flushPendingDeletesRef = useRef(clipboard.flushPendingDeletes);
+  flushPendingDeletesRef.current = clipboard.flushPendingDeletes;
   const resetTransientState = useCallback(() => {
     ++operation.current;
     ++feedbackEpoch.current;
     ++processingRevision.current;
     pendingCategoryFocus.current = null;
+    pendingRollbackFocus.current = null;
+    deleteFailureBatch.current = null;
     middlePressId.current = null;
-    const activeDeleteSession = deleteRepeatSession.current;
-    if (activeDeleteSession) {
-      if (activeDeleteSession.settleTimer !== null) {
-        window.clearTimeout(activeDeleteSession.settleTimer);
-        activeDeleteSession.settleTimer = null;
-      }
-      activeDeleteSession.stopped = true;
-      activeDeleteSession.settled = true;
-      deleteRepeatSession.current = null;
-      settleDeleteBurstRef.current();
-    }
+    discardDeleteRepeatSession();
+    setDeleteBurstVisualActive(false);
     filterOpenRef.current = false;
     shortcutsOpenRef.current = false;
     blurRepeatGuard.reset();
@@ -1104,8 +1170,31 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (pending.previous.isConnected) return;
     refocus.current = null;
     const next = visibleIds.has(pending.id) ? pending.id : pending.neighbor;
-    if (next && visibleIds.has(next)) focusRow(next, !pending.suppressPreview);
+    if (next && visibleIds.has(next)) focusRow(next, true);
     else search.current?.focus();
+  });
+  useLayoutEffect(() => {
+    const pending = pendingRollbackFocus.current;
+    if (!pending) return;
+    if (!active || editorBlocked) {
+      pendingRollbackFocus.current = null;
+      return;
+    }
+    if (!visibleIds.has(pending.id)) return;
+    pendingRollbackFocus.current = null;
+    const activeEl = document.activeElement;
+    const activeRowId = activeEl instanceof Element
+      ? activeEl.closest<HTMLElement>('[data-record-id]')?.dataset.recordId ?? null
+      : null;
+    if (
+      activeEl === document.body
+      || activeEl === null
+      || (pending.allowSearchReturn && activeEl === search.current)
+      || (activeRowId !== null && (activeRowId === pending.id || pending.allowedNeighbors.has(activeRowId)))
+    ) {
+      const button = rowRefs.current.get(pending.id);
+      if (button) button.focus({ preventScroll: true });
+    }
   });
   useLayoutEffect(() => {
     if (editorBlocked || !editorReturn.current) return;
@@ -1322,47 +1411,64 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     return true;
   }
 
-  function clearDeleteRepeatTimer(current: DeleteRepeatSession | null) {
-    if (current && current.settleTimer !== null) {
+  function clearDeleteRepeatTimers(current: DeleteRepeatSession | null) {
+    if (!current) return;
+    if (current.stepTimer !== null) {
+      window.clearTimeout(current.stepTimer);
+      current.stepTimer = null;
+    }
+    if (current.settleTimer !== null) {
       window.clearTimeout(current.settleTimer);
       current.settleTimer = null;
     }
   }
   const settleDeleteRepeatEffects = useEffectEvent((current: DeleteRepeatSession, preferredTargetId?: string | null) => {
-    clearDeleteRepeatTimer(current);
+    clearDeleteRepeatTimers(current);
     const wasRepeatActive = current.repeatActive;
     current.repeatActive = false;
+    current.budgetRemaining = 0;
+    setDeleteBurstVisualActive(false);
     if (current.settled) return;
     current.settled = true;
-    if (wasRepeatActive && activeRef.current && clipboard.displayReady && snapshot.window.clipboardDetailVisible) {
-      const deletedId = current.lastDeletedId;
+    clipboard.flushPendingDeletes();
+    if (wasRepeatActive && activeRef.current) {
+      const deletedIds = current.deletedIds;
       const isSurviving = (id: string | null | undefined): id is string =>
-        Boolean(id && id !== deletedId && visibleIds.has(id));
+        Boolean(id && !deletedIds.has(id) && visibleIds.has(id));
       const candidate = preferredTargetId !== undefined
         ? preferredTargetId
         : (current.survivingId ?? selected ?? keyboardId ?? first?.id ?? null);
-      const fallback = (first && first.id !== deletedId ? first.id : null)
-        ?? ordered.find(({ id }) => id !== deletedId)?.id
+      const fallback = (first && !deletedIds.has(first.id) ? first.id : null)
+        ?? ordered.find(({ id }) => !deletedIds.has(id))?.id
         ?? null;
       const targetId = isSurviving(candidate) ? candidate : fallback;
-      if (targetId) {
-        previewRecord(targetId, snapshot.window.recordsBrowsing === false);
-      } else if (snapshot.window.clipboardDetailId !== null) {
-        void command('clipboard_details_select', { recordId: null });
+      if (!current.fromSearch) {
+        if (targetId) {
+          focusRow(targetId, false);
+        } else {
+          setSelected(null);
+          search.current?.focus();
+        }
+      } else {
+        setSelected(targetId);
       }
+      if (clipboard.displayReady && snapshot.window.clipboardDetailVisible) {
+        if (targetId) {
+          previewRecord(targetId, snapshot.window.recordsBrowsing === false);
+        } else if (snapshot.window.clipboardDetailId !== null) {
+          void command('clipboard_details_select', { recordId: null });
+        }
+      }
+      showFeedback('deleted', current.epoch, { coalesce: true });
     }
     clipboard.settleDeleteBurst();
   });
   const endDeleteRepeatSession = useEffectEvent((preferredTargetId?: string | null) => {
     const current = deleteRepeatSession.current;
     if (!current) return;
-    clearDeleteRepeatTimer(current);
+    clearDeleteRepeatTimers(current);
+    current.stopped = true;
     deleteRepeatSession.current = null;
-    if (current.inFlight) {
-      current.stopped = true;
-      current.finishOnSettled = true;
-      return;
-    }
     settleDeleteRepeatEffects(current, preferredTargetId);
   });
   const endDeleteRepeatSessionRef = useRef(endDeleteRepeatSession);
@@ -1370,13 +1476,21 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   function discardDeleteRepeatSession() {
     const current = deleteRepeatSession.current;
     if (!current) return;
-    clearDeleteRepeatTimer(current);
+    clearDeleteRepeatTimers(current);
     current.stopped = true;
     current.settled = true;
+    current.repeatActive = false;
+    current.budgetRemaining = 0;
     deleteRepeatSession.current = null;
+    setDeleteBurstVisualActive(false);
+    flushPendingDeletesRef.current();
+    settleDeleteBurstRef.current();
   }
   function scheduleDeleteRepeatPreRefill(current: DeleteRepeatSession) {
-    clearDeleteRepeatTimer(current);
+    if (current.settleTimer !== null) {
+      window.clearTimeout(current.settleTimer);
+      current.settleTimer = null;
+    }
     current.settleTimer = window.setTimeout(() => {
       current.settleTimer = null;
       if (deleteRepeatSession.current === current && !current.repeatActive) {
@@ -1387,7 +1501,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }, DELETE_REPEAT_SINGLE_REFILL_MS);
   }
   function scheduleDeleteRepeatSettle(current: DeleteRepeatSession, delayMs: number) {
-    clearDeleteRepeatTimer(current);
+    if (current.settleTimer !== null) {
+      window.clearTimeout(current.settleTimer);
+      current.settleTimer = null;
+    }
     current.settleTimer = window.setTimeout(() => {
       current.settleTimer = null;
       if (deleteRepeatSession.current === current) {
@@ -1399,90 +1516,328 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (overlayBlocked) endDeleteRepeatSession();
   }, [overlayBlocked]);
   useEffect(() => {
+    pendingRollbackFocus.current = null;
     discardDeleteRepeatSession();
   }, [query, bookmarkId, kindFilter]);
   useEffect(() => () => {
     discardDeleteRepeatSession();
   }, []);
 
+  const handleDeleteFailure = useEffectEvent((
+    recordId: string,
+    neighborId: string | null,
+    fromSearch: boolean,
+    epoch: number,
+    repeatSession: DeleteRepeatSession | undefined,
+    outcome: ClipboardUpdateOutcome,
+  ) => {
+    if (refocus.current?.id === recordId) {
+      refocus.current = null;
+    }
+    if (repeatSession) {
+      repeatSession.deletedIds.delete(recordId);
+    }
+    const failureIndex = outcome.failureIndex ?? 0;
+    const failureCount = outcome.failureCount ?? 1;
+    if (failureIndex === 0 || !deleteFailureBatch.current) {
+      deleteFailureBatch.current = {
+        primaryId: recordId,
+        neighborIds: new Set([neighborId]),
+        tailNeighborId: neighborId,
+        fromSearch,
+        epoch,
+        repeatSession,
+      };
+    } else {
+      deleteFailureBatch.current.neighborIds.add(neighborId);
+      deleteFailureBatch.current.tailNeighborId = neighborId;
+      if (repeatSession && !deleteFailureBatch.current.repeatSession) {
+        deleteFailureBatch.current.repeatSession = repeatSession;
+      }
+    }
+    if (failureIndex < failureCount - 1) return;
+
+    const failed = deleteFailureBatch.current;
+    deleteFailureBatch.current = null;
+    const failedIds = new Set(outcome.failedIds ?? [failed.primaryId]);
+    const activeRepeat = Boolean(failed.repeatSession && deleteRepeatSession.current === failed.repeatSession);
+    if (activeRepeat && failed.repeatSession) {
+      clearDeleteRepeatTimers(failed.repeatSession);
+      failed.repeatSession.stopped = true;
+      failed.repeatSession.settled = true;
+      failed.repeatSession.repeatActive = false;
+      failed.repeatSession.budgetRemaining = 0;
+      for (const id of failedIds) {
+        failed.repeatSession.deletedIds.delete(id);
+      }
+      deleteRepeatSession.current = null;
+      setDeleteBurstVisualActive(false);
+    }
+
+    const matchesTarget = (id: string | null) =>
+      id === failed.tailNeighborId
+      || failed.neighborIds.has(id)
+      || (id !== null && failedIds.has(id));
+
+    setSelected((curr) => (activeRepeat || matchesTarget(curr) ? failed.primaryId : curr));
+    if (snapshot.window.clipboardDetailVisible) {
+      const currentDetail = pendingDetailSelect.current ?? snapshot.window.clipboardDetailId ?? null;
+      if (activeRepeat || matchesTarget(currentDetail)) {
+        previewRecordRef.current(failed.primaryId, snapshot.window.recordsBrowsing === false);
+      }
+    }
+    if (!failed.fromSearch) {
+      pendingRollbackFocus.current = {
+        id: failed.primaryId,
+        allowedNeighbors: failed.neighborIds,
+        allowSearchReturn: failed.tailNeighborId === null,
+      };
+    }
+    if (activeRepeat) {
+      clipboard.settleDeleteBurst();
+    }
+    showFeedback('actionFailed', failed.epoch, { coalesce: true });
+  });
+
   function commitDelete(
     record: ClipboardRecord,
     origin: HTMLElement | null,
     options?: {
-      patchInPlace?: boolean;
+      batch?: boolean;
+      deferRefill?: boolean;
       suppressPreview?: boolean;
-      coalesceFeedback?: boolean;
+      suppressDomFocus?: boolean;
+      suppressToast?: boolean;
       repeatSession?: DeleteRepeatSession;
+      survivingOverride?: string | null;
+      remainingOrdinaryAfterOverride?: number;
     },
   ) {
     if (processing === record.id) return;
     const epoch = feedbackEpoch.current;
-    const index = ordered.findIndex(({ id }) => id === record.id);
-    const neighborId = index >= 0 ? (ordered[index + 1] ?? ordered[index - 1])?.id ?? null : null;
-    const fromRow = Boolean(origin?.closest('article'));
-    if (fromRow && origin) {
-      refocus.current = {
-        id: record.id,
-        previous: origin,
-        neighbor: neighborId ?? undefined,
-        suppressPreview: Boolean(options?.suppressPreview),
-      };
-    }
     const repeatSession = options?.repeatSession;
+    const shouldPrefetch = Boolean(repeatSession && !record.isPinned && clipboard.page.hasMore && !clipboard.loading);
+    const needsIndex = options?.survivingOverride === undefined
+      || (shouldPrefetch && options?.remainingOrdinaryAfterOverride === undefined);
+    const index = needsIndex ? ordered.findIndex(({ id }) => id === record.id) : -1;
+    const neighborId = options?.survivingOverride !== undefined
+      ? options.survivingOverride
+      : (index >= 0 ? (ordered[index + 1] ?? ordered[index - 1])?.id ?? null : null);
+    const fromRow = Boolean(origin?.closest('article'));
+    const startedFromSearch = Boolean(
+      repeatSession ? repeatSession.fromSearch : (origin === search.current || document.activeElement === search.current),
+    );
     if (repeatSession) {
       repeatSession.survivingId = neighborId;
     }
-    if (repeatSession && !record.isPinned && clipboard.page.hasMore && !clipboard.loading) {
+    if (shouldPrefetch) {
       // `ordered` is `[...pinned, ...ordinary]`, so every item after an unpinned record is unpinned.
-      const remainingOrdinaryAfter = index >= 0 ? Math.max(0, ordered.length - 1 - index) : 0;
+      const remainingOrdinaryAfter = options?.remainingOrdinaryAfterOverride !== undefined
+        ? options.remainingOrdinaryAfterOverride
+        : (index >= 0 ? Math.max(0, ordered.length - 1 - index) : 0);
       if (remainingOrdinaryAfter < DELETE_REPEAT_LOW_WATER_RECORDS) {
         void clipboard.loadMore('older');
       }
     }
-    void clipboard.update(record.id, 'delete', ({ ok }) => {
-      if (!ok && refocus.current?.id === record.id) {
-        refocus.current = null;
+    if (fromRow && origin && !options?.suppressDomFocus) {
+      refocus.current = {
+        id: record.id,
+        previous: origin,
+        neighbor: neighborId ?? undefined,
+      };
+    } else {
+      const activeSearchSession = Boolean(
+        repeatSession
+        && repeatSession.fromSearch
+        && deleteRepeatSession.current === repeatSession,
+      );
+      if (activeSearchSession || options?.suppressDomFocus) {
+        setSelected(neighborId);
+      } else {
+        setSelected((curr) => (curr === record.id ? neighborId : curr));
       }
-      if (ok && !fromRow) {
-        const activeSearchSession = Boolean(
-          repeatSession
-          && repeatSession.fromSearch
-          && (deleteRepeatSession.current === repeatSession || repeatSession.finishOnSettled),
-        );
-        if (activeSearchSession) {
-          setSelected(neighborId);
-        } else {
-          setSelected((curr) => (curr === record.id ? neighborId : curr));
-        }
-        if (!options?.suppressPreview && snapshot.window.clipboardDetailVisible) {
-          if (neighborId) {
-            previewRecordRef.current(neighborId, snapshot.window.recordsBrowsing === false);
-          } else if (snapshot.window.clipboardDetailId !== null) {
-            void command('clipboard_details_select', { recordId: null });
-          }
-        }
-      }
-      if (repeatSession && (deleteRepeatSession.current === repeatSession || repeatSession.finishOnSettled)) {
-        repeatSession.inFlight = false;
-        if (!ok) {
-          repeatSession.lastDeletedId = null;
-          repeatSession.stopped = true;
-          settleDeleteRepeatEffects(repeatSession, record.id);
-        } else if (repeatSession.finishOnSettled) {
-          settleDeleteRepeatEffects(repeatSession, repeatSession.survivingId);
-        } else if (repeatSession.repeatActive && repeatSession.nextTargetId === null) {
-          if (!repeatSession.startedPinned && clipboard.page.hasMore) {
-            // Older records remain beyond the loaded page tail; wait for loadMore instead of stopping early.
-          } else {
-            // Reached the last item in the current section: stop without reversing upward.
-            repeatSession.stopped = true;
-            settleDeleteRepeatEffects(repeatSession, repeatSession.survivingId);
-          }
+      if (!options?.suppressPreview && snapshot.window.clipboardDetailVisible) {
+        if (neighborId) {
+          previewRecordRef.current(neighborId, snapshot.window.recordsBrowsing === false);
+        } else if (snapshot.window.clipboardDetailId !== null) {
+          void command('clipboard_details_select', { recordId: null });
         }
       }
-      showFeedback(ok ? 'deleted' : 'actionFailed', epoch, { coalesce: Boolean(ok && options?.coalesceFeedback) });
-    }, { patchInPlace: Boolean(options?.patchInPlace) });
+    }
+    if (!options?.suppressToast) {
+      showFeedback('deleted', epoch);
+    }
+    void clipboard.update(record.id, 'delete', (outcome) => {
+      if (outcome.ok) return;
+      handleDeleteFailure(record.id, neighborId, startedFromSearch, epoch, repeatSession, outcome);
+    }, {
+      batch: Boolean(options?.batch),
+      deferRefill: Boolean(options?.deferRefill || options?.batch || repeatSession),
+    });
   }
+
+  const pumpDeleteRepeatStepRef = useRef<(session: DeleteRepeatSession, now: number) => void>(() => {});
+  function scheduleDeleteRepeatStep(session: DeleteRepeatSession, delayMs: number) {
+    if (session.stepTimer !== null) {
+      window.clearTimeout(session.stepTimer);
+    }
+    session.stepTimer = window.setTimeout(() => {
+      session.stepTimer = null;
+      pumpDeleteRepeatStepRef.current(session, performance.now());
+    }, delayMs);
+  }
+  const pumpDeleteRepeatStep = useEffectEvent((session: DeleteRepeatSession, now: number) => {
+    if (session.stepTimer !== null) {
+      window.clearTimeout(session.stepTimer);
+      session.stepTimer = null;
+    }
+    if (deleteRepeatSession.current !== session || session.stopped || session.settled || session.budgetRemaining <= 0) {
+      return;
+    }
+    const targetInterval = deleteRepeatStepIntervalMs(session.deletedCount + 1);
+    const waitMs = session.deletedCount === 1
+      ? 0
+      : Math.max(0, (session.lastStepAt + targetInterval) - now);
+    if (waitMs > 0) {
+      scheduleDeleteRepeatStep(session, waitMs);
+      return;
+    }
+    if (clipboard.pendingDeleteCount() >= MAX_PENDING_DELETES) {
+      scheduleDeleteRepeatStep(session, DELETE_REPEAT_LOAD_WAIT_MS);
+      return;
+    }
+
+    const remainingOrdered = ordered.filter(({ id }) => !session.deletedIds.has(id));
+    if (remainingOrdered.length !== session.lastLoadWaitCount) {
+      session.loadWaitAttempts = 0;
+      session.lastLoadWaitCount = remainingOrdered.length;
+    }
+    const waitForOlderPageOrStop = (): boolean => {
+      if (session.startedPinned || clipboard.queryError !== null || (!clipboard.loading && !clipboard.page.hasMore)) {
+        return false;
+      }
+      if (!clipboard.loading) {
+        if (session.loadWaitAttempts >= DELETE_REPEAT_MAX_LOAD_WAIT_ATTEMPTS) {
+          return false;
+        }
+        session.loadWaitAttempts += 1;
+        session.lastLoadWaitCount = remainingOrdered.length;
+        void clipboard.loadMore('older');
+      }
+      scheduleDeleteRepeatStep(session, DELETE_REPEAT_LOAD_WAIT_MS);
+      return true;
+    };
+
+    let nextTargetId = session.nextTargetId;
+    if (nextTargetId && session.deletedIds.has(nextTargetId)) {
+      nextTargetId = null;
+    }
+    if (!nextTargetId && !session.startedPinned) {
+      if (clipboard.queryError !== null) {
+        session.stopped = true;
+        settleDeleteRepeatEffects(session, session.survivingId);
+        return;
+      }
+      if (clipboard.loading) {
+        scheduleDeleteRepeatStep(session, DELETE_REPEAT_LOAD_WAIT_MS);
+        return;
+      }
+      if (session.survivingId) {
+        const survivingIndex = remainingOrdered.findIndex(({ id }) => id === session.survivingId);
+        const loadedNext = survivingIndex >= 0 ? remainingOrdered[survivingIndex + 1] : undefined;
+        if (loadedNext && !loadedNext.isPinned) {
+          nextTargetId = loadedNext.id;
+        }
+      }
+      if (!nextTargetId) {
+        const firstUnpinned = remainingOrdered.find((record) => !record.isPinned);
+        if (firstUnpinned) {
+          nextTargetId = firstUnpinned.id;
+        }
+      }
+    }
+    if (!nextTargetId) {
+      if (waitForOlderPageOrStop()) return;
+      session.stopped = true;
+      settleDeleteRepeatEffects(session, session.survivingId);
+      return;
+    }
+
+    const nextIndex = remainingOrdered.findIndex(({ id }) => id === nextTargetId);
+    const nextRecord = nextIndex >= 0 ? remainingOrdered[nextIndex] : undefined;
+    if (!nextRecord) {
+      if (waitForOlderPageOrStop()) return;
+      session.stopped = true;
+      settleDeleteRepeatEffects(session, session.survivingId);
+      return;
+    }
+
+    const nextBookmarkMarked = resolveRecordBookmarkIds(nextRecord, snapshot.bookmarkGroups).length > 0;
+    const hitsBoundary = nextRecord.isPinned !== session.startedPinned
+      || processing === nextRecord.id
+      || shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, nextRecord.isPinned, nextBookmarkMarked);
+    if (hitsBoundary) {
+      // Stop cleanly on protected/section boundary without popping a confirmation dialog mid-hold.
+      session.stopped = true;
+      if (!session.fromSearch) {
+        focusRow(nextRecord.id, false);
+      } else {
+        setSelected(nextRecord.id);
+      }
+      settleDeleteRepeatEffects(session, nextRecord.id);
+      return;
+    }
+
+    cancelHoverPreview();
+    cancelHoverSelect();
+    lockPointerHover();
+    clearPointerNoteReveal();
+
+    const afterNext = remainingOrdered[nextIndex + 1];
+    const nextDownwardId = afterNext && afterNext.isPinned === session.startedPinned ? afterNext.id : null;
+    const nextSurvivingId = (remainingOrdered[nextIndex + 1] ?? remainingOrdered[nextIndex - 1])?.id ?? null;
+    const remainingOrdinaryAfter = Math.max(0, remainingOrdered.length - 1 - nextIndex);
+
+    if (!session.repeatActive) {
+      session.repeatActive = true;
+      setDeleteBurstVisualActive(true);
+    }
+    scheduleDeleteRepeatSettle(session, DELETE_REPEAT_SETTLE_MS);
+    session.budgetRemaining = Math.max(0, session.budgetRemaining - 1);
+    session.lastStepAt = now;
+    session.deletedCount += 1;
+    session.loadWaitAttempts = 0;
+    session.deletedIds.add(nextRecord.id);
+    session.nextTargetId = nextDownwardId;
+    if (now - session.lastToastAt >= DELETE_REPEAT_TOAST_REFRESH_MS) {
+      session.lastToastAt = now;
+      showFeedback('deleted', session.epoch, { coalesce: true });
+    }
+
+    commitDelete(nextRecord, null, {
+      batch: true,
+      deferRefill: true,
+      suppressPreview: true,
+      suppressDomFocus: true,
+      suppressToast: true,
+      repeatSession: session,
+      survivingOverride: nextSurvivingId,
+      remainingOrdinaryAfterOverride: remainingOrdinaryAfter,
+    });
+
+    if (nextDownwardId === null && (session.startedPinned || !clipboard.page.hasMore)) {
+      // Reached the final record in this section: settle cleanly without reversing upward.
+      session.stopped = true;
+      settleDeleteRepeatEffects(session, nextSurvivingId);
+      return;
+    }
+
+    if (session.budgetRemaining > 0 && !session.stopped) {
+      const nextDelay = deleteRepeatStepIntervalMs(session.deletedCount + 1);
+      scheduleDeleteRepeatStep(session, nextDelay);
+    }
+  });
+  pumpDeleteRepeatStepRef.current = pumpDeleteRepeatStep;
   function updateRecord(record: ClipboardRecord, action: 'favorite' | 'pin' | 'delete', source?: HTMLElement | null): Promise<boolean> | boolean {
     if (action === 'delete') {
       if (processing === record.id) return false;
@@ -1757,129 +2112,99 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     if (action && action !== 'preview'
       && !(fromSearch && key.key === 'Backspace' && input?.value && action !== 'delete')) {
       if (action === 'delete') {
-        if (!record) {
-          if (!fromSearch
-            || (key.repeat && deleteRepeatSession.current && matchesDeleteRepeatEvent(deleteRepeatSession.current, key))) {
-            // Cross-platform: prevent trailing Cmd+Backspace (macOS) / Ctrl+Backspace (Windows) repeats
-            // after deleting the final search result from wiping the search query.
-            key.preventDefault();
+        if (key.repeat) {
+          const repeatSession = deleteRepeatSession.current;
+          if (!repeatSession || !matchesDeleteRepeatEvent(repeatSession, key)) {
+            if (!fromSearch) key.preventDefault();
+            return;
           }
+          // Cross-platform: handle matching hold-delete heartbeats before checking `record`, so
+          // locked detail state or empty pagination windows never truncate an active burst, and
+          // trailing repeats after deleting the final search match never wipe the search query.
+          key.preventDefault();
+          if (!usableShortcut('delete')) return;
+          if (repeatSession.stopped || repeatSession.settled) return;
+          // Cross-platform: reset idle settle timer on every matching repeat event (macOS swallows Backspace keyup under Meta).
+          if (repeatSession.repeatActive) {
+            scheduleDeleteRepeatSettle(repeatSession, DELETE_REPEAT_SETTLE_MS);
+          }
+          const now = performance.now();
+          if (repeatSession.lastHeartbeatAt !== null) {
+            const delta = now - repeatSession.lastHeartbeatAt;
+            if (delta >= 15 && delta <= 400) {
+              repeatSession.osCadenceMs = Math.max(
+                DELETE_REPEAT_MIN_OS_CADENCE_MS,
+                Math.min(DELETE_REPEAT_MAX_OS_CADENCE_MS, delta),
+              );
+            }
+          }
+          repeatSession.lastHeartbeatAt = now;
+          const targetInterval = deleteRepeatStepIntervalMs(repeatSession.deletedCount + 1);
+          const grantedSteps = repeatSession.deletedCount < DELETE_REPEAT_RAMP_START_COUNT
+            ? 1
+            : Math.max(
+              1,
+              Math.min(
+                DELETE_REPEAT_MAX_HEARTBEAT_BUDGET,
+                Math.ceil(repeatSession.osCadenceMs / targetInterval),
+              ),
+            );
+          // Refresh bounded per-heartbeat budget without accumulating backlog so swallowed macOS
+          // Backspace keyup stops automatically within at most one OS repeat cadence.
+          repeatSession.budgetRemaining = grantedSteps;
+          pumpDeleteRepeatStep(repeatSession, now);
+          return;
+        }
+        if (!record) {
+          if (!fromSearch) key.preventDefault();
           return;
         }
         key.preventDefault();
         if (!usableShortcut('delete')) return;
         const now = performance.now();
-        if (!key.repeat) {
-          endDeleteRepeatSession();
-          if (processing === record.id) return;
-          const bookmarkMarked = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups).length > 0;
-          const origin = !fromSearch ? (target instanceof HTMLButtonElement ? target : rowButton ?? null) : null;
-          if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, record.isPinned, bookmarkMarked)) {
-            setPendingDelete({ record, source: origin, returnToSearch: fromSearch });
-            return;
-          }
-          cancelHoverPreview();
-          cancelHoverSelect();
-          lockPointerHover();
-          clearPointerNoteReveal();
-          const nextInOrder = ordered[index + 1];
-          const sameSectionNext = nextInOrder && nextInOrder.isPinned === record.isPinned ? nextInOrder.id : null;
-          const nextSession: DeleteRepeatSession = {
-            code: key.code || key.key,
-            metaKey: key.metaKey,
-            ctrlKey: key.ctrlKey,
-            altKey: key.altKey,
-            shiftKey: key.shiftKey,
-            fromSearch,
-            startedPinned: record.isPinned,
-            lastStepAt: now,
-            deletedCount: 1,
-            repeatActive: false,
-            inFlight: true,
-            finishOnSettled: false,
-            lastDeletedId: record.id,
-            stopped: sameSectionNext === null && (record.isPinned || !clipboard.page.hasMore),
-            settled: false,
-            nextTargetId: sameSectionNext,
-            survivingId: (ordered[index + 1] ?? ordered[index - 1])?.id ?? null,
-            settleTimer: null,
-          };
-          deleteRepeatSession.current = nextSession;
-          scheduleDeleteRepeatPreRefill(nextSession);
-          commitDelete(record, origin, { patchInPlace: true, repeatSession: nextSession });
-          return;
-        }
-        const repeatSession = deleteRepeatSession.current;
-        if (!repeatSession || !matchesDeleteRepeatEvent(repeatSession, key)) return;
-        // Cross-platform: reset idle settle timer on every matching repeat event (macOS swallows Backspace keyup under Meta).
-        if (!repeatSession.stopped && repeatSession.repeatActive) {
-          scheduleDeleteRepeatSettle(repeatSession, DELETE_REPEAT_SETTLE_MS);
-        }
-        if (repeatSession.stopped || repeatSession.inFlight) return;
-        if (repeatSession.lastDeletedId && visibleIds.has(repeatSession.lastDeletedId)) return;
-        const minGap = repeatSession.deletedCount === 1
-          ? DELETE_REPEAT_INITIAL_DELAY_MS
-          : DELETE_REPEAT_STEP_INTERVAL_MS;
-        if (now - repeatSession.lastStepAt < minGap) return;
-        let nextTargetId = repeatSession.nextTargetId;
-        if (!nextTargetId && !repeatSession.startedPinned) {
-          if (clipboard.loading) return;
-          if (repeatSession.survivingId) {
-            const survivingIndex = ordered.findIndex(({ id }) => id === repeatSession.survivingId);
-            const loadedNext = survivingIndex >= 0 ? ordered[survivingIndex + 1] : undefined;
-            if (loadedNext && !loadedNext.isPinned) {
-              nextTargetId = loadedNext.id;
-            }
-          }
-        }
-        if (!nextTargetId) {
-          repeatSession.stopped = true;
-          settleDeleteRepeatEffects(repeatSession, repeatSession.survivingId);
-          return;
-        }
-        const nextIndex = ordered.findIndex(({ id }) => id === nextTargetId);
-        const nextRecord = nextIndex >= 0 ? ordered[nextIndex] : undefined;
-        if (!nextRecord) {
-          if (clipboard.loading) return;
-          repeatSession.stopped = true;
-          settleDeleteRepeatEffects(repeatSession, repeatSession.survivingId);
-          return;
-        }
-        const nextBookmarkMarked = resolveRecordBookmarkIds(nextRecord, snapshot.bookmarkGroups).length > 0;
-        const hitsBoundary = nextRecord.isPinned !== repeatSession.startedPinned
-          || processing === nextRecord.id
-          || shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, nextRecord.isPinned, nextBookmarkMarked);
-        if (hitsBoundary) {
-          // Stop cleanly on protected/section boundary without popping a confirmation dialog mid-hold.
-          if (!repeatSession.fromSearch) {
-            focusRow(nextRecord.id, false);
-          } else {
-            setSelected(nextRecord.id);
-          }
-          repeatSession.stopped = true;
-          settleDeleteRepeatEffects(repeatSession, nextRecord.id);
+        endDeleteRepeatSession();
+        if (processing === record.id) return;
+        const bookmarkMarked = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups).length > 0;
+        const origin = !fromSearch ? (target instanceof HTMLButtonElement ? target : rowButton ?? null) : null;
+        if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, record.isPinned, bookmarkMarked)) {
+          setPendingDelete({ record, source: origin, returnToSearch: fromSearch });
           return;
         }
         cancelHoverPreview();
         cancelHoverSelect();
         lockPointerHover();
         clearPointerNoteReveal();
-        const afterNext = ordered[nextIndex + 1];
-        const nextDownwardId = afterNext && afterNext.isPinned === repeatSession.startedPinned ? afterNext.id : null;
-        repeatSession.repeatActive = true;
-        scheduleDeleteRepeatSettle(repeatSession, DELETE_REPEAT_SETTLE_MS);
-        repeatSession.inFlight = true;
-        repeatSession.lastStepAt = now;
-        repeatSession.deletedCount += 1;
-        repeatSession.lastDeletedId = nextRecord.id;
-        repeatSession.nextTargetId = nextDownwardId;
-        const nextOrigin = !repeatSession.fromSearch ? (rowRefs.current.get(nextRecord.id) ?? null) : null;
-        commitDelete(nextRecord, nextOrigin, {
-          patchInPlace: true,
-          suppressPreview: true,
-          coalesceFeedback: true,
-          repeatSession,
-        });
+        const nextInOrder = ordered[index + 1];
+        const sameSectionNext = nextInOrder && nextInOrder.isPinned === record.isPinned ? nextInOrder.id : null;
+        const nextSession: DeleteRepeatSession = {
+          code: key.code || key.key,
+          metaKey: key.metaKey,
+          ctrlKey: key.ctrlKey,
+          altKey: key.altKey,
+          shiftKey: key.shiftKey,
+          fromSearch,
+          startedPinned: record.isPinned,
+          lastStepAt: now,
+          lastToastAt: now,
+          lastHeartbeatAt: null,
+          osCadenceMs: DELETE_REPEAT_DEFAULT_OS_CADENCE_MS,
+          budgetRemaining: 0,
+          deletedCount: 1,
+          deletedIds: new Set([record.id]),
+          repeatActive: false,
+          stopped: sameSectionNext === null && (record.isPinned || !clipboard.page.hasMore),
+          settled: false,
+          nextTargetId: sameSectionNext,
+          survivingId: (ordered[index + 1] ?? ordered[index - 1])?.id ?? null,
+          loadWaitAttempts: 0,
+          lastLoadWaitCount: Math.max(0, ordered.length - 1),
+          stepTimer: null,
+          settleTimer: null,
+          epoch: feedbackEpoch.current,
+        };
+        deleteRepeatSession.current = nextSession;
+        scheduleDeleteRepeatPreRefill(nextSession);
+        commitDelete(record, origin, { deferRefill: true, repeatSession: nextSession });
         return;
       }
       endDeleteRepeatSession();
@@ -2124,7 +2449,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       setNoteReveal((current) => (current?.mode === 'keyboard' && current.id === id ? null : current));
     },
     onMouseEnterRow: (event, record) => {
-      if (isTranslateHoverLocked()) return;
+      if (deleteRepeatSession.current?.repeatActive || isTranslateHoverLocked()) return;
       if (!canRevealFromPointerEnter(event)) return;
       revealHoveredNote(event, record);
     },
@@ -2152,7 +2477,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       if (event.button === 1) event.preventDefault();
     },
     onMouseMoveRow: (event, record) => {
-      if (reorder.isReordering()) return;
+      if (deleteRepeatSession.current?.repeatActive || reorder.isReordering()) return;
       if (isWindowHoverSuppressed(event.nativeEvent) || !active || editorBlocked || menuOpen || isTranslateHoverLocked() || !clipboard.displayReady || !visibleIds.has(record.id)) return;
       let moved = false;
       suppressFocusNoteReveal.current = record.id;
@@ -2243,6 +2568,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   };
 
   const quickSlotById = useMemo(() => {
+    if (deleteBurstVisualActive) return EMPTY_QUICK_SLOT_MAP;
     const map = new Map<string, string>();
     if (!snapshot.shortcutsDisabled && quickPaste && clipboard.displayReady && !clipboard.writeError && !clipboard.queryError && !snapshot.storageError) {
       for (let i = 0; i < quickPasteCandidates.length; i += 1) {
@@ -2253,11 +2579,11 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       }
     }
     return map;
-  }, [snapshot.shortcutsDisabled, quickPaste, clipboard.displayReady, clipboard.writeError, clipboard.queryError, snapshot.storageError, quickPasteCandidates, shortcuts, snapshot]);
+  }, [deleteBurstVisualActive, snapshot.shortcutsDisabled, quickPaste, clipboard.displayReady, clipboard.writeError, clipboard.queryError, snapshot.storageError, quickPasteCandidates, shortcuts, snapshot]);
   const targetId = (menuOpen ? menu?.id : undefined) ?? (snapshot.window.clipboardDetailVisible
     ? (detailLocked ? (snapshot.window.clipboardDetailId ?? selected) : (selected && visibleIds.has(selected) ? selected : snapshot.window.clipboardDetailId))
     : (selected ?? keyboardId ?? null));
-  const showHintsNow = active && showQuickPasteHints && !overlayBlocked;
+  const showHintsNow = active && showQuickPasteHints && !overlayBlocked && !deleteBurstVisualActive;
   const imageHeight = normalizeClipboardImageHeight(snapshot.clipboardControls.imageHeight);
   const primaryModifier = snapshot.capabilities.primaryModifier;
   const platform = snapshot.capabilities.platform;

@@ -8515,3 +8515,38 @@ it('uses persisted imagePalette immediately without canvas sampling and persists
     getContext.mockRestore();
   }
 });
+
+it('handles batch deleted clipboard_changed recordIds by invalidating only deleted entries without reloading surviving detail', async () => {
+  const template = first();
+  records = [
+    template,
+    { ...template, id: 'keep-1', kind: 'text', text: 'Surviving detail body' },
+    { ...template, id: 'del-1', kind: 'text', text: 'Deleted one' },
+    { ...template, id: 'del-2', kind: 'text', text: 'Deleted two' },
+  ];
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'keep-1' });
+  await waitFor(() => expect(detail.textContent).toContain('Surviving detail body'));
+
+  // Warm cache for del-1 then return to keep-1.
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'del-1' });
+  await waitFor(() => expect(detail.textContent).toContain('Deleted one'));
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'keep-1' });
+  await waitFor(() => expect(detail.textContent).toContain('Surviving detail body'));
+
+  const loadsBefore = calls('clipboard_record_detail').length;
+  // Batch delete broadcast covering del-1 and del-2 must NOT reload keep-1 or wipe keep-1 cache.
+  await emit('clipboard_changed', { revision: 42, immediate: true, recordIds: ['del-1', 'del-2'], deleted: true });
+  await new Promise((resolve) => window.setTimeout(resolve, 15));
+  expect(calls('clipboard_record_detail')).toHaveLength(loadsBefore);
+
+  // Switching back to del-1 must fetch fresh (its cache entry was invalidated by recordIds).
+  await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'del-1' });
+  await waitFor(() => expect(calls('clipboard_record_detail').length).toBeGreaterThan(loadsBefore));
+});

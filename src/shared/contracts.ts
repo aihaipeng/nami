@@ -295,6 +295,37 @@ export interface ClipboardResult {
   code: string | null;
 }
 
+export type ClipboardChangedPayload =
+  | number
+  | {
+    revision?: number;
+    immediate?: boolean;
+    id?: string;
+    recordId?: string;
+    recordIds?: string[];
+    deleted?: boolean;
+  }
+  | null
+  | undefined;
+
+export interface ClipboardDeleteBatchResult {
+  deletedIds: string[];
+}
+
+export function extractChangedRecordIds(payload: ClipboardChangedPayload): string[] {
+  if (typeof payload !== 'object' || payload === null) return [];
+  if (Array.isArray(payload.recordIds)) {
+    return payload.recordIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+  if (typeof payload.recordId === 'string' && payload.recordId.length > 0) {
+    return [payload.recordId];
+  }
+  if (typeof payload.id === 'string' && payload.id.length > 0) {
+    return [payload.id];
+  }
+  return [];
+}
+
 export const initialSnapshot: AppSnapshot = {
   capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, enlargedPreview: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, menuBarRecentCopy: false, ignoredPasteboardTypes: false, excludedAppCandidates: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',

@@ -8,6 +8,11 @@ import { hibernateMediaCaches } from './ClipboardMedia';
 import { hibernateFaviconSessionCache } from './linkPreview';
 import { classifyClipboardTextSubtype } from './textClassify';
 import { resolveRecordBookmarkIds } from '../shared/bookmarks';
+import {
+  extractChangedRecordIds,
+  type ClipboardChangedPayload,
+  type ClipboardDeleteBatchResult,
+} from '../shared/contracts';
 
 export type ClipboardTextSubtype = 'link' | 'email' | 'color';
 export type ClipboardFilterKind = 'text' | 'image' | 'files' | 'link' | 'email' | 'color';
@@ -125,32 +130,109 @@ export function truncateScalars(text: string, maxScalars: number): string {
   }
   return end >= text.length ? text : text.slice(0, end);
 }
-type ClipboardChangedPayload = number | { revision?: number; immediate?: boolean; recordId?: string; deleted?: boolean } | null | undefined;
 const isImmediateChange = (payload: ClipboardChangedPayload) => typeof payload === 'object' && payload !== null && Boolean(payload.immediate);
-const deletedRecordIdFromChange = (payload: ClipboardChangedPayload): string | null =>
-  typeof payload === 'object' && payload !== null && Boolean(payload.deleted) && typeof payload.recordId === 'string'
-    ? payload.recordId
-    : null;
-const MAX_OWN_DELETED_ECHO_IDS = 64;
+const deletedRecordIdsFromChange = (payload: ClipboardChangedPayload): string[] => {
+  if (typeof payload !== 'object' || payload === null || !payload.deleted) return [];
+  return extractChangedRecordIds(payload);
+};
+const MAX_OWN_DELETED_ECHO_IDS = 512;
+export const MAX_PENDING_DELETES = 256;
+// Slightly wider than DELETE_REPEAT_START_INTERVAL_MS (80ms) so start-phase repeats
+// coalesce cleanly into one batch IPC instead of tying on the exact same millisecond.
+const DELETE_BATCH_WINDOW_MS = 95;
+const DELETE_BATCH_MAX_SIZE = 24;
+
+export interface ClipboardUpdateOutcome {
+  ok: boolean;
+  isPinned?: boolean;
+  failedIds?: readonly string[];
+  failureIndex?: number;
+  failureCount?: number;
+}
+
+interface PendingDeleteEntry {
+  recordId: string;
+  deferRefill: boolean;
+  onSettled?: (outcome: ClipboardUpdateOutcome) => void;
+  resolve: (ok: boolean) => void;
+}
+
+function pruneRecordsFromPage(
+  page: ClipboardPage,
+  matches: (id: string) => boolean,
+  totalDeltaOverride?: number,
+): ClipboardPage {
+  let hasRecordMatch = false;
+  for (let i = 0; i < page.records.length; i += 1) {
+    if (matches(page.records[i].id)) {
+      hasRecordMatch = true;
+      break;
+    }
+  }
+  let hasBandMatch = false;
+  if (page.bands) {
+    outer: for (let i = 0; i < page.bands.length; i += 1) {
+      const ids = page.bands[i].ids;
+      for (let j = 0; j < ids.length; j += 1) {
+        if (matches(ids[j])) {
+          hasBandMatch = true;
+          break outer;
+        }
+      }
+    }
+  }
+  let hasHomeSlotMatch = false;
+  if (page.homeSlotIds) {
+    for (let i = 0; i < page.homeSlotIds.length; i += 1) {
+      if (matches(page.homeSlotIds[i])) {
+        hasHomeSlotMatch = true;
+        break;
+      }
+    }
+  }
+  const hasExplicitDelta = totalDeltaOverride !== undefined && totalDeltaOverride > 0;
+  if (!hasRecordMatch && !hasBandMatch && !hasHomeSlotMatch && !hasExplicitDelta) {
+    return page;
+  }
+
+  let removed = 0;
+  const records = hasRecordMatch
+    ? page.records.filter((record) => {
+      if (matches(record.id)) {
+        removed += 1;
+        return false;
+      }
+      return true;
+    })
+    : page.records;
+  const bands = hasBandMatch && page.bands
+    ? page.bands
+        .map((band) => {
+          const filtered = band.ids.filter((id) => !matches(id));
+          return filtered.length !== band.ids.length ? { ...band, ids: filtered } : band;
+        })
+        .filter((band) => band.ids.length > 0)
+    : page.bands;
+  const homeSlotIds = hasHomeSlotMatch && page.homeSlotIds
+    ? page.homeSlotIds.filter((id) => !matches(id))
+    : page.homeSlotIds;
+  const totalDelta = totalDeltaOverride !== undefined ? totalDeltaOverride : removed;
+  return {
+    ...page,
+    records,
+    totalRecords: Math.max(0, page.totalRecords - totalDelta),
+    bands: bands && bands.length > 0 ? bands : undefined,
+    ...(hasHomeSlotMatch ? { homeSlotIds } : {}),
+  };
+}
+
+function filterPendingDeletes(page: ClipboardPage, pending: ReadonlySet<string>): ClipboardPage {
+  if (pending.size === 0) return page;
+  return pruneRecordsFromPage(page, (id) => pending.has(id));
+}
 
 function patchPageForDelete(cached: ClipboardPage, recordId: string, matchedBefore: boolean): ClipboardPage {
-  const records = cached.records.filter((record) => record.id !== recordId);
-  const totalRecords = Math.max(0, cached.totalRecords - Number(matchedBefore));
-  const bands = cached.bands
-    ? cached.bands
-        .map((band) => (band.ids.includes(recordId) ? { ...band, ids: band.ids.filter((id) => id !== recordId) } : band))
-        .filter((band) => band.ids.length > 0)
-    : undefined;
-  const homeSlotIds = cached.homeSlotIds?.includes(recordId)
-    ? cached.homeSlotIds.filter((id) => id !== recordId)
-    : cached.homeSlotIds;
-  return {
-    ...cached,
-    records,
-    totalRecords,
-    bands: bands && bands.length > 0 ? bands : undefined,
-    ...(homeSlotIds !== cached.homeSlotIds ? { homeSlotIds } : {}),
-  };
+  return pruneRecordsFromPage(cached, (id) => id === recordId, Number(matchedBefore));
 }
 function placeCopied(records: ClipboardRecord[], mark: { id: string; date: string }, favoritesOnly = false) {
   const index = records.findIndex((record) => record.id === mark.id);
@@ -261,6 +343,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const jumpPendingRef = useRef(false);
   const pendingJumpOffsetRef = useRef<number | null>(null);
   const jumpToOffsetRef = useRef<(rawOffset: number) => void>(() => {});
+  const flushPendingDeletesRef = useRef<() => void>(() => {});
   const pages = useRef(new Map<string, ClipboardPage>());
   const invalidPages = useRef(new Map<string, number>());
   // Same bound as the browser's saved category positions. No record payloads here.
@@ -285,8 +368,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const hiddenDirty = useRef(false);
   const hibernating = useRef(false);
   const localWrites = useRef(0);
+  const deleteWrites = useRef(0);
   const writeQueue = useRef(Promise.resolve());
   const ownDeletedEchoIds = useRef(new Set<string>());
+  const pendingDeleteIds = useRef(new Set<string>());
+  const pendingDeleteQueue = useRef<PendingDeleteEntry[]>([]);
+  const pendingDeleteFlushTimer = useRef<number | null>(null);
+  const deleteDrainScheduled = useRef(false);
   const pendingBurstSettle = useRef(false);
   const burstNeedsReconcile = useRef(false);
   const copiedMark = useRef<{ id: string; date: string; previousDate: string | undefined } | null>(null);
@@ -348,18 +436,36 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       const position = append ? undefined : positions.current.get(targetKey);
       const input = position?.edge.input ?? cursor;
       const order = position?.edge.direction ?? direction;
+      const hadPendingDeletesBeforeQuery = pendingDeleteIds.current.size > 0;
       const result = await queryPage(input, order);
       if (!active.current || current !== request.current) return;
       const resident = sameFilter ? latest.current : null;
-      let merged = mergeWindow(append ? latest.current : null, hydrate(result.page), input, order);
+      const hydratedPage = hydrate(result.page);
+      const filteredPage = filterPendingDeletes(hydratedPage, pendingDeleteIds.current);
+      let tombstonesApplied = filteredPage !== hydratedPage || hadPendingDeletesBeforeQuery || pendingDeleteIds.current.size > 0;
+      let merged = mergeWindow(
+        append ? latest.current : null,
+        filteredPage,
+        input,
+        order,
+      );
       const reloadCount = invalidPages.current.get(targetKey) ?? 0;
       if (!append && (position || reloadCount > merged.records.length)) {
         merged = await reloadWindow(merged, async (cursor, direction = 'older') => {
           const next = await queryPage(cursor, direction);
           if (!active.current || current !== request.current) throw new Error('superseded');
-          return hydrate(next.page);
+          const nextHydrated = hydrate(next.page);
+          const nextFiltered = filterPendingDeletes(nextHydrated, pendingDeleteIds.current);
+          if (nextFiltered !== nextHydrated || pendingDeleteIds.current.size > 0) {
+            tombstonesApplied = true;
+          }
+          return nextFiltered;
         }, position, reloadCount);
         if (!active.current || current !== request.current) return;
+      }
+      if (tombstonesApplied && (localWrites.current > 0 || pendingDeleteQueue.current.length > 0 || pendingDeleteIds.current.size > 0)) {
+        burstNeedsReconcile.current = true;
+        pendingBurstSettle.current = true;
       }
       if (view.current?.frozen() && resident?.bands) {
         if (!append) { frozenRefresh.current = true; return; }
@@ -435,6 +541,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const cacheRevision = defaultRevision.current;
     void (async () => {
       try {
+        const hadPendingDeletesBeforeJump = pendingDeleteIds.current.size > 0;
         const result = await invoke<{ page: ClipboardWirePage }>('clipboard_query', {
           query: queryFilters.query,
           favoritesOnly: Boolean(queryFilters.bookmarkId),
@@ -444,7 +551,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
           ...(offset > 0 ? { ordinaryOffset: offset } : {}),
         });
         if (!active.current || current !== request.current) return;
-        const hydrated = hydrate(result.page);
+        const rawJumpPage = hydrate(result.page);
+        const hydrated = filterPendingDeletes(rawJumpPage, pendingDeleteIds.current);
+        if ((hydrated !== rawJumpPage || hadPendingDeletesBeforeJump || pendingDeleteIds.current.size > 0)
+          && (localWrites.current > 0 || pendingDeleteQueue.current.length > 0 || pendingDeleteIds.current.size > 0)) {
+          burstNeedsReconcile.current = true;
+          pendingBurstSettle.current = true;
+        }
         const nextPage = offset > 0
           ? jumpWindow(latest.current, hydrated, offset)
           : mergeWindow(null, hydrated, null, 'older');
@@ -486,8 +599,9 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       for (const subscribe of [
         () => listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
           if (disposed) return;
-          const deletedId = deletedRecordIdFromChange(payload);
-          if (deletedId && ownDeletedEchoIds.current.delete(deletedId)) {
+          const deletedIds = deletedRecordIdsFromChange(payload);
+          if (deletedIds.length > 0 && deletedIds.every((id) => ownDeletedEchoIds.current.has(id))) {
+            for (const id of deletedIds) ownDeletedEchoIds.current.delete(id);
             if (!panelActiveRef.current) {
               hiddenDirty.current = true;
               pages.current.clear();
@@ -507,8 +621,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
             defaultPage.current = null;
           } else if (view.current?.deleteBurstActive?.()) {
             deferred.current = 'external';
-          } else if (localWrites.current) {
+          } else if (localWrites.current > deleteWrites.current) {
             deferred.current ??= 'local';
+          } else if (localWrites.current > 0) {
+            // Only delete writes are in flight and this change did not match ownDeletedEchoIds:
+            // treat it as an external capture, retention cleanup, or detail-pane delete.
+            deferred.current = 'external';
+            pendingBurstSettle.current = true;
           } else if (shouldDefer.current?.() && !immediate) {
             deferred.current = 'external';
           } else {
@@ -532,7 +651,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       ready.current = true;
       await fetchPage();
     })().catch(() => { if (!disposed) { setQueryError('load'); setLoading(false); setShowActivity(false); } });
-    return () => { disposed = true; active.current = false; ready.current = false; jumpPendingRef.current = false; pendingJumpOffsetRef.current = null; ownDeletedEchoIds.current.clear(); pendingBurstSettle.current = false; burstNeedsReconcile.current = false; pages.current.clear(); invalidPages.current.clear(); defaultPage.current = null; ++defaultRevision.current; ++request.current; removers.forEach((remove) => remove()); };
+    return () => { flushPendingDeletesRef.current(); disposed = true; active.current = false; ready.current = false; jumpPendingRef.current = false; pendingJumpOffsetRef.current = null; ownDeletedEchoIds.current.clear(); pendingBurstSettle.current = false; burstNeedsReconcile.current = false; pages.current.clear(); invalidPages.current.clear(); defaultPage.current = null; ++defaultRevision.current; ++request.current; removers.forEach((remove) => remove()); };
   }, [native, fetchPage, connection]);
 
   useEffect(() => {
@@ -540,6 +659,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       if (hiddenDirty.current) void fetchPage(false, false);
       return;
     }
+    flushPendingDeletesRef.current();
     hibernateFaviconSessionCache();
     const timer = window.setTimeout(() => {
       if (panelActiveRef.current) return;
@@ -578,6 +698,7 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     const kindChanged = filters.current.kind !== kind;
     const queryChanged = filters.current.query !== query || filters.current.searchKey !== searchKey;
     if (!queryChanged && !bookmarkChanged && !kindChanged) return;
+    flushPendingDeletesRef.current();
     setWriteError(false);
     if (queryChanged) {
       positions.current.clear();
@@ -602,9 +723,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       morePending.current = false;
       setPage(cached); setLoading(false); setShowActivity(false); setQueryError(null);
       // A category switch should show new copies even if the previous list was scrolled.
-      if (deferred.current === 'external' && !localWrites.current) {
-        invalidPages.current.set(targetKey, cached.records.length);
-        void fetchPage(false, false);
+      if (deferred.current === 'external') {
+        if (!localWrites.current) {
+          invalidPages.current.set(targetKey, cached.records.length);
+          void fetchPage(false, false);
+        } else {
+          pendingBurstSettle.current = true;
+        }
       }
       return;
     }
@@ -693,11 +818,12 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   }, [fetchPage]);
 
   const settleDeleteBurst = useCallback(() => {
+    flushPendingDeletesRef.current();
     if (!native || !active.current || !ready.current) {
       pendingBurstSettle.current = false;
       return;
     }
-    if (localWrites.current > 0) {
+    if (localWrites.current > 0 || pendingDeleteQueue.current.length > 0) {
       pendingBurstSettle.current = true;
       return;
     }
@@ -741,12 +867,163 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   const finishLocalWrite = useCallback((release: () => void) => {
     --localWrites.current;
     release();
-    if (panelActiveRef.current && hiddenDirty.current) {
+    if (panelActiveRef.current && hiddenDirty.current && localWrites.current === 0 && pendingDeleteQueue.current.length === 0) {
       void fetchPage(false, false);
-    } else if (localWrites.current === 0 && pendingBurstSettle.current) {
+    } else if (localWrites.current === 0 && pendingDeleteQueue.current.length === 0 && pendingBurstSettle.current) {
       settleDeleteBurst();
     }
   }, [fetchPage, settleDeleteBurst]);
+
+  const drainPendingDeletes = useCallback(() => {
+    if (!native || deleteDrainScheduled.current || pendingDeleteQueue.current.length === 0) return;
+    deleteDrainScheduled.current = true;
+    const session = lifecycle.current;
+    const pending = writeQueue.current;
+    let release!: () => void;
+    writeQueue.current = new Promise<void>((resolve) => { release = resolve; });
+    ++localWrites.current;
+    ++deleteWrites.current;
+    void (async () => {
+      await pending;
+      let needsImmediateRefill = false;
+      try {
+        while (pendingDeleteQueue.current.length > 0) {
+          const batch = pendingDeleteQueue.current.splice(0, DELETE_BATCH_MAX_SIZE);
+          const ids = batch.map((entry) => entry.recordId);
+          for (const id of ids) {
+            ownDeletedEchoIds.current.add(id);
+          }
+          while (ownDeletedEchoIds.current.size > MAX_OWN_DELETED_ECHO_IDS) {
+            const oldest = ownDeletedEchoIds.current.values().next().value;
+            if (oldest === undefined) break;
+            ownDeletedEchoIds.current.delete(oldest);
+          }
+          try {
+            if (ids.length === 1) {
+              await invoke('clipboard_record_update', { recordId: ids[0], action: 'delete' });
+            } else {
+              await invoke<ClipboardDeleteBatchResult>('clipboard_records_delete_batch', { recordIds: ids });
+            }
+            for (const id of ids) {
+              pendingDeleteIds.current.delete(id);
+            }
+            const alive = active.current && session === lifecycle.current;
+            for (const entry of batch) {
+              if (!entry.deferRefill) needsImmediateRefill = true;
+              if (alive) entry.onSettled?.({ ok: true });
+              entry.resolve(alive);
+            }
+          } catch {
+            const aborted = pendingDeleteQueue.current.splice(0);
+            const allFailed = [...batch, ...aborted];
+            const failedIds = allFailed.map((entry) => entry.recordId);
+            for (const id of failedIds) {
+              pendingDeleteIds.current.delete(id);
+              ownDeletedEchoIds.current.delete(id);
+            }
+            deferred.current = 'external';
+            burstNeedsReconcile.current = true;
+            pages.current.clear();
+            invalidPages.current.clear();
+            defaultPage.current = null;
+            const alive = active.current && session === lifecycle.current;
+            if (alive) {
+              setWriteError(true);
+              for (let idx = 0; idx < allFailed.length; idx += 1) {
+                const entry = allFailed[idx];
+                entry.onSettled?.({
+                  ok: false,
+                  failedIds,
+                  failureIndex: idx,
+                  failureCount: allFailed.length,
+                });
+                entry.resolve(false);
+              }
+              if (panelActiveRef.current) {
+                void fetchPage(false, false);
+              } else {
+                hiddenDirty.current = true;
+              }
+            } else {
+              for (const entry of allFailed) {
+                entry.resolve(false);
+              }
+            }
+            break;
+          }
+        }
+      } finally {
+        deleteDrainScheduled.current = false;
+        --deleteWrites.current;
+        if (pendingDeleteQueue.current.length > 0) {
+          flushPendingDeletesRef.current();
+        }
+        if (needsImmediateRefill && !view.current?.deleteBurstActive?.()) {
+          pendingBurstSettle.current = true;
+        }
+        finishLocalWrite(release);
+      }
+    })();
+  }, [native, fetchPage, finishLocalWrite]);
+
+  const flushPendingDeletes = useCallback(() => {
+    if (pendingDeleteFlushTimer.current !== null) {
+      window.clearTimeout(pendingDeleteFlushTimer.current);
+      pendingDeleteFlushTimer.current = null;
+    }
+    if (pendingDeleteQueue.current.length > 0) {
+      drainPendingDeletes();
+    }
+  }, [drainPendingDeletes]);
+  flushPendingDeletesRef.current = flushPendingDeletes;
+
+  const applyOptimisticDelete = useCallback((recordId: string, prevDefaultRevision: number, inPlaceBurst: boolean) => {
+    const previous = latest.current.records.find((record) => record.id === recordId)
+      ?? defaultPage.current?.page.records.find((record) => record.id === recordId);
+    const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
+    if (latest.current.hasNewer || morePending.current) {
+      burstNeedsReconcile.current = true;
+    }
+    const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
+    if (defaultPage.current) {
+      const def = defaultPage.current.page;
+      const hadDef = def.records.some((record) => record.id === recordId);
+      const nextRevision = inDefaultView && defaultPage.current.revision === prevDefaultRevision
+        ? defaultRevision.current
+        : defaultPage.current.revision;
+      if (hadDef) {
+        const patchedDef = patchPageForDelete(def, recordId, true);
+        const defOrdinaryCount = patchedDef.records.reduce((count, row) => count + Number(!row.isPinned), 0);
+        const underfilledDef = patchedDef.hasMore && defOrdinaryCount < ORDINARY_PAGE_SIZE;
+        defaultPage.current = {
+          revision: underfilledDef ? defaultPage.current.revision : nextRevision,
+          page: patchedDef,
+        };
+      }
+    }
+    for (const [key, cached] of pages.current) {
+      const before = previous ? matchesCache(previous, key) : cached.records.some((record) => record.id === recordId);
+      const totalRecords = Math.max(0, cached.totalRecords - Number(before));
+      if (invalidPages.current.has(key)) {
+        invalidPages.current.set(key, Math.max(0, invalidPages.current.get(key)! - Number(before)));
+        pages.current.set(key, { ...cached, totalRecords });
+        continue;
+      }
+      if (cached.bands && cached.hasNewer && !(inPlaceBurst && key === currentKey)) {
+        pages.current.delete(key);
+        continue;
+      }
+      pages.current.set(key, patchPageForDelete(cached, recordId, before));
+    }
+    const hadInLatest = latest.current.records.some((record) => record.id === recordId);
+    const next = pages.current.get(currentKey)
+      ?? (hadInLatest ? patchPageForDelete(latest.current, recordId, true) : latest.current);
+    if (next !== latest.current) {
+      if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve();
+      latest.current = next;
+      setPage(next);
+    }
+  }, []);
 
   const setBookmarks = useCallback(async (
     recordId: string,
@@ -789,156 +1066,145 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     return next ? [next] : [];
   }), [setBookmarks]);
 
-  const update = useCallback(async (
+  const update = useCallback((
     recordId: string,
     action: 'favorite' | 'pin' | 'delete',
-    onSettled?: (outcome: { ok: boolean; isPinned?: boolean }) => void,
-    options?: { patchInPlace?: boolean },
+    onSettled?: (outcome: ClipboardUpdateOutcome) => void,
+    options?: { batch?: boolean; deferRefill?: boolean },
   ): Promise<boolean> => {
-    if (!native || !active.current) return false;
+    if (!native || !active.current) return Promise.resolve(false);
     setWriteError(false);
-    const session = lifecycle.current;
     const prevDefaultRevision = defaultRevision.current;
     ++defaultRevision.current;
-    const pending = writeQueue.current;
-    let release!: () => void;
-    writeQueue.current = new Promise<void>((resolve) => { release = resolve; });
-    ++localWrites.current;
-    await pending;
-    if (!active.current || session !== lifecycle.current) { finishLocalWrite(release); return false; }
-    const previous = latest.current.records.find((record) => record.id === recordId);
-    const trackOwnDeleteEcho = action === 'delete';
-    if (trackOwnDeleteEcho) {
-      ownDeletedEchoIds.current.add(recordId);
-      while (ownDeletedEchoIds.current.size > MAX_OWN_DELETED_ECHO_IDS) {
-        const oldest = ownDeletedEchoIds.current.values().next().value;
-        if (oldest === undefined) break;
-        ownDeletedEchoIds.current.delete(oldest);
+
+    if (action === 'delete') {
+      if (pendingDeleteIds.current.has(recordId)) {
+        onSettled?.({ ok: true });
+        return Promise.resolve(true);
       }
+      pendingDeleteIds.current.add(recordId);
+      const deferRefill = Boolean(options?.deferRefill || options?.batch);
+      applyOptimisticDelete(recordId, prevDefaultRevision, deferRefill);
+      return new Promise<boolean>((resolve) => {
+        pendingDeleteQueue.current.push({
+          recordId,
+          deferRefill,
+          onSettled,
+          resolve,
+        });
+        if (options?.batch) {
+          if (pendingDeleteQueue.current.length >= DELETE_BATCH_MAX_SIZE) {
+            flushPendingDeletes();
+          } else if (pendingDeleteFlushTimer.current === null) {
+            pendingDeleteFlushTimer.current = window.setTimeout(() => {
+              pendingDeleteFlushTimer.current = null;
+              flushPendingDeletes();
+            }, DELETE_BATCH_WINDOW_MS);
+          }
+        } else {
+          flushPendingDeletes();
+        }
+      });
     }
-    try {
-      const updateResult = await invoke<{ isPinned?: boolean } | void>('clipboard_record_update', { recordId, action });
-      if (!active.current || session !== lifecycle.current) return false;
-      const resolvedPinned = action === 'pin'
-        ? resolveUpdatedPinState(updateResult, previous ? !previous.isPinned : undefined)
-        : undefined;
-      if (action === 'pin') copiedMark.current = null;
-      const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
-      const inPlaceBurstDelete = action === 'delete' && Boolean(options?.patchInPlace) && previous !== undefined;
-      if (inPlaceBurstDelete && (latest.current.hasNewer || morePending.current)) {
-        burstNeedsReconcile.current = true;
-      }
-      const canPatchInPlace = inPlaceBurstDelete
-        || (!latest.current.hasNewer && !(action === 'pin' && latest.current.bands) && previous !== undefined
-          && (shouldDefer.current?.()
-            || action === 'favorite'
-            || (action === 'delete' && !latest.current.hasMore)));
-      if (!canPatchInPlace) {
-        if (action === 'delete' && defaultPage.current) {
-          defaultPage.current.page = patchPageForDelete(defaultPage.current.page, recordId, true);
-        }
-        pages.current.clear(); invalidPages.current.clear(); deferred.current = null; void fetchPage(false, false);
-      } else {
-        const updated = action === 'delete' ? null : {
-          ...previous,
-          ...(action === 'favorite'
-            ? { isFavorite: !previous.isFavorite }
-            : { isPinned: !previous.isPinned }),
-        };
-        const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
-        const pinOrder = new Map(latest.current.records.filter((record) => record.isPinned).map((record, index) => [record.id, index]));
-        if (defaultPage.current) {
-          const def = defaultPage.current.page;
-          const hadDef = def.records.some((record) => record.id === recordId);
-          const nextRevision = inDefaultView && defaultPage.current.revision === prevDefaultRevision
-            ? defaultRevision.current
-            : defaultPage.current.revision;
-          if (action === 'delete' && hadDef) {
-            const patchedDef = patchPageForDelete(def, recordId, true);
-            const defOrdinaryCount = patchedDef.records.reduce((count, row) => count + Number(!row.isPinned), 0);
-            const underfilledDef = patchedDef.hasMore && defOrdinaryCount < ORDINARY_PAGE_SIZE;
-            defaultPage.current = {
-              revision: underfilledDef ? defaultPage.current.revision : nextRevision,
-              page: patchedDef,
-            };
-          } else if (updated && action === 'favorite' && hadDef) {
-            defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.map((record) => record.id === recordId ? updated : record) } };
-          } else if (updated && action === 'pin') {
-            const defRecords = def.records.filter((record) => record.id !== recordId);
-            if (updated.isPinned) insertByLastCopy(defRecords, updated);
-            else insertUnpinnedWithinPage(defRecords, updated, def.hasMore);
-            defaultPage.current = {
-              revision: nextRevision,
-              page: { ...def, records: defRecords },
-            };
+
+    return (async () => {
+      const session = lifecycle.current;
+      const pending = writeQueue.current;
+      let release!: () => void;
+      writeQueue.current = new Promise<void>((resolve) => { release = resolve; });
+      ++localWrites.current;
+      await pending;
+      if (!active.current || session !== lifecycle.current) { finishLocalWrite(release); return false; }
+      const previous = latest.current.records.find((record) => record.id === recordId);
+      try {
+        const updateResult = await invoke<{ isPinned?: boolean } | void>('clipboard_record_update', { recordId, action });
+        if (!active.current || session !== lifecycle.current) return false;
+        const resolvedPinned = action === 'pin'
+          ? resolveUpdatedPinState(updateResult, previous ? !previous.isPinned : undefined)
+          : undefined;
+        if (action === 'pin') copiedMark.current = null;
+        const inDefaultView = !filters.current.query && !filters.current.kind && !filters.current.bookmarkId;
+        const canPatchInPlace = !latest.current.hasNewer && !(action === 'pin' && latest.current.bands) && previous !== undefined
+          && (shouldDefer.current?.() || action === 'favorite');
+        if (!canPatchInPlace) {
+          pages.current.clear(); invalidPages.current.clear(); deferred.current = null; void fetchPage(false, false);
+        } else {
+          const updated = {
+            ...previous,
+            ...(action === 'favorite'
+              ? { isFavorite: !previous.isFavorite }
+              : { isPinned: !previous.isPinned }),
+          };
+          const currentKey = cacheKey(filters.current.kind, filters.current.bookmarkId);
+          const pinOrder = new Map(latest.current.records.filter((record) => record.isPinned).map((record, index) => [record.id, index]));
+          if (defaultPage.current) {
+            const def = defaultPage.current.page;
+            const hadDef = def.records.some((record) => record.id === recordId);
+            const nextRevision = inDefaultView && defaultPage.current.revision === prevDefaultRevision
+              ? defaultRevision.current
+              : defaultPage.current.revision;
+            if (action === 'favorite' && hadDef) {
+              defaultPage.current = { revision: nextRevision, page: { ...def, records: def.records.map((record) => record.id === recordId ? updated : record) } };
+            } else if (action === 'pin') {
+              const defRecords = def.records.filter((record) => record.id !== recordId);
+              if (updated.isPinned) insertByLastCopy(defRecords, updated);
+              else insertUnpinnedWithinPage(defRecords, updated, def.hasMore);
+              defaultPage.current = {
+                revision: nextRevision,
+                page: { ...def, records: defRecords },
+              };
+            }
           }
-        }
-        for (const [key, cached] of pages.current) {
-          const before = matchesCache(previous, key);
-          const after = updated !== null && matchesCache(updated, key);
-          const totalRecords = Math.max(0, cached.totalRecords + Number(after) - Number(before));
-          if (invalidPages.current.has(key)) {
-            invalidPages.current.set(key, Math.max(0, invalidPages.current.get(key)! + Number(after) - Number(before)));
-            pages.current.set(key, { ...cached, totalRecords }); continue;
-          }
-          if (action === 'delete') {
-            if (cached.bands && cached.hasNewer && !(inPlaceBurstDelete && key === currentKey)) {
+          for (const [key, cached] of pages.current) {
+            const before = matchesCache(previous, key);
+            const after = matchesCache(updated, key);
+            const totalRecords = Math.max(0, cached.totalRecords + Number(after) - Number(before));
+            if (invalidPages.current.has(key)) {
+              invalidPages.current.set(key, Math.max(0, invalidPages.current.get(key)! + Number(after) - Number(before)));
+              pages.current.set(key, { ...cached, totalRecords }); continue;
+            }
+            if (cached.bands && (action === 'pin' || cached.hasNewer || (after && !cached.records.some(row => row.id === recordId)))) {
               pages.current.delete(key);
               continue;
             }
-            pages.current.set(key, patchPageForDelete(cached, recordId, before));
-            continue;
-          }
-          if (cached.bands && (action === 'pin' || cached.hasNewer || (after && !cached.records.some(row => row.id === recordId)))) {
-            pages.current.delete(key);
-            continue;
-          }
-          const records = cached.records.filter((record) => record.id !== recordId);
-          if (after && updated) {
-            if (action === 'pin') {
-              if (updated.isPinned) insertByLastCopy(records, updated);
-              else insertUnpinnedWithinPage(records, updated, cached.hasMore);
-            } else {
-              const oldIndex = cached.records.findIndex((record) => record.id === recordId);
-              if (oldIndex < 0 && updated.isPinned) {
-                if (!pinOrder.has(recordId) || records.some((record) => record.isPinned && !pinOrder.has(record.id))) {
-                  invalidPages.current.set(key, cached.records.length + Number(after) - Number(before));
-                  pages.current.set(key, { ...cached, totalRecords }); continue;
-                }
-                const index = records.findIndex((record) => !record.isPinned || pinOrder.get(record.id)! > pinOrder.get(recordId)!);
-                records.splice(index < 0 ? records.length : index, 0, updated);
-              } else if (oldIndex < 0) {
-                if (action === 'favorite' && keyHasBookmark(key)) insertAtUnpinnedHead(records, updated);
+            const records = cached.records.filter((record) => record.id !== recordId);
+            if (after) {
+              if (action === 'pin') {
+                if (updated.isPinned) insertByLastCopy(records, updated);
                 else insertUnpinnedWithinPage(records, updated, cached.hasMore);
-              } else records.splice(oldIndex, 0, updated);
+              } else {
+                const oldIndex = cached.records.findIndex((record) => record.id === recordId);
+                if (oldIndex < 0 && updated.isPinned) {
+                  if (!pinOrder.has(recordId) || records.some((record) => record.isPinned && !pinOrder.has(record.id))) {
+                    invalidPages.current.set(key, cached.records.length + Number(after) - Number(before));
+                    pages.current.set(key, { ...cached, totalRecords }); continue;
+                  }
+                  const index = records.findIndex((record) => !record.isPinned || pinOrder.get(record.id)! > pinOrder.get(recordId)!);
+                  records.splice(index < 0 ? records.length : index, 0, updated);
+                } else if (oldIndex < 0) {
+                  if (action === 'favorite' && keyHasBookmark(key)) insertAtUnpinnedHead(records, updated);
+                  else insertUnpinnedWithinPage(records, updated, cached.hasMore);
+                } else records.splice(oldIndex, 0, updated);
+              }
             }
+            pages.current.set(key, { ...cached, records, totalRecords });
           }
-          pages.current.set(key, { ...cached, records, totalRecords });
+          const next = pages.current.get(currentKey);
+          if (next) { if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve(); latest.current = next; setPage(next); }
         }
-        const next = pages.current.get(currentKey) ?? (inPlaceBurstDelete ? patchPageForDelete(latest.current, recordId, true) : undefined);
-        if (next) { if (next.bands && shouldDefer.current?.()) view.current?.capture()?.preserve(); latest.current = next; setPage(next); }
-      }
-      onSettled?.({ ok: true, ...(resolvedPinned !== undefined ? { isPinned: resolvedPinned } : {}) });
-      return true;
-    } catch {
-      if (trackOwnDeleteEcho && !ownDeletedEchoIds.current.delete(recordId)) {
-        deferred.current = 'external';
-        burstNeedsReconcile.current = true;
-        if (panelActiveRef.current && !view.current?.deleteBurstActive?.()) {
-          pages.current.clear();
-          invalidPages.current.clear();
-          void fetchPage(false, false);
+        onSettled?.({ ok: true, ...(resolvedPinned !== undefined ? { isPinned: resolvedPinned } : {}) });
+        return true;
+      } catch {
+        if (active.current && session === lifecycle.current) {
+          setWriteError(true);
+          onSettled?.({ ok: false });
         }
+        return false;
+      } finally {
+        finishLocalWrite(release);
       }
-      if (active.current && session === lifecycle.current) {
-        setWriteError(true);
-        onSettled?.({ ok: false });
-      }
-      return false;
-    } finally {
-      finishLocalWrite(release);
-    }
-  }, [native, fetchPage, finishLocalWrite]);
+    })();
+  }, [native, applyOptimisticDelete, flushPendingDeletes, fetchPage, finishLocalWrite]);
 
   const saveEdit = useCallback(async (recordId: string, payload: { title: string; text?: string }) => {
     const session = lifecycle.current;
@@ -1196,12 +1462,13 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
     if (pages.current.get(key)?.hasNewer) pages.current.delete(key);
   }
   function refreshDeferred() {
-    if (view.current?.deleteBurstActive?.() || localWrites.current > 0) return;
+    if (view.current?.deleteBurstActive?.() || localWrites.current > 0 || pendingDeleteQueue.current.length > 0) return;
     if (!deferred.current || latest.current.hasNewer || shouldDefer.current?.()) return;
     deferred.current = null;
     burstNeedsReconcile.current = false;
     pages.current.clear(); invalidPages.current.clear();
     void fetchPage(false, false);
   }
-  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, setBookmarks, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, settleDeleteBurst, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), jumpToOffset, thaw, forgetWindow, refresh };
+  const pendingDeleteCount = useCallback(() => pendingDeleteIds.current.size, []);
+  return { applyEdit, saveEdit, noteCopied, reorder, setBookmark, setBookmarks, invalidateBookmarks, page: displayedPage, displayReady, retainedRecords, loading: isLoading, showActivity: activityVisible, error: writeError || queryError !== null || captureError, searchError, queryError, captureError, writeError, update, flushPendingDeletes, settleDeleteBurst, pendingDeleteCount, refreshDeferred, loadMore: (direction?: PageDirection) => fetchPage(true, true, direction), jumpToOffset, thaw, forgetWindow, refresh };
 }

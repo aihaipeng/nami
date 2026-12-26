@@ -3,7 +3,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useEffectEvent, useLayout
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
-import { hasEnlargedPreview } from '../shared/contracts';
+import { extractChangedRecordIds, hasEnlargedPreview, type ClipboardChangedPayload } from '../shared/contracts';
 import { RecordActions } from '../shared/RecordActions';
 import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
@@ -89,12 +89,6 @@ const RAPID_SWITCH_THRESHOLD_MS = 120;
 const RAPID_IMAGE_LOAD_DELAY_MS = 70;
 // Link previews outlive the detail component when the pane hibernates.
 let lastExternalCacheClearEpoch = 0;
-
-type ClipboardChangedPayload =
-  | number
-  | { revision?: number; immediate?: boolean; id?: string; recordId?: string; deleted?: boolean }
-  | null
-  | undefined;
 
 export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch, embedded = false }: ViewProps & { cacheClearEpoch?: number; embedded?: boolean }) {
   const id = snapshot.window.clipboardDetailId;
@@ -328,17 +322,15 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const subscription = listen<ClipboardChangedPayload>('clipboard_changed', ({ payload }) => {
       if (disposed) return;
       const payloadObj = typeof payload === 'object' && payload !== null ? payload : null;
-      const changedId = typeof payloadObj?.recordId === 'string'
-        ? payloadObj.recordId
-        : typeof payloadObj?.id === 'string'
-          ? payloadObj.id
-          : null;
+      const changedIds = extractChangedRecordIds(payload);
       const immediate = Boolean(payloadObj?.immediate);
       const deleted = Boolean(payloadObj?.deleted);
       const currentId = activeIdRef.current;
-      if (changedId !== null) {
-        invalidateRecordCaches(changedId);
-        if (changedId === currentId && !deleted) {
+      if (changedIds.length > 0) {
+        for (const changedId of changedIds) {
+          invalidateRecordCaches(changedId);
+        }
+        if (!deleted && currentId && changedIds.includes(currentId)) {
           void loadDetailRef.current?.(true);
         }
       } else if (immediate) {
