@@ -10,6 +10,7 @@ export const ZERO_SHA = '0'.repeat(40);
 export const FRONTEND_CONFIGS: ReadonlySet<string> = new Set([
   'index.html',
   'package.json',
+  'package-lock.json',
   'vite.config.ts',
   'tsconfig.json',
   'tsconfig.node.json',
@@ -27,17 +28,32 @@ export interface GitHooksDeps {
   readonly writeErr?: (text: string) => void;
 }
 
-export function hookEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function hookEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  options: { delimiter?: string; extraDirs?: readonly string[] } = {},
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
-  const extra = [
+  // Cross-platform: Windows stores the path variable as `Path`, which becomes case-sensitive once spread.
+  const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
+  const delimiter = options.delimiter ?? path.delimiter;
+  const extra = options.extraDirs ?? [
     path.join(os.homedir(), '.cargo', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
   ];
-  const current = env.PATH ? env.PATH.split(path.delimiter) : [];
-  const prefix = extra.filter((dir) => fs.existsSync(dir) && fs.statSync(dir).isDirectory() && !current.includes(dir));
+  const current = env[pathKey] ? env[pathKey].split(delimiter).filter(Boolean) : [];
+  const normalizeEntry = (entry: string) => (delimiter === ';' ? entry.toLowerCase() : entry);
+  const currentSet = new Set(current.map(normalizeEntry));
+  const prefix = options.extraDirs
+    ? extra.filter((dir) => !currentSet.has(normalizeEntry(dir)))
+    : extra.filter(
+        (dir) =>
+          !currentSet.has(normalizeEntry(dir))
+          && fs.existsSync(dir)
+          && fs.statSync(dir).isDirectory(),
+      );
   if (prefix.length > 0) {
-    env.PATH = [...prefix, ...current].join(path.delimiter);
+    env[pathKey] = [...prefix, ...current].join(delimiter);
   }
   return env;
 }
