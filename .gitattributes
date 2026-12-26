@@ -1,0 +1,6 @@
+# Cross-platform: force LF on shell scripts, Git hooks, CI workflows, and toolchain files
+# so Windows checkouts with core.autocrlf=true never inject CR into Git Bash or CI parsers.
+.githooks/* text eol=lf
+*.sh text eol=lf
+.github/workflows/*.yml text eol=lf
+rust-toolchain.toml text eol=lf

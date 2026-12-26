@@ -90,7 +90,12 @@ function trackedRootMarkdowns(): string[] {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (!result.error && result.status === 0) {
-    return result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort();
+    // Git's `:(top)*.md` pathspec matches `/` across subdirectories; filter to root-level files only.
+    return result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => Boolean(line) && !line.includes('/'))
+      .sort();
   }
   return fs
     .readdirSync(ROOT)

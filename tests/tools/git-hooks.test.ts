@@ -1,6 +1,7 @@
 /** Unit tests for strict Git hook planning and dirty-tree protection. */
 import { describe, expect, it } from 'vitest';
 import {
+  hookEnv,
   planPreCommitCommands,
   planPrePushCommands,
   runPrePush,
@@ -44,9 +45,24 @@ describe('tools/git-hooks.ts', () => {
     expect(themeCmds[1]).toEqual(['npm', 'test']);
     expect(themeCmds).toContainEqual(['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--all-features']);
 
+    const lockfileCmds = planPrePushCommands(['package-lock.json'], { windows: false });
+    expect(lockfileCmds).toEqual([
+      ['npm', 'run', 'build'],
+      ['npm', 'test'],
+    ]);
+
     const flat = [...feCmds, ...rsCmds, ...themeCmds].map((cmd) => cmd.join(' ')).join(' ');
     expect(flat).not.toContain('tauri build');
     expect(flat).not.toContain('build:app');
+  });
+
+  it('hookEnv preserves Windows Path key casing without duplicating PATH', () => {
+    const updated = hookEnv(
+      { Path: 'C:\\Windows\\System32;C:\\Program Files\\nodejs' },
+      { delimiter: ';', extraDirs: ['C:\\Users\\dev\\.cargo\\bin', 'c:\\windows\\system32'] },
+    );
+    expect('PATH' in updated).toBe(false);
+    expect(updated.Path).toBe('C:\\Users\\dev\\.cargo\\bin;C:\\Windows\\System32;C:\\Program Files\\nodejs');
   });
 
   it('pre-push blocks dirty tracked files unless explicitly allowed', () => {
