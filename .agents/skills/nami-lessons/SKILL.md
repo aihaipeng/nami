@@ -1,44 +1,38 @@
 ---
 name: nami-lessons
-description: >-
-  Repository-wide engineering lessons, recurring anti-patterns, concurrency/SQLite/
-  performance/testing pitfalls, and root-cause invariants for Nami (orthogonal to
-  UI-only rules in nami-ui-standards and OS-specific rules in nami-cross-platform).
-  Use when designing complex logic, fixing tricky bugs, optimizing performance,
-  writing async/UI/Rust tests, or capturing new engineering lessons during review.
+description: Nami 通用架构、并发、SQLite、性能与测试反模式经验库；设计复杂逻辑、定位疑难 Bug、做性能优化或沉淀通用教训时触发。
+disable-model-invocation: false
 ---
 
-# Nami 通用工程经验与反模式库
+# Nami 通用工程经验库
 
-本 Skill 沉淀 Nami 在日常开发、缺陷修复与性能优化中提炼的**通用工程教训**（不限于单一操作系统或纯视觉样式）。遵循领域分工原则：
-- 纯 UI / CSS / 弹窗与键鼠交互规范 → `.agents/skills/nami-ui-standards/SKILL.md`
-- macOS / Windows 平台差异、能力矩阵、CI 与双端协同 → `.agents/skills/nami-cross-platform/SKILL.md`
-- 通用架构、并发、SQLite、性能、测试与工具链教训 → **本 Skill**
+## 1. 收录与复用约束
 
-> **准入原则**：能通过 Vitest、`cargo test` 或 `tests/tools/repo-invariants.test.ts` 自动拦截的约束，优先写测试；本文件只保留真实踩过且有复发风险的高信噪比条目，每条 2–4 行，定期合并同类项，禁止写成流水账。
+1. **准入与格式**：仅收录跨任务可复用、且无法仅靠单测、Clippy 或 `tests/tools/repo-invariants.test.ts` 完全覆盖的工程规律；一次性偶发修复或已由静态门禁/红线直接拦截的细节禁止入库。每条保持「根因 → 不变量」（2–3 行），并附当前代码/配置锚点。
+2. **合并同类项**：新增前须先比对现有条目；同根因或同类反模式直接归并改写原条目，禁止平行堆砌相似规则。
+3. **复用前核验现状**：套用任何条目指导设计或修复前，须核对锚点路径与运行前提在当前 Nami 中是否仍然成立；禁止机械沿用已不适配现状的旧经验。
+4. **过时即清理**：架构重构、依赖升级或根因已消除导致条目失效时，同步删除或改写失效条目，保持经验库与当前代码一致。
 
-## 1. 前端状态、异步清理与测试稳定性
+## 2. 前端异步状态与集成测试
 
-1. **模态框卸载异步解封 `inert` 导致的焦点测试竞态**：
-   - **现象**：`BookmarkGroupDialog` 等模态框在卸载的 `useEffect` cleanup 中异步调用 `records_editor_set(open: false)`，需等待 `window_state` 清除 `editorBlocked`（解除 `<section inert>`）后，`Clipboard.tsx` 的 `useLayoutEffect` 才会把焦点归还工作区。
-   - **不变量**：集成测试在 `<dialog>` 从 DOM 移除后，不得立刻同步断言 `document.activeElement !== document.body`，必须使用 `await waitFor(...)` 等待异步 IPC 状态回流与焦点恢复完成，防止高并发 CPU 负载下偶发失败。
+1. **异步 IPC 状态回流与 DOM 就绪竞态**：
+   - **根因**：由异步 IPC 驱动的界面切换存在渲染滞后——模态框卸载经 `records_editor_set(open: false)` 解除 `inert` 后才恢复焦点，切换选中记录经 `clipboard_record_detail` 异步加载并挂载详情标签页（`Content`、`Preview` 等）。
+   - **不变量**：UI 集成测试在执行焦点断言或发送依赖新视图的交互键（如 `Tab`）前，须用 `await waitFor(...)` 或 `findBy*` 确认目标状态与 DOM 已就绪，禁止同步断言或抢发按键（锚点：`src/clipboard/Clipboard.tsx`、`src/clipboard/ClipboardDetail.tsx`）。
 
-## 2. Rust、SQLite 与性能边界
+## 3. Rust、SQLite 与并发
 
-1. **严禁持 SQLite 写锁执行慢磁盘 I/O**：
-   - **根因**：在 `BEGIN IMMEDIATE` 事务内计算大内容 SHA-256、落盘外部 blob 或 `fsync` 会拉长写锁持有时间，导致并发采集/查询阻塞或 `SQLITE_BUSY`。
-   - **不变量**：外部文件准备、哈希与落盘必须在开启 SQLite 写事务之前完成；若事务提交失败，再清理本次新建的孤儿文件（参见 `src-tauri/src/database/clipboard/records.rs`）。
-2. **异步运行时与锁纪律**：
-   - **不变量**：Rust `async fn` 禁止阻塞式 `std::thread::sleep`（已由 `repo-invariants.test.ts` 拦截），且已开启 `clippy::await_holding_lock = "deny"`；需要延时的异步流程统一使用 `tokio::time::sleep`，临界区数据须先克隆/取出并在 `.await` 前释放锁。
-3. **避免无意义的惰性闭包触发新版 Clippy 失败**：
-   - **现象**：对低成本值构造（如 `Cow::Borrowed(s)`、空容器/字面量）使用 `.map_or_else(|| ..., ...)` 在 Rust 1.101+ 的 `-D warnings` 下会触发 `clippy::unnecessary_lazy_evaluations`。
-   - **不变量**：无副作用且无分配的默认值优先使用 `.map_or(...)` / `.unwrap_or(...)`，仅在默认值构造成本较高或含函数调用时使用 `*_else`。
+1. **禁止持 SQLite 写锁执行慢磁盘 I/O**：
+   - **根因**：在 `BEGIN IMMEDIATE` 事务内计算大文本 SHA-256、落盘外部 blob 或 `fsync` 会延长写锁占用，引发采集/查询阻塞或 `SQLITE_BUSY`。
+   - **不变量**：外部文件准备、哈希与落盘须在写事务开始前完成；事务提交失败时清理新建孤儿文件（锚点：`src-tauri/src/database/clipboard/records.rs`）。
+2. **Mock TCP 测试服务防超时死锁**：
+   - **根因**：固定次数的阻塞 `listener.accept()` 在客户端提前超时或异常断开时会导致服务线程永久挂起、`server.join()` 死锁。
+   - **不变量**：带超时/失败路径的 Mock TCP 测试服务须具备显式退出条件或非阻塞轮询，禁止无退出的固定次数阻塞 `accept()`（锚点：`src-tauri/src/link_preview/mod.rs`）。
 
-## 3. 工具链、Git 路径匹配与跨 Shell 脚本陷阱
+## 4. 工具链与跨平台 CI 脚本
 
-1. **Git pathspec `:(top)*.md` 会跨子目录匹配**：
-   - **现象**：`git ls-files -- ':(top)*.md'` 中的 `*` 会匹配 `/` 路径分隔符，返回仓库内任意深度的 `.md` 文件而非仅根目录。
-   - **不变量**：校验根目录文件白名单时必须显式过滤 `!line.includes('/')`，确保与 `fs.readdirSync(ROOT)` 语义完全一致（参见 `tests/tools/repo-invariants.test.ts`）。
-2. **CI Shell 解析配置文件必须剥离 CRLF**：
-   - **现象**：Windows runner 在 `core.autocrlf=true` 下检出文本文件可能带 `\r\n`，直接用 `sed` 提取变量写入 `$GITHUB_OUTPUT` 会残留尾部 `\r`，导致下游 CLI（如 `rustup`）解析版本失败。
-   - **不变量**：CI 中从文本文件解析配置值时统一串联 `tr -d '\r'`；并优先将多步命令拆分为独立单命令 step，避免 `bash` 与 PowerShell 的 `&&` / `$LASTEXITCODE` 行为差异。
+1. **Git pathspec `:(top)*.md` 跨目录匹配**：
+   - **根因**：`git ls-files -- ':(top)*.md'` 中的 `*` 会匹配 `/` 分隔符，返回任意深度的 `.md` 而非仅仓库根目录。
+   - **不变量**：校验根目录文件白名单须显式过滤 `!line.includes('/')`，与 `fs.readdirSync` 语义保持一致（锚点：`tests/tools/repo-invariants.test.ts`）。
+2. **双端 CI 脚本隔离 CRLF 与 Shell 语义差异**：
+   - **根因**：Windows runner 检出文本可能含 `\r\n`，写入 `$GITHUB_OUTPUT` 残留 `\r` 会破坏下游 CLI（如 `rustup`）；且 `bash` 与 PowerShell 的 `&&` / `$LASTEXITCODE` 语义不一致。
+   - **不变量**：CI 提取文本配置值一律串联 `tr -d '\r'`；多步校验拆为独立单命令 step（锚点：`.github/workflows/check.yml`）。
