@@ -2828,7 +2828,7 @@ fn version_two_migration_preserves_all_content_and_rolls_back_on_bad_data() {
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("test.sqlite3");
         let mut db = HistoryDatabase::open(&path).unwrap();
-        db.connection.execute_batch("DROP TABLE IF EXISTS clipboard_record_bookmarks; DROP TABLE clipboard_text_formatting; DROP TABLE clipboard_ocr_search; DROP TABLE clipboard_ocr; DROP TABLE clipboard_title_search; DROP TABLE clipboard_titles; DROP TABLE clipboard_file_representations; DROP TRIGGER clipboard_insert; DROP TRIGGER clipboard_delete; DROP TABLE clipboard_search; DROP TABLE clipboard_contents; DROP TABLE clipboard_records; DROP TABLE preferences;").unwrap();
+        db.connection.execute_batch("DROP TABLE IF EXISTS clipboard_image_meta; DROP TABLE IF EXISTS clipboard_record_bookmarks; DROP TABLE clipboard_text_formatting; DROP TABLE clipboard_ocr_search; DROP TABLE clipboard_ocr; DROP TABLE clipboard_title_search; DROP TABLE clipboard_titles; DROP TABLE clipboard_file_representations; DROP TRIGGER clipboard_insert; DROP TRIGGER clipboard_delete; DROP TABLE clipboard_search; DROP TABLE clipboard_contents; DROP TABLE clipboard_records; DROP TABLE preferences;").unwrap();
         migrate(&mut db.connection).unwrap();
         let source =
             serde_json::json!({"name":"Synthetic","iconDataUrl":"data:image/png;base64,test"})

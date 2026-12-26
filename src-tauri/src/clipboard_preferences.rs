@@ -1559,7 +1559,45 @@ pub async fn records_image_height_set(
     Ok(())
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StorageUsageStamp {
+    db: nami::database::StorageChangeStamp,
+    clipboard_revision: u64,
+    disk_epoch: u64,
+}
+
+pub(crate) fn mark_storage_disk_changed() {
+    nami::clipboard::mark_storage_disk_changed();
+}
+
+fn current_storage_disk_epoch() -> u64 {
+    nami::clipboard::storage_disk_epoch()
+}
+
+#[derive(Default)]
+pub(crate) struct StorageUsageCache {
+    inner: std::sync::Mutex<Option<(StorageUsageStamp, StorageUsageSnapshot)>>,
+}
+
+impl StorageUsageCache {
+    pub(crate) fn get(&self, stamp: &StorageUsageStamp) -> Option<StorageUsageSnapshot> {
+        let guard = nami::lock_or_recover(&self.inner);
+        guard
+            .as_ref()
+            .filter(|(cached_stamp, _)| cached_stamp == stamp)
+            .map(|(_, usage)| *usage)
+    }
+
+    pub(crate) fn store(&self, stamp: StorageUsageStamp, usage: StorageUsageSnapshot) {
+        *nami::lock_or_recover(&self.inner) = Some((stamp, usage));
+    }
+
+    pub(crate) fn clear(&self) {
+        nami::lock_or_recover(&self.inner).take();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageUsageSnapshot {
     pub bytes: u64,
@@ -1664,13 +1702,20 @@ struct StorageRefs {
     sqlite_freelist_bytes: u64,
 }
 
-fn collect_storage_refs(db: &HistoryDatabase) -> Result<StorageRefs, String> {
+fn collect_storage_refs_with_freelist(
+    db: &HistoryDatabase,
+    sqlite_freelist_bytes: u64,
+) -> Result<StorageRefs, String> {
     Ok(StorageRefs {
         referenced_images: db.referenced_image_status_buckets()?,
         referenced_blobs: db.referenced_clipboard_blobs()?,
         blob_root: db.blob_root().map(Path::to_path_buf),
-        sqlite_freelist_bytes: db.sqlite_freelist_bytes()?,
+        sqlite_freelist_bytes,
     })
+}
+
+fn collect_storage_refs(db: &HistoryDatabase) -> Result<StorageRefs, String> {
+    collect_storage_refs_with_freelist(db, db.sqlite_freelist_bytes()?)
 }
 
 fn sum_cache_bytes_blocking(app: &AppHandle, refs: &StorageRefs, orphan_images: u64) -> u64 {
@@ -1744,16 +1789,93 @@ async fn build_storage_usage(
     })
 }
 
+enum StorageUsageRead {
+    Hit(StorageUsageSnapshot),
+    Miss {
+        stamp: StorageUsageStamp,
+        breakdown: ClipboardStorageBreakdown,
+        refs: StorageRefs,
+    },
+}
+
+fn read_storage_usage_or_hit(
+    db: &HistoryDatabase,
+    cache: &StorageUsageCache,
+    clipboard_revision: u64,
+    disk_epoch: u64,
+) -> Result<StorageUsageRead, String> {
+    let db_stamp = db.storage_change_stamp()?;
+    let stamp = StorageUsageStamp {
+        db: db_stamp,
+        clipboard_revision,
+        disk_epoch,
+    };
+    if let Some(cached) = cache.get(&stamp) {
+        return Ok(StorageUsageRead::Hit(cached));
+    }
+    Ok(StorageUsageRead::Miss {
+        stamp,
+        breakdown: db.clipboard_storage_breakdown()?,
+        refs: collect_storage_refs_with_freelist(db, db_stamp.freelist_bytes)?,
+    })
+}
+
+fn commit_storage_usage_cache(
+    cache: &StorageUsageCache,
+    stamp: StorageUsageStamp,
+    usage: StorageUsageSnapshot,
+    current_disk_epoch: u64,
+) -> bool {
+    if current_disk_epoch == stamp.disk_epoch {
+        cache.store(stamp, usage);
+        true
+    } else {
+        false
+    }
+}
+
+async fn resolve_storage_usage_read(
+    app: &AppHandle,
+    read: StorageUsageRead,
+) -> Result<StorageUsageSnapshot, String> {
+    match read {
+        StorageUsageRead::Hit(cached) => Ok(cached),
+        StorageUsageRead::Miss {
+            stamp,
+            breakdown,
+            refs,
+        } => {
+            let usage = build_storage_usage(app, breakdown, refs).await?;
+            let _ = commit_storage_usage_cache(
+                &app.state::<AppState>().storage_usage_cache,
+                stamp,
+                usage,
+                current_storage_disk_epoch(),
+            );
+            Ok(usage)
+        }
+    }
+}
+
 pub(crate) async fn storage_usage_snapshot(
     app: &AppHandle,
 ) -> Result<StorageUsageSnapshot, String> {
-    let (breakdown, refs) = database_read(app, |db| {
+    let state = app.state::<AppState>();
+    let clipboard_revision = state.clipboard_revision.load(Ordering::SeqCst);
+    let disk_epoch = current_storage_disk_epoch();
+    let app_for_cache = app.clone();
+    let read = database_read(app, move |db| {
         db.with_read_snapshot(|db| {
-            Ok((db.clipboard_storage_breakdown()?, collect_storage_refs(db)?))
+            read_storage_usage_or_hit(
+                db,
+                &app_for_cache.state::<AppState>().storage_usage_cache,
+                clipboard_revision,
+                disk_epoch,
+            )
         })
     })
     .await?;
-    build_storage_usage(app, breakdown, refs).await
+    resolve_storage_usage_read(app, read).await
 }
 
 async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
@@ -1763,17 +1885,24 @@ async fn publish_storage_usage(app: &AppHandle, usage: StorageUsageSnapshot) {
 #[tauri::command]
 pub async fn records_storage_info(window: Webview, app: AppHandle) -> Result<StorageInfo, String> {
     authorize(&window, &["settings"])?;
-    let (breakdown, policy, refs) = database_read(&app, move |db| {
+    let state = app.state::<AppState>();
+    let clipboard_revision = state.clipboard_revision.load(Ordering::SeqCst);
+    let disk_epoch = current_storage_disk_epoch();
+    let app_for_cache = app.clone();
+    let (read, policy) = database_read(&app, move |db| {
         db.with_read_snapshot(|db| {
-            Ok((
-                db.clipboard_storage_breakdown()?,
-                db.clipboard_history_policy()?,
-                collect_storage_refs(db)?,
-            ))
+            let policy = db.clipboard_history_policy()?;
+            let read = read_storage_usage_or_hit(
+                db,
+                &app_for_cache.state::<AppState>().storage_usage_cache,
+                clipboard_revision,
+                disk_epoch,
+            )?;
+            Ok((read, policy))
         })
     })
     .await?;
-    let usage = build_storage_usage(&app, breakdown, refs).await?;
+    let usage = resolve_storage_usage_read(&app, read).await?;
     Ok(StorageInfo::from_parts(usage, policy))
 }
 
@@ -2191,6 +2320,7 @@ pub(crate) async fn unlink_blobs_locked(app: &AppHandle, blobs: Vec<String>) {
 /// Clears all rebuildable caches, orphan images/blobs,
 /// unreferenced source_apps, and compacts SQLite freelist when needed.
 pub(crate) async fn clear_caches_and_orphans_locked(app: &AppHandle) -> u64 {
+    app.state::<AppState>().storage_usage_cache.clear();
     let mut reclaimed = crate::media::clear_all_app_caches(app).await;
     if let Ok(root) = image_root(app) {
         if let Ok(retry) = retry_image_deletions_detailed_locked(app, root.clone()).await {
@@ -3780,5 +3910,163 @@ mod tests {
         assert_eq!(after_all.count, 0);
         assert_eq!(after_all.categories, Some([0, 0, 0]));
         assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn storage_usage_cache_hits_on_matching_stamp_and_invalidates_on_db_or_disk_change() {
+        let dir = std::env::temp_dir().join(format!("nami-storage-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("history.sqlite3");
+        let mut writer = HistoryDatabase::open(&db_path).unwrap();
+        let reader = HistoryDatabase::open_read_only(&db_path).unwrap();
+        let cache = super::StorageUsageCache::default();
+
+        let disk_epoch = super::current_storage_disk_epoch();
+        let first = super::read_storage_usage_or_hit(&reader, &cache, 1, disk_epoch).unwrap();
+        let stamp = match first {
+            super::StorageUsageRead::Miss { stamp, .. } => stamp,
+            super::StorageUsageRead::Hit(_) => panic!("initial read must miss"),
+        };
+        let snapshot = super::StorageUsageSnapshot {
+            bytes: 1234,
+            breakdown: nami::database::ClipboardStorageBreakdown::default(),
+            cache_bytes: 234,
+        };
+        // Concurrent disk mutation before commit must refuse storing the stale snapshot.
+        assert!(!super::commit_storage_usage_cache(
+            &cache,
+            stamp,
+            snapshot,
+            disk_epoch + 1
+        ));
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&reader, &cache, 1, disk_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+
+        // Matching disk epoch commits cleanly and subsequent read hits without re-scanning.
+        assert!(super::commit_storage_usage_cache(
+            &cache, stamp, snapshot, disk_epoch
+        ));
+        match super::read_storage_usage_or_hit(&reader, &cache, 1, disk_epoch).unwrap() {
+            super::StorageUsageRead::Hit(hit) => assert_eq!(hit, snapshot),
+            super::StorageUsageRead::Miss { .. } => panic!("matching stamp must hit cache"),
+        }
+
+        // Clipboard revision bump misses.
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&reader, &cache, 2, disk_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+
+        // Disk cache mutation misses.
+        super::mark_storage_disk_changed();
+        let next_disk_epoch = super::current_storage_disk_epoch();
+        assert_ne!(next_disk_epoch, disk_epoch);
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&reader, &cache, 1, next_disk_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+
+        // Database commit on writer changes reader PRAGMA data_version and misses even with same revision/disk_epoch.
+        writer.clipboard_insert_text_copy("hello".into()).unwrap();
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&reader, &cache, 1, disk_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+
+        // Explicit clear (deep sleep / memory pressure) drops cached snapshot.
+        let fresh = super::read_storage_usage_or_hit(&reader, &cache, 1, next_disk_epoch).unwrap();
+        let fresh_stamp = match fresh {
+            super::StorageUsageRead::Miss { stamp, .. } => stamp,
+            super::StorageUsageRead::Hit(_) => panic!("expected miss after db write"),
+        };
+        assert!(super::commit_storage_usage_cache(
+            &cache,
+            fresh_stamp,
+            snapshot,
+            next_disk_epoch
+        ));
+        cache.clear();
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&reader, &cache, 1, next_disk_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+
+        // Writable connection (read_only == false) uses total_changes() + freelist_count
+        // and invalidates both on writes and on SQLite incremental vacuum compaction.
+        let rw_cache = super::StorageUsageCache::default();
+        let rw_epoch = super::current_storage_disk_epoch();
+        let rw_stamp =
+            match super::read_storage_usage_or_hit(&writer, &rw_cache, 1, rw_epoch).unwrap() {
+                super::StorageUsageRead::Miss { stamp, .. } => stamp,
+                super::StorageUsageRead::Hit(_) => panic!("initial writable read must miss"),
+            };
+        assert!(super::commit_storage_usage_cache(
+            &rw_cache, rw_stamp, snapshot, rw_epoch
+        ));
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&writer, &rw_cache, 1, rw_epoch).unwrap(),
+            super::StorageUsageRead::Hit(_)
+        ));
+        // Inserting large text then deleting + compacting changes total_changes and freelist_count.
+        let large_text = "x".repeat(32_768);
+        let inserted = writer.clipboard_insert_text_copy(large_text).unwrap();
+        assert!(matches!(
+            super::read_storage_usage_or_hit(&writer, &rw_cache, 1, rw_epoch).unwrap(),
+            super::StorageUsageRead::Miss { .. }
+        ));
+        writer.clipboard_update(&inserted.id, "delete").unwrap();
+        let pre_compact_stamp =
+            match super::read_storage_usage_or_hit(&writer, &rw_cache, 1, rw_epoch).unwrap() {
+                super::StorageUsageRead::Miss { stamp, .. } => stamp,
+                super::StorageUsageRead::Hit(_) => panic!("expected miss after delete"),
+            };
+        assert!(super::commit_storage_usage_cache(
+            &rw_cache,
+            pre_compact_stamp,
+            snapshot,
+            rw_epoch
+        ));
+        let reclaimed = writer
+            .compact_if_needed(nami::database::SqliteCompactPolicy::FORCE)
+            .unwrap();
+        if reclaimed > 0 {
+            // Compaction does not change total_changes(), so invalidation proves freelist_count tracking.
+            assert!(matches!(
+                super::read_storage_usage_or_hit(&writer, &rw_cache, 1, rw_epoch).unwrap(),
+                super::StorageUsageRead::Miss { .. }
+            ));
+        }
+
+        // Real image store, orphan unlink, and explicit remove all advance STORAGE_DISK_EPOCH.
+        let img_root = dir.join("images");
+        std::fs::create_dir_all(&img_root).unwrap();
+        let e0 = super::current_storage_disk_epoch();
+        let rel_a =
+            nami::clipboard::store_image(&img_root, b"\x89PNG\r\n\x1a\nfake-img-a", "png").unwrap();
+        let e1 = super::current_storage_disk_epoch();
+        assert!(e1 > e0);
+        let rel_b =
+            nami::clipboard::store_image(&img_root, b"\x89PNG\r\n\x1a\nfake-img-b", "png").unwrap();
+        let e2 = super::current_storage_disk_epoch();
+        assert!(e2 > e1);
+        let mut keep = std::collections::HashSet::new();
+        keep.insert(rel_a.clone());
+        let (removed_files, _, _) = nami::database::unlink_orphan_clipboard_images(
+            &img_root,
+            &keep,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(removed_files, 1);
+        let e3 = super::current_storage_disk_epoch();
+        assert!(e3 > e2);
+        nami::clipboard::remove_image(&img_root, &rel_a).unwrap();
+        assert!(super::current_storage_disk_epoch() > e3);
+        let _ = rel_b;
+
+        drop(reader);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

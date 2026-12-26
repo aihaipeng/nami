@@ -995,6 +995,25 @@ pub(super) fn migrate_v27(connection: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(storage_error)
 }
 
+pub(super) fn migrate_v28(connection: &mut Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS clipboard_image_meta (
+            sequence INTEGER PRIMARY KEY REFERENCES clipboard_records(sequence) ON DELETE CASCADE,
+            width INTEGER CHECK(width IS NULL OR width > 0),
+            height INTEGER CHECK(height IS NULL OR height > 0),
+            bytes INTEGER CHECK(bytes IS NULL OR bytes > 0),
+            palette TEXT CHECK(palette IS NULL OR length(palette) <= 128)
+        );",
+    )
+    .map_err(storage_error)?;
+    tx.pragma_update(None, "user_version", 28)
+        .map_err(storage_error)?;
+    tx.commit().map_err(storage_error)
+}
+
 pub(super) fn migrate_legacy_bookmark_colors(connection: &Connection) -> Result<(), String> {
     if !has_table(connection, "bookmark_groups")? {
         return Ok(());
@@ -1300,6 +1319,9 @@ pub fn unlink_orphan_clipboard_blobs(
         }
         let _ = remove_dir(&bucket_path);
     }
+    if removed_files > 0 {
+        crate::clipboard::mark_storage_disk_changed();
+    }
     (removed_files, reclaimed_bytes)
 }
 
@@ -1378,6 +1400,9 @@ pub fn unlink_orphan_clipboard_images(
         {
             let _ = remove_dir(&bucket_path);
         }
+    }
+    if removed_files > 0 {
+        crate::clipboard::mark_storage_disk_changed();
     }
     (removed_files, reclaimed_bytes, removed_paths)
 }

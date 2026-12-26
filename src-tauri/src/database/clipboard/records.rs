@@ -1317,6 +1317,56 @@ impl HistoryDatabase {
         } else {
             None
         };
+        let (width, height, size, image_palette) = if record.kind == "image"
+            && schema.has_image_meta
+        {
+            struct ImageMetaRow {
+                width: Option<i64>,
+                height: Option<i64>,
+                bytes: Option<i64>,
+                palette: Option<String>,
+            }
+            let row = self
+                .connection
+                .prepare_cached(
+                    "SELECT width, height, bytes, palette FROM clipboard_image_meta WHERE sequence=?1",
+                )
+                .map_err(storage_error)?
+                .query_row([sequence], |row| {
+                    Ok(ImageMetaRow {
+                        width: row.get(0)?,
+                        height: row.get(1)?,
+                        bytes: row.get(2)?,
+                        palette: row.get(3)?,
+                    })
+                })
+                .optional()
+                .map_err(storage_error)?;
+            match row {
+                Some(row) => {
+                    let width = row
+                        .width
+                        .and_then(|v| u32::try_from(v).ok())
+                        .filter(|&v| v > 0);
+                    let height = row
+                        .height
+                        .and_then(|v| u32::try_from(v).ok())
+                        .filter(|&v| v > 0);
+                    let size = row
+                        .bytes
+                        .and_then(|v| u64::try_from(v).ok())
+                        .filter(|&v| v > 0 && v <= crate::clipboard::MAX_IMAGE_BYTES as u64);
+                    let palette = row
+                        .palette
+                        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                        .and_then(|colors| crate::clipboard::validate_image_palette(&colors).ok());
+                    (width, height, size, palette)
+                }
+                None => (None, None, None, None),
+            }
+        } else {
+            (None, None, None, None)
+        };
         Ok((
             crate::clipboard::ClipboardDetail {
                 title,
@@ -1335,9 +1385,10 @@ impl HistoryDatabase {
                 text: record.text,
                 kind: record.kind,
                 text_subtype,
-                width: None,
-                height: None,
-                size: None,
+                width,
+                height,
+                size,
+                image_palette,
                 files: Vec::new(),
                 files_total_count: None,
                 has_existing_file: None,
@@ -1345,6 +1396,75 @@ impl HistoryDatabase {
             },
             source_app_id,
         ))
+    }
+
+    pub fn clipboard_set_image_dimensions(
+        &mut self,
+        id: &str,
+        width: Option<u32>,
+        height: Option<u32>,
+        bytes: Option<u64>,
+    ) -> Result<bool, String> {
+        if !self.schema_flags()?.has_image_meta {
+            return Ok(false);
+        }
+        let width = width.filter(|&v| v > 0).map(i64::from);
+        let height = height.filter(|&v| v > 0).map(i64::from);
+        let bytes = bytes
+            .filter(|&v| v > 0 && v <= crate::clipboard::MAX_IMAGE_BYTES as u64)
+            .and_then(|v| i64::try_from(v).ok());
+        if width.is_none() && height.is_none() && bytes.is_none() {
+            return Ok(false);
+        }
+        let updated = self
+            .connection
+            .prepare_cached(
+                "INSERT INTO clipboard_image_meta(sequence, width, height, bytes)
+                 SELECT sequence, ?2, ?3, ?4 FROM clipboard_records WHERE id=?1 AND kind='image'
+                 ON CONFLICT(sequence) DO UPDATE SET
+                     width = CASE
+                         WHEN clipboard_image_meta.bytes IS NULL
+                             OR excluded.bytes IS NULL
+                             OR clipboard_image_meta.bytes = excluded.bytes
+                         THEN COALESCE(excluded.width, clipboard_image_meta.width)
+                         ELSE excluded.width
+                     END,
+                     height = CASE
+                         WHEN clipboard_image_meta.bytes IS NULL
+                             OR excluded.bytes IS NULL
+                             OR clipboard_image_meta.bytes = excluded.bytes
+                         THEN COALESCE(excluded.height, clipboard_image_meta.height)
+                         ELSE excluded.height
+                     END,
+                     bytes = COALESCE(excluded.bytes, clipboard_image_meta.bytes)",
+            )
+            .map_err(storage_error)?
+            .execute(params![id, width, height, bytes])
+            .map_err(storage_error)?;
+        Ok(updated > 0)
+    }
+
+    pub fn clipboard_set_image_palette(
+        &mut self,
+        id: &str,
+        palette: &[String],
+    ) -> Result<bool, String> {
+        let normalized = crate::clipboard::validate_image_palette(palette)?;
+        if !self.schema_flags()?.has_image_meta {
+            return Ok(false);
+        }
+        let serialized = serde_json::to_string(&normalized).map_err(|_| "invalid_argument")?;
+        let updated = self
+            .connection
+            .prepare_cached(
+                "INSERT INTO clipboard_image_meta(sequence, palette)
+                 SELECT sequence, ?2 FROM clipboard_records WHERE id=?1 AND kind='image'
+                 ON CONFLICT(sequence) DO UPDATE SET palette = excluded.palette",
+            )
+            .map_err(storage_error)?
+            .execute(params![id, serialized])
+            .map_err(storage_error)?;
+        Ok(updated > 0)
     }
 
     pub fn clipboard_edit(

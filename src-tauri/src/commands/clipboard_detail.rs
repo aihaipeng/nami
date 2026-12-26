@@ -47,6 +47,14 @@ pub(super) fn detail_fs_semaphore() -> &'static tokio::sync::Semaphore {
     DETAIL_FS_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(4))
 }
 
+static IMAGE_META_BACKFILL_SEMAPHORE: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+    std::sync::OnceLock::new();
+
+fn image_meta_backfill_semaphore() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    IMAGE_META_BACKFILL_SEMAPHORE
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)))
+}
+
 pub(super) fn is_detail_record_request_stale(
     windows: &nami::model::WindowState,
     record_id: &str,
@@ -181,6 +189,7 @@ pub async fn clipboard_record_detail(
             .map(|lp_root| (lp_root, state.link_preview.cache_ticket()))
     })
     .flatten();
+    let initial_image_meta = (detail.width, detail.height, detail.size);
     let resolve_open_target = platform::capabilities().clipboard_open_target;
     let (detail, link_preview, updated_dirs) = {
         let _fs_permit = detail_fs_semaphore()
@@ -244,15 +253,63 @@ pub async fn clipboard_record_detail(
         .map_err(|_| "storage_worker")??
     };
     if let Some(updated_dirs) = updated_dirs {
+        let dir_record_id = record_id_for_backfill.clone();
         let _ = crate::clipboard_runtime::database(&app, move |database| {
-            database.clipboard_set_directory_paths(&record_id_for_backfill, &updated_dirs)
+            database.clipboard_set_directory_paths(&dir_record_id, &updated_dirs)
         })
         .await;
+    }
+    let next_image_meta = (detail.width, detail.height, detail.size);
+    if detail.kind == "image"
+        && next_image_meta != initial_image_meta
+        && (detail.size.is_some() || detail.width.is_some() || detail.height.is_some())
+        && !check_stale(&app, &record_id)
+    {
+        if let Ok(backfill_permit) =
+            std::sync::Arc::clone(image_meta_backfill_semaphore()).try_acquire_owned()
+        {
+            let backfill_app = app.clone();
+            let (width, height, size) = next_image_meta;
+            drop(tauri::async_runtime::spawn(async move {
+                let _permit = backfill_permit;
+                let _ = crate::clipboard_runtime::database(&backfill_app, move |database| {
+                    database
+                        .clipboard_set_image_dimensions(
+                            &record_id_for_backfill,
+                            width,
+                            height,
+                            size,
+                        )
+                        .map(|_| ())
+                })
+                .await;
+            }));
+        }
     }
     Ok(ClipboardDetailResponse {
         detail,
         link_preview,
     })
+}
+
+#[tauri::command]
+pub async fn clipboard_image_palette_set(
+    window: Webview,
+    app: AppHandle,
+    record_id: String,
+    palette: Vec<String>,
+) -> Result<(), String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if record_id.is_empty() || record_id.len() > 160 {
+        return Err("invalid_argument".into());
+    }
+    let normalized = nami::clipboard::validate_image_palette(&palette)?;
+    crate::clipboard_runtime::database(&app, move |database| {
+        database
+            .clipboard_set_image_palette(&record_id, &normalized)
+            .map(|_| ())
+    })
+    .await
 }
 
 #[cfg(all(

@@ -39,8 +39,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{watch, Notify, Semaphore};
 
 pub(crate) use cache::{
-    cache_root, favicon_hash, prune_caches, purge_deleted_link_caches, read_cached_favicon,
-    read_cached_preview_image, take_cache_dirty,
+    cache_root, favicon_hash, lookup_cached_favicon_memory, prune_caches,
+    purge_deleted_link_caches, read_cached_favicon, read_cached_preview_image, take_cache_dirty,
 };
 #[allow(unused_imports)]
 pub(crate) use cache::{detect_raster_mime, prune_caches_in};
@@ -535,7 +535,10 @@ impl LinkPreviewRuntime {
     }
 
     #[cfg_attr(
-        any(not(target_os = "macos"), feature = "portable-ui"),
+        any(
+            not(any(target_os = "macos", target_os = "windows")),
+            feature = "portable-ui"
+        ),
         allow(dead_code)
     )]
     pub(crate) fn clear_memory_status(&self) {
@@ -543,6 +546,8 @@ impl LinkPreviewRuntime {
         queue.status.clear();
         queue.status_order.clear();
         queue.stale_refresh_cooldown.clear();
+        drop(queue);
+        cache::clear_memory_caches();
     }
 
     pub(crate) fn clear_all_caches(&self, root: Option<&Path>) -> u64 {
@@ -560,6 +565,10 @@ impl LinkPreviewRuntime {
                 .saturating_add(media::clear_dir_regular_files(&root.join("meta")))
                 .saturating_add(media::clear_dir_regular_files(&root.join("images")))
                 .saturating_add(media::clear_dir_regular_files(&root.join("favicons")));
+            // Evict L2 memory AFTER removing disk files so concurrent readers cannot resurrect them.
+            cache::clear_memory_caches_under(root);
+        } else {
+            cache::clear_memory_caches();
         }
         platform::release_allocator_memory();
         removed_bytes

@@ -272,6 +272,7 @@ fn trim_windows_deep_memory(state: &AppState) {
     platform::clear_icon_caches();
     crate::media::clear_runtime_media_caches();
     state.verified_image_cache.clear();
+    state.storage_usage_cache.clear();
     nami::lock_or_recover(&state.clipboard_side_translation.cache).clear();
     nami::lock_or_recover(&state.standalone_translation.cache).clear();
     let translation_visible = nami::lock_or_recover(&state.windows).standalone_translation_visible;

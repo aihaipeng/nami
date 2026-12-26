@@ -137,18 +137,18 @@ impl VerifiedImageCache {
         if let Some(meta) = self.lookup(root, relative) {
             return Ok((root.join(relative), meta));
         }
+        let path = root.join(relative);
         let (file, size) = clipboard::open_verified_image(root, relative)?;
-        let (width, height) = platform::image_dimensions_from_file(&file)
+        let (width, height) = platform::image_dimensions_from_verified_file(file, &path)
             .ok()
             .map_or((None, None), |(w, h)| (Some(w), Some(h)));
-        drop(file);
         let meta = VerifiedImageMeta {
             size,
             width,
             height,
         };
         self.insert(root, relative, meta);
-        Ok((root.join(relative), meta))
+        Ok((path, meta))
     }
 
     pub(crate) fn insert(&self, root: &Path, relative: &str, meta: VerifiedImageMeta) {
@@ -549,21 +549,42 @@ pub(crate) fn enrich_with_preview_options_and_meta(
                 file_metas = metas;
             }
             if let Some(relative) = detail.image_path.as_deref() {
-                if let Some(cached) = verified_cache.and_then(|cache| cache.lookup(root, relative))
+                let persisted_matches = detail
+                    .size
+                    .zip(detail.width)
+                    .zip(detail.height)
+                    .is_some_and(|((size, _), _)| {
+                        clipboard::stat_stored_image_len(root, relative) == Some(size)
+                    });
+                if persisted_matches {
+                    None
+                } else if let Some(cached) =
+                    verified_cache.and_then(|cache| cache.lookup(root, relative))
                 {
                     detail.size = Some(cached.size);
                     detail.width = cached.width;
                     detail.height = cached.height;
                     None
                 } else {
-                    clipboard::open_verified_image(root, relative)
-                        .ok()
-                        .map(|(file, size)| {
+                    detail.size = None;
+                    detail.width = None;
+                    detail.height = None;
+                    match clipboard::open_verified_image(root, relative) {
+                        Ok((file, size)) => {
                             detail.size = Some(size);
-                            (file, Some(relative.to_owned()))
-                        })
+                            Some((file, relative.to_owned()))
+                        }
+                        Err(_) => {
+                            detail.image_palette = None;
+                            None
+                        }
+                    }
                 }
             } else {
+                detail.size = None;
+                detail.width = None;
+                detail.height = None;
+                detail.image_palette = None;
                 None
             }
         }
@@ -653,16 +674,17 @@ pub(crate) fn enrich_with_preview_options_and_meta(
         _ => return Err("storage_corrupt".into()),
     };
     if let Some((file, stored_relative)) = image {
-        if let Ok((width, height)) = platform::image_dimensions_from_file(&file) {
+        let verified_path = root.join(&stored_relative);
+        if let Ok((width, height)) =
+            platform::image_dimensions_from_verified_file(file, &verified_path)
+        {
             detail.width = Some(width);
             detail.height = Some(height);
         }
-        if let (Some(cache), Some(relative), Some(size)) =
-            (verified_cache, stored_relative.as_deref(), detail.size)
-        {
+        if let (Some(cache), Some(size)) = (verified_cache, detail.size) {
             cache.insert(
                 root,
-                relative,
+                &stored_relative,
                 VerifiedImageMeta {
                     size,
                     width: detail.width,
@@ -1673,6 +1695,82 @@ mod tests {
         assert!(cache.lookup_local_image(&file_b).is_some());
         assert_eq!(cache.lookup_local_text(&file_b), Some(true));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn persisted_image_meta_fast_path_skips_full_hash_and_recovers_if_file_changes() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_persisted_img_meta_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let relative = clipboard::store_image(&root, WIDE_PNG, "png").unwrap();
+        let disk_path = root.join(&relative);
+        // Age mtime past VERIFIED_IMAGE_RACY_GUARD before the first lookup so VerifiedImageCache
+        // would genuinely record an entry if the persisted fast path regressed to open_verified_image.
+        let past = std::time::SystemTime::now() - Duration::from_secs(5);
+        std::fs::File::options()
+            .write(true)
+            .open(&disk_path)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let len = std::fs::metadata(&disk_path).unwrap().len();
+
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        db.clipboard_insert(&ClipboardRecord {
+            id: "persisted-img".into(),
+            kind: "image".into(),
+            text: String::new(),
+            date: "2026-12-27T00:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(relative.clone()),
+            fingerprint: "persisted-fp".into(),
+        })
+        .unwrap();
+        db.clipboard_set_image_dimensions("persisted-img", Some(2048), Some(256), Some(len))
+            .unwrap();
+        db.clipboard_set_image_palette("persisted-img", &["#1E293B".into()])
+            .unwrap();
+        let (loaded, _) = db.clipboard_detail_with_source_id("persisted-img").unwrap();
+        let cache = VerifiedImageCache::default();
+        let enriched =
+            enrich_with_options(loaded, &root, false, None, &[], Some(&cache), false).unwrap();
+        assert_eq!(enriched.size, Some(len));
+        assert_eq!((enriched.width, enriched.height), WIDE_DIMENSIONS);
+        assert_eq!(enriched.image_palette, Some(vec!["#1E293B".to_string()]));
+        // Fast path did not need to open/hash the image or populate VerifiedImageCache.
+        assert!(cache.lookup(&root, &relative).is_none());
+
+        // If persisted size mismatches a valid file on disk, fall back to open_verified_image
+        // to recover true dimensions, populate VerifiedImageCache, and preserve the palette.
+        db.clipboard_set_image_dimensions("persisted-img", Some(1), Some(1), Some(len + 1))
+            .unwrap();
+        let (loaded_stale, _) = db.clipboard_detail_with_source_id("persisted-img").unwrap();
+        let recovered =
+            enrich_with_options(loaded_stale, &root, false, None, &[], Some(&cache), false)
+                .unwrap();
+        assert_eq!(recovered.size, Some(len));
+        assert_eq!((recovered.width, recovered.height), WIDE_DIMENSIONS);
+        assert_eq!(recovered.image_palette, Some(vec!["#1E293B".to_string()]));
+        assert!(cache.lookup(&root, &relative).is_some());
+
+        // If the backing file is missing, clear stale dimensions, size, AND image_palette.
+        cache.clear();
+        std::fs::remove_file(&disk_path).unwrap();
+        let (loaded_missing, _) = db.clipboard_detail_with_source_id("persisted-img").unwrap();
+        let enriched_missing =
+            enrich_with_options(loaded_missing, &root, false, None, &[], Some(&cache), false)
+                .unwrap();
+        assert_eq!(enriched_missing.size, None);
+        assert_eq!(enriched_missing.width, None);
+        assert_eq!(enriched_missing.height, None);
+        assert_eq!(enriched_missing.image_palette, None);
+
+        drop(db);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

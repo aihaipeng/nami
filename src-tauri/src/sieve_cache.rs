@@ -178,6 +178,20 @@ where
         removed
     }
 
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) -> usize {
+        let mut removed = 0usize;
+        let mut idx = 0usize;
+        while idx < self.entries.len() {
+            if !keep(&self.entries[idx].key, &self.entries[idx].value) {
+                self.remove_at(idx);
+                removed += 1;
+            } else {
+                idx += 1;
+            }
+        }
+        removed
+    }
+
     fn remove_at(&mut self, idx: usize) {
         if let Some(removed) = self.entries.remove(idx) {
             self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
@@ -321,5 +335,29 @@ mod tests {
         assert!(cache.insert_at("f".to_string(), 6, 10, None, now));
         assert_eq!(cache.len(), 3);
         assert_eq!(cache.total_bytes(), 30);
+    }
+
+    #[test]
+    fn sieve_retain_removes_matching_entries_and_preserves_accounting() {
+        let mut cache = SieveCache::new(4, Some(40));
+        let now = Instant::now();
+        assert!(cache.insert_at("dir-a/1".to_string(), 1, 10, None, now));
+        assert!(cache.insert_at("dir-b/1".to_string(), 2, 10, None, now));
+        assert!(cache.insert_at("dir-a/2".to_string(), 3, 10, None, now));
+        assert!(cache.insert_at("dir-b/2".to_string(), 4, 10, None, now));
+        assert_eq!(cache.get_at("dir-b/1", now), Some(&2));
+        assert!(cache.insert_at("dir-a/3".to_string(), 5, 10, None, now));
+
+        let removed = cache.retain(|key, _| !key.starts_with("dir-a/"));
+        assert!(removed >= 2);
+        assert_eq!(cache.total_bytes(), cache.len() * 10);
+        assert_eq!(cache.get_at("dir-a/1", now), None);
+        assert_eq!(cache.get_at("dir-a/2", now), None);
+        assert_eq!(cache.get_at("dir-a/3", now), None);
+        assert_eq!(cache.get_at("dir-b/1", now), Some(&2));
+        assert_eq!(cache.get_at("dir-b/2", now), Some(&4));
+        if let Some(hand) = cache.hand {
+            assert!(hand < cache.len());
+        }
     }
 }
