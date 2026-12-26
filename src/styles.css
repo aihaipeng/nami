@@ -1,6 +1,6 @@
 @layer base {
   :root {
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI Variable', system-ui, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
     font-synthesis: none;
     color-scheme: light;
     /* Structural tokens derived from theme palette (compiled from src/themes/*.json) */
@@ -19,7 +19,7 @@
     --glass-surface: var(--window-tint-gradient);
     --popover-glass: hsl(var(--popover) / .84);
     --popover-border: hsl(var(--foreground) / .12);
-    --popover-highlight: inset 0 .5px 0 hsl(0 0% 100% / .85);
+    --popover-highlight: inset 0 var(--hairline) 0 hsl(0 0% 100% / .85);
     --popover-shadow: 0 12px 32px rgb(var(--shadow-base) / .16), 0 2px 6px rgb(var(--shadow-base) / .08);
     --tooltip-shadow: 0 6px 18px rgb(var(--shadow-base) / .18);
     --scrim: rgb(var(--shadow-base) / .16);
@@ -56,7 +56,7 @@
     --row-target-bg: hsl(var(--selection) / .1);
     --search-bg: hsl(var(--foreground) / .06);
     --search-bg-focus: hsl(var(--foreground) / .1);
-    --keycap-font: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    --keycap-font: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, 'Segoe UI Symbol', monospace;
     --keycap-bg: hsl(var(--foreground) / .075);
     --keycap-color: hsl(var(--foreground) / .72);
     --bookmark-color-crimson: #D92626;
@@ -92,7 +92,7 @@
     color-scheme: dark;
     --popover-glass: hsl(var(--popover) / .82);
     --popover-border: hsl(var(--foreground) / .14);
-    --popover-highlight: inset 0 .5px 0 hsl(var(--foreground) / .10);
+    --popover-highlight: inset 0 var(--hairline) 0 hsl(var(--foreground) / .10);
     --popover-shadow: 0 14px 36px rgb(var(--shadow-base) / .56), 0 2px 10px rgb(var(--shadow-base) / .34);
     --tooltip-shadow: 0 6px 18px rgb(var(--shadow-base) / .5);
     --scrim: rgb(var(--shadow-base) / .36);
@@ -159,7 +159,7 @@
       color-scheme: dark;
       --popover-glass: hsl(var(--popover) / .82);
       --popover-border: hsl(var(--foreground) / .14);
-      --popover-highlight: inset 0 .5px 0 hsl(var(--foreground) / .10);
+      --popover-highlight: inset 0 var(--hairline) 0 hsl(var(--foreground) / .10);
       --popover-shadow: 0 14px 36px rgb(var(--shadow-base) / .56), 0 2px 10px rgb(var(--shadow-base) / .34);
       --tooltip-shadow: 0 6px 18px rgb(var(--shadow-base) / .5);
       --scrim: rgb(var(--shadow-base) / .36);
@@ -265,7 +265,7 @@
   html[data-native=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   html[data-native-material=true] .app-surface.translation, html[data-native-material=true] .app-surface.history, html[data-native-material=true] .app-surface.clipboard, html[data-native-material=true] .app-surface.clipboard-detail, html[data-native-material=true] .app-surface.settings { background: transparent; border-radius: 0; box-shadow: none; }
   @media (prefers-reduced-transparency: reduce) {
-    :root, :root[data-appearance="dark"], :root[data-appearance="light"] { --glass-surface: var(--window-gradient); --popover-glass: hsl(var(--popover)); }
+    :root, :root[data-appearance="dark"], :root[data-appearance="light"] { --glass-surface: var(--window-gradient); --window-tint-gradient: var(--window-gradient); --popover-glass: hsl(var(--popover)); }
   }
   .preview-bar { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 6px 14px; gap: 12px; border-bottom: 1px solid hsl(var(--border)); background: hsl(var(--card)); }
   .preview-brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
@@ -305,7 +305,7 @@
   .source-input-wrap { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; margin-left: -8px; }
   .source-input { flex: 1; min-width: 0; height: 30px; min-height: 30px; padding: 2px 8px; margin-left: 0; margin-right: 0; border: 0; border-radius: 0; background: transparent; font-size: 16px; line-height: 26px; resize: none; overflow-x: auto; overflow-y: hidden; white-space: pre; scrollbar-width: none; user-select: text; -webkit-user-select: text; -webkit-mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); mask-image: linear-gradient(to right, transparent, black 8px, black calc(100% - 8px), transparent); }
   .source-input::placeholder { color: transparent; font-size: 16px; font-weight: 400; }
-  .source-input-placeholder { display: none; position: absolute; inset: 0; padding: 2px 8px; color: hsl(var(--foreground) / .36); font-size: 16px; line-height: 26px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; user-select: none; -webkit-user-select: none; }
+  .source-input-placeholder { display: none; position: absolute; inset: 0; padding: 2px 8px; color: hsl(var(--foreground) / .36); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI Variable', system-ui, 'PingFang SC', 'Microsoft YaHei', 'Segoe UI Symbol', sans-serif; font-size: 16px; line-height: 26px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; user-select: none; -webkit-user-select: none; }
   .source-input:placeholder-shown + .source-input-placeholder { display: block; }
   .source-input:focus-visible { outline: none; }
   .source-input::-webkit-scrollbar { display: none; }
@@ -619,6 +619,7 @@
 }
 
 .activity-beam { --beam-edge: clamp(24px, 18%, 76px); --beam-mask: linear-gradient(to right, transparent, rgb(0 0 0 / .08) calc(var(--beam-edge) * .28), rgb(0 0 0 / .45) calc(var(--beam-edge) * .58), rgb(0 0 0 / .85) calc(var(--beam-edge) * .84), black var(--beam-edge), black calc(100% - var(--beam-edge)), rgb(0 0 0 / .85) calc(100% - var(--beam-edge) * .84), rgb(0 0 0 / .45) calc(100% - var(--beam-edge) * .58), rgb(0 0 0 / .08) calc(100% - var(--beam-edge) * .28), transparent), linear-gradient(to bottom, black calc(100% - 12px), transparent); position: absolute; top: 0; left: 0; right: 0; z-index: 5; height: min(100%, 56px); border-top-left-radius: inherit; border-top-right-radius: inherit; pointer-events: none; overflow: clip; -webkit-mask-image: var(--beam-mask); -webkit-mask-composite: source-in; mask-image: var(--beam-mask); mask-composite: intersect; opacity: 0; transition: opacity 700ms ease-out; }
+html[data-platform=windows][data-window=clipboard]:not([data-native-history=true]) .app-surface.clipboard > .activity-beam { left: var(--viewport-left, 0px); right: auto; width: var(--viewport-width, 100%); }
 .activity-beam[data-visible=true] { opacity: 1; transition: opacity 300ms ease-in; }
 .activity-beam-sweep { position: absolute; top: 0; left: 0; right: 0; height: 100%; pointer-events: none; animation: activity-beam-sweep 1500ms cubic-bezier(.45, 0, .55, 1) infinite paused; }
 .activity-beam[data-visible=true] > .activity-beam-sweep { will-change: transform; animation-play-state: running; }
@@ -790,7 +791,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
   position: fixed;
   z-index: 90;
   width: max-content;
-  max-width: calc(100vw - 16px);
+  max-width: calc(var(--viewport-width, 100vw) - 16px);
   padding: 5px 8px;
   border: 1px solid var(--popover-border);
   border-radius: 7px;
@@ -799,7 +800,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
   box-shadow: var(--popover-highlight), var(--tooltip-shadow);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   backdrop-filter: blur(18px) saturate(140%);
-  font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'PingFang SC', sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Segoe UI Variable', system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-size: 11px;
   font-weight: 500;
   line-height: 1.35;
@@ -810,7 +811,7 @@ html[data-native-material=true] .app-surface.clipboard { box-shadow: none; }
   opacity: 0;
 }
 .action-tooltip[data-multiline=true] {
-  max-width: min(240px, calc(100vw - 16px));
+  max-width: min(240px, calc(var(--viewport-width, 100vw) - 16px));
   white-space: normal;
   overflow-wrap: anywhere;
 }
