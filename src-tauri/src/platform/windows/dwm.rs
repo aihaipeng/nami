@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -20,17 +20,36 @@ use webview2_com_sys::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
 };
 use windows::core::{s, w, Interface, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionScaleTransform,
+    IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
+    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMSBT_NONE,
     DWMSBT_TRANSIENTWINDOW, DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR,
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
+};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush,
     DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW, InvalidateRect,
     MonitorFromPoint, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HBRUSH, HDC, HGDIOBJ,
     MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -48,15 +67,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowExW, GetClientRect, GetCursor, GetCursorPos, GetForegroundWindow,
-    GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, IsChild, IsWindowVisible,
-    SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, GUITHREADINFO,
-    HCURSOR, SC_KEYMENU, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClientRect,
+    GetCursor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
+    GetWindowThreadProcessId, IsChild, IsWindowVisible, RegisterClassExW, SetCursor,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, GUITHREADINFO, HCURSOR,
+    HTTRANSPARENT, HWND_BOTTOM, SC_KEYMENU, SM_SWAPBUTTON, SPI_GETCLIENTAREAANIMATION,
+    SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_ACTIVATEAPP, WM_DPICHANGED, WM_ENTERSIZEMOVE,
-    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_MOUSEMOVE, WM_MOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_MOUSEMOVE, WM_MOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST,
     WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SIZING, WM_SYSCOMMAND, WM_WINDOWPOSCHANGED,
-    WVR_ALIGNRIGHT, WVR_ALIGNTOP,
+    WNDCLASSEXW, WNDCLASS_STYLES, WS_CHILD, WS_DISABLED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    WS_VISIBLE,
 };
 
 static SHORTCUT_CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -472,31 +493,483 @@ unsafe fn fill_transparent_32bpp(hdc: HDC, rect: RECT) {
     let _ = DeleteDC(mem);
 }
 
+/// 1:1 macOS `WallpaperSurface::compute_wallpaper_image_frame` + `kCAGravityResizeAspectFill`
+/// transform parameters mapping a `(tex_w × tex_h)` wallpaper texture into window client
+/// coordinates anchored strictly at `origin = (0, 0)` with canvas width
+/// `max(client_w, full_canvas_w)` and height `client_h`.
+///
+/// Never depends on `clipboard_detail_side` or window screen coordinates: dragging or
+/// repositioning the window across the screen never shifts the visible wallpaper slice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WallpaperCoverTransform {
+    pub scale: f32,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub canvas_w: f32,
+    pub canvas_h: f32,
+}
+
+impl WallpaperCoverTransform {
+    fn approx_eq(self, other: Self) -> bool {
+        (self.scale - other.scale).abs() < 1e-4
+            && (self.offset_x - other.offset_x).abs() < 0.05
+            && (self.offset_y - other.offset_y).abs() < 0.05
+    }
+
+    fn canvas_size_i32(self) -> (i32, i32) {
+        (
+            self.canvas_w.round().max(1.0) as i32,
+            self.canvas_h.round().max(1.0) as i32,
+        )
+    }
+}
+
+pub(crate) fn compute_wallpaper_cover_transform(
+    tex_w: u32,
+    tex_h: u32,
+    client_w: u32,
+    client_h: u32,
+    full_canvas_w: u32,
+) -> WallpaperCoverTransform {
+    let tw = tex_w.max(1) as f32;
+    let th = tex_h.max(1) as f32;
+    let cw = client_w.max(1) as f32;
+    let ch = client_h.max(1) as f32;
+    let canvas_w = if full_canvas_w > 0 {
+        cw.max(full_canvas_w as f32)
+    } else {
+        cw
+    };
+    let canvas_h = ch;
+    let scale = (canvas_w / tw).max(canvas_h / th);
+    let draw_w = tw * scale;
+    let draw_h = th * scale;
+    WallpaperCoverTransform {
+        scale,
+        offset_x: (canvas_w - draw_w) * 0.5,
+        offset_y: (canvas_h - draw_h) * 0.5,
+        canvas_w,
+        canvas_h,
+    }
+}
+
+struct DCompBackend {
+    _d3d_device: ID3D11Device,
+    d3d_context: ID3D11DeviceContext,
+    dcomp_device: IDCompositionDevice,
+}
+
+impl DCompBackend {
+    fn create() -> Option<Self> {
+        unsafe {
+            let feature_levels = [
+                D3D_FEATURE_LEVEL_11_1,
+                D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_10_1,
+                D3D_FEATURE_LEVEL_10_0,
+            ];
+            let mut d3d_device = None;
+            let mut d3d_context = None;
+            for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+                let mut device = None;
+                let mut context = None;
+                if D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&feature_levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+                .is_ok()
+                {
+                    d3d_device = device;
+                    d3d_context = context;
+                    break;
+                }
+            }
+            let d3d_device = d3d_device?;
+            let d3d_context = d3d_context?;
+            let dxgi_device: IDXGIDevice = d3d_device.cast().ok()?;
+            let dcomp_device: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device).ok()?;
+            Some(Self {
+                _d3d_device: d3d_device,
+                d3d_context,
+                dcomp_device,
+            })
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        unsafe {
+            self.dcomp_device
+                .CheckDeviceState()
+                .map(|ok| ok.as_bool())
+                .unwrap_or(false)
+        }
+    }
+
+    fn upload_surface(&self, tex_w: u32, tex_h: u32, bgra: &[u8]) -> Option<IDCompositionSurface> {
+        let expected = (tex_w as usize)
+            .checked_mul(tex_h as usize)?
+            .checked_mul(4)?;
+        if tex_w == 0 || tex_h == 0 || bgra.len() < expected {
+            return None;
+        }
+        unsafe {
+            let surface = self
+                .dcomp_device
+                .CreateSurface(
+                    tex_w,
+                    tex_h,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_ALPHA_MODE_PREMULTIPLIED,
+                )
+                .ok()?;
+            let mut offset = POINT::default();
+            let texture: ID3D11Texture2D = surface.BeginDraw(None, &mut offset).ok()?;
+            let ox = u32::try_from(offset.x).unwrap_or(0);
+            let oy = u32::try_from(offset.y).unwrap_or(0);
+            let dst_box = D3D11_BOX {
+                left: ox,
+                top: oy,
+                front: 0,
+                right: ox.saturating_add(tex_w),
+                bottom: oy.saturating_add(tex_h),
+                back: 1,
+            };
+            let row_pitch = tex_w.saturating_mul(4);
+            let depth_pitch = row_pitch.saturating_mul(tex_h);
+            self.d3d_context.UpdateSubresource(
+                &texture,
+                0,
+                Some(&dst_box),
+                bgra.as_ptr().cast::<c_void>(),
+                row_pitch,
+                depth_pitch,
+            );
+            // DirectComposition requires releasing the BeginDraw texture before EndDraw.
+            drop(texture);
+            surface.EndDraw().ok()?;
+            Some(surface)
+        }
+    }
+}
+
+thread_local! {
+    static DCOMP_BACKEND: RefCell<Option<DCompBackend>> = const { RefCell::new(None) };
+}
+
+fn with_dcomp_backend<R>(f: impl FnOnce(&DCompBackend) -> Option<R>) -> Option<R> {
+    DCOMP_BACKEND.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            if !existing.is_valid() {
+                *slot = None;
+            }
+        }
+        if slot.is_none() {
+            *slot = DCompBackend::create();
+        }
+        let backend = slot.as_ref()?;
+        f(backend)
+    })
+}
+
+fn reset_dcomp_backend() {
+    DCOMP_BACKEND.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+const WALLPAPER_HOST_CLASS_NAME: PCWSTR = w!("NAMI_WALLPAPER");
+
+unsafe extern "system" fn wallpaper_child_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn ensure_wallpaper_child_class() -> bool {
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
+    *REGISTERED.get_or_init(|| unsafe {
+        let hinstance = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: WNDCLASS_STYLES(0),
+            lpfnWndProc: Some(wallpaper_child_wndproc),
+            hInstance: hinstance.into(),
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: WALLPAPER_HOST_CLASS_NAME,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc) != 0
+    })
+}
+
+fn create_wallpaper_child_hwnd(parent: HWND, width: i32, height: i32) -> Option<HWND> {
+    if !ensure_wallpaper_child_class() {
+        return None;
+    }
+    unsafe {
+        let hinstance = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            WALLPAPER_HOST_CLASS_NAME,
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WS_DISABLED,
+            0,
+            0,
+            width.max(1),
+            height.max(1),
+            Some(parent),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        // Strictly place below `WRY_WEBVIEW` so transparent WebView2 tint & UI composite on top.
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            width.max(1),
+            height.max(1),
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS,
+        );
+        Some(hwnd)
+    }
+}
+
+/// GPU-composited DirectComposition wallpaper tree mounted on a dedicated child
+/// `NAMI_WALLPAPER` HWND at `HWND_BOTTOM` (`(0, 0, canvas_w, canvas_h)`), mirroring macOS
+/// `WallpaperSurface` (`CALayer` + `IOSurface`) while keeping the parent HWND completely
+/// untouched by `CreateTargetForHwnd` so Win11 `SWCA` Acrylic never breaks when toggling
+/// back from Wallpaper to Theme.
+struct HostDCompWallpaper {
+    path: PathBuf,
+    tex_w: u32,
+    tex_h: u32,
+    hwnd_w: i32,
+    hwnd_h: i32,
+    last_transform: WallpaperCoverTransform,
+    child_hwnd: HWND,
+    dcomp_device: IDCompositionDevice,
+    target: Option<IDCompositionTarget>,
+    _root_visual: IDCompositionVisual,
+    offset_visual: IDCompositionVisual,
+    image_visual: IDCompositionVisual,
+    scale_transform: IDCompositionScaleTransform,
+    surface: IDCompositionSurface,
+}
+
+// SAFETY: `HostDCompWallpaper` is created, mutated, and dropped strictly on the Win32 main
+// UI thread while guarded by `ChildStageHostState`'s mutex.
+unsafe impl Send for HostDCompWallpaper {}
+
+impl HostDCompWallpaper {
+    fn create(
+        backend: &DCompBackend,
+        parent_hwnd: HWND,
+        path: PathBuf,
+        tex_w: u32,
+        tex_h: u32,
+        bgra: &[u8],
+        transform: WallpaperCoverTransform,
+    ) -> Option<Self> {
+        let surface = backend.upload_surface(tex_w, tex_h, bgra)?;
+        let (hwnd_w, hwnd_h) = transform.canvas_size_i32();
+        let child_hwnd = create_wallpaper_child_hwnd(parent_hwnd, hwnd_w, hwnd_h)?;
+        let built = unsafe {
+            (|| -> Option<Self> {
+                let target = backend
+                    .dcomp_device
+                    .CreateTargetForHwnd(child_hwnd, false)
+                    .ok()?;
+                let root_visual = backend.dcomp_device.CreateVisual().ok()?;
+                let offset_visual = backend.dcomp_device.CreateVisual().ok()?;
+                let image_visual = backend.dcomp_device.CreateVisual().ok()?;
+                let scale_transform = backend.dcomp_device.CreateScaleTransform().ok()?;
+
+                scale_transform.SetCenterX2(0.0).ok()?;
+                scale_transform.SetCenterY2(0.0).ok()?;
+                scale_transform.SetScaleX2(transform.scale).ok()?;
+                scale_transform.SetScaleY2(transform.scale).ok()?;
+
+                image_visual
+                    .SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)
+                    .ok()?;
+                image_visual.SetTransform(&scale_transform).ok()?;
+                image_visual.SetContent(&surface).ok()?;
+
+                offset_visual
+                    .SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)
+                    .ok()?;
+                offset_visual.SetOffsetX2(transform.offset_x).ok()?;
+                offset_visual.SetOffsetY2(transform.offset_y).ok()?;
+                offset_visual.AddVisual(&image_visual, false, None).ok()?;
+
+                root_visual.AddVisual(&offset_visual, false, None).ok()?;
+                target.SetRoot(&root_visual).ok()?;
+                backend.dcomp_device.Commit().ok()?;
+
+                Some(Self {
+                    path,
+                    tex_w,
+                    tex_h,
+                    hwnd_w,
+                    hwnd_h,
+                    last_transform: transform,
+                    child_hwnd,
+                    dcomp_device: backend.dcomp_device.clone(),
+                    target: Some(target),
+                    _root_visual: root_visual,
+                    offset_visual,
+                    image_visual,
+                    scale_transform,
+                    surface,
+                })
+            })()
+        };
+        if built.is_none() {
+            unsafe {
+                let _ = DestroyWindow(child_hwnd);
+            }
+        }
+        built
+    }
+
+    fn sync_child_hwnd_size(&mut self, transform: WallpaperCoverTransform) {
+        let (next_w, next_h) = transform.canvas_size_i32();
+        if next_w == self.hwnd_w && next_h == self.hwnd_h {
+            return;
+        }
+        self.hwnd_w = next_w;
+        self.hwnd_h = next_h;
+        unsafe {
+            let _ = SetWindowPos(
+                self.child_hwnd,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                next_w,
+                next_h,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS,
+            );
+        }
+    }
+
+    unsafe fn apply_transform_and_commit(&self, transform: WallpaperCoverTransform) -> bool {
+        self.scale_transform.SetScaleX2(transform.scale).is_ok()
+            && self.scale_transform.SetScaleY2(transform.scale).is_ok()
+            && self.offset_visual.SetOffsetX2(transform.offset_x).is_ok()
+            && self.offset_visual.SetOffsetY2(transform.offset_y).is_ok()
+            && self.dcomp_device.Commit().is_ok()
+    }
+
+    fn update_transform(&mut self, transform: WallpaperCoverTransform) -> bool {
+        self.sync_child_hwnd_size(transform);
+        if self.last_transform.approx_eq(transform) {
+            return true;
+        }
+        let ok = unsafe { self.apply_transform_and_commit(transform) };
+        if ok {
+            self.last_transform = transform;
+        }
+        ok
+    }
+
+    fn replace_texture(
+        &mut self,
+        backend: &DCompBackend,
+        path: PathBuf,
+        tex_w: u32,
+        tex_h: u32,
+        bgra: &[u8],
+        transform: WallpaperCoverTransform,
+    ) -> bool {
+        let Some(new_surface) = backend.upload_surface(tex_w, tex_h, bgra) else {
+            return false;
+        };
+        self.sync_child_hwnd_size(transform);
+        let ok = unsafe {
+            self.image_visual.SetContent(&new_surface).is_ok()
+                && self.apply_transform_and_commit(transform)
+        };
+        if ok {
+            self.path = path;
+            self.tex_w = tex_w;
+            self.tex_h = tex_h;
+            self.last_transform = transform;
+            self.surface = new_surface;
+        }
+        ok
+    }
+}
+
+impl Drop for HostDCompWallpaper {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.image_visual.SetContent(None);
+            if let Some(target) = self.target.take() {
+                let _ = target.SetRoot(None);
+                drop(target);
+            }
+            let _ = self.dcomp_device.Commit();
+            if !self.child_hwnd.0.is_null() {
+                let _ = DestroyWindow(self.child_hwnd);
+            }
+        }
+    }
+}
+
 struct ChildStageHostState {
     left_animating: AtomicBool,
-    right_aligned: AtomicBool,
     locked_cursor: AtomicIsize,
     pending_child_x: AtomicI32,
     child_hwnd: AtomicIsize,
     has_wallpaper: AtomicBool,
+    dcomp_wallpaper_active: AtomicBool,
     needs_transparent_clear: AtomicBool,
     /// Optional opaque `0xFF00_0000 | COLORREF` background brush for decorated windows (Settings).
     solid_bg_colorref: AtomicU32,
-    wallpaper: Mutex<Option<HostWallpaperDib>>,
+    wallpaper_dcomp: Mutex<Option<HostDCompWallpaper>>,
+    wallpaper_gdi_fallback: Mutex<Option<HostWallpaperDib>>,
 }
 
 impl Default for ChildStageHostState {
     fn default() -> Self {
         Self {
             left_animating: AtomicBool::new(false),
-            right_aligned: AtomicBool::new(false),
             locked_cursor: AtomicIsize::new(0),
             pending_child_x: AtomicI32::new(0),
             child_hwnd: AtomicIsize::new(0),
             has_wallpaper: AtomicBool::new(false),
+            dcomp_wallpaper_active: AtomicBool::new(false),
             needs_transparent_clear: AtomicBool::new(false),
             solid_bg_colorref: AtomicU32::new(0),
-            wallpaper: Mutex::new(None),
+            wallpaper_dcomp: Mutex::new(None),
+            wallpaper_gdi_fallback: Mutex::new(None),
         }
     }
 }
@@ -533,38 +1006,29 @@ struct ChildWebviewHostCallbacks {
     state: Arc<ChildStageHostState>,
 }
 
-/// Computes the source rectangle inside `dib` (`dib_w × dib_h`) for painting `client_w × client_h`
-/// without horizontal squashing when the window is transiently taller/wider than the cached DIB.
+/// Left-anchored cover source rectangle for the rare software GDI fallback when DirectComposition
+/// is unavailable. Always anchors at `origin.x = 0` to match macOS `WallpaperSurface`.
 pub(crate) fn compute_wallpaper_cover_source_rect(
     dib_w: i32,
     dib_h: i32,
     client_w: i32,
     client_h: i32,
-    right_aligned: bool,
 ) -> (i32, i32, i32, i32) {
     let dw = dib_w.max(1);
     let dh = dib_h.max(1);
     let cw = client_w.max(1);
     let ch = client_h.max(1);
     if cw <= dw && ch <= dh {
-        let src_x = if right_aligned { (dw - cw).max(0) } else { 0 };
-        return (src_x, 0, cw, ch);
+        return (0, 0, cw, ch);
     }
     let client_aspect = f64::from(cw) / f64::from(ch);
     let dib_aspect = f64::from(dw) / f64::from(dh);
     if client_aspect <= dib_aspect {
-        // Client is relatively narrower/taller: preserve full dib height and crop width proportionally.
         let src_w = (f64::from(dh) * client_aspect)
             .round()
             .clamp(1.0, f64::from(dw)) as i32;
-        let src_x = if right_aligned {
-            (dw - src_w).max(0)
-        } else {
-            0
-        };
-        (src_x, 0, src_w, dh)
+        (0, 0, src_w, dh)
     } else {
-        // Client is relatively wider: preserve full dib width and crop height symmetrically.
         let src_h = (f64::from(dw) / client_aspect)
             .round()
             .clamp(1.0, f64::from(dh)) as i32;
@@ -583,18 +1047,6 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
 ) -> LRESULT {
     let callbacks = dw_ref_data as *mut ChildWebviewHostCallbacks;
     match msg {
-        WM_NCCALCSIZE => {
-            if wparam.0 != 0 && !callbacks.is_null() {
-                let state = &(*callbacks).state;
-                if state.left_animating.load(Ordering::SeqCst) {
-                    // Let tao / DefWindowProc compute the exact WS_THICKFRAME client insets
-                    // into `rgrc[0]`, then override the bit-preservation anchor to RIGHT
-                    // so Win32 does not shift the list pane leftward or lose the 16px frame.
-                    let _ = DefSubclassProc(hwnd, msg, wparam, lparam);
-                    return LRESULT((WVR_ALIGNTOP | WVR_ALIGNRIGHT) as isize);
-                }
-            }
-        }
         WM_WINDOWPOSCHANGED => {
             if !callbacks.is_null() {
                 let state = &(*callbacks).state;
@@ -609,7 +1061,11 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                             0,
                             0,
                             0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                            SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_NOOWNERZORDER
+                                | SWP_NOCOPYBITS,
                         );
                     }
                 }
@@ -775,11 +1231,20 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
         WM_PAINT => {
             if !callbacks.is_null() {
                 let state = &(*callbacks).state;
-                if state.has_wallpaper.load(Ordering::SeqCst) {
+                if state.dcomp_wallpaper_active.load(Ordering::SeqCst) {
+                    // Wallpaper is GPU-composited on the dedicated `NAMI_WALLPAPER` child HWND.
+                    // Validate the parent client region without painting onto its GDI surface.
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(hwnd, &mut ps);
+                    let _ = EndPaint(hwnd, &ps);
+                    return LRESULT(0);
+                } else if state.has_wallpaper.load(Ordering::SeqCst) {
+                    // Rare software fallback when DirectComposition is unavailable: strictly
+                    // left-anchored (`origin.x = 0`) to match macOS `WallpaperSurface`.
                     let mut ps = PAINTSTRUCT::default();
                     let hdc = BeginPaint(hwnd, &mut ps);
                     if !hdc.0.is_null() {
-                        let guard = nami::lock_or_recover(&state.wallpaper);
+                        let guard = nami::lock_or_recover(&state.wallpaper_gdi_fallback);
                         if let Some(dib) = guard.as_ref() {
                             let mut client = RECT::default();
                             let _ = GetClientRect(hwnd, &mut client);
@@ -787,20 +1252,10 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                             let client_h = (client.bottom - client.top).max(1);
                             let dst_w = (ps.rcPaint.right - ps.rcPaint.left).max(0);
                             let dst_h = (ps.rcPaint.bottom - ps.rcPaint.top).max(0);
-                            let right_aligned = state.right_aligned.load(Ordering::SeqCst)
-                                || state.left_animating.load(Ordering::SeqCst);
                             if dst_w > 0 && dst_h > 0 {
                                 if client_w <= dib.width && client_h <= dib.height {
-                                    // Fast 1:1 path: anchor at right edge for left-detail mode so
-                                    // WVR_ALIGNRIGHT pixel preservation and WM_PAINT share one
-                                    // coordinate frame with zero smearing or settle jump.
-                                    let base_src_x = if right_aligned {
-                                        (dib.width - client_w).max(0)
-                                    } else {
-                                        0
-                                    };
-                                    let src_x = (base_src_x + ps.rcPaint.left)
-                                        .clamp(0, dib.width.saturating_sub(1));
+                                    let src_x =
+                                        ps.rcPaint.left.clamp(0, dib.width.saturating_sub(1));
                                     let src_y =
                                         ps.rcPaint.top.clamp(0, dib.height.saturating_sub(1));
                                     let copy_w = dst_w.min((dib.width - src_x).max(0));
@@ -819,14 +1274,8 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
                                         );
                                     }
                                 } else {
-                                    // Aspect-preserving cover fallback during transient vertical
-                                    // drag-resize or DPI change before async DIB rebuild finishes.
                                     let (sx, sy, sw, sh) = compute_wallpaper_cover_source_rect(
-                                        dib.width,
-                                        dib.height,
-                                        client_w,
-                                        client_h,
-                                        right_aligned,
+                                        dib.width, dib.height, client_w, client_h,
                                     );
                                     let _ = SetStretchBltMode(hdc, HALFTONE);
                                     let _ = SetBrushOrgEx(hdc, 0, 0, None);
@@ -947,28 +1396,57 @@ pub(crate) fn set_host_left_motion(
     }
 }
 
-pub(crate) fn set_host_wallpaper_right_aligned(window: &tauri::Window, right_aligned: bool) {
-    let Some(hwnd) = hwnd_of(window) else {
-        return;
-    };
-    if let Some(state) = host_stage_state(hwnd) {
-        let prev = state.right_aligned.swap(right_aligned, Ordering::SeqCst);
-        if prev != right_aligned && state.has_wallpaper.load(Ordering::SeqCst) {
-            unsafe {
-                let _ = InvalidateRect(Some(hwnd), None, false);
-            }
+fn upload_dcomp_wallpaper(
+    slot: &mut Option<HostDCompWallpaper>,
+    parent_hwnd: HWND,
+    path: &Path,
+    tex_w: u32,
+    tex_h: u32,
+    bgra: &[u8],
+    transform: WallpaperCoverTransform,
+) -> bool {
+    if let Some(existing) = slot.as_mut() {
+        let replaced = with_dcomp_backend(|backend| {
+            existing
+                .replace_texture(backend, path.to_path_buf(), tex_w, tex_h, bgra, transform)
+                .then_some(())
+        })
+        .is_some();
+        if replaced {
+            return true;
         }
+        *slot = None;
+        reset_dcomp_backend();
     }
+    let Some(created) = with_dcomp_backend(|backend| {
+        HostDCompWallpaper::create(
+            backend,
+            parent_hwnd,
+            path.to_path_buf(),
+            tex_w,
+            tex_h,
+            bgra,
+            transform,
+        )
+    }) else {
+        return false;
+    };
+    *slot = Some(created);
+    true
 }
 
-/// Synchronizes a floating host window's native full-canvas wallpaper DIB (1:1 macOS
-/// `WallpaperSurface` equivalent with fixed `canvas_w_phys × canvas_h_phys`).
+/// Synchronizes a floating host window's native GPU DirectComposition wallpaper surface
+/// (1:1 macOS `WallpaperSurface` equivalent anchored at window-local `origin = (0, 0)` with
+/// `width = max(client_w, full_canvas_w)` and centered `resizeAspectFill`).
+///
+/// Never depends on `clipboard_detail_side` or screen position, and never re-decodes the
+/// image on resize or expand/collapse — resize only updates the 2D GPU scale/offset transform.
 pub(crate) fn sync_host_wallpaper_surface(
     window: &tauri::Window,
     wallpaper_path: Option<&Path>,
-    canvas_w_phys: u32,
-    canvas_h_phys: u32,
-    right_aligned: bool,
+    full_canvas_w_phys: u32,
+    client_w_phys: u32,
+    client_h_phys: u32,
 ) {
     let Some(hwnd) = hwnd_of(window) else {
         return;
@@ -976,25 +1454,69 @@ pub(crate) fn sync_host_wallpaper_surface(
     let Some(state) = host_stage_state(hwnd) else {
         return;
     };
-    let align_changed = state.right_aligned.swap(right_aligned, Ordering::SeqCst) != right_aligned;
     let Some(path) = wallpaper_path else {
         clear_host_wallpaper_surface(window);
         return;
     };
-    let target_w = canvas_w_phys.max(1);
-    let target_h = canvas_h_phys.max(1);
+    let full_w = full_canvas_w_phys.max(1);
+    let client_w = client_w_phys.max(1);
+    let client_h = client_h_phys.max(1);
+
+    // Fast path: same wallpaper already uploaded to GPU — only update the 2D GPU transform.
     {
-        let guard = nami::lock_or_recover(&state.wallpaper);
+        let mut dcomp_guard = nami::lock_or_recover(&state.wallpaper_dcomp);
+        if let Some(existing) = dcomp_guard.as_mut() {
+            if existing.path == path {
+                let transform = compute_wallpaper_cover_transform(
+                    existing.tex_w,
+                    existing.tex_h,
+                    client_w,
+                    client_h,
+                    full_w,
+                );
+                if existing.update_transform(transform) {
+                    state.dcomp_wallpaper_active.store(true, Ordering::SeqCst);
+                    state.has_wallpaper.store(true, Ordering::SeqCst);
+                    return;
+                }
+                // Device lost (e.g. GPU TDR): drop stale target & recreate below.
+                *dcomp_guard = None;
+                reset_dcomp_backend();
+            }
+        }
+    }
+
+    // Decode native wallpaper texture once (typically 1120×760) and upload to DirectComposition.
+    if let Some((tex_w, tex_h, bgra)) = super::imaging::decode_wallpaper_native_bgra(path) {
+        let transform = compute_wallpaper_cover_transform(tex_w, tex_h, client_w, client_h, full_w);
+        let dcomp_ok = upload_dcomp_wallpaper(
+            &mut nami::lock_or_recover(&state.wallpaper_dcomp),
+            hwnd,
+            path,
+            tex_w,
+            tex_h,
+            &bgra,
+            transform,
+        );
+        if dcomp_ok {
+            nami::lock_or_recover(&state.wallpaper_gdi_fallback).take();
+            state.dcomp_wallpaper_active.store(true, Ordering::SeqCst);
+            state.needs_transparent_clear.store(false, Ordering::SeqCst);
+            state.has_wallpaper.store(true, Ordering::SeqCst);
+            return;
+        }
+    }
+
+    // Rare software fallback when DirectComposition is unavailable: strictly left-aligned DIB.
+    let target_w = full_w.max(client_w);
+    let target_h = client_h;
+    {
+        let guard = nami::lock_or_recover(&state.wallpaper_gdi_fallback);
         if let Some(existing) = guard.as_ref() {
             if existing.path == path
                 && existing.width == target_w as i32
                 && existing.height == target_h as i32
             {
-                if align_changed {
-                    unsafe {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                }
                 return;
             }
         }
@@ -1004,7 +1526,9 @@ pub(crate) fn sync_host_wallpaper_surface(
     };
     let dib = unsafe { HostWallpaperDib::from_bgra(path.to_path_buf(), target_w, target_h, &bgra) };
     if let Some(dib) = dib {
-        *nami::lock_or_recover(&state.wallpaper) = Some(dib);
+        *nami::lock_or_recover(&state.wallpaper_dcomp) = None;
+        *nami::lock_or_recover(&state.wallpaper_gdi_fallback) = Some(dib);
+        state.dcomp_wallpaper_active.store(false, Ordering::SeqCst);
         state.needs_transparent_clear.store(false, Ordering::SeqCst);
         state.has_wallpaper.store(true, Ordering::SeqCst);
         unsafe {
@@ -1020,9 +1544,13 @@ pub(crate) fn clear_host_wallpaper_surface(window: &tauri::Window) {
     let Some(state) = host_stage_state(hwnd) else {
         return;
     };
-    let had = state.has_wallpaper.swap(false, Ordering::SeqCst);
-    *nami::lock_or_recover(&state.wallpaper) = None;
-    if had {
+    state.dcomp_wallpaper_active.store(false, Ordering::SeqCst);
+    state.has_wallpaper.store(false, Ordering::SeqCst);
+    *nami::lock_or_recover(&state.wallpaper_dcomp) = None;
+    let had_gdi = nami::lock_or_recover(&state.wallpaper_gdi_fallback)
+        .take()
+        .is_some();
+    if had_gdi {
         state.needs_transparent_clear.store(true, Ordering::SeqCst);
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1297,17 +1825,13 @@ pub(crate) fn set_window_and_child_stage_pos(
     } else {
         false
     };
+    let parent_flags = if child_hwnd.is_some() {
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOCOPYBITS
+    } else {
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+    };
     unsafe {
-        let ok = SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            width.max(1),
-            height.max(1),
-            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-        )
-        .is_ok();
+        let ok = SetWindowPos(hwnd, None, x, y, width.max(1), height.max(1), parent_flags).is_ok();
         if !synced_in_subclass {
             if let (Some(raw_child), Some(cx)) = (child_hwnd, child_x) {
                 if raw_child != 0 {
@@ -1318,7 +1842,11 @@ pub(crate) fn set_window_and_child_stage_pos(
                         0,
                         0,
                         0,
-                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | SWP_NOOWNERZORDER
+                            | SWP_NOCOPYBITS,
                     );
                 }
             }
@@ -1687,24 +2215,47 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_cover_source_rect_preserves_aspect_and_alignment() {
-        // Normal fast path (client fits inside full-canvas DIB).
+    fn wallpaper_cover_transform_matches_macos_left_anchored_invariants() {
+        // 1120×760 saved wallpaper inside 380px collapsed / 880px full-canvas window (height 682).
+        let collapsed = compute_wallpaper_cover_transform(1120, 760, 380, 682, 880);
+        let mid_expand = compute_wallpaper_cover_transform(1120, 760, 620, 682, 880);
+        let expanded = compute_wallpaper_cover_transform(1120, 760, 880, 682, 880);
+        // Collapsed, mid-expand, and expanded share the exact same cover transform (zero stretch,
+        // zero jump regardless of screen position or expand side — 1:1 macOS WallpaperSurface).
+        assert_eq!(collapsed, mid_expand);
+        assert_eq!(mid_expand, expanded);
+        assert_eq!(collapsed.canvas_w, 880.0);
+        assert_eq!(collapsed.canvas_h, 682.0);
+        let expected_scale = 682.0_f32 / 760.0_f32;
+        assert!((collapsed.scale - expected_scale).abs() < 1e-6);
+        assert!((collapsed.offset_y).abs() < 1e-4);
+        assert!(collapsed.offset_x < 0.0); // centered horizontally inside 880px canvas
+
+        // Manual widen beyond full_canvas_w expands canvas_w = max(client_w, full_canvas_w).
+        let widened = compute_wallpaper_cover_transform(1120, 760, 960, 682, 880);
+        assert_eq!(widened.canvas_w, 960.0);
+        assert_eq!(widened.canvas_h, 682.0);
+
+        // Tall drag-resize scales up uniformly by height with centered horizontal crop.
+        let tall = compute_wallpaper_cover_transform(1120, 760, 380, 900, 880);
+        assert!((tall.scale - (900.0_f32 / 760.0_f32)).abs() < 1e-6);
+        assert!((tall.offset_y).abs() < 1e-4);
+        assert!(tall.offset_x < collapsed.offset_x);
+
+        // Standalone window (full_canvas_w = 0) covers current client bounds directly.
+        let standalone = compute_wallpaper_cover_transform(1120, 760, 820, 560, 0);
+        assert_eq!(standalone.canvas_w, 820.0);
+        assert_eq!(standalone.canvas_h, 560.0);
+    }
+
+    #[test]
+    fn wallpaper_cover_source_rect_is_always_left_anchored_and_aspect_preserving() {
         assert_eq!(
-            compute_wallpaper_cover_source_rect(880, 640, 380, 640, false),
+            compute_wallpaper_cover_source_rect(880, 640, 380, 640),
             (0, 0, 380, 640)
         );
-        assert_eq!(
-            compute_wallpaper_cover_source_rect(880, 640, 380, 640, true),
-            (500, 0, 380, 640)
-        );
-        // Transient vertical drag-resize (client taller than DIB): must NOT squash 880 into 380.
-        let (sx_l, sy_l, sw_l, sh_l) =
-            compute_wallpaper_cover_source_rect(880, 640, 380, 800, false);
-        assert_eq!((sx_l, sy_l, sh_l), (0, 0, 640));
-        assert_eq!(sw_l, 304); // 640 * (380/800) = 304
-        let (sx_r, sy_r, sw_r, sh_r) =
-            compute_wallpaper_cover_source_rect(880, 640, 380, 800, true);
-        assert_eq!((sx_r, sy_r, sw_r, sh_r), (880 - 304, 0, 304, 640));
+        let (sx, sy, sw, sh) = compute_wallpaper_cover_source_rect(880, 640, 380, 800);
+        assert_eq!((sx, sy, sw, sh), (0, 0, 304, 640));
     }
 
     #[test]
