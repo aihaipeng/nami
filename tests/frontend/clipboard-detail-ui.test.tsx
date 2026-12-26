@@ -5469,6 +5469,7 @@ it('follows active Tab strictly regardless of left/right focus across OCR, File 
   await emit('clipboard_changed', { revision: 403, id: 'first' });
   act(() => firstRowBtn.focus());
   await waitFor(() => expect(bridge.snapshot.window.clipboardDetailId).toBe('first'));
+  await within(pane()).findByRole('tab', { name: 'Preview' });
   fireEvent.keyDown(firstRowBtn, { key: 'Tab', code: 'Tab' });
   const previewImg = await within(pane()).findByRole('img', { name: 'PNG Preview' });
 
