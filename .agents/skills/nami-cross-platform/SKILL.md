@@ -4,8 +4,8 @@ description: >-
   Cross-platform engineering conventions, macOS/Windows capability matrix, verified
   platform pitfalls, and single-main collaboration rules for Nami. Use whenever modifying
   shared frontend/CSS/Rust modules, platform backends (`src-tauri/src/platform/`),
-  window hosts (`windows/` or `portable_windows.rs`), shortcuts, OCR/selection handoff,
-  SQLite migrations, or cross-platform tests.
+  window hosts (`windows/` or `portable_windows.rs`), DWM/wallpaper/animations, shortcuts,
+  OCR/selection handoff, SQLite migrations, or cross-platform tests.
 ---
 
 # Nami 跨平台工程规范与经验库
@@ -83,3 +83,9 @@ description: >-
 3. **Windows OCR 资源目录占位与 CI 兼容**：`src-tauri/tauri.windows.conf.json` 通过 `"resources/ocr-models/*": "models/ocr/"` 打包离线模型。仓库必须保留并追踪 `src-tauri/resources/ocr-models/.gitkeep`（其余权重文件保持 gitignore），确保干净检出与 Windows CI 运行 `tauri-build` 时不会因 glob 为空而 panic；`tools/local-app.ts` 同步模型时必须跳过点文件。
 4. **本地验证与双端 CI 工具链锁定**：两平台均通过 `npm run build:app && npm run install:app` 完成本地打包与安装验证；根目录 `rust-toolchain.toml` 统一锁定 macOS、Windows 与 `.github/workflows/check.yml` 的 Rust/Clippy 版本，避免单端工具链漂移导致本地绿而 CI 红。升级 Rust 时统一修改 `rust-toolchain.toml` 一处。
 5. **Windows Git Hooks 行尾与环境变量键名**：`.gitattributes` 强制 `.githooks/*`、`*.sh`、工作流 YAML 与 `rust-toolchain.toml` 保持 `eol=lf`，防止 Windows `core.autocrlf=true` 注入 `\r` 导致 Git Bash hook 失效；Node 工具脚本展开 `process.env` 修改 `PATH` 时必须大小写不敏感匹配现有 `Path` 键（参见 `tools/git-hooks.ts` 的 `hookEnv`），避免在 Windows 上生成重复 `PATH` 覆盖原系统 `Path`。
+
+### 3.5 Windows 原生壁纸、材质与动效不变量
+
+1. **以 macOS 源码为语义基线，禁止静默走偏**：修改 Windows 浮动窗口、自定义壁纸或展开/收起动效前，须先核对 `src-tauri/src/windows/` 的几何与层叠不变量（如 `WallpaperSurface` 始终锚定窗口局部 `origin = (0, 0)`、宽度 `max(client_w, full_canvas_w)`，严禁依赖 `clipboard_detail_side` 或屏幕坐标），不得为迁就 Win32/GDI 限制擅自篡改展示或交互语义。
+2. **DirectComposition 子窗口隔离与禁 GDI 动画重绘**：`tao` 顶层窗口带 `CS_HREDRAW | CS_VREDRAW`，动画期间在父窗口使用 GDI `WM_PAINT`/`BitBlt` 或 `WM_NCCALCSIZE(WVR_ALIGNRIGHT)` 会与子 `WRY_WEBVIEW` 失步产生拖影；且 Win11 Build 22621+ 直接对顶层 `HWND` 调用 `CreateTargetForHwnd` 会永久破坏 `SWCA` Acrylic（切回主题变白底）。壁纸须通过 DirectComposition 隔离在可销毁的底层子窗口（`NAMI_WALLPAPER`、`HWND_BOTTOM`），单次上传纹理后仅更新 2D GPU 变换；清除壁纸时须先 `SetRoot(None)` + `Commit()` 再 `DestroyWindow`，动画位移附加 `SWP_NOCOPYBITS`。
+3. **高刷屏节拍与动态真机验收**：`DwmFlush` 跳帧阈值须同时兼容 60/120/144/165/240Hz（避免 144Hz 跌至 48fps）；改动壁纸、材质或展开/收起动效后，除单测外必须在 Windows 真机覆验「跨屏拖动/位置切换壁纸不变性 + 左右双向展开/收起中段帧 + 实时拖拽缩放 + 壁纸↔Acrylic 0% 不透明度往返」（Win32 屏幕截屏校验须用 `Format24bppRgb` 避免 `CopyFromScreen` 将纯黑像素误记透明）。
