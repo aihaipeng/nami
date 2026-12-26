@@ -33,6 +33,7 @@ import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { IgnoreTabSettings, type IgnoreSubTab } from './IgnoreSettings';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
+import { SettingsOverlayScrollbar } from './SettingsOverlayScrollbar';
 import { SettingsToastHost, SettingsToastProvider, useSettingsToast } from './SettingsToast';
 import { SystemPermissionsSection } from './SystemPermissionsSection';
 import { TranslationSettings } from './TranslationSettings';
@@ -198,6 +199,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }, [command, t, toast]);
 
   const shortcutWarningId = useId();
+  const contentId = useId();
   const initialTarget = resolveSettingsTarget(snapshot.initialSettingsPage);
   const [page, setPage] = useState<SettingsPage>(() => initialTarget.page);
   const [ignoreSubTab, setIgnoreSubTab] = useState<IgnoreSubTab>(() => initialTarget.ignoreSubTab ?? 'apps');
@@ -213,6 +215,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const permissionRefreshInFlight = useRef(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const contentRef = useRef<HTMLElement>(null);
+  const pageContentRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pendingHeadingFocus = useRef(false);
   const pendingRevealKey = useRef<string | null>(initialTarget.revealKey ?? null);
@@ -512,6 +515,9 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     shortcutFailureMessageKey(false, snapshot.showInMenuBar, snapshot.capabilities.platform === 'macos'),
   );
   const showTitlebar = snapshot.capabilities.nativeChrome || snapshot.capabilities.platform === 'macos';
+  // Cross-platform: Windows WebView2 uses classic layout-taking scrollbars; pair hidden
+  // native scrollbars with a zero-shift macOS-style overlay scrollbar.
+  const useOverlayScrollbar = snapshot.capabilities.platform === 'windows';
 
   return <SettingsModalBeamContext.Provider value={suppressActivityBeam}><StorageTaskContext.Provider value={storageTasks}><ClipboardOptionsCacheContext.Provider value={clipboardOptionsCacheRef.current}><div className="settings-shell" data-window-focused={windowFocused ? 'true' : 'false'} data-has-titlebar={showTitlebar ? 'true' : 'false'}>
     {showTitlebar && (
@@ -563,18 +569,21 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       {hasShortcutErrors && <span id={shortcutWarningId} className="sr-only">{shortcutWarningText}</span>}
     </nav>
 
-    <section
-      key={page}
-      ref={contentRef}
-      className="settings-content"
-      role="region"
-      aria-labelledby="settings-page-title"
-    >
-      <div
-        className="settings-page"
-        data-page={page}
-        data-entering={hasSwitchedPageRef.current ? 'true' : undefined}
+    <div className="settings-content-viewport">
+      <section
+        key={page}
+        id={contentId}
+        ref={contentRef}
+        className="settings-content"
+        role="region"
+        aria-labelledby="settings-page-title"
       >
+        <div
+          ref={pageContentRef}
+          className="settings-page"
+          data-page={page}
+          data-entering={hasSwitchedPageRef.current ? 'true' : undefined}
+        >
         <h1 id="settings-page-title" ref={headingRef} tabIndex={-1} className="sr-only">{pageTitle}</h1>
 
         {page === 'general' && <div className="settings-sections">
@@ -700,7 +709,17 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
           </section>
         </div>}
       </div>
-    </section>
+      </section>
+      {useOverlayScrollbar && (
+        <SettingsOverlayScrollbar
+          scrollContainerRef={contentRef}
+          scrollContentRef={pageContentRef}
+          controlsId={contentId}
+          resetKey={page}
+          scrollLabel={t('scrollNamedAria').replace('{label}', pageTitle)}
+        />
+      )}
+    </div>
 
     <SettingsToastHost />
     <ActionTooltipHost />

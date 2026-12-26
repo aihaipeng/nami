@@ -652,6 +652,15 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
  * Content Area, Sections & Grouped Cards
  * ========================================================================== */
 
+.settings-content-viewport {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .settings-content {
   flex: 1;
   min-width: 0;
@@ -664,28 +673,70 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   background: var(--s-page-bg);
 }
 
+/* Cross-platform: Windows WebView2 uses classic layout-taking scrollbars that shrink
+   `.settings-page` width whenever content overflows; hide native bars and render
+   `.settings-overlay-scrollbar` so every settings tab stays layout-invariant like macOS. */
 html[data-platform=windows] .settings-content {
   scrollbar-gutter: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--s-fg-20) transparent;
+  scrollbar-width: none;
 }
 
 html[data-platform=windows] .settings-content::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  display: none;
+  width: 0;
+  height: 0;
 }
 
-html[data-platform=windows] .settings-content::-webkit-scrollbar-track {
-  background: transparent;
+.settings-overlay-scrollbar {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 2px;
+  z-index: 10;
+  width: 12px;
+  touch-action: none;
+  pointer-events: none;
 }
 
-html[data-platform=windows] .settings-content::-webkit-scrollbar-thumb {
+.settings-overlay-scrollbar.visible,
+.settings-overlay-scrollbar:focus-visible {
+  pointer-events: auto;
+}
+
+.settings-overlay-scrollbar:focus-visible {
+  outline: none;
+}
+
+.settings-overlay-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  display: block;
+  width: 5px;
   border-radius: 999px;
-  background: var(--s-fg-20);
+  background: var(--s-fg-30);
+  opacity: 0;
+  transition: opacity 180ms ease-out, background-color 140ms ease-out;
 }
 
-html[data-platform=windows] .settings-content::-webkit-scrollbar-thumb:active {
+.settings-overlay-scrollbar.visible .settings-overlay-scrollbar-thumb,
+.settings-overlay-scrollbar:focus-visible .settings-overlay-scrollbar-thumb {
+  opacity: 1;
+}
+
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-overlay-scrollbar.visible[data-hovered="true"]:not([data-dragging="true"]) .settings-overlay-scrollbar-thumb,
+.settings-overlay-scrollbar:focus-visible .settings-overlay-scrollbar-thumb {
   background: var(--s-fg-40);
+}
+
+.settings-overlay-scrollbar.visible[data-dragging="true"] .settings-overlay-scrollbar-thumb {
+  background: var(--s-fg-60);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-overlay-scrollbar-thumb {
+    transition: none;
+  }
 }
 
 .settings-content[data-resizing="true"] {
