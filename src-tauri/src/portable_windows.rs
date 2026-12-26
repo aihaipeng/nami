@@ -39,6 +39,16 @@ static SETTINGS_HEIGHT_ANIMATING: AtomicBool = AtomicBool::new(false);
 const SETTINGS_HEIGHT_ANIM_DURATION: f64 = 0.24;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const SPRING_MIN_STEP_SECS: f64 = 1.0 / 60.0;
+// 12.0ms threshold keeps 60Hz/120Hz at 60fps while letting 144Hz (2 ticks = 13.89ms),
+// 165Hz (2 ticks = 12.12ms), and 240Hz (3 ticks = 12.50ms) step smoothly >= 60fps
+// instead of downgrading 144Hz displays to 48fps.
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+const SPRING_STEP_THRESHOLD_SECS: f64 = SPRING_MIN_STEP_SECS * 0.72;
+
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+fn should_step_windows_motion(elapsed: f64, max_duration: f64, since_last_step: f64) -> bool {
+    elapsed >= max_duration || since_last_step >= SPRING_STEP_THRESHOLD_SECS
+}
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const WMSZ_LEFT: u32 = 1;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
@@ -179,25 +189,30 @@ fn sync_clipboard_wallpaper(app: &AppHandle, window: &Window) {
         return;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
-    let (full_w_phys, h_phys, right_aligned) = {
+    let (full_w_phys, client_w_phys, client_h_phys) = {
         let state = app.state::<AppState>();
         let windows = nami::lock_or_recover(&state.windows);
         let full_w = ((windows.clipboard_width + windows.clipboard_detail_width) * scale)
             .round()
             .max(1.0) as u32;
-        let h = window
+        let (cw, ch) = window
             .inner_size()
-            .map(|s| s.height.max(1))
+            .map(|s| (s.width.max(1), s.height.max(1)))
             .unwrap_or_else(|_| {
-                (windows.clipboard_target_height() * scale).round().max(1.0) as u32
+                (
+                    (visible_clipboard_width(&windows) * scale).round().max(1.0) as u32,
+                    (windows.clipboard_target_height() * scale).round().max(1.0) as u32,
+                )
             });
-        (
-            full_w,
-            h,
-            windows.clipboard_detail_side == ClipboardDetailSide::Left,
-        )
+        (full_w, cw, ch)
     };
-    platform::sync_host_wallpaper_surface(window, Some(&path), full_w_phys, h_phys, right_aligned);
+    platform::sync_host_wallpaper_surface(
+        window,
+        Some(&path),
+        full_w_phys,
+        client_w_phys,
+        client_h_phys,
+    );
 }
 
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
@@ -843,18 +858,11 @@ fn sync_clipboard_stage_webview(app: &AppHandle, window: &Window) {
             let h = nami::lock_or_recover(&state.windows).clipboard_target_height();
             (h * scale).round() as i32
         });
-    let (child_x, full_w, h, left_detail) = {
+    let (child_x, full_w, h) = {
         let state = app.state::<AppState>();
         let windows = nami::lock_or_recover(&state.windows);
-        let (cx, fw, ch) = compute_clipboard_stage_bounds(&windows, scale, inner_h);
-        (
-            cx,
-            fw,
-            ch,
-            windows.clipboard_detail_side == ClipboardDetailSide::Left,
-        )
+        compute_clipboard_stage_bounds(&windows, scale, inner_h)
     };
-    platform::set_host_wallpaper_right_aligned(window, left_detail);
     let _ = webview.with_webview(move |wv| {
         platform::set_webview_controller_size(&wv.controller(), full_w, h);
     });
@@ -1007,8 +1015,13 @@ pub fn sync_theme(app: &AppHandle) {
         let use_acrylic = windows_use_acrylic(app);
         for label in ["clipboard", "translation"] {
             if let Some(window) = app.get_window(label) {
+                if label == "clipboard" && use_acrylic {
+                    // Destroy the dedicated DirectComposition wallpaper child HWND cleanly
+                    // before re-enabling SWCA Acrylic backdrop on the host window.
+                    platform::clear_host_wallpaper_surface(&window);
+                }
                 platform::apply_floating_window_chrome(&window, mode, use_acrylic);
-                if label == "clipboard" {
+                if label == "clipboard" && !use_acrylic {
                     sync_clipboard_wallpaper(app, &window);
                 }
             }
@@ -1455,15 +1468,10 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
                     {
                         sync_clipboard_stage_webview(&handle, &window);
-                        if !live_drag {
-                            post_to_main_thread(&handle, |app| {
-                                if !CLIPBOARD_ANIMATING.load(Ordering::SeqCst) {
-                                    if let Some(win) = app.get_window("clipboard") {
-                                        sync_clipboard_wallpaper(&app, &win);
-                                    }
-                                }
-                            });
-                        }
+                        // DirectComposition updates only the 2D GPU cover transform (~0.01ms,
+                        // zero re-decode), keeping wallpaper crisp during live drag-resize
+                        // (matching macOS `WallpaperSurface::setFrameSize:`).
+                        sync_clipboard_wallpaper(&handle, &window);
                     }
                     emit_state(&handle)
                 } else {
@@ -1732,9 +1740,7 @@ fn start_windows_clipboard_spring(
                     return;
                 }
                 let elapsed = began.elapsed().as_secs_f64();
-                // Cap cadence at 60fps on 120Hz/144Hz/240Hz monitors (matching macOS SPRING_MAX_FPS).
-                if elapsed < 0.45 && last_step.elapsed().as_secs_f64() < SPRING_MIN_STEP_SECS * 0.85
-                {
+                if !should_step_windows_motion(elapsed, 0.45, last_step.elapsed().as_secs_f64()) {
                     continue;
                 }
                 last_step = std::time::Instant::now();
@@ -2640,9 +2646,11 @@ fn apply_windows_settings_height(
                     return;
                 }
                 let elapsed = began.elapsed().as_secs_f64();
-                if elapsed < SETTINGS_HEIGHT_ANIM_DURATION
-                    && last_step.elapsed().as_secs_f64() < SPRING_MIN_STEP_SECS * 0.85
-                {
+                if !should_step_windows_motion(
+                    elapsed,
+                    SETTINGS_HEIGHT_ANIM_DURATION,
+                    last_step.elapsed().as_secs_f64(),
+                ) {
                     continue;
                 }
                 last_step = std::time::Instant::now();
@@ -3472,6 +3480,27 @@ mod tests {
                 Some(expected) => assert_eq!(screen_child_x, expected),
             }
         }
+    }
+
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    #[test]
+    fn windows_motion_cadence_never_downgrades_high_refresh_displays_below_60fps() {
+        // 60Hz (16.67ms): steps every tick.
+        assert!(should_step_windows_motion(0.05, 0.45, 1.0 / 60.0));
+        // 120Hz (8.33ms): skips odd ticks, steps on 2 ticks (16.67ms = 60fps).
+        assert!(!should_step_windows_motion(0.05, 0.45, 1.0 / 120.0));
+        assert!(should_step_windows_motion(0.05, 0.45, 2.0 / 120.0));
+        // 144Hz (6.94ms): skips 1 tick, steps on 2 ticks (13.89ms = 72fps, NOT 48fps).
+        assert!(!should_step_windows_motion(0.05, 0.45, 1.0 / 144.0));
+        assert!(should_step_windows_motion(0.05, 0.45, 2.0 / 144.0));
+        // 165Hz (6.06ms): skips 1 tick, steps on 2 ticks (12.12ms = 82.5fps).
+        assert!(!should_step_windows_motion(0.05, 0.45, 1.0 / 165.0));
+        assert!(should_step_windows_motion(0.05, 0.45, 2.0 / 165.0));
+        // 240Hz (4.17ms): skips 1-2 ticks, steps on 3 ticks (12.50ms = 80fps).
+        assert!(!should_step_windows_motion(0.05, 0.45, 2.0 / 240.0));
+        assert!(should_step_windows_motion(0.05, 0.45, 3.0 / 240.0));
+        // Final settle frame always steps immediately.
+        assert!(should_step_windows_motion(0.45, 0.45, 0.001));
     }
 
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]

@@ -49,9 +49,9 @@ pub(crate) use dwm::{
     install_memory_pressure_handler, install_webview_process_failed_recovery, is_window_foreground,
     monitor_scale_for_point, note_clipboard_blur_hide, primary_mouse_button_down, reduce_motion,
     resolve_dark_appearance, set_child_stage_bounds_sync, set_host_left_motion,
-    set_host_wallpaper_right_aligned, set_shortcut_capture_active, set_webview_controller_size,
-    set_webview_low_memory, set_webview_visible, set_window_and_child_stage_pos,
-    set_window_frame_atomic, should_use_acrylic_backdrop, show_window_no_activate, suspend_webview,
+    set_shortcut_capture_active, set_webview_controller_size, set_webview_low_memory,
+    set_webview_visible, set_window_and_child_stage_pos, set_window_frame_atomic,
+    should_use_acrylic_backdrop, show_window_no_activate, suspend_webview,
     sync_host_wallpaper_surface, wait_vsync_frame, HostSubclassHooks,
 };
 pub use dwm::{capture_window_anchor, visible_frame_for_point};

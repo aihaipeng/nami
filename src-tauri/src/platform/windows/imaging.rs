@@ -1168,6 +1168,30 @@ pub fn normalize_link_preview_image(
     })
 }
 
+/// Decodes a custom wallpaper image at its native cropped dimensions (typically `1120×760`,
+/// capped at 2048px longest edge) into opaque 32bpp BGRA for single-upload GPU
+/// DirectComposition compositing (1:1 macOS `IOSurface` wallpaper texture equivalent).
+pub(crate) fn decode_wallpaper_native_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    const MAX_WALLPAPER_TEXTURE_EDGE: u32 = 2048;
+    let _com = ComMtaGuard::enter();
+    let factory = create_wic_factory().ok()?;
+    let decoder = open_decoder_from_path(&factory, path).ok()?;
+    let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+    let (mut source, src_w, src_h) = orient_frame(&factory, &frame).ok()?;
+    check_dimensions(src_w, src_h).ok()?;
+    if src_w.max(src_h) > MAX_WALLPAPER_TEXTURE_EDGE {
+        let (tw, th) = fit_dimensions(src_w, src_h, MAX_WALLPAPER_TEXTURE_EDGE);
+        source = scale_source_to(&factory, &source, tw, th).ok()?;
+    }
+    let (out_w, out_h, mut bgra) = source_to_bgra(&factory, &source).ok()?;
+    // Force full opacity (A = 0xFF) so DWM composites the premultiplied wallpaper surface
+    // cleanly behind transparent WebView2 with Win11 rounded corners.
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 0xFF;
+    }
+    Some((out_w, out_h, bgra))
+}
+
 pub(crate) fn decode_wallpaper_cover_bgra(
     path: &Path,
     target_w: u32,
