@@ -333,6 +333,8 @@ export function installWindows(deps: LocalAppDeps = {}): void {
     fs.mkdirSync(ocrModelsDst, { recursive: true });
     let synced = 0;
     for (const entry of fs.readdirSync(ocrModelsSrc)) {
+      // Cross-platform: skip placeholder dotfiles such as .gitkeep tracked for Windows CI globs.
+      if (entry.startsWith('.')) continue;
       const srcPath = path.join(ocrModelsSrc, entry);
       if (fs.statSync(srcPath).isFile()) {
         fs.copyFileSync(srcPath, path.join(ocrModelsDst, entry));
@@ -400,8 +402,8 @@ export function main(args: readonly string[] = process.argv.slice(2), deps: Loca
   }
   if (platform !== 'darwin') {
     throw new CliExit(
-      'Local certificate signing and /Applications installation require macOS. '
-        + 'Use npm run tauri -- build for a native Windows/Linux build.',
+      'Nami local build and install only support macOS and Windows '
+        + '(local certificate signing and /Applications installation require macOS).',
     );
   }
   if (args[0] === 'setup') {

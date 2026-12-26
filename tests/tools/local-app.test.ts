@@ -155,6 +155,7 @@ describe('tools/local-app.ts', () => {
       fs.mkdirSync(path.dirname(product), { recursive: true });
       fs.mkdirSync(modelsDir, { recursive: true });
       fs.writeFileSync(product, 'exe');
+      fs.writeFileSync(path.join(modelsDir, '.gitkeep'), '');
       fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_mobile_det.onnx'), 'det');
       fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_server_rec_fp16.onnx'), 'rec');
       fs.writeFileSync(path.join(modelsDir, 'PP-OCRv5_server_rec_fp16.keys.txt'), 'a\n');
@@ -171,6 +172,7 @@ describe('tools/local-app.ts', () => {
       });
 
       const dstModels = path.join(path.dirname(installed), 'models', 'ocr');
+      expect(fs.existsSync(path.join(dstModels, '.gitkeep'))).toBe(false);
       expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_mobile_det.onnx'), 'utf8')).toBe('det');
       expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_server_rec_fp16.onnx'), 'utf8')).toBe('rec');
       expect(fs.readFileSync(path.join(dstModels, 'PP-OCRv5_server_rec_fp16.keys.txt'), 'utf8')).toBe('a\n');

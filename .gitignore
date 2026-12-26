@@ -18,7 +18,10 @@ coverage/
 *.[mM][dD]
 !/README.md
 !/README.zh-CN.md
-/.agents/
+!/AGENTS.md
+/.agents/*
+!/.agents/skills/
+!/.agents/skills/**/*.md
 /.codex/
 
 # Local machine state, caches, and credentials
@@ -45,5 +48,7 @@ __pycache__/
 *.sqlite3-wal
 *.sqlite3-shm
 
-# Large offline OCR model bundle (generated via tools/prepare-ocr-models.ts)
-/src-tauri/resources/ocr-models/
+# Large offline OCR model bundle (generated via tools/prepare-ocr-models.ts);
+# keep .gitkeep tracked so clean Windows checkouts satisfy Tauri resource globs.
+/src-tauri/resources/ocr-models/*
+!/src-tauri/resources/ocr-models/.gitkeep

@@ -336,7 +336,7 @@ export function main(args: readonly string[] = process.argv.slice(2), deps: DevD
   if ((MODES as readonly string[]).includes(mode) && mode !== 'unit' && platform !== 'darwin') {
     throw new CliExit(
       `${mode} checks require macOS; use npm run verify:portable for shared checks. `
-        + 'Windows/Linux native interaction is not verified by skipped macOS tests.',
+        + 'Windows native interaction is not verified by skipped macOS tests.',
     );
   }
   if ((SUITES as readonly string[]).includes(mode)) {

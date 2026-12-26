@@ -214,7 +214,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: 'Tag 1', color: 'crimson' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Tag' })).toBeNull());
     expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    // Wait for BookmarkGroupDialog unmount cleanup (`records_editor_set(open: false)`) to clear `inert` and restore focus.
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
 
     // Re-open filter menu for second Create dialog -> default Tag 2, rejects duplicate trimmed case-insensitive " tag 1 ", disables occupied color crimson.
     fireEvent.click(filterTrigger());
@@ -238,7 +239,8 @@ describe('custom bookmark groups & multi-bookmark interactions', () => {
     expect(calls('bookmark_group_create').at(-1)?.[1]).toEqual({ name: 'Work', color: 'azure' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New Tag' })).toBeNull());
     expect(screen.queryByRole('listbox', { name: 'Filter records' })).toBeNull();
-    expect(document.activeElement).not.toBe(document.body);
+    // Wait for BookmarkGroupDialog unmount cleanup (`records_editor_set(open: false)`) to clear `inert` and restore focus.
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
 
     // zh-CN locale defaults & copy (re-open menu after switching locale and click 新建标签).
     await emit('locale_changed', 'zh-CN');

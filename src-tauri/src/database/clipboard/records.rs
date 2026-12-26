@@ -623,10 +623,9 @@ impl HistoryDatabase {
         } else {
             let search = representation
                 .filter(|_| record.kind == "image")
-                .map_or_else(
-                    || Cow::Borrowed(record.text.as_str()),
-                    |file| Cow::Owned(file_search_name(&file.paths[0]).to_owned()),
-                );
+                .map_or(Cow::Borrowed(record.text.as_str()), |file| {
+                    Cow::Owned(file_search_name(&file.paths[0]).to_owned())
+                });
             (None, search, None)
         };
         let source = record
