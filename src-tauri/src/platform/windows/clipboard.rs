@@ -41,7 +41,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::{ClipboardCapture, ClipboardPayload, ClipboardRichSettleProbe};
-use super::target_and_paste::source_app_for_hwnd;
+use super::target_and_paste::{
+    build_source_app_presentation, resolve_clipboard_source_for_capture, ClipboardSourceResolution,
+};
 
 const OPEN_CLIPBOARD_RETRIES: usize = 8;
 const OPEN_CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(12);
@@ -765,76 +767,73 @@ pub fn read_clipboard_filtered(
     _sample: Option<RichTextSample>,
     _remaining: Option<&mut RemainingFiles>,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
-    let _guard = ClipboardGuard::open()?;
-    let version = clipboard_version();
-    if clipboard_has_privacy_exclusion(&ignored_type) {
-        return Ok(None);
-    }
-
-    let owner = unsafe {
-        let owner = GetClipboardOwner().unwrap_or_default();
-        if owner.0.is_null() {
-            GetForegroundWindow()
-        } else {
-            owner
+    let (version, source_identity, payload) = {
+        let _guard = ClipboardGuard::open()?;
+        let version = clipboard_version();
+        if clipboard_has_privacy_exclusion(&ignored_type) {
+            return Ok(None);
         }
-    };
-    let (bundle_id, source_app) = source_app_for_hwnd(owner);
-    if bundle_id.as_deref().is_some_and(excluded) {
-        return Ok(None);
-    }
 
-    let image_limit = limits
-        .max_image_bytes
-        .unwrap_or(nami::clipboard::MAX_IMAGE_BYTES)
-        .min(nami::clipboard::MAX_IMAGE_BYTES);
-    let text_limit = limits
-        .max_text_bytes
-        .unwrap_or(nami::clipboard::MAX_TEXT_BYTES)
-        .min(nami::clipboard::MAX_TEXT_BYTES);
+        let (owner, foreground) = unsafe {
+            (
+                GetClipboardOwner().unwrap_or_default(),
+                GetForegroundWindow(),
+            )
+        };
+        let source_identity =
+            match resolve_clipboard_source_for_capture(owner, foreground, &excluded) {
+                ClipboardSourceResolution::Excluded => return Ok(None),
+                ClipboardSourceResolution::Included(identity) => identity,
+            };
 
-    // 1. File list (CF_HDROP) takes precedence over text/image representations.
-    if let Some(paths) = read_hdrop_paths() {
-        return Ok(Some(ClipboardCapture {
-            version,
-            payload: ClipboardPayload::Files(paths),
-            source_app,
-        }));
-    }
+        let image_limit = limits
+            .max_image_bytes
+            .unwrap_or(nami::clipboard::MAX_IMAGE_BYTES)
+            .min(nami::clipboard::MAX_IMAGE_BYTES);
+        let text_limit = limits
+            .max_text_bytes
+            .unwrap_or(nami::clipboard::MAX_TEXT_BYTES)
+            .min(nami::clipboard::MAX_TEXT_BYTES);
 
-    // 2. Text / RichText
-    if let Some(text) = read_unicode_text(text_limit) {
-        if super::super::clipboard_common::has_meaningful_plain_text(&text) {
+        // 1. File list (CF_HDROP) takes precedence over text/image representations.
+        let payload = if let Some(paths) = read_hdrop_paths() {
+            Some(ClipboardPayload::Files(paths))
+        } else if let Some(text) = read_unicode_text(text_limit)
+            .filter(|t| super::super::clipboard_common::has_meaningful_plain_text(t))
+        {
+            // 2. Text / RichText
             let html = read_format_bytes(format_html(), MAX_CLIPBOARD_HTML_BYTES)
                 .and_then(|raw| extract_cf_html_fragment(&raw));
             let rtf = read_format_bytes(format_rtf(), MAX_CLIPBOARD_RTF_BYTES)
                 .filter(|raw| !raw.is_empty());
-            let payload = if html.is_some() || rtf.is_some() {
-                ClipboardPayload::RichText {
+            if html.is_some() || rtf.is_some() {
+                Some(ClipboardPayload::RichText {
                     text,
                     formatting: nami::clipboard::ClipboardTextFormatting { html, rtf },
-                }
+                })
             } else {
-                ClipboardPayload::Text(text)
-            };
-            return Ok(Some(ClipboardCapture {
-                version,
-                payload,
-                source_app,
-            }));
-        }
-    }
+                Some(ClipboardPayload::Text(text))
+            }
+        } else {
+            // 3. Raster image (PNG or DIB/DIBV5)
+            read_clipboard_image(image_limit)
+                .map(|(bytes, extension)| ClipboardPayload::Image { bytes, extension })
+        };
 
-    // 3. Raster image (PNG or DIB/DIBV5)
-    if let Some((bytes, extension)) = read_clipboard_image(image_limit) {
-        return Ok(Some(ClipboardCapture {
-            version,
-            payload: ClipboardPayload::Image { bytes, extension },
-            source_app,
-        }));
-    }
+        (version, source_identity, payload)
+    };
 
-    Ok(None)
+    // `_guard` has already called `CloseClipboard()`. Only build source-app presentation
+    // (PE/AppsFolder/icon lookup + background metadata persistence) when a payload was captured.
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let source_app = source_identity.as_ref().map(build_source_app_presentation);
+    Ok(Some(ClipboardCapture {
+        version,
+        payload,
+        source_app,
+    }))
 }
 
 fn set_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), &'static str> {

@@ -27,7 +27,7 @@ disable-model-invocation: false
 | 原生外观能力 | `native_history / native_chrome / native_material = true` | 均为 `false`（DWM + Acrylic/自绘背景 + `data-platform="windows"`） | 均为 `false` |
 | 主修饰键（`primary_modifier`） | `"meta"`（`⌘`） | `"control"`（`Ctrl`） | `"control"` |
 | 桌面集成能力 | 剪贴板、投递、拖拽、划词、OCR、截图翻译、放大预览、开机自启、托盘开关均为 `true` | 同左（WIC 成像 + PP-OCRv5/WinRT OCR + OLE 拖拽） | 均为 `false` |
-| 平台专有能力 | `apple_translation`、`menu_bar_recent_copy`、TCC 权限（辅助功能/录屏/完全磁盘访问） | 上述为 `false`；高权限目标受 UIPI 拦截（`target_blocked_by_uipi` → `permission_required`） | 均为 `false` |
+| 平台专有能力 | `apple_translation`、`menu_bar_recent_copy`、`ignored_pasteboard_types`、TCC 权限（辅助功能/录屏/完全磁盘访问） | 上述均为 `false`；启用 `excluded_app_candidates`（`FOLDERID_AppsFolder` + 运行中/托盘进程补充 + 渐进图标水合 + `GetApplicationUserModelId` MSIX 匹配 + Squirrel `.lnk` 解析 + Owner 代理回退）；高权限目标受 UIPI 拦截（`target_blocked_by_uipi` → `permission_required`） | 均为 `false` |
 | 本地安装产物 | `/Applications/Nami.app`（固定本地签名证书） | `%LOCALAPPDATA%\Programs\Nami\Nami.exe`（同步 ONNX DLL 与 `models/ocr`） | `npm run tauri -- build --no-bundle` |
 | 运行时数据目录 | `~/Library/Application Support/dev.local.nami/` | `%APPDATA%\dev.local.nami\`（窗口尺寸位于 `%LOCALAPPDATA%\dev.local.nami\window-sizes.json`） | Tauri `app_data_dir()` |
 
@@ -35,7 +35,7 @@ disable-model-invocation: false
 
 ### 3.1 WebView 引擎行为差异（WKWebView / WebView2）
 
-1. **DPI 细线、双端字体与 Windows 滚动条/弹窗边界**：遵循 `.agents/skills/nami-ui-standards/SKILL.md` 第 2.4 节。
+1. **DPI 细线、双端字体与 Windows 滚动条/弹窗边界**：遵循 `.agents/skills/nami-ui-standards/SKILL.md` 第 2.4 节；紧凑选择器列表（如 `.bookmark-picker-list`、`.ignore-app-picker-list`）须用 `scrollbar-width: none` + `::-webkit-scrollbar { display: none; }`，禁止写 `scrollbar-width: thin`（Chromium 121+ WebView2 会优先画出带上下箭头的传统 Windows 滚动条）。
 2. **窗口透明度与减弱透明**：窗口透明度范围 `0–100%`（`resolveWindowTintAlpha` 仅在无壁纸且无原生背景时保留 `0.3` 下限）；`@media (prefers-reduced-transparency: reduce)` 须同步覆写 `--glass-surface`、`--window-tint-gradient` 与 `--popover-glass`。
 3. **设置窗同步渲染**：`src/settings/` 内禁止 `lazy()`、`Suspense` 或动态 `import()`（由 `tests/tools/repo-invariants.test.ts` 拦截）。
 4. **默认右键菜单抑制边界**：Windows WebView2 在普通界面抑制浏览器默认右键菜单（`src/App.tsx`），放行 `input`、`textarea`、`[contenteditable="true"]` 与已有文本选区。

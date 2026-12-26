@@ -152,10 +152,19 @@ export interface PlatformCapabilities {
   launchAtLogin: boolean;
   menuBarToggle: boolean;
   menuBarRecentCopy?: boolean;
+  ignoredPasteboardTypes?: boolean;
+  excludedAppCandidates?: boolean;
   accessibilityPermission: boolean;
   screenRecordingPermission: boolean;
   fullDiskAccessPermission: boolean;
   primaryModifier: 'meta' | 'control';
+}
+
+export interface ExcludedAppCandidate {
+  bundleId: string;
+  name: string;
+  iconDataUrl?: string;
+  running: boolean;
 }
 
 export function hasGlobalShortcuts(capabilities: PlatformCapabilities): boolean {
@@ -164,6 +173,18 @@ export function hasGlobalShortcuts(capabilities: PlatformCapabilities): boolean 
 
 export function hasEnlargedPreview(capabilities: PlatformCapabilities): boolean {
   return capabilities.enlargedPreview ?? capabilities.nativeChrome;
+}
+
+export function hasIgnoredPasteboardTypes(capabilities: PlatformCapabilities): boolean {
+  // Cross-platform: macOS exposes pasteboard type exclusions (e.g. Universal Clipboard);
+  // Windows relies on built-in OS privacy flags and hides the Pasteboard Types tab.
+  return capabilities.ignoredPasteboardTypes ?? capabilities.platform === 'macos';
+}
+
+export function hasExcludedAppCandidates(capabilities: PlatformCapabilities): boolean {
+  // Cross-platform: Windows exposes a searchable AppsFolder + running-app picker modal
+  // with Browse fallback, while macOS opens NSOpenPanel(/Applications) directly.
+  return capabilities.excludedAppCandidates ?? false;
 }
 
 export const DEFAULT_TRANSLATION_RESULT_ORDER = ['primary', 'secondary', 'source', 'image'] as const;
@@ -275,7 +296,7 @@ export interface ClipboardResult {
 }
 
 export const initialSnapshot: AppSnapshot = {
-  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, enlargedPreview: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, menuBarRecentCopy: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
+  capabilities: { platform: 'other', nativeHistory: false, nativeChrome: false, nativeMaterial: false, enlargedPreview: false, globalShortcuts: false, selection: false, imageOcr: false, screenshotTranslation: false, appleTranslation: false, clipboardWrite: false, autoPaste: false, clipboardOpenTarget: false, clipboardDrag: false, launchAtLogin: false, menuBarToggle: false, menuBarRecentCopy: false, ignoredPasteboardTypes: false, excludedAppCandidates: false, accessibilityPermission: false, screenRecordingPermission: false, fullDiskAccessPermission: false, primaryModifier: 'control' },
   locale: 'en',
   appearance: 'system',
   theme: DEFAULT_THEME_ID,

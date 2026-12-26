@@ -17,13 +17,25 @@ use std::{
 };
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+const MAX_EXCLUDED_APPS: usize = 256;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExcludedApp {
     pub bundle_id: String,
     pub name: String,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub icon_data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExcludedAppCandidate {
+    pub bundle_id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_data_url: Option<String>,
+    pub running: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -412,7 +424,7 @@ impl ClipboardOptions {
         let get = |key: &str| prefs.get(key).map(String::as_str);
         if let Some(apps) = get("clipboard_excluded_apps")
             .and_then(|value| serde_json::from_str::<Vec<ExcludedApp>>(value).ok())
-            .filter(|apps| apps.len() <= 256 && apps.iter().all(valid_app))
+            .filter(|apps| apps.len() <= MAX_EXCLUDED_APPS && apps.iter().all(valid_app))
         {
             options.excluded_apps = apps;
         }
@@ -675,14 +687,14 @@ fn default_ignored_pasteboard_types() -> Vec<String> {
 }
 
 fn valid_bundle_id(id: &str) -> bool {
-    if id.is_empty() || id.len() > 255 || id != id.trim() {
+    if id.is_empty() || id.len() > 255 || id != id.trim() || id.contains("..") {
         return false;
     }
+    // Cross-platform: Windows excluded apps can be either `.exe` filenames (which may contain
+    // spaces or non-ASCII characters) or packaged MSIX/UWP AUMIDs (`PackageFamilyName!AppId`),
+    // while macOS bundle identifiers strictly follow reverse-DNS ASCII tokens.
     #[cfg(target_os = "windows")]
     {
-        if id.contains("..") {
-            return false;
-        }
         id.chars().all(|ch| {
             !ch.is_control() && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
         })
@@ -733,8 +745,9 @@ async fn with_app_presentation(apps: Vec<ExcludedApp>) -> Vec<ExcludedApp> {
     .unwrap_or(apps)
 }
 
-async fn change_exclusions(
+async fn change_exclusions_with_pin(
     app: &AppHandle,
+    pin_update: Option<(String, bool, bool)>,
     edit: impl FnOnce(&mut Vec<ExcludedApp>) -> Result<(), String>,
 ) -> Result<Vec<ExcludedApp>, String> {
     let state = app.state::<AppState>();
@@ -749,7 +762,78 @@ async fn change_exclusions(
     })
     .await?;
     nami::lock_or_recover(&state.clipboard_options).excluded_apps = apps.clone();
+    if let Some((pin_id, pinned, refresh_from_catalog)) = pin_update {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            platform::set_excluded_app_pinned(&pin_id, pinned, refresh_from_catalog);
+        })
+        .await;
+    }
     Ok(apps)
+}
+
+fn require_ignored_pasteboard_types_capability(
+    caps: &platform::Capabilities,
+) -> Result<(), String> {
+    if !caps.clipboard_write || !caps.ignored_pasteboard_types {
+        return Err("platform_unavailable".into());
+    }
+    Ok(())
+}
+
+fn require_excluded_app_candidates_capability(caps: &platform::Capabilities) -> Result<(), String> {
+    if !caps.clipboard_write || !caps.excluded_app_candidates {
+        return Err("platform_unavailable".into());
+    }
+    Ok(())
+}
+
+fn normalize_excluded_app_input(
+    bundle_id: &str,
+    name: &str,
+    windows_case_fold: bool,
+) -> Result<ExcludedApp, String> {
+    let trimmed_bundle = bundle_id.trim();
+    let normalized_bundle = if windows_case_fold {
+        trimmed_bundle.to_ascii_lowercase()
+    } else {
+        trimmed_bundle.to_owned()
+    };
+    let selected = ExcludedApp {
+        bundle_id: normalized_bundle,
+        name: name.trim().to_owned(),
+        icon_data_url: None,
+    };
+    if !valid_app(&selected) {
+        return Err("clipboard_invalid_app".into());
+    }
+    Ok(selected)
+}
+
+fn add_excluded_app_to_list(
+    apps: &mut Vec<ExcludedApp>,
+    selected: ExcludedApp,
+) -> Result<(), String> {
+    if !apps
+        .iter()
+        .any(|app| app.bundle_id.eq_ignore_ascii_case(&selected.bundle_id))
+    {
+        if apps.len() >= MAX_EXCLUDED_APPS {
+            return Err("clipboard_exclusions_full".into());
+        }
+        apps.push(selected);
+    }
+    Ok(())
+}
+
+fn remove_excluded_app_from_list(
+    apps: &mut Vec<ExcludedApp>,
+    bundle_id: &str,
+) -> Result<(), String> {
+    if !valid_bundle_id(bundle_id) {
+        return Err("invalid_argument".into());
+    }
+    apps.retain(|app| !app.bundle_id.eq_ignore_ascii_case(bundle_id));
+    Ok(())
 }
 
 #[tauri::command]
@@ -777,20 +861,63 @@ pub async fn clipboard_excluded_app_pick(
     if !valid_app(&selected) {
         return Err("clipboard_invalid_app".into());
     }
-    let apps = change_exclusions(&app, |apps| {
-        if !apps
-            .iter()
-            .any(|app| app.bundle_id.eq_ignore_ascii_case(&selected.bundle_id))
-        {
-            if apps.len() >= 256 {
-                return Err("clipboard_exclusions_full".into());
-            }
-            apps.push(selected);
-        }
-        Ok(())
+    let pinned_id = selected.bundle_id.clone();
+    let apps = change_exclusions_with_pin(&app, Some((pinned_id, true, false)), |apps| {
+        add_excluded_app_to_list(apps, selected)
     })
     .await?;
     Ok(Some(with_app_presentation(apps).await))
+}
+
+#[tauri::command]
+pub async fn clipboard_excluded_app_candidates(
+    window: Webview,
+) -> Result<Vec<ExcludedAppCandidate>, String> {
+    authorize(&window, &["settings"])?;
+    require_excluded_app_candidates_capability(&platform::capabilities())?;
+    tauri::async_runtime::spawn_blocking(platform::list_excluded_app_candidates)
+        .await
+        .map_err(|_| "clipboard_manage_apps".to_owned())
+}
+
+#[tauri::command]
+pub async fn clipboard_excluded_app_icons(
+    window: Webview,
+    bundle_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    authorize(&window, &["settings"])?;
+    require_excluded_app_candidates_capability(&platform::capabilities())?;
+    let valid_ids: Vec<String> = bundle_ids
+        .into_iter()
+        .filter(|id| valid_bundle_id(id.trim()))
+        .take(48)
+        .collect();
+    if valid_ids.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::load_excluded_app_candidate_icons(&valid_ids)
+    })
+    .await
+    .map_err(|_| "clipboard_manage_apps".to_owned())
+}
+
+#[tauri::command]
+pub async fn clipboard_excluded_app_add(
+    window: Webview,
+    app: AppHandle,
+    bundle_id: String,
+    name: String,
+) -> Result<Vec<ExcludedApp>, String> {
+    authorize(&window, &["settings"])?;
+    require_excluded_app_candidates_capability(&platform::capabilities())?;
+    let selected = normalize_excluded_app_input(&bundle_id, &name, cfg!(target_os = "windows"))?;
+    let pinned_id = selected.bundle_id.clone();
+    let apps = change_exclusions_with_pin(&app, Some((pinned_id, true, true)), |apps| {
+        add_excluded_app_to_list(apps, selected)
+    })
+    .await?;
+    Ok(with_app_presentation(apps).await)
 }
 
 #[tauri::command]
@@ -806,9 +933,8 @@ pub async fn clipboard_excluded_app_remove(
     if !valid_bundle_id(&bundle_id) {
         return Err("invalid_argument".into());
     }
-    let apps = change_exclusions(&app, |apps| {
-        apps.retain(|app| !app.bundle_id.eq_ignore_ascii_case(&bundle_id));
-        Ok(())
+    let apps = change_exclusions_with_pin(&app, Some((bundle_id.clone(), false, false)), |apps| {
+        remove_excluded_app_from_list(apps, &bundle_id)
     })
     .await?;
     Ok(with_app_presentation(apps).await)
@@ -906,9 +1032,7 @@ pub async fn clipboard_ignored_type_add(
     pasteboard_type: String,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
+    require_ignored_pasteboard_types_capability(&platform::capabilities())?;
     let kind = pasteboard_type.trim().to_owned();
     if !nami::clipboard::valid_pasteboard_type(&kind) {
         return Err("clipboard_invalid_pasteboard_type".into());
@@ -940,9 +1064,7 @@ pub async fn clipboard_ignored_type_remove(
     pasteboard_type: String,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
+    require_ignored_pasteboard_types_capability(&platform::capabilities())?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let mut types = nami::lock_or_recover(&state.clipboard_options)
@@ -966,9 +1088,7 @@ pub async fn clipboard_ignored_type_update(
     new_pasteboard_type: String,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
+    require_ignored_pasteboard_types_capability(&platform::capabilities())?;
     let next_kind = new_pasteboard_type.trim().to_owned();
     if !nami::clipboard::valid_pasteboard_type(&next_kind) {
         return Err("clipboard_invalid_pasteboard_type".into());
@@ -1012,9 +1132,7 @@ pub async fn clipboard_ignored_types_reset(
     app: AppHandle,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
-    if !platform::capabilities().clipboard_write {
-        return Err("platform_unavailable".into());
-    }
+    require_ignored_pasteboard_types_capability(&platform::capabilities())?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let types = reset_ignored_pasteboard_types_list();
@@ -2815,6 +2933,130 @@ mod tests {
             assert!(!super::valid_bundle_id(r"C:\app.exe"));
             assert!(!super::valid_bundle_id("bad:name.exe"));
         }
+    }
+
+    #[test]
+    fn exclusion_capability_gates_and_list_mutations_enforce_platform_rules() {
+        let mut caps = crate::platform::capabilities();
+        caps.clipboard_write = true;
+        caps.ignored_pasteboard_types = true;
+        caps.excluded_app_candidates = false;
+        assert!(super::require_ignored_pasteboard_types_capability(&caps).is_ok());
+        assert_eq!(
+            super::require_excluded_app_candidates_capability(&caps),
+            Err("platform_unavailable".to_owned())
+        );
+
+        caps.ignored_pasteboard_types = false;
+        caps.excluded_app_candidates = true;
+        assert_eq!(
+            super::require_ignored_pasteboard_types_capability(&caps),
+            Err("platform_unavailable".to_owned())
+        );
+        assert!(super::require_excluded_app_candidates_capability(&caps).is_ok());
+
+        caps.clipboard_write = false;
+        assert_eq!(
+            super::require_excluded_app_candidates_capability(&caps),
+            Err("platform_unavailable".to_owned())
+        );
+
+        let win_app =
+            super::normalize_excluded_app_input("  Code.EXE ", " Visual Studio Code ", true)
+                .unwrap();
+        assert_eq!(win_app.bundle_id, "code.exe");
+        assert_eq!(win_app.name, "Visual Studio Code");
+
+        if cfg!(target_os = "windows") {
+            let msix_app = super::normalize_excluded_app_input(
+                " OpenAI.Codex_2p2nqsd0c76g0!App ",
+                " ChatGPT ",
+                true,
+            )
+            .unwrap();
+            assert_eq!(msix_app.bundle_id, "openai.codex_2p2nqsd0c76g0!app");
+            assert!(super::valid_bundle_id("openai.codex_2p2nqsd0c76g0!app"));
+            let mut msix_list = Vec::new();
+            super::add_excluded_app_to_list(&mut msix_list, msix_app).unwrap();
+            super::add_excluded_app_to_list(
+                &mut msix_list,
+                super::ExcludedApp {
+                    bundle_id: "OPENAI.CODEX_2P2NQSD0C76G0!APP".into(),
+                    name: "ChatGPT".into(),
+                    icon_data_url: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(msix_list.len(), 1);
+            let mut opts = ClipboardOptions {
+                excluded_apps: msix_list,
+                ..Default::default()
+            };
+            assert!(opts.excludes("OpenAI.Codex_2p2nqsd0c76g0!App"));
+            super::remove_excluded_app_from_list(
+                &mut opts.excluded_apps,
+                "OpenAI.Codex_2p2nqsd0c76g0!App",
+            )
+            .unwrap();
+            assert!(opts.excluded_apps.is_empty());
+        }
+
+        let mac_app =
+            super::normalize_excluded_app_input(" com.apple.Safari ", " Safari ", false).unwrap();
+        assert_eq!(mac_app.bundle_id, "com.apple.Safari");
+        assert_eq!(
+            super::normalize_excluded_app_input("../bad.exe", "Bad", true),
+            Err("clipboard_invalid_app".to_owned())
+        );
+        assert_eq!(
+            super::normalize_excluded_app_input("ok.exe", "   ", true),
+            Err("clipboard_invalid_app".to_owned())
+        );
+
+        let mut apps = Vec::new();
+        super::add_excluded_app_to_list(&mut apps, win_app).unwrap();
+        super::add_excluded_app_to_list(
+            &mut apps,
+            super::ExcludedApp {
+                bundle_id: "CODE.EXE".into(),
+                name: "VS Code".into(),
+                icon_data_url: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(apps.len(), 1);
+
+        for i in 1..super::MAX_EXCLUDED_APPS {
+            super::add_excluded_app_to_list(
+                &mut apps,
+                super::ExcludedApp {
+                    bundle_id: format!("app-{i}.exe"),
+                    name: format!("App {i}"),
+                    icon_data_url: None,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS);
+        assert_eq!(
+            super::add_excluded_app_to_list(
+                &mut apps,
+                super::ExcludedApp {
+                    bundle_id: "overflow.exe".into(),
+                    name: "Overflow".into(),
+                    icon_data_url: None,
+                },
+            ),
+            Err("clipboard_exclusions_full".to_owned())
+        );
+
+        assert_eq!(
+            super::remove_excluded_app_from_list(&mut apps, "../bad.exe"),
+            Err("invalid_argument".to_owned())
+        );
+        super::remove_excluded_app_from_list(&mut apps, "CODE.EXE").unwrap();
+        assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS - 1);
+        assert!(!apps.iter().any(|app| app.bundle_id == "code.exe"));
     }
 
     #[test]

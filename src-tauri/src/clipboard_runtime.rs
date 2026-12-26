@@ -916,8 +916,11 @@ fn read_next_file_batch(
     {
         return Ok(PollReadOutcome::Idle);
     }
+    let custom_types = platform::capabilities().ignored_pasteboard_types;
     let options = nami::lock_or_recover(&state.clipboard_options);
-    match files.read_next(&mut capture, |kind| options.ignores_pasteboard_type(kind)) {
+    match files.read_next(&mut capture, |kind| {
+        custom_types && options.ignores_pasteboard_type(kind)
+    }) {
         Ok(true) => Ok(PollReadOutcome::Captured(baseline, capture, None)),
         Ok(false) => Ok(PollReadOutcome::MoreFiles(baseline, capture, files)),
         Err(error) => {
@@ -1162,10 +1165,12 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         let mut sample = None;
                         if nami::lock_or_recover(&state.clipboard_recording_types).any() {
                             let probe = {
+                                let custom_types =
+                                    platform::capabilities().ignored_pasteboard_types;
                                 let options = nami::lock_or_recover(&state.clipboard_options);
                                 platform::probe_clipboard_rich_settle(
                                     |bundle_id| options.excludes(bundle_id),
-                                    |kind| options.ignores_pasteboard_type(kind),
+                                    |kind| custom_types && options.ignores_pasteboard_type(kind),
                                     settle_snapshot.as_ref().map(|state| state.last_probe),
                                     &mut sample,
                                 )
@@ -1201,10 +1206,14 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                             state.selection_copy_busy.load(Ordering::SeqCst),
                             || {
                                 if nami::lock_or_recover(&state.clipboard_recording_types).any() {
+                                    let custom_types =
+                                        platform::capabilities().ignored_pasteboard_types;
                                     let options = nami::lock_or_recover(&state.clipboard_options);
                                     platform::read_clipboard_filtered(
                                         |bundle_id| options.excludes(bundle_id),
-                                        |kind| options.ignores_pasteboard_type(kind),
+                                        |kind| {
+                                            custom_types && options.ignores_pasteboard_type(kind)
+                                        },
                                         options.capture_size_limits(),
                                         sample,
                                         Some(&mut remaining),

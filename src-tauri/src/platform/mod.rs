@@ -329,6 +329,8 @@ pub struct Capabilities {
     pub launch_at_login: bool,
     pub menu_bar_toggle: bool,
     pub menu_bar_recent_copy: bool,
+    pub ignored_pasteboard_types: bool,
+    pub excluded_app_candidates: bool,
     pub accessibility_permission: bool,
     pub screen_recording_permission: bool,
     pub full_disk_access_permission: bool,
@@ -370,6 +372,8 @@ pub fn capabilities() -> Capabilities {
             launch_at_login: native,
             menu_bar_toggle: native,
             menu_bar_recent_copy: native,
+            ignored_pasteboard_types: native,
+            excluded_app_candidates: false,
             accessibility_permission: native,
             screen_recording_permission: native,
             full_disk_access_permission: native,
@@ -388,6 +392,11 @@ mod tests {
             cfg!(any(target_os = "macos", target_os = "windows")) && !cfg!(feature = "portable-ui");
         assert_eq!(caps.menu_bar_toggle, expected_desktop_native);
         assert_eq!(caps.menu_bar_recent_copy, expected_macos_native);
+        assert_eq!(caps.ignored_pasteboard_types, expected_macos_native);
+        assert_eq!(
+            caps.excluded_app_candidates,
+            cfg!(target_os = "windows") && !cfg!(feature = "portable-ui")
+        );
         assert_eq!(caps.enlarged_preview, expected_desktop_native);
         assert_eq!(caps.global_shortcuts, expected_desktop_native);
         assert_eq!(caps.selection, expected_desktop_native);

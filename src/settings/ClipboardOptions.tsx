@@ -26,7 +26,7 @@ import type { Translate } from '../shared/i18n';
 import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
-type ExcludedApp = { bundleId: string; name: string; iconDataUrl?: string };
+export type ExcludedApp = { bundleId: string; name: string; iconDataUrl?: string };
 export type ClipboardOptionsData = {
   excludedApps: ExcludedApp[];
   ignoredPasteboardTypes?: string[];
