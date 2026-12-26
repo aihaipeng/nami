@@ -487,7 +487,7 @@ pub fn image_dimensions_from_path(path: &std::path::Path) -> Result<(u32, u32), 
 }
 
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
-pub fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), String> {
+fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), String> {
     use std::os::fd::AsRawFd;
     let metadata = file.metadata().map_err(|_| "clipboard_image_invalid")?;
     if !metadata.is_file()
@@ -567,7 +567,7 @@ pub fn image_dimensions_from_bytes_or_path(
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
-pub fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), String> {
+fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), String> {
     let metadata = file.metadata().map_err(|_| "clipboard_image_invalid")?;
     if !metadata.is_file()
         || !(1..=nami::clipboard::MAX_IMAGE_BYTES as u64).contains(&metadata.len())

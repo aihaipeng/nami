@@ -259,17 +259,18 @@ mod selection_copy;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use selection_copy::*;
 mod image_metadata;
+// Cross-platform: `image_dimensions` is used by macOS, `portable-ui`, and cross-platform tests;
+// native Windows release paths use `image_dimensions_from_path`, `_from_bytes_or_path`, and `_from_verified_file`.
+#[cfg(any(test, not(target_os = "windows"), feature = "portable-ui"))]
+pub use image_metadata::image_dimensions;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows"),
     not(feature = "portable-ui")
 ))]
 pub use image_metadata::image_dimensions_from_path;
-// Cross-platform: `image_dimensions` and `image_dimensions_from_file` are used by macOS,
-// `portable-ui`, and cross-platform tests while native Windows release paths use `_from_path` / `_from_bytes_or_path`.
-#[allow(unused_imports)]
 pub use image_metadata::{
-    image_dimensions, image_dimensions_from_bytes_or_path, image_dimensions_from_file,
-    image_dimensions_from_verified_file, svg_dimensions_from_bytes,
+    image_dimensions_from_bytes_or_path, image_dimensions_from_verified_file,
+    svg_dimensions_from_bytes,
 };
 mod ocr;
 #[cfg(all(

@@ -316,13 +316,7 @@ fn probe_local_image(path: &Path, metadata: &std::fs::Metadata) -> Option<Probed
     clipboard::detect_web_raster_mime(magic)?;
     file.seek(SeekFrom::Start(0)).ok()?;
 
-    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-    let (width, height) = {
-        drop(file);
-        platform::image_dimensions_from_path(path).ok()?
-    };
-    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
-    let (width, height) = platform::image_dimensions_from_file(&file).ok()?;
+    let (width, height) = platform::image_dimensions_from_verified_file(file, path).ok()?;
     if u64::from(width) * u64::from(height) > clipboard::MAX_LOCAL_IMAGE_PIXELS {
         return None;
     }
