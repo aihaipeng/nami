@@ -1,6 +1,4 @@
-/** Unit tests for fast incremental Git hook planning and dirty-tree protection. */
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+/** Unit tests for strict Git hook planning and dirty-tree protection. */
 import { describe, expect, it } from 'vitest';
 import {
   planPreCommitCommands,
@@ -8,8 +6,6 @@ import {
   runPrePush,
   ZERO_SHA,
 } from '../../tools/git-hooks.ts';
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 describe('tools/git-hooks.ts', () => {
   it('pre-commit plans invariants and rustfmt only when Rust is staged', () => {
@@ -22,32 +18,35 @@ describe('tools/git-hooks.ts', () => {
     ]);
   });
 
-  it('pre-push plans incremental checks without local builds', () => {
-    const docsOnly = planPrePushCommands(['AGENTS.md'], { root: ROOT, windows: false });
+  it('pre-push plans full local quality gates per changed domain without release bundling', () => {
+    const docsOnly = planPrePushCommands(['AGENTS.md'], { windows: false });
     expect(docsOnly).toEqual([['npm', 'exec', '--', 'vitest', 'run', '--project', 'tooling']]);
 
-    const feCmds = planPrePushCommands(['src/settings/autoSave.ts', 'src/deleted-file.ts'], {
-      root: ROOT,
-      windows: false,
-    });
+    const feCmds = planPrePushCommands(['src/settings/autoSave.ts'], { windows: false });
     expect(feCmds).toEqual([
-      ['npm', 'exec', '--', 'vitest', 'run', '--project', 'tooling'],
-      ['npm', 'run', 'typecheck'],
-      ['npm', 'exec', '--', 'vitest', 'related', '--run', '--passWithNoTests', 'src/settings/autoSave.ts'],
+      ['npm', 'run', 'build'],
+      ['npm', 'test'],
     ]);
 
-    const rsCmds = planPrePushCommands(['src-tauri/src/windows.rs'], { root: ROOT, windows: false });
+    const rsCmds = planPrePushCommands(['src-tauri/src/windows.rs'], { windows: false });
     expect(rsCmds).toEqual([
       ['npm', 'exec', '--', 'vitest', 'run', '--project', 'tooling'],
       ['cargo', 'fmt', '--manifest-path', 'src-tauri/Cargo.toml', '--check'],
       ['cargo', 'clippy', '--manifest-path', 'src-tauri/Cargo.toml', '--all-targets', '--', '-D', 'warnings'],
+      ['cargo', 'clippy', '--manifest-path', 'src-tauri/Cargo.toml', '--all-targets', '--all-features', '--', '-D', 'warnings'],
+      ['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml'],
+      ['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--all-features'],
     ]);
 
-    const flat = [...feCmds, ...rsCmds].map((cmd) => cmd.join(' ')).join(' ');
-    expect(flat).not.toContain('vite build');
+    // Theme JSON feeds both Vite and src-tauri/build.rs, so both frontend and Rust gates run.
+    const themeCmds = planPrePushCommands(['src/themes/lunar.json'], { windows: false });
+    expect(themeCmds[0]).toEqual(['npm', 'run', 'build']);
+    expect(themeCmds[1]).toEqual(['npm', 'test']);
+    expect(themeCmds).toContainEqual(['cargo', 'test', '--manifest-path', 'src-tauri/Cargo.toml', '--all-features']);
+
+    const flat = [...feCmds, ...rsCmds, ...themeCmds].map((cmd) => cmd.join(' ')).join(' ');
     expect(flat).not.toContain('tauri build');
     expect(flat).not.toContain('build:app');
-    expect(flat).not.toContain('npm run build');
   });
 
   it('pre-push blocks dirty tracked files unless explicitly allowed', () => {
