@@ -259,14 +259,15 @@ mod selection_copy;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 pub use selection_copy::*;
 mod image_metadata;
-#[allow(unused_imports)]
-pub use image_metadata::image_dimensions;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows"),
     not(feature = "portable-ui")
 ))]
 pub use image_metadata::image_dimensions_from_path;
-pub use image_metadata::{image_dimensions_from_file, svg_dimensions_from_bytes};
+pub use image_metadata::{
+    image_dimensions, image_dimensions_from_bytes_or_path, image_dimensions_from_file,
+    image_dimensions_from_verified_file, svg_dimensions_from_bytes,
+};
 mod ocr;
 #[cfg(all(
     feature = "ui-tests",

@@ -435,6 +435,7 @@ fn prune_drag_exports_with_limits(
     let now = std::time::SystemTime::now();
     let mut survivors: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
     let mut total_bytes = 0u64;
+    let mut removed_any = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else {
@@ -448,26 +449,31 @@ fn prune_drag_exports_with_limits(
             .duration_since(modified)
             .is_ok_and(|age| age.as_secs() >= ttl_secs);
         if expired {
-            let _ = std::fs::remove_file(path);
+            if std::fs::remove_file(path).is_ok() {
+                removed_any = true;
+            }
         } else {
             let len = meta.len();
             total_bytes = total_bytes.saturating_add(len);
             survivors.push((modified, len, path));
         }
     }
-    if survivors.len() <= max_files && total_bytes <= max_bytes {
-        return;
+    if survivors.len() > max_files || total_bytes > max_bytes {
+        survivors.sort_by_key(|(modified, _, _)| *modified);
+        let mut remaining_files = survivors.len();
+        for (_, len, path) in survivors {
+            if remaining_files <= max_files && total_bytes <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                removed_any = true;
+                remaining_files = remaining_files.saturating_sub(1);
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
     }
-    survivors.sort_by_key(|(modified, _, _)| *modified);
-    let mut remaining_files = survivors.len();
-    for (_, len, path) in survivors {
-        if remaining_files <= max_files && total_bytes <= max_bytes {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            remaining_files = remaining_files.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(len);
-        }
+    if removed_any {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -566,6 +572,7 @@ fn prepare_drag_payload_with_status(
             );
             let target = directory.join(filename);
             std::fs::write(&target, png).map_err(|_| "clipboard_drag_failed")?;
+            crate::clipboard_preferences::mark_storage_disk_changed();
             Ok((
                 platform::DragItem::Files {
                     paths: vec![target.clone()],
@@ -1314,7 +1321,7 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                         let had_image =
                             matches!(capture.payload, platform::ClipboardPayload::Image { .. });
                         let mut index_job = Ok(None);
-                        let saved = persist_capture_with_blobs(
+                        let saved = persist_capture_with_meta(
                             &root,
                             blobs_dir.as_deref(),
                             capture,
@@ -1323,7 +1330,8 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                              representation,
                              formatting,
                              directory_paths,
-                             prepared_blobs| {
+                             prepared_blobs,
+                             image_meta| {
                                 let state = worker.state::<AppState>();
                                 if let Some(error) =
                                     nami::lock_or_recover(&state.storage_error).clone()
@@ -1347,6 +1355,14 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                     directory_paths,
                                     usable_blobs,
                                 )?;
+                                if let Some((width, height, bytes)) = image_meta {
+                                    let _ = db.clipboard_set_image_dimensions(
+                                        &persisted.id,
+                                        width,
+                                        height,
+                                        bytes,
+                                    );
+                                }
                                 // OCR lookup happens after commit; its failure must not trigger image cleanup.
                                 index_job = pending_image_index_meta(
                                     db,
@@ -1585,11 +1601,12 @@ pub(crate) async fn persist_screenshot_image_copy(
         source_app: Some(serde_json::json!({ "name": "Nami" })),
     };
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        persist_capture_with(
+        persist_capture_with_meta(
             &root,
+            None,
             capture,
             types,
-            |record, representation, formatting, directory_paths| {
+            |record, representation, formatting, directory_paths, _, image_meta| {
                 let state = worker.state::<AppState>();
                 if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
                     return Err(error);
@@ -1599,9 +1616,12 @@ pub(crate) async fn persist_screenshot_image_copy(
                 let persisted = db.clipboard_insert_capture_with_dirs(
                     record,
                     representation,
-                    formatting,
+                    formatting.as_ref(),
                     directory_paths,
                 )?;
+                if let Some((width, height, bytes)) = image_meta {
+                    let _ = db.clipboard_set_image_dimensions(&persisted.id, width, height, bytes);
+                }
                 if let Some(text) = ocr_text.as_deref().filter(|value| !value.trim().is_empty()) {
                     let _ = db.clipboard_index_image(&persisted.id, &persisted.fingerprint, text);
                 }
@@ -1631,24 +1651,28 @@ pub(crate) fn persist_capture(
     root: &Path,
     capture: platform::ClipboardCapture,
 ) -> Result<(), String> {
-    persist_capture_with(
+    persist_capture_with_meta(
         root,
+        None,
         capture,
         RecordingTypes::default(),
-        |record, representation, formatting, directory_paths| {
-            database
-                .clipboard_insert_capture_with_dirs(
-                    record,
-                    representation,
-                    formatting,
-                    directory_paths,
-                )
-                .map(|_| ())
+        |record, representation, formatting, directory_paths, _, image_meta| {
+            let saved = database.clipboard_insert_capture_with_dirs(
+                record,
+                representation,
+                formatting.as_ref(),
+                directory_paths,
+            )?;
+            if let Some((width, height, bytes)) = image_meta {
+                let _ = database.clipboard_set_image_dimensions(&saved.id, width, height, bytes);
+            }
+            Ok(())
         },
     )
     .map(|_| ())
 }
 
+#[cfg(test)]
 fn persist_capture_with(
     root: &Path,
     capture: platform::ClipboardCapture,
@@ -1660,17 +1684,18 @@ fn persist_capture_with(
         Option<&[String]>,
     ) -> Result<(), String>,
 ) -> Result<bool, String> {
-    persist_capture_with_blobs(
+    persist_capture_with_meta(
         root,
         None,
         capture,
         types,
-        |record, representation, formatting, directory_paths, _| {
+        |record, representation, formatting, directory_paths, _, _| {
             insert(record, representation, formatting.as_ref(), directory_paths)
         },
     )
 }
 
+#[cfg(test)]
 fn persist_capture_with_blobs(
     root: &Path,
     blob_root: Option<&Path>,
@@ -1684,8 +1709,42 @@ fn persist_capture_with_blobs(
         Option<&nami::database::PreparedExternalBlobs>,
     ) -> Result<(), String>,
 ) -> Result<bool, String> {
+    persist_capture_with_meta(
+        root,
+        blob_root,
+        capture,
+        types,
+        |record, representation, formatting, directory_paths, prepared_blobs, _| {
+            insert(
+                record,
+                representation,
+                formatting,
+                directory_paths,
+                prepared_blobs,
+            )
+        },
+    )
+}
+
+type CapturedImageMeta = (Option<u32>, Option<u32>, Option<u64>);
+
+fn persist_capture_with_meta(
+    root: &Path,
+    blob_root: Option<&Path>,
+    capture: platform::ClipboardCapture,
+    types: RecordingTypes,
+    insert: impl FnOnce(
+        &ClipboardRecord,
+        Option<&ClipboardFileRepresentation>,
+        Option<ClipboardTextFormatting>,
+        Option<&[String]>,
+        Option<&nami::database::PreparedExternalBlobs>,
+        Option<CapturedImageMeta>,
+    ) -> Result<(), String>,
+) -> Result<bool, String> {
     let mut created_image = None;
     let mut prepared_blobs = None;
+    let mut image_meta: Option<CapturedImageMeta> = None;
     let representation = None;
     let mut formatting = None;
     let mut directory_paths = None;
@@ -1738,11 +1797,17 @@ fn persist_capture_with_blobs(
                 (bytes, extension)
             };
             let fingerprint = clipboard::fingerprint("image", &bytes);
+            let image_size = u64::try_from(bytes.len()).ok().filter(|&len| len > 0);
             let (path, created) =
                 clipboard::store_image_with_hash_status(root, &bytes, &extension, &fingerprint)?;
             if created {
                 created_image = Some(path.clone());
             }
+            // Probe immutable dimensions outside the SQLite write transaction.
+            let dims =
+                platform::image_dimensions_from_bytes_or_path(&bytes, &root.join(&path)).ok();
+            let (width, height) = dims.map_or((None, None), |(w, h)| (Some(w), Some(h)));
+            image_meta = Some((width, height, image_size));
             ("image", String::new(), Some(path), fingerprint)
         }
     };
@@ -1768,6 +1833,7 @@ fn persist_capture_with_blobs(
         formatting,
         directory_paths.as_deref(),
         prepared_blobs.as_ref(),
+        image_meta,
     );
     if saved.is_err() {
         if let Some(prepared) = &prepared_blobs {
@@ -4205,8 +4271,11 @@ mod tests {
                 .set_modified(ts)
                 .unwrap();
         }
-        // Cap to max 3 files / 250 bytes -> should keep only the 2 newest files (200 bytes).
+        // Cap to max 3 files / 250 bytes -> should keep only the 2 newest files (200 bytes)
+        // and bump STORAGE_DISK_EPOCH.
+        let epoch_before = clipboard::storage_disk_epoch();
         prune_drag_exports_with_limits(&dir, 600, 3, 250);
+        assert!(clipboard::storage_disk_epoch() > epoch_before);
         let mut remaining: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -4214,6 +4283,40 @@ mod tests {
         remaining.sort();
         assert_eq!(remaining, vec!["export-3.png", "export-4.png"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_capture_stores_image_dimensions_and_bytes_in_image_meta() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_persist_img_meta_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let wide_png = include_bytes!("../../tests/fixtures/clipboard-wide.png");
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        persist_capture(
+            &mut db,
+            &root,
+            platform::ClipboardCapture {
+                version: 1,
+                payload: platform::ClipboardPayload::Image {
+                    bytes: wide_png.to_vec(),
+                    extension: "png".into(),
+                },
+                source_app: None,
+            },
+        )
+        .unwrap();
+        let page = db.clipboard_page("", false, None, 10).unwrap();
+        assert_eq!(page.records.len(), 1);
+        let (detail, _) = db
+            .clipboard_detail_with_source_id(&page.records[0].id)
+            .unwrap();
+        assert_eq!(detail.width, Some(2048));
+        assert_eq!(detail.height, Some(256));
+        assert_eq!(detail.size, Some(wide_png.len() as u64));
+        drop(db);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]

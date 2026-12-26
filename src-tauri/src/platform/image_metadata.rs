@@ -511,8 +511,15 @@ pub fn image_dimensions_from_file(file: &std::fs::File) -> Result<(u32, u32), St
     image_dimensions_from_path(std::path::Path::new(&path))
 }
 
+#[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+pub fn image_dimensions_from_verified_file(
+    file: std::fs::File,
+    _path: &std::path::Path,
+) -> Result<(u32, u32), String> {
+    image_dimensions_from_file(&file)
+}
+
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
-#[allow(dead_code)]
 pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     portable_image_dimensions(bytes)
 }
@@ -523,12 +530,40 @@ pub fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
 ))]
 pub fn image_dimensions_from_path(path: &std::path::Path) -> Result<(u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|_| "clipboard_image_invalid")?;
+    image_dimensions_from_verified_file(file, path)
+}
+
+#[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]
+pub fn image_dimensions_from_verified_file(
+    file: std::fs::File,
+    path: &std::path::Path,
+) -> Result<(u32, u32), String> {
     let header_result = image_dimensions_from_file(&file);
+    // Cross-platform: release the Win32 file handle before reopening via WIC.
+    drop(file);
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
     if header_result.is_err() && !nami::clipboard::is_svg_path(path) {
         return super::wic_image_dimensions_from_path(path);
     }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = path;
     header_result
+}
+
+pub fn image_dimensions_from_bytes_or_path(
+    bytes: &[u8],
+    path: &std::path::Path,
+) -> Result<(u32, u32), String> {
+    let dims = image_dimensions(bytes);
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if dims.is_err() && !nami::clipboard::is_svg_path(path) {
+        // Cross-platform: fall back directly to WIC via path for formats outside the
+        // portable parser (e.g. TIFF/HEIC) without reopening and re-reading 256 KiB.
+        return super::wic_image_dimensions_from_path(path);
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = path;
+    dims
 }
 
 #[cfg(any(not(target_os = "macos"), feature = "portable-ui"))]

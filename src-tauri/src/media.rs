@@ -557,6 +557,7 @@ fn write_cached_preview(directory: &Path, key: &str, bytes: &[u8], mime: &str) {
         if nami::replace_file_atomic(&temp, &target).is_err() {
             let _ = std::fs::remove_file(&temp);
         } else {
+            crate::clipboard_preferences::mark_storage_disk_changed();
             let count = THUMB_CACHE_WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count.is_multiple_of(THUMB_PRUNE_INTERVAL)
                 || bytes.len() >= THUMB_PRUNE_LARGE_WRITE_BYTES
@@ -616,6 +617,7 @@ fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
     };
     let mut files = Vec::new();
     let mut total_bytes = 0u64;
+    let mut removed_any = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(metadata) = entry.metadata() else {
@@ -632,8 +634,8 @@ fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
                 .ok()
                 .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                 .is_some_and(|age| age.as_secs() >= 60);
-            if stale {
-                let _ = std::fs::remove_file(path);
+            if stale && std::fs::remove_file(path).is_ok() {
+                removed_any = true;
             }
             continue;
         }
@@ -642,19 +644,22 @@ fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
         total_bytes = total_bytes.saturating_add(len);
         files.push((path, len, modified));
     }
-    if files.len() <= max_files && total_bytes <= max_bytes {
-        return;
+    if files.len() > max_files || total_bytes > max_bytes {
+        files.sort_by_key(|(_, _, modified)| *modified);
+        let mut remaining_files = files.len();
+        for (path, len, _) in files {
+            if remaining_files <= max_files && total_bytes <= max_bytes {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                removed_any = true;
+                remaining_files = remaining_files.saturating_sub(1);
+                total_bytes = total_bytes.saturating_sub(len);
+            }
+        }
     }
-    files.sort_by_key(|(_, _, modified)| *modified);
-    let mut remaining_files = files.len();
-    for (path, len, _) in files {
-        if remaining_files <= max_files && total_bytes <= max_bytes {
-            break;
-        }
-        if std::fs::remove_file(path).is_ok() {
-            remaining_files = remaining_files.saturating_sub(1);
-            total_bytes = total_bytes.saturating_sub(len);
-        }
+    if removed_any {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -698,6 +703,7 @@ pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths:
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
+    let mut removed_any = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -705,9 +711,13 @@ pub(crate) fn remove_thumbs_for_image_paths_in(directory: &Path, relative_paths:
             .strip_prefix("img_")
             .and_then(|rest| rest.split('_').next())
             .is_some_and(|hash| hashes.contains(hash))
+            && std::fs::remove_file(entry.path()).is_ok()
         {
-            let _ = std::fs::remove_file(entry.path());
+            removed_any = true;
         }
+    }
+    if removed_any {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -732,6 +742,7 @@ pub(crate) fn remove_file_thumbs_for_paths_in(directory: &Path, paths: &[PathBuf
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
+    let mut removed_any = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -739,9 +750,13 @@ pub(crate) fn remove_file_thumbs_for_paths_in(directory: &Path, paths: &[PathBuf
             .strip_prefix("file_")
             .and_then(|rest| rest.split('_').next())
             .is_some_and(|hash| hashes.contains(hash))
+            && std::fs::remove_file(entry.path()).is_ok()
         {
-            let _ = std::fs::remove_file(entry.path());
+            removed_any = true;
         }
+    }
+    if removed_any {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -794,11 +809,16 @@ pub(crate) fn remove_file_thumbs_in(directory: &Path) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
+    let mut removed_any = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("file_") {
-            let _ = std::fs::remove_file(entry.path());
+        if name.to_string_lossy().starts_with("file_") && std::fs::remove_file(entry.path()).is_ok()
+        {
+            removed_any = true;
         }
+    }
+    if removed_any {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -847,6 +867,9 @@ pub(crate) fn clear_dir_regular_files(directory: &Path) -> u64 {
                 removed_bytes = removed_bytes.saturating_add(meta.len());
             }
         }
+    }
+    if removed_bytes > 0 {
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
     removed_bytes
 }
@@ -915,10 +938,11 @@ fn prune_stale_caches_in(
     );
     let (drag_removed, drag_bytes) =
         prune_expired_files(&cache_root.join("drag-exports"), drag_max_age);
-    (
-        thumb_removed + drag_removed,
-        thumb_bytes.saturating_add(drag_bytes),
-    )
+    let total_removed = thumb_removed + drag_removed;
+    if total_removed > 0 {
+        crate::clipboard_preferences::mark_storage_disk_changed();
+    }
+    (total_removed, thumb_bytes.saturating_add(drag_bytes))
 }
 
 fn prune_unreferenced_thumbs(
@@ -2104,6 +2128,10 @@ pub(crate) fn handle_uri_scheme_request(
             MediaRoute::Favicon { host } => {
                 if !effective_link_preview_enabled(&app) {
                     empty_response(404)
+                } else if let Some((bytes, mime)) =
+                    crate::link_preview::lookup_cached_favicon_memory(&app, &host)
+                {
+                    image_response(bytes, mime, "private, max-age=3600")
                 } else {
                     match non_image_media_semaphore().acquire().await {
                         Ok(_permit) => {

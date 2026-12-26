@@ -59,6 +59,7 @@ fn main() {
             "clipboard_file_text_paste",
             "clipboard_image_qr_codes",
             "clipboard_image_text_extract",
+            "clipboard_image_palette_set",
             "clipboard_image_enlarge",
             "clipboard_data_image_enlarge",
             "clipboard_data_image_copy",

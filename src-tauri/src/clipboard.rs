@@ -551,6 +551,8 @@ pub struct ClipboardDetail {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_palette: Option<Vec<String>>,
     pub character_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_index_status: Option<&'static str>,
@@ -2011,7 +2013,57 @@ fn store_image_with_validated_hash(
     })();
     let _ = std::fs::remove_file(&temporary);
     let created = result?;
+    if created {
+        mark_storage_disk_changed();
+    }
     Ok((relative, created))
+}
+
+static STORAGE_DISK_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Increments the process-wide storage disk mutation counter so cached storage usage
+/// snapshots invalidate whenever stored images, external blobs, or rebuildable cache files change.
+pub fn mark_storage_disk_changed() {
+    STORAGE_DISK_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub fn storage_disk_epoch() -> u64 {
+    STORAGE_DISK_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub const MAX_IMAGE_PALETTE_COLORS: usize = 5;
+
+pub fn validate_image_palette(palette: &[String]) -> Result<Vec<String>, String> {
+    if palette.is_empty() || palette.len() > MAX_IMAGE_PALETTE_COLORS {
+        return Err("invalid_argument".into());
+    }
+    let mut normalized = Vec::with_capacity(palette.len());
+    for raw in palette {
+        let bytes = raw.as_bytes();
+        if bytes.len() != 7 || bytes[0] != b'#' || !bytes[1..].iter().all(u8::is_ascii_hexdigit) {
+            return Err("invalid_argument".into());
+        }
+        let hex = raw.to_ascii_uppercase();
+        if !normalized.contains(&hex) {
+            normalized.push(hex);
+        }
+    }
+    Ok(normalized)
+}
+
+/// Lightweight metadata check for an immutable stored clipboard image without reading
+/// its full content. Verifies path format, rejects symlinks along the path, and returns
+/// the regular file byte length when valid and within `MAX_IMAGE_BYTES`.
+pub fn stat_stored_image_len(root: &Path, relative: &str) -> Option<u64> {
+    if !valid_image_name(relative) || reject_symlinks(root, relative).is_err() {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(root.join(relative)).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    (len > 0 && len <= MAX_IMAGE_BYTES as u64).then_some(len)
 }
 
 pub fn verified_image_path(root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
@@ -2082,7 +2134,10 @@ pub fn remove_image(root: &Path, relative: &str) -> Result<(), String> {
     }
     reject_symlinks(root, relative)?;
     match std::fs::remove_file(root.join(relative)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            mark_storage_disk_changed();
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("storage_unavailable".into()),
     }
@@ -2151,6 +2206,9 @@ pub fn store_blob_with_status(root: &Path, bytes: &[u8]) -> Result<(String, bool
     })();
     let _ = std::fs::remove_file(&temporary);
     let created = result?;
+    if created {
+        mark_storage_disk_changed();
+    }
     Ok((relative, created))
 }
 
@@ -2252,7 +2310,10 @@ pub fn remove_blob(root: &Path, relative: &str) -> Result<(), String> {
     }
     reject_symlinks(root, relative)?;
     match std::fs::remove_file(root.join(relative)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            mark_storage_disk_changed();
+            Ok(())
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("storage_unavailable".into()),
     }
@@ -3466,6 +3527,84 @@ mod file_display_tests {
             extract_plain_text_from_html(html.as_bytes()),
             Some("&aaaaaaaaaaaaaa中文\n&中文".into())
         );
+    }
+
+    #[test]
+    fn validate_image_palette_rejects_empty_and_normalizes_valid_hex() {
+        assert_eq!(validate_image_palette(&[]).unwrap_err(), "invalid_argument");
+        assert_eq!(
+            validate_image_palette(&["#12345".into()]).unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            validate_image_palette(&["1234567".into()]).unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            validate_image_palette(&["#GGGGGG".into()]).unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            validate_image_palette(&[
+                "#000001".into(),
+                "#000002".into(),
+                "#000003".into(),
+                "#000004".into(),
+                "#000005".into(),
+                "#000006".into(),
+            ])
+            .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            validate_image_palette(&["#1e293b".into(), "#38bdf8".into(), "#1E293B".into()])
+                .unwrap(),
+            vec!["#1E293B".to_string(), "#38BDF8".to_string()]
+        );
+    }
+
+    #[test]
+    fn stat_stored_image_len_enforces_path_size_and_symlink_guards() {
+        let root = std::env::temp_dir().join(format!(
+            "nami_stat_stored_img_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let valid_png = b"\x89PNG\r\n\x1a\n12345678";
+        let relative = store_image(&root, valid_png, "png").unwrap();
+        assert_eq!(
+            stat_stored_image_len(&root, &relative),
+            Some(valid_png.len() as u64)
+        );
+        // Reject path traversal and malformed relative paths.
+        assert_eq!(stat_stored_image_len(&root, "../escape.png"), None);
+        assert_eq!(stat_stored_image_len(&root, "not-origin/a.png"), None);
+
+        // Reject 0-byte stored image file.
+        let disk_path = root.join(&relative);
+        std::fs::write(&disk_path, b"").unwrap();
+        assert_eq!(stat_stored_image_len(&root, &relative), None);
+
+        // Reject file exceeding MAX_IMAGE_BYTES.
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&disk_path)
+            .unwrap();
+        file.set_len(MAX_IMAGE_BYTES as u64 + 1).unwrap();
+        drop(file);
+        assert_eq!(stat_stored_image_len(&root, &relative), None);
+
+        // Reject symlinked stored image target on Unix.
+        #[cfg(unix)]
+        {
+            let target = root.join("outside.png");
+            std::fs::write(&target, valid_png).unwrap();
+            std::fs::remove_file(&disk_path).unwrap();
+            std::os::unix::fs::symlink(&target, &disk_path).unwrap();
+            assert_eq!(stat_stored_image_len(&root, &relative), None);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "windows")]

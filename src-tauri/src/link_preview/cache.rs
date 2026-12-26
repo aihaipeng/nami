@@ -13,6 +13,7 @@ use super::{
 ))]
 use super::{FAVICON_TARGET_PIXELS, MAX_PORTABLE_IMAGE_BYTES};
 use crate::{media, platform::LinkPreviewImageKind};
+use nami::sieve_cache::SieveCache;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -20,7 +21,10 @@ use std::{
     collections::HashSet,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Mutex, OnceLock,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
@@ -32,6 +36,145 @@ static LINK_PREVIEW_PRUNE_RUNNING: AtomicBool = AtomicBool::new(false);
 static LEGACY_FAVICON_PRUNED: AtomicBool = AtomicBool::new(false);
 const MAX_META_FILE_BYTES: usize = 64 * 1024;
 const ORPHAN_SCAN_PRUNE_INTERVAL: usize = 8;
+
+const MAX_META_MEMORY_CACHE_ENTRIES: usize = 64;
+const MAX_META_MEMORY_CACHE_BYTES: usize = 256 * 1024;
+const MAX_FAVICON_MEMORY_CACHE_ENTRIES: usize = 128;
+const MAX_FAVICON_MEMORY_CACHE_BYTES: usize = 512 * 1024;
+const META_MEMORY_ENTRY_OVERHEAD: usize = 192;
+
+struct GenerationalSieveCache<K, V> {
+    inner: Mutex<SieveCache<K, V>>,
+    max_bytes: usize,
+    generation: AtomicU64,
+}
+
+impl<K, V> GenerationalSieveCache<K, V>
+where
+    K: Eq,
+{
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            inner: Mutex::new(SieveCache::new(max_entries, Some(max_bytes))),
+            max_bytes,
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn get_cloned<Q>(&self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + ?Sized,
+        V: Clone,
+    {
+        nami::lock_or_recover(&self.inner).get_cloned(key)
+    }
+
+    fn insert_if_gen(
+        &self,
+        key: K,
+        bytes: usize,
+        expected_gen: u64,
+        build: impl FnOnce() -> V,
+    ) -> bool {
+        if bytes > self.max_bytes {
+            return false;
+        }
+        let mut cache = nami::lock_or_recover(&self.inner);
+        if self.generation.load(Ordering::Acquire) != expected_gen {
+            return false;
+        }
+        cache.insert(key, build(), bytes, None)
+    }
+
+    fn remove<Q>(&self, key: &Q) -> u64
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + ?Sized,
+    {
+        let mut cache = nami::lock_or_recover(&self.inner);
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        cache.remove(key);
+        next
+    }
+
+    fn retain(&self, keep: impl FnMut(&K, &V) -> bool) {
+        let mut cache = nami::lock_or_recover(&self.inner);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        cache.retain(keep);
+    }
+
+    fn clear(&self) {
+        let mut cache = nami::lock_or_recover(&self.inner);
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        cache.clear();
+    }
+}
+
+type CachedFaviconBytes = (Vec<u8>, &'static str);
+
+static META_MEMORY_CACHE: OnceLock<GenerationalSieveCache<PathBuf, CachedMeta>> = OnceLock::new();
+static FAVICON_MEMORY_CACHE: OnceLock<GenerationalSieveCache<PathBuf, CachedFaviconBytes>> =
+    OnceLock::new();
+
+fn meta_memory_cache() -> &'static GenerationalSieveCache<PathBuf, CachedMeta> {
+    META_MEMORY_CACHE.get_or_init(|| {
+        GenerationalSieveCache::new(MAX_META_MEMORY_CACHE_ENTRIES, MAX_META_MEMORY_CACHE_BYTES)
+    })
+}
+
+fn favicon_memory_cache() -> &'static GenerationalSieveCache<PathBuf, CachedFaviconBytes> {
+    FAVICON_MEMORY_CACHE.get_or_init(|| {
+        GenerationalSieveCache::new(
+            MAX_FAVICON_MEMORY_CACHE_ENTRIES,
+            MAX_FAVICON_MEMORY_CACHE_BYTES,
+        )
+    })
+}
+
+fn estimate_cached_meta_bytes(path: &Path, meta: &CachedMeta) -> usize {
+    let candidates_bytes: usize = meta
+        .pending_image_candidates
+        .iter()
+        .map(|candidate| 24 + candidate.url.len())
+        .sum();
+    let validator_bytes = meta
+        .validator
+        .as_ref()
+        .map_or(0, |validator| match validator {
+            super::http::PageValidator::Etag(value)
+            | super::http::PageValidator::Modified(value) => 24 + value.len(),
+        });
+    META_MEMORY_ENTRY_OVERHEAD
+        + path.as_os_str().len()
+        + meta.title.as_deref().map_or(0, str::len)
+        + meta.final_url.as_deref().map_or(0, str::len)
+        + meta.image_hash.as_deref().map_or(0, str::len)
+        + meta.resolved_url.as_deref().map_or(0, str::len)
+        + candidates_bytes
+        + validator_bytes
+}
+
+fn estimate_favicon_bytes(path: &Path, bytes: &[u8]) -> usize {
+    bytes
+        .len()
+        .saturating_add(path.as_os_str().len())
+        .saturating_add(64)
+}
+
+pub(super) fn clear_memory_caches() {
+    meta_memory_cache().clear();
+    favicon_memory_cache().clear();
+}
+
+pub(super) fn clear_memory_caches_under(root: &Path) {
+    meta_memory_cache().retain(|key, _| !key.starts_with(root));
+    favicon_memory_cache().retain(|key, _| !key.starts_with(root));
+}
 
 pub(crate) fn take_cache_dirty() -> bool {
     LINK_PREVIEW_CACHE_DIRTY.swap(false, Ordering::AcqRel)
@@ -317,20 +460,37 @@ pub(super) fn normalize_downloaded_image(
     }
 }
 
-pub(super) fn write_atomic_file(
+fn write_atomic_file_with_gen(
     directory: &Path,
     filename: &str,
     bytes: &[u8],
-) -> std::io::Result<()> {
+) -> std::io::Result<Option<u64>> {
     ensure_private_dir(directory)?;
     let target = directory.join(filename);
     let temp = directory.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let result =
         std::fs::write(&temp, bytes).and_then(|()| nami::replace_file_atomic(&temp, &target));
-    if result.is_err() {
+    if let Err(error) = result {
         let _ = std::fs::remove_file(&temp);
+        return Err(error);
     }
-    result
+    let next_gen = if filename.ends_with(".json") {
+        Some(meta_memory_cache().remove(&target))
+    } else if filename.ends_with(FAVICON_CACHE_SUFFIX) {
+        Some(favicon_memory_cache().remove(&target))
+    } else {
+        None
+    };
+    Ok(next_gen)
+}
+
+#[cfg(test)]
+pub(super) fn write_atomic_file(
+    directory: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    write_atomic_file_with_gen(directory, filename, bytes).map(|_| ())
 }
 
 pub(super) fn maybe_schedule_throttled_prune(root: &Path) {
@@ -364,7 +524,15 @@ pub(super) fn maybe_schedule_throttled_prune(root: &Path) {
 
 pub(super) fn read_cached_meta(root: &Path, url_hash: &str) -> Option<CachedMeta> {
     let path = root.join("meta").join(format!("{url_hash}.json"));
-    read_meta_file(&path).ok().flatten()
+    let cache = meta_memory_cache();
+    if let Some(cached) = cache.get_cloned(&path) {
+        return Some(cached);
+    }
+    let generation = cache.generation();
+    let parsed = read_meta_file(&path).ok().flatten()?;
+    let bytes = estimate_cached_meta_bytes(&path, &parsed);
+    cache.insert_if_gen(path, bytes, generation, || parsed.clone());
+    Some(parsed)
 }
 
 fn read_meta_file(path: &Path) -> std::io::Result<Option<CachedMeta>> {
@@ -384,11 +552,19 @@ fn read_meta_file(path: &Path) -> std::io::Result<Option<CachedMeta>> {
 
 pub(super) fn write_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
-        if bytes.len() <= MAX_META_FILE_BYTES
-            && write_atomic_file(&root.join("meta"), &format!("{url_hash}.json"), &bytes).is_ok()
-        {
-            LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
-            maybe_schedule_throttled_prune(root);
+        let meta_dir = root.join("meta");
+        let filename = format!("{url_hash}.json");
+        if bytes.len() <= MAX_META_FILE_BYTES {
+            if let Ok(next_gen) = write_atomic_file_with_gen(&meta_dir, &filename, &bytes) {
+                if let Some(generation) = next_gen {
+                    let target = meta_dir.join(&filename);
+                    let est = estimate_cached_meta_bytes(&target, meta);
+                    meta_memory_cache().insert_if_gen(target, est, generation, || meta.clone());
+                }
+                LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+                crate::clipboard_preferences::mark_storage_disk_changed();
+                maybe_schedule_throttled_prune(root);
+            }
         }
     }
 }
@@ -427,18 +603,27 @@ pub(super) async fn write_cached_asset(
     ticket: &super::CacheTicket,
 ) -> bool {
     let ticket = ticket.clone();
+    let is_favicon = subdir == "favicons" && filename.ends_with(FAVICON_CACHE_SUFFIX);
     let dir = root.join(subdir);
     let root_for_prune = root.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let Some(_guard) = ticket.commit() else {
             return false;
         };
-        let ok = write_atomic_file(&dir, &filename, &bytes).is_ok();
-        if ok {
-            LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
-            maybe_schedule_throttled_prune(&root_for_prune);
+        let Ok(next_gen) = write_atomic_file_with_gen(&dir, &filename, &bytes) else {
+            return false;
+        };
+        if is_favicon {
+            if let (Some(generation), Some(mime)) = (next_gen, detect_raster_mime(&bytes)) {
+                let target = dir.join(&filename);
+                let est = estimate_favicon_bytes(&target, &bytes);
+                favicon_memory_cache().insert_if_gen(target, est, generation, || (bytes, mime));
+            }
         }
-        ok
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        crate::clipboard_preferences::mark_storage_disk_changed();
+        maybe_schedule_throttled_prune(&root_for_prune);
+        true
     })
     .await
     .unwrap_or(false)
@@ -471,14 +656,43 @@ pub(super) fn favicon_cache_filename(hash: &str) -> String {
     format!("{hash}{FAVICON_CACHE_SUFFIX}")
 }
 
+fn favicon_cache_path(root: &Path, raw_host: &str) -> Option<PathBuf> {
+    let canonical = canonical_favicon_host(raw_host)?;
+    let hash = favicon_hash_for_canonical(&canonical);
+    Some(root.join("favicons").join(favicon_cache_filename(&hash)))
+}
+
+pub(crate) fn lookup_cached_favicon_memory(
+    app: &AppHandle,
+    raw_host: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let root = cache_root(app)?;
+    let path = favicon_cache_path(&root, raw_host)?;
+    favicon_memory_cache().get_cloned(&path)
+}
+
+pub(super) fn read_cached_favicon_in(
+    root: &Path,
+    raw_host: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    let path = favicon_cache_path(root, raw_host)?;
+    let cache = favicon_memory_cache();
+    if let Some(hit) = cache.get_cloned(&path) {
+        return Some(hit);
+    }
+    let generation = cache.generation();
+    let (bytes, mime) = read_cached_image_file(&path)?;
+    let est = estimate_favicon_bytes(&path, &bytes);
+    cache.insert_if_gen(path, est, generation, || (bytes.clone(), mime));
+    Some((bytes, mime))
+}
+
 pub(crate) fn read_cached_favicon(
     app: &AppHandle,
     raw_host: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
-    let canonical = canonical_favicon_host(raw_host)?;
     let root = cache_root(app)?;
-    let hash = favicon_hash_for_canonical(&canonical);
-    read_cached_image_file(&root.join("favicons").join(favicon_cache_filename(&hash)))
+    read_cached_favicon_in(&root, raw_host)
 }
 
 pub(crate) fn read_cached_preview_image(
@@ -633,6 +847,7 @@ pub(super) fn spawn_one_time_favicon_cleanup(root: &Path) {
             let (legacy_removed, _) = prune_legacy_favicon_files(&favicons_dir);
             if legacy_removed > 0 {
                 LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+                crate::clipboard_preferences::mark_storage_disk_changed();
             }
         });
     }
@@ -681,8 +896,12 @@ pub(super) fn purge_deleted_link_caches_in(
     overflowed: bool,
 ) {
     // Bookmark deletion can only pass the target list, with an empty entry on overflow.
+    // Delete on disk BEFORE evicting L2 memory so concurrent readers cannot resurrect deleted files.
     if overflowed || removed_links.iter().any(String::is_empty) {
-        if media::clear_dir_regular_files(&root.join("meta")) > 0 {
+        let meta_dir = root.join("meta");
+        let cleared = media::clear_dir_regular_files(&meta_dir);
+        meta_memory_cache().retain(|key, _| !key.starts_with(&meta_dir));
+        if cleared > 0 {
             LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
         }
         return;
@@ -712,12 +931,17 @@ pub(super) fn purge_deleted_link_caches_in(
                     .and_then(|stem| stem.to_str())
                     .is_some_and(|stem| targets.contains(stem))
             {
-                removed |= std::fs::remove_file(entry.path()).is_ok();
+                let entry_path = entry.path();
+                removed |= std::fs::remove_file(&entry_path).is_ok();
+                if bucket == "meta" {
+                    meta_memory_cache().remove(&entry_path);
+                }
             }
         }
     }
     if removed {
         LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -737,11 +961,14 @@ pub(super) fn remove_detail_cache_for_text_in(root: &Path, text: &str) {
     // so deleting one record never breaks sibling records referencing the same cover image.
     let mut removed = false;
     for hash in detail_cache_hashes(text) {
-        removed |= std::fs::remove_file(root.join("meta").join(format!("{hash}.json"))).is_ok();
+        let meta_path = root.join("meta").join(format!("{hash}.json"));
+        removed |= std::fs::remove_file(&meta_path).is_ok();
+        meta_memory_cache().remove(&meta_path);
         removed |= std::fs::remove_file(root.join("images").join(format!("{hash}.png"))).is_ok();
     }
     if removed {
         LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
 
@@ -816,7 +1043,16 @@ impl CacheBucket {
                 if remaining_files <= max_files && self.bytes <= max_bytes {
                     break;
                 }
-                if std::fs::remove_file(path).is_ok() {
+                if std::fs::remove_file(&path).is_ok() {
+                    if path.extension().is_some_and(|ext| ext == "json") {
+                        meta_memory_cache().remove(&path);
+                    } else if path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(FAVICON_CACHE_SUFFIX))
+                    {
+                        favicon_memory_cache().remove(&path);
+                    }
                     self.removed += 1;
                     self.removed_bytes = self.removed_bytes.saturating_add(size);
                     remaining_files -= 1;
@@ -929,8 +1165,12 @@ pub(super) fn prune_caches_in_with_ages(
         }
     }
     let (i_count, i_bytes) = images.trim(MAX_IMAGE_CACHE_FILES, MAX_IMAGE_CACHE_BYTES);
+    let total_removed = m_count + f_count + i_count;
+    if total_removed > 0 {
+        crate::clipboard_preferences::mark_storage_disk_changed();
+    }
     (
-        m_count + f_count + i_count,
+        total_removed,
         m_bytes.saturating_add(f_bytes).saturating_add(i_bytes),
     )
 }
@@ -960,6 +1200,7 @@ mod tests {
 
     impl Drop for TempRoot {
         fn drop(&mut self) {
+            clear_memory_caches_under(&self.0);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -1057,5 +1298,146 @@ mod tests {
         assert_eq!(result, (1, 5));
         assert!(!preview_image_file_exists(&root.0, &orphan));
         assert!(preview_image_file_exists(&root.0, &retained));
+    }
+
+    #[test]
+    fn generational_sieve_cache_rejects_stale_fill_and_oversized_entries() {
+        let cache: GenerationalSieveCache<String, String> = GenerationalSieveCache::new(4, 32);
+        let gen0 = cache.generation();
+        assert!(cache.insert_if_gen("a".into(), 16, gen0, || "alpha".into()));
+        assert_eq!(cache.get_cloned("a").as_deref(), Some("alpha"));
+
+        // Oversized entry is rejected without invoking the builder closure or evicting existing items.
+        let mut built = false;
+        assert!(!cache.insert_if_gen("huge".into(), 64, gen0, || {
+            built = true;
+            "x".repeat(64)
+        }));
+        assert!(!built);
+        assert_eq!(cache.get_cloned("a").as_deref(), Some("alpha"));
+
+        // Stale generation (after concurrent removal/clear) skips insert cleanly.
+        let gen1 = cache.remove("a");
+        assert!(gen1 > gen0);
+        assert!(!cache.insert_if_gen("a".into(), 16, gen0, || "resurrected".into()));
+        assert_eq!(cache.get_cloned("a"), None);
+        assert!(cache.insert_if_gen("a".into(), 16, gen1, || "fresh".into()));
+        assert_eq!(cache.get_cloned("a").as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn meta_memory_cache_serves_hot_reads_and_invalidates_on_delete_overwrite_or_clear() {
+        let root = TempRoot::new();
+        let url = "https://example.com/cached-meta";
+        let hash = meta_url_hash(&Url::parse(url).unwrap());
+        let disk_path = root.0.join("meta").join(format!("{hash}.json"));
+        let meta = CachedMeta {
+            version: META_CACHE_VERSION,
+            title: Some("Hot Title".into()),
+            fetched_at_secs: 1_700_000_000,
+            ..CachedMeta::default()
+        };
+        write_cached_meta(&root.0, &hash, &meta);
+        assert_eq!(
+            meta_memory_cache()
+                .get_cloned(&disk_path)
+                .and_then(|m| m.title),
+            Some("Hot Title".into())
+        );
+        // Remove the disk file directly (bypassing cache helpers) to prove read_cached_meta
+        // genuinely serves from L2 RAM rather than falling back to disk.
+        std::fs::remove_file(&disk_path).unwrap();
+        assert_eq!(
+            read_cached_meta(&root.0, &hash).and_then(|m| m.title),
+            Some("Hot Title".into())
+        );
+
+        // Overwriting the backing file via write_atomic_file invalidates the previous cached entry.
+        let updated = CachedMeta {
+            title: Some("Updated Title".into()),
+            ..meta.clone()
+        };
+        write_atomic_file(
+            &root.0.join("meta"),
+            &format!("{hash}.json"),
+            &serde_json::to_vec(&updated).unwrap(),
+        )
+        .unwrap();
+        assert!(meta_memory_cache().get_cloned(&disk_path).is_none());
+        assert_eq!(
+            read_cached_meta(&root.0, &hash).and_then(|m| m.title),
+            Some("Updated Title".into())
+        );
+        assert_eq!(
+            meta_memory_cache()
+                .get_cloned(&disk_path)
+                .and_then(|m| m.title),
+            Some("Updated Title".into())
+        );
+
+        // Targeted record deletion removes both disk and memory entries.
+        remove_detail_cache_for_text_in(&root.0, url);
+        assert!(meta_memory_cache().get_cloned(&disk_path).is_none());
+        assert!(read_cached_meta(&root.0, &hash).is_none());
+
+        // Re-seed and verify overflow purge clears all entries under this root's meta dir.
+        write_cached_meta(&root.0, &hash, &meta);
+        assert!(meta_memory_cache().get_cloned(&disk_path).is_some());
+        purge_deleted_link_caches_in(&root.0, &[], true);
+        assert!(meta_memory_cache().get_cloned(&disk_path).is_none());
+        assert!(read_cached_meta(&root.0, &hash).is_none());
+    }
+
+    #[test]
+    fn favicon_memory_cache_populates_on_cold_read_and_evicts_on_trim_or_clear() {
+        let root = TempRoot::new();
+        let host = "cache-test.example.com";
+        let hash = favicon_hash(host).unwrap();
+        let fav_dir = root.0.join("favicons");
+        let filename = favicon_cache_filename(&hash);
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
+        let disk_path = fav_dir.join(&filename);
+        write_atomic_file_with_gen(&fav_dir, &filename, png).unwrap();
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
+
+        // Cold read from disk populates FAVICON_MEMORY_CACHE.
+        let (cold_bytes, cold_mime) = read_cached_favicon_in(&root.0, host).unwrap();
+        assert_eq!(cold_bytes, png);
+        assert_eq!(cold_mime, "image/png");
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_some());
+
+        // Deleting the file directly proves subsequent read_cached_favicon_in serves from L2 RAM.
+        std::fs::remove_file(&disk_path).unwrap();
+        let (hot_bytes, hot_mime) = read_cached_favicon_in(&root.0, host).unwrap();
+        assert_eq!(hot_bytes, png);
+        assert_eq!(hot_mime, "image/png");
+
+        // Re-write and verify bucket trim removes both disk and memory entries.
+        write_atomic_file_with_gen(&fav_dir, &filename, png).unwrap();
+        assert!(read_cached_favicon_in(&root.0, host).is_some());
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_some());
+        let (removed, _) = prune_bucket(&fav_dir, 0, 0, Duration::ZERO, None, Duration::ZERO);
+        assert_eq!(removed, 1);
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
+        assert!(read_cached_favicon_in(&root.0, host).is_none());
+
+        // Scoped clear evicts entries under this root cleanly.
+        write_atomic_file_with_gen(&fav_dir, &filename, png).unwrap();
+        assert!(read_cached_favicon_in(&root.0, host).is_some());
+        clear_memory_caches_under(&root.0);
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
+
+        // Runtime clear_memory_status and clear_all_caches also evict memory cache entries.
+        let runtime = crate::link_preview::LinkPreviewRuntime::default();
+        assert!(read_cached_favicon_in(&root.0, host).is_some());
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_some());
+        runtime.clear_memory_status();
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
+
+        assert!(read_cached_favicon_in(&root.0, host).is_some());
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_some());
+        runtime.clear_all_caches(Some(&root.0));
+        assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
+        assert!(read_cached_favicon_in(&root.0, host).is_none());
     }
 }

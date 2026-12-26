@@ -22,7 +22,7 @@ use std::{
 };
 
 const APPLICATION_ID: i64 = 0x4E414D49;
-const VERSION: i64 = 27;
+const VERSION: i64 = 28;
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;
 const PREPARED_STATEMENT_CACHE_CAPACITY: usize = 64;
 const COUNT_CACHE_CAPACITY: usize = 16;
@@ -73,6 +73,7 @@ pub(crate) struct SchemaFlags {
     pub(crate) has_record_bookmarks: bool,
     pub(crate) has_external_blobs: bool,
     pub(crate) has_padded_folded: bool,
+    pub(crate) has_image_meta: bool,
 }
 
 pub struct HistoryDatabase {
@@ -371,6 +372,13 @@ impl SqliteCompactPolicy {
     };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageChangeStamp {
+    pub read_only: bool,
+    pub data_version: i64,
+    pub freelist_bytes: u64,
+}
+
 impl HistoryDatabase {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut connection = Connection::open(path).map_err(storage_error)?;
@@ -550,6 +558,9 @@ impl HistoryDatabase {
         }
         if version < 27 {
             clipboard::migrate_v27(&mut connection)?;
+        }
+        if version < 28 {
+            clipboard::migrate_v28(&mut connection)?;
         }
         if version < VERSION {
             ensure_incremental_auto_vacuum(&connection, path != Path::new(":memory:"));
@@ -740,6 +751,19 @@ impl HistoryDatabase {
         Ok(freelist_count.saturating_mul(page_size))
     }
 
+    pub fn storage_change_stamp(&self) -> Result<StorageChangeStamp, String> {
+        let data_version = if self.read_only {
+            self.read_data_version()?
+        } else {
+            self.connection.total_changes() as i64
+        };
+        Ok(StorageChangeStamp {
+            read_only: self.read_only,
+            data_version,
+            freelist_bytes: self.sqlite_freelist_bytes()?,
+        })
+    }
+
     pub fn compact_if_needed(&mut self, policy: SqliteCompactPolicy) -> Result<u64, String> {
         if !policy.truncate_wal_when_clean {
             let deadline = std::time::Instant::now() + Duration::from_millis(8);
@@ -895,6 +919,7 @@ impl HistoryDatabase {
                 "clipboard_contents",
                 "text_blob_path",
             )?,
+            has_image_meta: clipboard::has_table(connection, "clipboard_image_meta")?,
         })
     }
 
@@ -2478,5 +2503,153 @@ mod tests {
         assert!(
             clipboard::has_index(&db.connection, "clipboard_image_filter_favorites_order").unwrap()
         );
+    }
+
+    #[test]
+    fn migrate_v28_creates_image_meta_and_persists_dimensions_and_palette_with_cascade() {
+        let fixture = Fixture::new();
+        {
+            let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+            let image = crate::clipboard::ClipboardRecord {
+                id: "img-v28".into(),
+                kind: "image".into(),
+                text: String::new(),
+                date: "2026-12-27T00:00:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: Some("origin/aa/fake.png".into()),
+                fingerprint: "img-v28-fp".into(),
+            };
+            db.clipboard_insert(&image).unwrap();
+            let text = crate::clipboard::ClipboardRecord {
+                id: "txt-v28".into(),
+                kind: "text".into(),
+                text: "plain".into(),
+                date: "2026-12-27T00:00:01Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app: None,
+                image_path: None,
+                fingerprint: "txt-v28-fp".into(),
+            };
+            db.clipboard_insert(&text).unwrap();
+
+            // Simulate a v27 database before v28 migration.
+            db.connection
+                .execute_batch("DROP TABLE clipboard_image_meta; PRAGMA user_version = 27;")
+                .unwrap();
+        }
+
+        // Read-only connection against pre-v28 DB degrades safely without clipboard_image_meta.
+        {
+            let ro = HistoryDatabase::open_read_only(&fixture.0).unwrap();
+            assert!(!ro.schema_flags().unwrap().has_image_meta);
+            let (detail, _) = ro.clipboard_detail_with_source_id("img-v28").unwrap();
+            assert_eq!(detail.width, None);
+            assert_eq!(detail.height, None);
+            assert_eq!(detail.size, None);
+            assert_eq!(detail.image_palette, None);
+        }
+
+        // Re-opening writable upgrades cleanly to v28.
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        let user_version: i64 = db
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(user_version, VERSION);
+        assert!(db.schema_flags().unwrap().has_image_meta);
+
+        // Text records are ignored by image meta setters.
+        assert!(!db
+            .clipboard_set_image_dimensions("txt-v28", Some(100), Some(100), Some(2048))
+            .unwrap());
+        assert!(!db
+            .clipboard_set_image_palette("txt-v28", &["#112233".into()])
+            .unwrap());
+
+        // Missing record IDs return Ok(false) cleanly.
+        assert!(!db
+            .clipboard_set_image_dimensions("missing-id", Some(100), Some(100), Some(2048))
+            .unwrap());
+        assert!(!db
+            .clipboard_set_image_palette("missing-id", &["#112233".into()])
+            .unwrap());
+
+        // Invalid palettes (including empty) are rejected before touching the database.
+        assert_eq!(
+            db.clipboard_set_image_palette("img-v28", &[]).unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_set_image_palette("img-v28", &["not-a-hex".into()])
+                .unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            db.clipboard_set_image_palette(
+                "img-v28",
+                &[
+                    "#000001".into(),
+                    "#000002".into(),
+                    "#000003".into(),
+                    "#000004".into(),
+                    "#000005".into(),
+                    "#000006".into(),
+                ],
+            )
+            .unwrap_err(),
+            "invalid_argument"
+        );
+
+        // Persisting dimensions and palette preserves each other across partial updates.
+        assert!(db
+            .clipboard_set_image_dimensions("img-v28", Some(1920), Some(1080), Some(524_288))
+            .unwrap());
+        assert!(db
+            .clipboard_set_image_palette(
+                "img-v28",
+                &["#1e293b".into(), "#38bdf8".into(), "#1E293B".into()],
+            )
+            .unwrap());
+        // Partial update with None columns preserves existing dimensions/bytes/palette when bytes matches.
+        assert!(db
+            .clipboard_set_image_dimensions("img-v28", None, None, Some(524_288))
+            .unwrap());
+
+        let (detail, _) = db.clipboard_detail_with_source_id("img-v28").unwrap();
+        assert_eq!(detail.width, Some(1920));
+        assert_eq!(detail.height, Some(1080));
+        assert_eq!(detail.size, Some(524_288));
+        assert_eq!(
+            detail.image_palette,
+            Some(vec!["#1E293B".to_string(), "#38BDF8".to_string()])
+        );
+
+        // Changing bytes with unknown (None) dimensions must clear stale dimensions rather than
+        // locking old dimensions to the new file length.
+        assert!(db
+            .clipboard_set_image_dimensions("img-v28", None, None, Some(262_144))
+            .unwrap());
+        let (changed_detail, _) = db.clipboard_detail_with_source_id("img-v28").unwrap();
+        assert_eq!(changed_detail.width, None);
+        assert_eq!(changed_detail.height, None);
+        assert_eq!(changed_detail.size, Some(262_144));
+        assert_eq!(
+            changed_detail.image_palette,
+            Some(vec!["#1E293B".to_string(), "#38BDF8".to_string()])
+        );
+
+        // Deleting the record cascades and deletes its clipboard_image_meta row automatically.
+        db.clipboard_update("img-v28", "delete").unwrap();
+        let remaining_meta: i64 = db
+            .connection
+            .query_row("SELECT count(*) FROM clipboard_image_meta", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining_meta, 0);
+        drop(db);
     }
 }
