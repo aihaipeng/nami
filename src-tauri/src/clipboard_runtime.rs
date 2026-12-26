@@ -214,8 +214,11 @@ pub(crate) fn changed_immediate(app: &AppHandle) -> Result<(), String> {
     emit_changed(app, true, true, None)
 }
 
-pub(crate) fn changed_record_deleted(app: &AppHandle, record_id: &str) -> Result<(), String> {
-    emit_changed(app, true, true, Some(record_id))
+pub(crate) fn changed_records_deleted(
+    app: &AppHandle,
+    record_ids: &[String],
+) -> Result<(), String> {
+    emit_changed(app, true, false, Some(record_ids))
 }
 
 pub(crate) fn changed_without_tray_sync(app: &AppHandle) -> Result<(), String> {
@@ -225,15 +228,25 @@ pub(crate) fn changed_without_tray_sync(app: &AppHandle) -> Result<(), String> {
 fn changed_payload(
     revision: u64,
     immediate: bool,
-    deleted_record_id: Option<&str>,
+    deleted_record_ids: Option<&[String]>,
 ) -> serde_json::Value {
-    if let Some(record_id) = deleted_record_id {
-        serde_json::json!({
-            "revision": revision,
-            "immediate": true,
-            "recordId": record_id,
-            "deleted": true,
-        })
+    if let Some(record_ids) = deleted_record_ids.filter(|ids| !ids.is_empty()) {
+        if record_ids.len() == 1 {
+            serde_json::json!({
+                "revision": revision,
+                "immediate": true,
+                "recordId": record_ids[0],
+                "recordIds": record_ids,
+                "deleted": true,
+            })
+        } else {
+            serde_json::json!({
+                "revision": revision,
+                "immediate": true,
+                "recordIds": record_ids,
+                "deleted": true,
+            })
+        }
     } else if immediate {
         serde_json::json!({ "revision": revision, "immediate": true })
     } else {
@@ -245,7 +258,7 @@ fn emit_changed(
     app: &AppHandle,
     immediate: bool,
     sync_tray: bool,
-    deleted_record_id: Option<&str>,
+    deleted_record_ids: Option<&[String]>,
 ) -> Result<(), String> {
     if sync_tray {
         crate::tray_menu::sync_recent_copy_title_on_clipboard_change(app);
@@ -255,7 +268,7 @@ fn emit_changed(
         .clipboard_revision
         .fetch_add(1, Ordering::SeqCst)
         + 1;
-    let payload = changed_payload(revision, immediate, deleted_record_id);
+    let payload = changed_payload(revision, immediate, deleted_record_ids);
     for label in crate::CLIPBOARD_WEBVIEWS {
         if let Some(view) = app.get_webview(label) {
             view.emit("clipboard_changed", &payload)
@@ -3596,12 +3609,24 @@ mod tests {
             changed_payload(8, true, None),
             serde_json::json!({ "revision": 8, "immediate": true })
         );
+        let single = vec!["rec-1".to_owned()];
         assert_eq!(
-            changed_payload(9, true, Some("rec-1")),
+            changed_payload(9, true, Some(&single)),
             serde_json::json!({
                 "revision": 9,
                 "immediate": true,
                 "recordId": "rec-1",
+                "recordIds": ["rec-1"],
+                "deleted": true,
+            })
+        );
+        let batch = vec!["rec-1".to_owned(), "rec-2".to_owned()];
+        assert_eq!(
+            changed_payload(10, true, Some(&batch)),
+            serde_json::json!({
+                "revision": 10,
+                "immediate": true,
+                "recordIds": ["rec-1", "rec-2"],
                 "deleted": true,
             })
         );

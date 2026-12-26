@@ -549,12 +549,135 @@ pub struct ClipboardRecordUpdateResult {
     pub is_pinned: Option<bool>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardDeleteBatchResult {
+    pub deleted_ids: Vec<String>,
+}
+
+const MAX_DELETE_BATCH_IDS: usize = 256;
+const MAX_RECORD_ID_BYTES: usize = 160;
+
+pub(super) fn validate_delete_record_id(record_id: &str) -> Result<(), String> {
+    if record_id.is_empty() || record_id.len() > MAX_RECORD_ID_BYTES {
+        return Err("invalid_argument".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_delete_batch_ids(record_ids: &[String]) -> Result<(), String> {
+    if record_ids.is_empty() || record_ids.len() > MAX_DELETE_BATCH_IDS {
+        return Err("invalid_argument".into());
+    }
+    for id in record_ids {
+        validate_delete_record_id(id)?;
+    }
+    Ok(())
+}
+
+async fn invalidate_detail_and_translation(
+    app: &AppHandle,
+    state: &AppState,
+    ids: &[String],
+    invalidate_preview_sources: bool,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    if invalidate_preview_sources {
+        for id in ids {
+            crate::media::invalidate_preview_source(id);
+        }
+    }
+    let (active_changed, exited_translate) = {
+        let mut regions = nami::lock_or_recover(&state.windows);
+        let mut any_active_changed = false;
+        let mut any_exited_translate = false;
+        for id in ids {
+            let (changed, exited) = regions.forget_clipboard_detail_mode(id);
+            any_active_changed |= changed;
+            any_exited_translate |= exited;
+        }
+        (any_active_changed, any_exited_translate)
+    };
+    if exited_translate {
+        state.clipboard_side_translation.clear();
+        nami::lock_or_recover(&state.clipboard_translation).take();
+    } else {
+        let mut pending = nami::lock_or_recover(&state.clipboard_translation);
+        if pending
+            .as_ref()
+            .is_some_and(|context| ids.iter().any(|id| id == &context.record_id))
+        {
+            pending.take();
+        }
+    }
+    if active_changed {
+        let _ = on_main(app, |app| windows::emit_state(&app)).await;
+    }
+}
+
+async fn delete_records_fast(
+    app: &AppHandle,
+    record_ids: Vec<String>,
+    require_found: bool,
+) -> Result<Vec<String>, String> {
+    let state = app.state::<AppState>();
+    let write_guard = state.clipboard_writes.lock().await;
+    let root = crate::clipboard_runtime::image_root(app)?;
+    let outcome =
+        crate::clipboard_runtime::database(app, move |db| db.clipboard_delete_batch(&record_ids))
+            .await?;
+    if outcome.deleted_ids.is_empty() {
+        return if require_found {
+            Err("not_found".into())
+        } else {
+            Ok(Vec::new())
+        };
+    }
+
+    invalidate_detail_and_translation(app, &state, &outcome.deleted_ids, true).await;
+
+    for rel in &outcome.unreferenced_image_paths {
+        state.verified_image_cache.remove(&root, rel);
+        if let Some(filename) = rel.rsplit('/').next() {
+            if let Some(fingerprint) = filename.split('.').next() {
+                crate::clipboard_text::remove_image_text_cache_key(fingerprint);
+            }
+        }
+    }
+    if outcome.deleted_file_paths_overflowed {
+        state.verified_image_cache.clear_local_probes();
+        state.verified_image_cache.clear_text_probes();
+    } else if !outcome.deleted_file_paths.is_empty() {
+        state
+            .verified_image_cache
+            .remove_local_probes_for_paths(&outcome.deleted_file_paths);
+    }
+
+    let emit_result = crate::clipboard_runtime::changed_records_deleted(app, &outcome.deleted_ids);
+    drop(write_guard);
+
+    state.deferred_delete_cleanup.enqueue(
+        app,
+        crate::clipboard_preferences::DeferredDeleteCleanupWork {
+            blobs: outcome.unreferenced_blobs,
+            file_paths: outcome.deleted_file_paths,
+            clear_all_file_thumbs: outcome.deleted_file_paths_overflowed,
+            removed_links: outcome.removed_link_texts,
+            links_overflowed: outcome.removed_links_overflowed,
+            retry_image_deletions: outcome.has_pending_image_deletions,
+            sync_tray: true,
+        },
+    );
+
+    emit_result?;
+    Ok(outcome.deleted_ids)
+}
+
 #[derive(Default)]
 struct ClipboardRecordUpdateOutcome {
     invalidated_id: Option<String>,
-    deleted_kind: Option<String>,
-    deleted_unreferenced_image_path: Option<String>,
-    deleted_file_paths: Vec<std::path::PathBuf>,
     removed_link_text: Option<String>,
     unreferenced_blobs: Vec<String>,
     is_pinned: Option<bool>,
@@ -570,10 +693,19 @@ async fn clipboard_record_update_inner(
     bookmark_id: Option<String>,
     bookmark_ids: Option<Vec<String>>,
 ) -> Result<(ClipboardRecordUpdateResult, Option<&'static str>), String> {
+    if action == "delete" {
+        if title.is_some() || text.is_some() || bookmark_id.is_some() || bookmark_ids.is_some() {
+            return Err("invalid_argument".into());
+        }
+        validate_delete_record_id(&record_id)?;
+        delete_records_fast(app, vec![record_id], true).await?;
+        return Ok((
+            ClipboardRecordUpdateResult { is_pinned: None },
+            Some("deleted"),
+        ));
+    }
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let root = crate::clipboard_runtime::image_root(app)?;
-    let deleting = action == "delete";
     let outcome = crate::clipboard_runtime::database(app, move |database| {
         if action == "edit" {
             if bookmark_id.is_some() || bookmark_ids.is_some() {
@@ -618,54 +750,15 @@ async fn clipboard_record_update_inner(
         if title.is_some() || text.is_some() || bookmark_id.is_some() || bookmark_ids.is_some() {
             return Err("invalid_argument".into());
         }
-        // Read lightweight metadata first so pin/favorite/delete never hydrate multi-MiB external blobs.
-        let existing_meta = matches!(action.as_str(), "delete" | "pin" | "favorite")
+        // Read lightweight metadata first so pin/favorite never hydrate multi-MiB external blobs.
+        let existing_meta = matches!(action.as_str(), "pin" | "favorite")
             .then(|| database.clipboard_record_meta(&record_id).ok())
             .flatten();
-        let (
-            deleted_kind,
-            deleted_image_path,
-            deleted_file_paths,
-            removed_link_text,
-            is_pinned,
-            feedback,
-        ) = match action.as_str() {
-            "delete" => {
-                let kind = existing_meta.as_ref().map(|r| r.kind.clone());
-                let image_path = existing_meta
-                    .as_ref()
-                    .filter(|r| r.kind == "image")
-                    .and_then(|r| r.image_path.clone());
-                let file_paths = if kind.as_deref() == Some("files") {
-                    database
-                        .clipboard_file_representation(&record_id)
-                        .ok()
-                        .flatten()
-                        .map(|rep| rep.paths)
-                        .or_else(|| {
-                            database
-                                .clipboard_record(&record_id)
-                                .ok()
-                                .and_then(|r| nami::clipboard::parse_file_paths(&r.text).ok())
-                        })
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(std::path::PathBuf::from)
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let text = existing_meta
-                    .as_ref()
-                    .filter(|r| r.kind == "text" && r.text_subtype.as_deref() == Some("link"))
-                    .and_then(|_| database.clipboard_record(&record_id).ok())
-                    .map(|r| r.text);
-                (kind, image_path, file_paths, text, None, Some("deleted"))
-            }
+        let (is_pinned, feedback) = match action.as_str() {
             "pin" => {
                 let next = existing_meta.map(|r| !r.is_pinned);
                 let kind = next.map(|pinned| if pinned { "pinned" } else { "unpinned" });
-                (None, None, Vec::new(), None, next, kind)
+                (next, kind)
             }
             "favorite" => {
                 let kind = existing_meta.map(|r| {
@@ -675,32 +768,15 @@ async fn clipboard_record_update_inner(
                         "unbookmarked"
                     }
                 });
-                (None, None, Vec::new(), None, None, kind)
+                (None, kind)
             }
-            _ => (None, None, Vec::new(), None, None, None),
-        };
-        let candidate_blobs = if action == "delete" {
-            database.clipboard_record_blobs(&record_id)?
-        } else {
-            Vec::new()
+            _ => (None, None),
         };
         database.clipboard_update(&record_id, &action)?;
-        let deleted_unreferenced_image_path = deleted_image_path
-            .filter(|rel| !database.clipboard_image_referenced(rel).unwrap_or(true));
-        let unreferenced_blobs = if candidate_blobs.is_empty() {
-            Vec::new()
-        } else {
-            database.filter_unreferenced_blobs(candidate_blobs)?
-        };
         Ok(ClipboardRecordUpdateOutcome {
-            invalidated_id: (action == "delete").then_some(record_id),
-            deleted_kind,
-            deleted_unreferenced_image_path,
-            deleted_file_paths,
-            removed_link_text,
-            unreferenced_blobs,
             is_pinned,
             feedback,
+            ..Default::default()
         })
     })
     .await?;
@@ -708,62 +784,12 @@ async fn clipboard_record_update_inner(
         crate::link_preview::purge_deleted_link_caches(app, vec![old_text], false).await;
     }
     if let Some(ref invalidated_id) = outcome.invalidated_id {
-        crate::media::invalidate_preview_source(invalidated_id);
-        let (active_changed, exited_translate) = {
-            let mut regions = nami::lock_or_recover(&state.windows);
-            regions.forget_clipboard_detail_mode(invalidated_id)
-        };
-        if exited_translate {
-            state.clipboard_side_translation.clear();
-            nami::lock_or_recover(&state.clipboard_translation).take();
-        } else {
-            let mut pending = nami::lock_or_recover(&state.clipboard_translation);
-            if pending
-                .as_ref()
-                .is_some_and(|context| context.record_id == *invalidated_id)
-            {
-                pending.take();
-            }
-        }
-        if active_changed {
-            let _ = on_main(app, |app| windows::emit_state(&app)).await;
-        }
+        invalidate_detail_and_translation(app, &state, std::slice::from_ref(invalidated_id), true)
+            .await;
     }
-    match (deleting, outcome.invalidated_id.as_deref()) {
-        (true, Some(deleted_id)) => {
-            crate::clipboard_runtime::changed_record_deleted(app, deleted_id)?;
-        }
-        _ => crate::clipboard_runtime::changed_immediate(app)?,
-    }
+    crate::clipboard_runtime::changed_immediate(app)?;
     if !outcome.unreferenced_blobs.is_empty() {
         crate::clipboard_preferences::unlink_blobs_locked(app, outcome.unreferenced_blobs).await;
-    }
-    if deleting {
-        match outcome.deleted_kind.as_deref() {
-            Some("text") => {
-                // Deleting a text record cannot affect image verification, OCR/QR, or file thumbnails.
-            }
-            Some("image") => {
-                if let Some(rel) = outcome.deleted_unreferenced_image_path.as_deref() {
-                    state.verified_image_cache.remove(&root, rel);
-                    if let Some(filename) = rel.rsplit('/').next() {
-                        if let Some(fingerprint) = filename.split('.').next() {
-                            crate::clipboard_text::remove_image_text_cache_key(fingerprint);
-                        }
-                    }
-                }
-                if crate::clipboard_preferences::retry_image_deletions_locked(app, root).await? {
-                    return Err("clipboard_cleanup_failed".into());
-                }
-            }
-            Some("files") => {
-                state
-                    .verified_image_cache
-                    .remove_local_probes_for_paths(&outcome.deleted_file_paths);
-                crate::media::remove_file_thumbs_for_paths(app, outcome.deleted_file_paths);
-            }
-            _ => {}
-        }
     }
     Ok((
         ClipboardRecordUpdateResult {
@@ -771,6 +797,28 @@ async fn clipboard_record_update_inner(
         },
         outcome.feedback,
     ))
+}
+
+#[tauri::command]
+pub async fn clipboard_records_delete_batch(
+    window: Webview,
+    app: AppHandle,
+    record_ids: Vec<String>,
+) -> Result<ClipboardDeleteBatchResult, String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    validate_delete_batch_ids(&record_ids)?;
+    match delete_records_fast(&app, record_ids, false).await {
+        Ok(deleted_ids) => {
+            if !deleted_ids.is_empty() {
+                emit_clipboard_feedback(&app, &window, "deleted");
+            }
+            Ok(ClipboardDeleteBatchResult { deleted_ids })
+        }
+        Err(error) => {
+            emit_clipboard_feedback(&app, &window, "actionFailed");
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -950,25 +998,7 @@ pub async fn bookmark_group_delete(
                 .clone()
         };
         if let Some(detail_id) = detail_id {
-            let (active_changed, exited_translate) = {
-                let mut regions = nami::lock_or_recover(&state.windows);
-                regions.forget_clipboard_detail_mode(&detail_id)
-            };
-            if exited_translate {
-                state.clipboard_side_translation.clear();
-                nami::lock_or_recover(&state.clipboard_translation).take();
-            } else {
-                let mut pending = nami::lock_or_recover(&state.clipboard_translation);
-                if pending
-                    .as_ref()
-                    .is_some_and(|context| context.record_id == detail_id)
-                {
-                    pending.take();
-                }
-            }
-            if active_changed {
-                let _ = on_main(&app, |app| windows::emit_state(&app)).await;
-            }
+            invalidate_detail_and_translation(&app, &state, &[detail_id], false).await;
         }
     }
     crate::clipboard_runtime::sync_bookmark_groups(&app, groups)?;

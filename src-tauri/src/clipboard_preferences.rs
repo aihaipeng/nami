@@ -7,7 +7,7 @@ use nami::{
     clipboard::{CleanupPreview, ClipboardSearchOptions, HistoryPolicy},
     database::{
         ClipboardStorageBreakdown, HistoryDatabase, StorageCleanupPreview, StorageCleanupTarget,
-        StorageStatusBucket,
+        StorageStatusBucket, MAX_DELETED_FILE_PATHS, MAX_DELETED_LINKS, MAX_DELETED_LINK_BYTES,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -2724,6 +2724,291 @@ pub(crate) async fn retry_image_deletions_locked(
         .failed)
 }
 
+const DEFERRED_DELETE_CLEANUP_QUIET_MS: u64 = 250;
+const DEFERRED_DELETE_CLEANUP_MAX_DELAY_MS: u64 = 1500;
+const MAX_DEFERRED_DELETE_BLOBS: usize = 1024;
+
+#[derive(Default)]
+pub(crate) struct DeferredDeleteCleanupWork {
+    pub(crate) blobs: Vec<String>,
+    pub(crate) file_paths: Vec<PathBuf>,
+    pub(crate) clear_all_file_thumbs: bool,
+    pub(crate) removed_links: Vec<String>,
+    pub(crate) links_overflowed: bool,
+    pub(crate) retry_image_deletions: bool,
+    pub(crate) sync_tray: bool,
+}
+
+#[derive(Default)]
+struct DeferredDeleteCleanupBatch {
+    blobs: std::collections::HashSet<String>,
+    blobs_overflowed: bool,
+    file_paths: std::collections::HashSet<PathBuf>,
+    clear_all_file_thumbs: bool,
+    removed_links: Vec<String>,
+    removed_link_bytes: usize,
+    links_overflowed: bool,
+    retry_image_deletions: bool,
+    sync_tray: bool,
+}
+
+impl DeferredDeleteCleanupBatch {
+    fn is_empty(&self) -> bool {
+        self.blobs.is_empty()
+            && !self.blobs_overflowed
+            && self.file_paths.is_empty()
+            && !self.clear_all_file_thumbs
+            && self.removed_links.is_empty()
+            && !self.links_overflowed
+            && !self.retry_image_deletions
+            && !self.sync_tray
+    }
+
+    fn merge(&mut self, work: DeferredDeleteCleanupWork) {
+        for blob in work.blobs {
+            if self.blobs.len() >= MAX_DEFERRED_DELETE_BLOBS {
+                self.blobs_overflowed = true;
+                break;
+            }
+            self.blobs.insert(blob);
+        }
+        if work.clear_all_file_thumbs {
+            self.clear_all_file_thumbs = true;
+            self.file_paths.clear();
+        } else if !self.clear_all_file_thumbs {
+            for path in work.file_paths {
+                self.file_paths.insert(path);
+                if self.file_paths.len() > MAX_DELETED_FILE_PATHS {
+                    self.file_paths.clear();
+                    self.clear_all_file_thumbs = true;
+                    break;
+                }
+            }
+        }
+        if work.links_overflowed {
+            self.links_overflowed = true;
+            self.removed_links.clear();
+            self.removed_link_bytes = 0;
+        } else if !self.links_overflowed {
+            for link in work.removed_links {
+                let next_bytes = self.removed_link_bytes.saturating_add(link.len());
+                if self.removed_links.len() >= MAX_DELETED_LINKS
+                    || next_bytes > MAX_DELETED_LINK_BYTES
+                {
+                    self.links_overflowed = true;
+                    self.removed_links.clear();
+                    self.removed_link_bytes = 0;
+                    break;
+                }
+                self.removed_link_bytes = next_bytes;
+                self.removed_links.push(link);
+            }
+        }
+        self.retry_image_deletions |= work.retry_image_deletions;
+        self.sync_tray |= work.sync_tray;
+    }
+
+    fn at_blob_capacity(&self) -> bool {
+        self.blobs_overflowed || self.blobs.len() >= MAX_DEFERRED_DELETE_BLOBS
+    }
+}
+
+#[derive(Default)]
+struct DeferredDeleteCleanupQueue {
+    batch: DeferredDeleteCleanupBatch,
+    worker_running: bool,
+    first_enqueued_at: Option<std::time::Instant>,
+    last_enqueued_at: Option<std::time::Instant>,
+}
+
+impl DeferredDeleteCleanupQueue {
+    fn next_wait(
+        &self,
+        now: std::time::Instant,
+        quiet: std::time::Duration,
+        max_delay: std::time::Duration,
+    ) -> Option<std::time::Duration> {
+        if self.batch.is_empty() {
+            return None;
+        }
+        if self.batch.at_blob_capacity() {
+            return Some(std::time::Duration::ZERO);
+        }
+        let first = self.first_enqueued_at.unwrap_or(now);
+        let last = self.last_enqueued_at.unwrap_or(now);
+        let deadline = (last + quiet).min(first + max_delay);
+        Some(deadline.saturating_duration_since(now))
+    }
+
+    fn take_batch(&mut self) -> DeferredDeleteCleanupBatch {
+        self.first_enqueued_at = None;
+        self.last_enqueued_at = None;
+        std::mem::take(&mut self.batch)
+    }
+}
+
+struct DeferredDeleteWorkerGuard {
+    queue: std::sync::Arc<std::sync::Mutex<DeferredDeleteCleanupQueue>>,
+    armed: bool,
+}
+
+impl DeferredDeleteWorkerGuard {
+    fn new(queue: std::sync::Arc<std::sync::Mutex<DeferredDeleteCleanupQueue>>) -> Self {
+        Self { queue, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for DeferredDeleteWorkerGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut queue = nami::lock_or_recover(&self.queue);
+            queue.worker_running = false;
+        }
+    }
+}
+
+/// Bounded single-worker debounced coalescer for heavy post-delete disk/cache/tray cleanup.
+/// Waits for a short quiet window (capped by a max delay so continuous streams never starve)
+/// to avoid contending on `clipboard_writes` during active hold-delete bursts, and re-checks
+/// blob and image references under `clipboard_writes` before unlinking.
+#[derive(Default)]
+pub(crate) struct DeferredDeleteCleanup {
+    queue: std::sync::Arc<std::sync::Mutex<DeferredDeleteCleanupQueue>>,
+}
+
+impl DeferredDeleteCleanup {
+    pub(crate) fn enqueue(&self, app: &AppHandle, work: DeferredDeleteCleanupWork) {
+        let app = app.clone();
+        self.enqueue_with_runner(
+            work,
+            std::time::Duration::from_millis(DEFERRED_DELETE_CLEANUP_QUIET_MS),
+            std::time::Duration::from_millis(DEFERRED_DELETE_CLEANUP_MAX_DELAY_MS),
+            move |batch| {
+                let app = app.clone();
+                async move {
+                    run_deferred_delete_cleanup_batch(&app, batch).await;
+                }
+            },
+        );
+    }
+
+    fn enqueue_with_runner<F, Fut>(
+        &self,
+        work: DeferredDeleteCleanupWork,
+        quiet: std::time::Duration,
+        max_delay: std::time::Duration,
+        mut runner: F,
+    ) where
+        F: FnMut(DeferredDeleteCleanupBatch) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send,
+    {
+        let should_spawn = {
+            let mut queue = nami::lock_or_recover(&self.queue);
+            let was_empty = queue.batch.is_empty();
+            queue.batch.merge(work);
+            if queue.batch.is_empty() {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if was_empty || queue.first_enqueued_at.is_none() {
+                queue.first_enqueued_at = Some(now);
+            }
+            queue.last_enqueued_at = Some(now);
+            if queue.worker_running {
+                false
+            } else {
+                queue.worker_running = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let shared = std::sync::Arc::clone(&self.queue);
+        let worker = async move {
+            let mut guard = DeferredDeleteWorkerGuard::new(std::sync::Arc::clone(&shared));
+            loop {
+                let maybe_batch = {
+                    let mut queue = nami::lock_or_recover(&shared);
+                    match queue.next_wait(std::time::Instant::now(), quiet, max_delay) {
+                        None => {
+                            queue.worker_running = false;
+                            guard.disarm();
+                            break;
+                        }
+                        Some(wait) if wait.is_zero() => Ok(queue.take_batch()),
+                        Some(wait) => Err(wait),
+                    }
+                };
+                match maybe_batch {
+                    Ok(batch) => runner(batch).await,
+                    Err(wait) => tokio::time::sleep(wait).await,
+                }
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(worker);
+        } else {
+            tauri::async_runtime::spawn(worker);
+        }
+    }
+}
+
+async fn run_deferred_delete_cleanup_batch(app: &AppHandle, batch: DeferredDeleteCleanupBatch) {
+    if batch.sync_tray {
+        crate::tray_menu::sync_recent_copy_title_on_clipboard_change(app);
+    }
+    if batch.links_overflowed || !batch.removed_links.is_empty() {
+        crate::link_preview::purge_deleted_link_caches(
+            app,
+            batch.removed_links,
+            batch.links_overflowed,
+        )
+        .await;
+    }
+    if batch.clear_all_file_thumbs {
+        crate::media::remove_file_thumbs_async(app).await;
+    } else if !batch.file_paths.is_empty() {
+        crate::media::remove_file_thumbs_for_paths_async(
+            app,
+            batch.file_paths.into_iter().collect(),
+        )
+        .await;
+    }
+    if batch.blobs_overflowed {
+        app.state::<AppState>()
+            .cache_cleanup_dirty
+            .store(true, Ordering::SeqCst);
+    }
+    if !batch.blobs.is_empty() || batch.retry_image_deletions {
+        let state = app.state::<AppState>();
+        let _write = state.clipboard_writes.lock().await;
+        if !batch.blobs.is_empty() {
+            let candidates: Vec<String> = batch.blobs.into_iter().collect();
+            if let Ok(still_unreferenced) =
+                database(app, move |db| db.filter_unreferenced_blobs(candidates)).await
+            {
+                if !still_unreferenced.is_empty() {
+                    unlink_blobs_locked(app, still_unreferenced).await;
+                }
+            }
+        }
+        if batch.retry_image_deletions {
+            if let Ok(root) = image_root(app) {
+                match retry_image_deletions_locked(app, root).await {
+                    Ok(true) => eprintln!("Nami clipboard maintenance: clipboard_cleanup_failed"),
+                    Err(error) => eprintln!("Nami clipboard maintenance: {error}"),
+                    Ok(false) => {}
+                }
+            }
+        }
+    }
+}
+
 const LIVE_CAPTURE_HEAVY_RETENTION_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(30);
 
@@ -4310,5 +4595,203 @@ mod tests {
         drop(reader);
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_delete_cleanup_state_merges_deduplicates_and_enforces_bounds() {
+        let mut state = super::DeferredDeleteCleanupBatch::default();
+        assert!(state.is_empty());
+
+        state.merge(super::DeferredDeleteCleanupWork {
+            blobs: vec!["a.blob".into(), "a.blob".into(), "b.blob".into()],
+            file_paths: vec![PathBuf::from("file-a"), PathBuf::from("file-a")],
+            clear_all_file_thumbs: false,
+            removed_links: vec!["https://a.example".into()],
+            links_overflowed: false,
+            retry_image_deletions: false,
+            sync_tray: true,
+        });
+        assert!(!state.is_empty());
+        assert_eq!(state.blobs.len(), 2);
+        assert!(!state.blobs_overflowed);
+        assert_eq!(state.file_paths.len(), 1);
+        assert_eq!(state.removed_links.len(), 1);
+        assert!(!state.clear_all_file_thumbs);
+        assert!(!state.links_overflowed);
+        assert!(state.sync_tray);
+
+        // Overflow file paths collapses into clear_all_file_thumbs and drops the set.
+        let many_paths: Vec<PathBuf> = (0..=nami::database::MAX_DELETED_FILE_PATHS)
+            .map(|i| PathBuf::from(format!("path-{i}")))
+            .collect();
+        state.merge(super::DeferredDeleteCleanupWork {
+            file_paths: many_paths,
+            retry_image_deletions: true,
+            ..Default::default()
+        });
+        assert!(state.clear_all_file_thumbs);
+        assert!(state.file_paths.is_empty());
+        assert!(state.retry_image_deletions);
+
+        // Explicit clear_all_file_thumbs clears accumulated file_paths immediately.
+        let mut explicit_clear = super::DeferredDeleteCleanupBatch::default();
+        explicit_clear.merge(super::DeferredDeleteCleanupWork {
+            file_paths: vec![PathBuf::from("file-b")],
+            ..Default::default()
+        });
+        explicit_clear.merge(super::DeferredDeleteCleanupWork {
+            clear_all_file_thumbs: true,
+            ..Default::default()
+        });
+        assert!(explicit_clear.clear_all_file_thumbs);
+        assert!(explicit_clear.file_paths.is_empty());
+
+        // Link count overflow clears removed_links and flips links_overflowed.
+        let many_links: Vec<String> = (0..=nami::database::MAX_DELETED_LINKS)
+            .map(|i| format!("https://example.com/{i}"))
+            .collect();
+        state.merge(super::DeferredDeleteCleanupWork {
+            removed_links: many_links,
+            ..Default::default()
+        });
+        assert!(state.links_overflowed);
+        assert!(state.removed_links.is_empty());
+        assert_eq!(state.removed_link_bytes, 0);
+
+        // Link byte budget overflow and direct work.links_overflowed propagation.
+        let mut byte_overflow = super::DeferredDeleteCleanupBatch::default();
+        let huge_link = format!(
+            "https://example.com/{}",
+            "x".repeat(nami::database::MAX_DELETED_LINK_BYTES)
+        );
+        byte_overflow.merge(super::DeferredDeleteCleanupWork {
+            removed_links: vec!["https://keep.example".into(), huge_link],
+            ..Default::default()
+        });
+        assert!(byte_overflow.links_overflowed);
+        assert!(byte_overflow.removed_links.is_empty());
+        assert_eq!(byte_overflow.removed_link_bytes, 0);
+
+        let mut propagated = super::DeferredDeleteCleanupBatch::default();
+        propagated.merge(super::DeferredDeleteCleanupWork {
+            removed_links: vec!["https://before.example".into()],
+            ..Default::default()
+        });
+        propagated.merge(super::DeferredDeleteCleanupWork {
+            links_overflowed: true,
+            ..Default::default()
+        });
+        assert!(propagated.links_overflowed);
+        assert!(propagated.removed_links.is_empty());
+
+        // Blob queue stays strictly capped and marks blobs_overflowed.
+        let many_blobs: Vec<String> = (0..(super::MAX_DEFERRED_DELETE_BLOBS + 50))
+            .map(|i| format!("blob-{i}"))
+            .collect();
+        state.merge(super::DeferredDeleteCleanupWork {
+            blobs: many_blobs,
+            ..Default::default()
+        });
+        assert_eq!(state.blobs.len(), super::MAX_DEFERRED_DELETE_BLOBS);
+        assert!(state.blobs_overflowed);
+        assert!(state.at_blob_capacity());
+    }
+
+    #[test]
+    fn deferred_delete_cleanup_debounces_caps_max_delay_and_recovers_from_worker_panic() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // 1. Debouncing coalesces rapid bursts into a single batch run.
+            let cleanup = super::DeferredDeleteCleanup::default();
+            let batches = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+            let quiet = std::time::Duration::from_millis(80);
+            let max_delay = std::time::Duration::from_millis(500);
+            for idx in 0..4 {
+                let recorded = std::sync::Arc::clone(&batches);
+                cleanup.enqueue_with_runner(
+                    super::DeferredDeleteCleanupWork {
+                        blobs: vec![format!("debounced-{idx}.blob")],
+                        sync_tray: true,
+                        ..Default::default()
+                    },
+                    quiet,
+                    max_delay,
+                    move |batch| {
+                        let recorded = std::sync::Arc::clone(&recorded);
+                        async move {
+                            recorded.lock().unwrap().push(batch.blobs.len());
+                        }
+                    },
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            assert_eq!(*batches.lock().unwrap(), vec![4]);
+
+            // 2. Max-delay cap flushes a continuous stream without starving.
+            let capped = super::DeferredDeleteCleanup::default();
+            let cap_runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            for idx in 0..7 {
+                let runs = std::sync::Arc::clone(&cap_runs);
+                capped.enqueue_with_runner(
+                    super::DeferredDeleteCleanupWork {
+                        blobs: vec![format!("stream-{idx}.blob")],
+                        ..Default::default()
+                    },
+                    std::time::Duration::from_millis(90),
+                    std::time::Duration::from_millis(90),
+                    move |_batch| {
+                        let runs = std::sync::Arc::clone(&runs);
+                        async move {
+                            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                    },
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert!(
+                cap_runs.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+                "max_delay must flush continuous stream before quiet window elapses"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+
+            // 3. Worker panic unwinds Drop guard so subsequent enqueues recover cleanly.
+            let panic_cleanup = super::DeferredDeleteCleanup::default();
+            panic_cleanup.enqueue_with_runner(
+                super::DeferredDeleteCleanupWork {
+                    sync_tray: true,
+                    ..Default::default()
+                },
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(50),
+                |_batch| async {
+                    panic!("simulated deferred cleanup panic");
+                },
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            assert!(!panic_cleanup.queue.lock().unwrap().worker_running);
+
+            let recovered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let recovered_flag = std::sync::Arc::clone(&recovered);
+            panic_cleanup.enqueue_with_runner(
+                super::DeferredDeleteCleanupWork {
+                    sync_tray: true,
+                    ..Default::default()
+                },
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_millis(50),
+                move |_batch| {
+                    let recovered_flag = std::sync::Arc::clone(&recovered_flag);
+                    async move {
+                        recovered_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                },
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            assert!(recovered.load(std::sync::atomic::Ordering::SeqCst));
+        });
     }
 }

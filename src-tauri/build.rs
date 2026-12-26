@@ -73,6 +73,7 @@ fn main() {
             "clipboard_record_process",
             "clipboard_translation_take",
             "clipboard_record_update",
+            "clipboard_records_delete_batch",
             "clipboard_record_reorder",
             "bookmark_group_create",
             "bookmark_group_update",

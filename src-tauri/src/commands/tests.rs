@@ -1942,3 +1942,38 @@ fn detail_record_request_stale_requires_visible_mismatched_active_detail() {
     state.clipboard_detail_visible = false;
     assert!(!super::is_detail_record_request_stale(&state, "rec-1"));
 }
+
+#[test]
+fn delete_command_id_validation_enforces_bounds() {
+    assert_eq!(
+        super::validate_delete_record_id(""),
+        Err("invalid_argument".into())
+    );
+    assert!(super::validate_delete_record_id("rec-1").is_ok());
+    assert!(super::validate_delete_record_id(&"a".repeat(160)).is_ok());
+    assert_eq!(
+        super::validate_delete_record_id(&"a".repeat(161)),
+        Err("invalid_argument".into())
+    );
+
+    assert_eq!(
+        super::validate_delete_batch_ids(&[]),
+        Err("invalid_argument".into())
+    );
+    assert!(super::validate_delete_batch_ids(&["rec-1".into()]).is_ok());
+    let max_batch: Vec<String> = (0..256).map(|i| format!("rec-{i}")).collect();
+    assert!(super::validate_delete_batch_ids(&max_batch).is_ok());
+    let oversized_batch: Vec<String> = (0..257).map(|i| format!("rec-{i}")).collect();
+    assert_eq!(
+        super::validate_delete_batch_ids(&oversized_batch),
+        Err("invalid_argument".into())
+    );
+    assert_eq!(
+        super::validate_delete_batch_ids(&["rec-1".into(), String::new()]),
+        Err("invalid_argument".into())
+    );
+    assert_eq!(
+        super::validate_delete_batch_ids(&["rec-1".into(), "x".repeat(161)]),
+        Err("invalid_argument".into())
+    );
+}

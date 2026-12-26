@@ -760,7 +760,7 @@ pub(crate) fn remove_file_thumbs_for_paths_in(directory: &Path, paths: &[PathBuf
     }
 }
 
-pub(crate) fn remove_file_thumbs_for_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+pub(crate) async fn remove_file_thumbs_for_paths_async(app: &AppHandle, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
@@ -772,9 +772,10 @@ pub(crate) fn remove_file_thumbs_for_paths(app: &AppHandle, paths: Vec<PathBuf>)
         test
     ))]
     if let Some(directory) = thumb_cache_dir(app) {
-        drop(tauri::async_runtime::spawn_blocking(move || {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
             remove_file_thumbs_for_paths_in(&directory, &paths);
-        }));
+        })
+        .await;
     }
     #[cfg(all(
         any(

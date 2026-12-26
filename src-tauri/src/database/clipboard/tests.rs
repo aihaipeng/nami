@@ -6819,4 +6819,486 @@ fn clipboard_latest_unpinned_text_summary_tracks_latest_unpinned_text_and_uses_i
     );
 }
 
+#[test]
+fn clipboard_delete_batch_handles_mixed_records_shared_refs_and_idempotency() {
+    let root =
+        std::env::temp_dir().join(format!("nami-batch-delete-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("history.sqlite3");
+    let mut db = HistoryDatabase::open(&db_path).unwrap();
+
+    // 1. Plain text & link records
+    let t1 = record("batch-t1", "hello batch delete alpha");
+    let link1 = record("batch-link1", "https://example.com/batch-delete-1");
+    let keep_text = record("batch-keep", "surviving record beta");
+    db.clipboard_insert(&t1).unwrap();
+    db.clipboard_insert(&link1).unwrap();
+    db.clipboard_insert(&keep_text).unwrap();
+
+    // 2. Two image records: one unique image, one shared image referenced by a surviving record.
+    let img_unique = ClipboardRecord {
+        id: "batch-img-unique".into(),
+        kind: "image".into(),
+        text: String::new(),
+        date: "2026-12-20T10:05:00.000Z".into(),
+        is_favorite: false,
+        is_pinned: false,
+        source_app: None,
+        image_path: Some("origin/aa/unique.png".into()),
+        fingerprint: fingerprint("image", b"unique-img"),
+    };
+    let img_shared_del = ClipboardRecord {
+        id: "batch-img-shared-del".into(),
+        kind: "image".into(),
+        text: String::new(),
+        date: "2026-12-20T10:06:00.000Z".into(),
+        is_favorite: false,
+        is_pinned: false,
+        source_app: None,
+        image_path: Some("origin/bb/shared.png".into()),
+        fingerprint: fingerprint("image", b"shared-img-1"),
+    };
+    let img_shared_keep = ClipboardRecord {
+        id: "batch-img-shared-keep".into(),
+        kind: "image".into(),
+        text: String::new(),
+        date: "2026-12-20T10:07:00.000Z".into(),
+        is_favorite: false,
+        is_pinned: false,
+        source_app: None,
+        image_path: Some("origin/bb/shared.png".into()),
+        fingerprint: fingerprint("image", b"shared-img-2"),
+    };
+    db.clipboard_insert(&img_unique).unwrap();
+    db.clipboard_insert(&img_shared_del).unwrap();
+    db.clipboard_insert(&img_shared_keep).unwrap();
+
+    // 3. Large text record using an external blob
+    let big_body = "B".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 128);
+    let big_rec = record("batch-big", &big_body);
+    let prepared = prepare_external_blobs(db.blob_root(), &big_rec.text, None).unwrap();
+    let expected_blob = prepared.text_blob_path.clone().unwrap();
+    db.clipboard_insert_capture_meta_prepared(&big_rec, None, None, None, Some(&prepared))
+        .unwrap();
+
+    // 4. Files record
+    let files_json = serde_json::to_string(&[file_path("batch-doc.pdf")]).unwrap();
+    let files_rec = ClipboardRecord {
+        id: "batch-files".into(),
+        kind: "files".into(),
+        text: files_json.clone(),
+        date: "2026-12-20T10:08:00.000Z".into(),
+        is_favorite: false,
+        is_pinned: false,
+        source_app: None,
+        image_path: None,
+        fingerprint: fingerprint("files", files_json.as_bytes()),
+    };
+    db.clipboard_insert(&files_rec).unwrap();
+
+    // Batch delete with duplicates and a missing ID.
+    let outcome = db
+        .clipboard_delete_batch(&[
+            "batch-t1".into(),
+            "batch-t1".into(),
+            "batch-link1".into(),
+            "batch-img-unique".into(),
+            "batch-img-shared-del".into(),
+            "batch-big".into(),
+            "batch-files".into(),
+            "does-not-exist".into(),
+            String::new(),
+        ])
+        .unwrap();
+
+    assert_eq!(outcome.deleted_ids.len(), 6);
+    assert!(outcome.deleted_ids.contains(&"batch-t1".to_owned()));
+    assert!(outcome.deleted_ids.contains(&"batch-link1".to_owned()));
+    assert!(outcome.deleted_ids.contains(&"batch-img-unique".to_owned()));
+    assert!(outcome
+        .deleted_ids
+        .contains(&"batch-img-shared-del".to_owned()));
+    assert!(outcome.deleted_ids.contains(&"batch-big".to_owned()));
+    assert!(outcome.deleted_ids.contains(&"batch-files".to_owned()));
+    assert_eq!(
+        outcome.unreferenced_image_paths,
+        vec!["origin/aa/unique.png".to_owned()]
+    );
+    assert!(outcome.has_pending_image_deletions);
+    assert_eq!(outcome.unreferenced_blobs, vec![expected_blob]);
+    assert_eq!(
+        outcome.removed_link_texts,
+        vec!["https://example.com/batch-delete-1".to_owned()]
+    );
+    assert!(!outcome.removed_links_overflowed);
+    assert_eq!(
+        outcome.deleted_file_paths,
+        vec![std::path::PathBuf::from(file_path("batch-doc.pdf"))]
+    );
+
+    // Remaining count & FTS search reflect only surviving records.
+    let page = db.clipboard_page("", false, None, 20).unwrap();
+    assert_eq!(page.total_records, 2);
+    assert_eq!(
+        db.clipboard_page("hello batch delete", false, None, 10)
+            .unwrap()
+            .records
+            .len(),
+        0
+    );
+    assert_eq!(
+        db.clipboard_page("surviving record", false, None, 10)
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
+
+    // Re-running with already-deleted IDs is an idempotent no-op.
+    let repeat = db
+        .clipboard_delete_batch(&["batch-t1".into(), "batch-big".into()])
+        .unwrap();
+    assert!(repeat.deleted_ids.is_empty());
+    assert!(!repeat.has_pending_image_deletions);
+
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn clipboard_delete_batch_covers_file_representations_shared_blobs_chunks_and_overflows() {
+    let root =
+        std::env::temp_dir().join(format!("nami-batch-delete-edges-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let db_path = root.join("history.sqlite3");
+    let mut db = HistoryDatabase::open(&db_path).unwrap();
+
+    // 1. Files records with clipboard_file_representations (both unique and shared rep image_path).
+    let unique_rep = ClipboardFileRepresentation {
+        paths: vec![file_path("rep-unique.png")],
+        image_path:
+            "origin/aa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png".into(),
+    };
+    let shared_rep = ClipboardFileRepresentation {
+        paths: vec![file_path("rep-shared.png")],
+        image_path:
+            "origin/bb/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png".into(),
+    };
+    let mut files_rep_del = record(
+        "files-rep-del",
+        &serde_json::to_string(&unique_rep.paths).unwrap(),
+    );
+    files_rep_del.kind = "files".into();
+    let mut files_rep_shared_del = record(
+        "files-rep-shared-del",
+        &serde_json::to_string(&shared_rep.paths).unwrap(),
+    );
+    files_rep_shared_del.kind = "files".into();
+    let mut files_rep_shared_keep = record(
+        "files-rep-shared-keep",
+        &serde_json::to_string(&shared_rep.paths).unwrap(),
+    );
+    files_rep_shared_keep.kind = "files".into();
+    files_rep_shared_keep.fingerprint = fingerprint("files", b"shared-rep-distinct-holder");
+    db.clipboard_insert_capture(&files_rep_del, Some(&unique_rep), None)
+        .unwrap();
+    db.clipboard_insert_capture(&files_rep_shared_del, Some(&shared_rep), None)
+        .unwrap();
+    db.clipboard_insert_capture(&files_rep_shared_keep, Some(&shared_rep), None)
+        .unwrap();
+
+    // 2. Shared external blob across two records: deleting only one must NOT report it unreferenced.
+    let shared_body = "S".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 256);
+    let blob_a = record("shared-blob-a", &shared_body);
+    let mut blob_b = record("shared-blob-b", &shared_body);
+    blob_b.fingerprint = fingerprint("text", b"shared-blob-distinct-holder");
+    let prepared = prepare_external_blobs(db.blob_root(), &shared_body, None).unwrap();
+    let expected_shared_blob = prepared.text_blob_path.clone().unwrap();
+    db.clipboard_insert_capture_meta_prepared(&blob_a, None, None, None, Some(&prepared))
+        .unwrap();
+    db.clipboard_insert_capture_meta_prepared(&blob_b, None, None, None, Some(&prepared))
+        .unwrap();
+
+    let first_outcome = db
+        .clipboard_delete_batch(&[
+            "files-rep-del".into(),
+            "files-rep-shared-del".into(),
+            "shared-blob-a".into(),
+        ])
+        .unwrap();
+    assert_eq!(first_outcome.deleted_ids.len(), 3);
+    assert_eq!(
+        first_outcome.unreferenced_image_paths,
+        vec![unique_rep.image_path.clone()]
+    );
+    assert!(first_outcome.has_pending_image_deletions);
+    assert!(
+        db.pending_clipboard_image_deletions()
+            .unwrap()
+            .iter()
+            .any(|(path, _)| path == &unique_rep.image_path),
+        "file_representations image_path must be persisted to pending deletions"
+    );
+    assert_eq!(first_outcome.deleted_file_paths.len(), 2);
+    assert!(!first_outcome.deleted_file_paths_overflowed);
+    assert!(
+        first_outcome.unreferenced_blobs.is_empty(),
+        "blob still referenced by surviving record must not be returned for unlink"
+    );
+
+    // Deleting the second holder now surfaces the shared blob as unreferenced.
+    let second_outcome = db
+        .clipboard_delete_batch(&["shared-blob-b".into()])
+        .unwrap();
+    assert_eq!(
+        second_outcome.unreferenced_blobs,
+        vec![expected_shared_blob]
+    );
+
+    // 3. External-blob files record must signal overflow WITHOUT reading blob from disk inside tx.
+    let big_paths: Vec<String> = (0..1800)
+        .map(|i| file_path(&format!("long-folder-name-{i:04}/payload-file-{i:04}.txt")))
+        .collect();
+    let big_files_json = serde_json::to_string(&big_paths).unwrap();
+    assert!(big_files_json.len() > crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES);
+    let mut blob_files_rec = record("blob-files", &big_files_json);
+    blob_files_rec.kind = "files".into();
+    let prepared_files = prepare_external_blobs(db.blob_root(), &big_files_json, None).unwrap();
+    let blob_files_rel = prepared_files.text_blob_path.clone().unwrap();
+    db.clipboard_insert_capture_meta_prepared(
+        &blob_files_rec,
+        None,
+        None,
+        None,
+        Some(&prepared_files),
+    )
+    .unwrap();
+    // Remove the on-disk blob before batch delete to prove clipboard_delete_batch never reads it.
+    let _ = std::fs::remove_file(db.blob_root().unwrap().join(&blob_files_rel));
+    let blob_files_outcome = db.clipboard_delete_batch(&["blob-files".into()]).unwrap();
+    assert!(blob_files_outcome.deleted_file_paths_overflowed);
+    assert!(blob_files_outcome.deleted_file_paths.is_empty());
+
+    // 4. Inline files records exceeding MAX_DELETED_FILE_PATHS overflow cleanly.
+    let mut inline_file_ids = Vec::new();
+    for batch_idx in 0..3 {
+        let paths: Vec<String> = (0..800)
+            .map(|i| file_path(&format!("b{batch_idx}-f{i}.txt")))
+            .collect();
+        let json = serde_json::to_string(&paths).unwrap();
+        assert!(json.len() < crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES);
+        let id = format!("inline-files-{batch_idx}");
+        let mut rec = record(&id, &json);
+        rec.kind = "files".into();
+        db.clipboard_insert(&rec).unwrap();
+        inline_file_ids.push(id);
+    }
+    let files_overflow = db.clipboard_delete_batch(&inline_file_ids).unwrap();
+    assert_eq!(files_overflow.deleted_ids.len(), 3);
+    assert!(files_overflow.deleted_file_paths_overflowed);
+    assert!(files_overflow.deleted_file_paths.is_empty());
+
+    // 5. External-blob link record (empty inline text, text_subtype='link') sets removed_links_overflowed.
+    let padded_link = format!(
+        "{}https://example.com/external-blob-link",
+        " ".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 64)
+    );
+    let ext_link = record("ext-blob-link", &padded_link);
+    let prepared_link = prepare_external_blobs(db.blob_root(), &padded_link, None).unwrap();
+    db.clipboard_insert_capture_meta_prepared(&ext_link, None, None, None, Some(&prepared_link))
+        .unwrap();
+    let ext_link_outcome = db
+        .clipboard_delete_batch(&["ext-blob-link".into()])
+        .unwrap();
+    assert!(ext_link_outcome.removed_links_overflowed);
+    assert!(ext_link_outcome.removed_link_texts.is_empty());
+
+    // 6. Multi-chunk (> 256) batch delete + link count overflow (> MAX_DELETED_LINKS).
+    let link_count = MAX_DELETED_LINKS + 5;
+    let mut link_ids = Vec::with_capacity(link_count);
+    for i in 0..link_count {
+        let id = format!("chunk-link-{i}");
+        let rec = record(&id, &format!("https://chunk.example.com/item-{i}"));
+        db.clipboard_insert(&rec).unwrap();
+        link_ids.push(id);
+    }
+    let multi_chunk_outcome = db.clipboard_delete_batch(&link_ids).unwrap();
+    assert_eq!(multi_chunk_outcome.deleted_ids.len(), link_count);
+    assert!(multi_chunk_outcome.removed_links_overflowed);
+    assert!(multi_chunk_outcome.removed_link_texts.is_empty());
+    // Only `files-rep-shared-keep` survives.
+    let remaining = db.clipboard_page("", false, None, 20).unwrap();
+    assert_eq!(remaining.total_records, 1);
+
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "explicit isolated batch-delete vs single-delete performance measurement"]
+fn benchmark_clipboard_delete_single_vs_batch() {
+    use std::time::Instant;
+
+    const BACKGROUND_RECORDS: usize = 500;
+    const TARGET_RECORDS: usize = 50; // 33 text + 10 PNG images + 5 links + 2 large external blobs
+    const ITERATIONS: usize = 10;
+    let png_payload = {
+        let mut buf = b"\x89PNG\r\n\x1a\n".to_vec();
+        buf.extend_from_slice(&vec![0x5Au8; 64 * 1024]);
+        buf
+    };
+    let big_body = "X".repeat(crate::clipboard::EXTERNAL_BLOB_THRESHOLD_BYTES + 16 * 1024);
+
+    let seed_db = |dir: &Path| -> (HistoryDatabase, std::path::PathBuf, Vec<String>) {
+        let img_root = dir.join("images");
+        std::fs::create_dir_all(&img_root).unwrap();
+        let db_path = dir.join("history.sqlite3");
+        let mut db = HistoryDatabase::open(&db_path).unwrap();
+        for i in 0..BACKGROUND_RECORDS {
+            let rec = record(
+                &format!("bg-{i}"),
+                &format!("background synthetic clipboard record number {i} with searchable words"),
+            );
+            db.clipboard_insert(&rec).unwrap();
+        }
+        let mut target_ids = Vec::with_capacity(TARGET_RECORDS);
+        for i in 0..TARGET_RECORDS {
+            let id = format!("target-{i}");
+            if i < 10 {
+                let mut payload = png_payload.clone();
+                payload.extend_from_slice(&(i as u32).to_le_bytes());
+                let rel = crate::clipboard::store_image(&img_root, &payload, "png").unwrap();
+                let rec = ClipboardRecord {
+                    id: id.clone(),
+                    kind: "image".into(),
+                    text: String::new(),
+                    date: format!("2026-12-20T12:00:{i:02}.000Z"),
+                    is_favorite: false,
+                    is_pinned: false,
+                    source_app: None,
+                    image_path: Some(rel),
+                    fingerprint: fingerprint("image", &payload),
+                };
+                db.clipboard_insert(&rec).unwrap();
+            } else if i < 15 {
+                let rec = record(&id, &format!("https://bench.example.com/article/{i}"));
+                db.clipboard_insert(&rec).unwrap();
+            } else if i < 17 {
+                let text = format!("{big_body}-{i}");
+                let rec = record(&id, &text);
+                let prepared = prepare_external_blobs(db.blob_root(), &rec.text, None).unwrap();
+                db.clipboard_insert_capture_meta_prepared(&rec, None, None, None, Some(&prepared))
+                    .unwrap();
+            } else {
+                let rec = record(
+                    &id,
+                    &format!("target snippet {i} with multi-word search content for FTS5"),
+                );
+                db.clipboard_insert(&rec).unwrap();
+            }
+            target_ids.push(id);
+        }
+        (db, img_root, target_ids)
+    };
+
+    let mut old_ms = Vec::with_capacity(ITERATIONS);
+    let mut new_hot_ms = Vec::with_capacity(ITERATIONS);
+    let mut new_total_ms = Vec::with_capacity(ITERATIONS);
+
+    for iter in 0..ITERATIONS {
+        // Baseline (Before): 50 single-record transactions + synchronous per-record blob/image disk cleanup & ack.
+        let dir_old = std::env::temp_dir().join(format!(
+            "nami-bench-del-old-{iter}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir_old).unwrap();
+        {
+            let (mut db, img_root, target_ids) = seed_db(&dir_old);
+            let blob_root = db.blob_root().map(Path::to_path_buf);
+            let start = Instant::now();
+            for id in &target_ids {
+                let meta = db.clipboard_record_meta(id).ok();
+                let candidate_blobs = db.clipboard_record_blobs(id).unwrap();
+                db.clipboard_update(id, "delete").unwrap();
+                let unref_blobs = if candidate_blobs.is_empty() {
+                    Vec::new()
+                } else {
+                    db.filter_unreferenced_blobs(candidate_blobs).unwrap()
+                };
+                if let Some(ref b_root) = blob_root {
+                    for rel in unref_blobs {
+                        let _ = crate::clipboard::remove_blob(b_root, &rel);
+                    }
+                }
+                if meta.as_ref().is_some_and(|m| m.kind == "image") {
+                    let pending = db.pending_clipboard_image_deletions().unwrap();
+                    let (complete, _) =
+                        crate::database::unlink_pending_clipboard_images(&img_root, pending);
+                    if !complete.is_empty() {
+                        db.acknowledge_clipboard_image_deletions(&complete).unwrap();
+                    }
+                }
+            }
+            old_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            drop(db);
+        }
+        let _ = std::fs::remove_dir_all(&dir_old);
+
+        // Optimized (After): 3 batch transactions (24 + 24 + 2) on IPC hot path + 1 coalesced background disk cleanup.
+        let dir_new = std::env::temp_dir().join(format!(
+            "nami-bench-del-new-{iter}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir_new).unwrap();
+        {
+            let (mut db, img_root, target_ids) = seed_db(&dir_new);
+            let blob_root = db.blob_root().map(Path::to_path_buf);
+            let start = Instant::now();
+            let mut deferred_blobs = Vec::new();
+            let mut deferred_images = false;
+            for chunk in target_ids.chunks(24) {
+                let outcome = db.clipboard_delete_batch(chunk).unwrap();
+                deferred_blobs.extend(outcome.unreferenced_blobs);
+                deferred_images |= outcome.has_pending_image_deletions;
+            }
+            let hot_elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            // Coalesced background cleanup sweep (1x after burst)
+            if !deferred_blobs.is_empty() {
+                let still_unref = db.filter_unreferenced_blobs(deferred_blobs).unwrap();
+                if let Some(ref b_root) = blob_root {
+                    for rel in still_unref {
+                        let _ = crate::clipboard::remove_blob(b_root, &rel);
+                    }
+                }
+            }
+            if deferred_images {
+                let pending = db.pending_clipboard_image_deletions().unwrap();
+                let (complete, _) =
+                    crate::database::unlink_pending_clipboard_images(&img_root, pending);
+                if !complete.is_empty() {
+                    db.acknowledge_clipboard_image_deletions(&complete).unwrap();
+                }
+            }
+            let total_elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            new_hot_ms.push(hot_elapsed);
+            new_total_ms.push(total_elapsed);
+            drop(db);
+        }
+        let _ = std::fs::remove_dir_all(&dir_new);
+    }
+
+    let median = |vals: &mut Vec<f64>| {
+        vals.sort_by(|a, b| a.total_cmp(b));
+        vals[vals.len() / 2]
+    };
+    let old_med = median(&mut old_ms);
+    let new_hot_med = median(&mut new_hot_ms);
+    let new_total_med = median(&mut new_total_ms);
+    eprintln!(
+        "BENCH_DELETE_50_MIXED: old_sync_median={old_med:.2}ms (60 SQLite write txs) | new_ipc_hot_median={new_hot_med:.2}ms (3 SQLite write txs, {:.2}x faster) | new_with_bg_cleanup_median={new_total_med:.2}ms (4 SQLite write txs, {:.2}x faster)",
+        old_med / new_hot_med,
+        old_med / new_total_med,
+    );
+}
+
 use std::path::Path;

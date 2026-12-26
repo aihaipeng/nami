@@ -1916,13 +1916,18 @@ impl HistoryDatabase {
                 Ok(())
             }
             "delete" => {
-                transaction.execute(
+                let pending_sql = if schema.has_file_representations {
                     "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path)
                      SELECT image_path FROM clipboard_records WHERE id=?1 AND image_path IS NOT NULL
                      UNION
-                     SELECT f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.id=?1",
-                    [id],
-                ).map_err(storage_error)?;
+                     SELECT f.image_path FROM clipboard_file_representations f JOIN clipboard_records r USING(sequence) WHERE r.id=?1"
+                } else {
+                    "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path)
+                     SELECT image_path FROM clipboard_records WHERE id=?1 AND image_path IS NOT NULL"
+                };
+                transaction
+                    .execute(pending_sql, [id])
+                    .map_err(storage_error)?;
                 transaction
                     .execute("DELETE FROM clipboard_records WHERE id=?1", [id])
                     .map_err(storage_error)?;
@@ -1933,6 +1938,134 @@ impl HistoryDatabase {
             }
             _ => Err("invalid_argument".into()),
         }
+    }
+
+    /// Deletes up to many records in a single `BEGIN IMMEDIATE` SQLite transaction.
+    /// Missing IDs are ignored idempotently; returns only IDs that existed and were deleted,
+    /// along with bounded, deduplicated unreferenced image/blob/file/link metadata for post-commit cleanup.
+    /// Never performs external blob disk I/O while holding the SQLite write transaction.
+    pub fn clipboard_delete_batch(
+        &mut self,
+        ids: &[String],
+    ) -> Result<ClipboardBatchDeleteOutcome, String> {
+        const SQL_CHUNK_SIZE: usize = 256;
+
+        let mut unique_ids = Vec::with_capacity(ids.len());
+        let mut seen_ids = std::collections::HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !id.is_empty() && seen_ids.insert(id.as_str()) {
+                unique_ids.push(id.as_str());
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(ClipboardBatchDeleteOutcome::default());
+        }
+
+        let schema = self.schema_flags()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+
+        let mut outcome = ClipboardBatchDeleteOutcome::default();
+        let mut candidate_images = Vec::new();
+        let mut seen_candidate_images = std::collections::HashSet::new();
+        let mut candidate_blobs = Vec::new();
+        let mut seen_candidate_blobs = std::collections::HashSet::new();
+        let mut seen_file_paths = std::collections::HashSet::new();
+        let mut collected_link_bytes = 0usize;
+
+        for chunk in unique_ids.chunks(SQL_CHUNK_SIZE) {
+            let chunk_meta = select_batch_delete_chunk(
+                &transaction,
+                chunk,
+                schema.has_text_subtype,
+                &mut outcome.deleted_ids,
+                &mut candidate_images,
+                &mut seen_candidate_images,
+            )?;
+            if chunk_meta.sequences.is_empty() {
+                continue;
+            }
+
+            let mut chunk_has_image_refs = chunk_meta.has_image_refs;
+            if !chunk_meta.file_sequences.is_empty() {
+                let rep_had_images = collect_batch_file_metadata(
+                    &transaction,
+                    &chunk_meta.file_sequences,
+                    schema,
+                    &mut outcome,
+                    &mut seen_file_paths,
+                    &mut candidate_images,
+                    &mut seen_candidate_images,
+                )?;
+                chunk_has_image_refs |= rep_had_images;
+            }
+
+            if !chunk_meta.link_sequences.is_empty() && !outcome.removed_links_overflowed {
+                collect_batch_link_texts(
+                    &transaction,
+                    &chunk_meta.link_sequences,
+                    schema.has_text_subtype,
+                    &mut outcome,
+                    &mut collected_link_bytes,
+                )?;
+            }
+
+            let seq_placeholders = make_sql_placeholders(chunk_meta.sequences.len());
+            if schema.has_external_blobs {
+                collect_batch_external_blobs(
+                    &transaction,
+                    &chunk_meta.sequences,
+                    &seq_placeholders,
+                    &mut candidate_blobs,
+                    &mut seen_candidate_blobs,
+                )?;
+            }
+
+            if chunk_has_image_refs || !chunk_meta.file_sequences.is_empty() {
+                let inserted = record_batch_pending_image_deletions(
+                    &transaction,
+                    &chunk_meta.sequences,
+                    &seq_placeholders,
+                    schema.has_file_representations,
+                )?;
+                if inserted > 0 || chunk_has_image_refs {
+                    outcome.has_pending_image_deletions = true;
+                }
+            }
+
+            let delete_sql =
+                format!("DELETE FROM clipboard_records WHERE sequence IN ({seq_placeholders})");
+            transaction
+                .execute(
+                    &delete_sql,
+                    rusqlite::params_from_iter(chunk_meta.sequences.iter()),
+                )
+                .map_err(storage_error)?;
+        }
+
+        for rel in candidate_images {
+            if !image_referenced(&transaction, &rel)? {
+                outcome.unreferenced_image_paths.push(rel);
+            }
+        }
+        if schema.has_external_blobs {
+            for blob in candidate_blobs {
+                if !blob_referenced(&transaction, &blob)? {
+                    outcome.unreferenced_blobs.push(blob);
+                }
+            }
+        }
+
+        transaction.commit().map_err(storage_error)?;
+        if !outcome.deleted_ids.is_empty() {
+            self.clipboard_total_records = self
+                .clipboard_total_records
+                .saturating_sub(outcome.deleted_ids.len());
+            self.invalidate_count_cache();
+        }
+        Ok(outcome)
     }
 
     pub fn clipboard_reorder(
@@ -2305,5 +2438,294 @@ impl HistoryDatabase {
             return Err("not_found".into());
         }
         Ok(())
+    }
+}
+
+struct BatchDeleteChunkMeta {
+    sequences: Vec<i64>,
+    file_sequences: Vec<i64>,
+    link_sequences: Vec<i64>,
+    has_image_refs: bool,
+}
+
+fn make_sql_placeholders(count: usize) -> String {
+    let mut out = String::with_capacity(count.saturating_mul(2));
+    for idx in 0..count {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('?');
+    }
+    out
+}
+
+fn select_batch_delete_chunk(
+    transaction: &rusqlite::Transaction<'_>,
+    chunk: &[&str],
+    has_text_subtype: bool,
+    deleted_ids: &mut Vec<String>,
+    candidate_images: &mut Vec<String>,
+    seen_candidate_images: &mut std::collections::HashSet<String>,
+) -> Result<BatchDeleteChunkMeta, String> {
+    let id_placeholders = make_sql_placeholders(chunk.len());
+    let subtype_col = if has_text_subtype {
+        "text_subtype"
+    } else {
+        "''"
+    };
+    let select_sql = format!(
+        "SELECT id, sequence, kind, {subtype_col}, image_path \
+         FROM clipboard_records WHERE id IN ({id_placeholders})"
+    );
+    let mut meta = BatchDeleteChunkMeta {
+        sequences: Vec::with_capacity(chunk.len()),
+        file_sequences: Vec::new(),
+        link_sequences: Vec::new(),
+        has_image_refs: false,
+    };
+    let mut stmt = transaction.prepare(&select_sql).map_err(storage_error)?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(chunk.iter().copied()))
+        .map_err(storage_error)?;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let id: String = row.get(0).map_err(storage_error)?;
+        let sequence: i64 = row.get(1).map_err(storage_error)?;
+        let kind: String = row.get(2).map_err(storage_error)?;
+        let raw_subtype: String = row
+            .get::<_, Option<String>>(3)
+            .map_err(storage_error)?
+            .unwrap_or_default();
+        let image_path: Option<String> = row.get(4).map_err(storage_error)?;
+
+        deleted_ids.push(id);
+        meta.sequences.push(sequence);
+        if let Some(rel) = image_path {
+            meta.has_image_refs = true;
+            if seen_candidate_images.insert(rel.clone()) {
+                candidate_images.push(rel);
+            }
+        }
+        match kind.as_str() {
+            "image" => meta.has_image_refs = true,
+            "files" => meta.file_sequences.push(sequence),
+            "text" if !has_text_subtype || raw_subtype == "link" => {
+                meta.link_sequences.push(sequence);
+            }
+            _ => {}
+        }
+    }
+    Ok(meta)
+}
+
+fn push_bounded_deleted_file_paths(
+    paths: impl IntoIterator<Item = String>,
+    outcome: &mut ClipboardBatchDeleteOutcome,
+    seen_file_paths: &mut std::collections::HashSet<std::path::PathBuf>,
+) {
+    if outcome.deleted_file_paths_overflowed {
+        return;
+    }
+    for path in paths {
+        let pb = std::path::PathBuf::from(path);
+        if seen_file_paths.insert(pb.clone()) {
+            if seen_file_paths.len() > MAX_DELETED_FILE_PATHS {
+                seen_file_paths.clear();
+                outcome.deleted_file_paths.clear();
+                outcome.deleted_file_paths_overflowed = true;
+                return;
+            }
+            outcome.deleted_file_paths.push(pb);
+        }
+    }
+}
+
+fn collect_batch_file_metadata(
+    transaction: &rusqlite::Transaction<'_>,
+    file_sequences: &[i64],
+    schema: super::super::SchemaFlags,
+    outcome: &mut ClipboardBatchDeleteOutcome,
+    seen_file_paths: &mut std::collections::HashSet<std::path::PathBuf>,
+    candidate_images: &mut Vec<String>,
+    seen_candidate_images: &mut std::collections::HashSet<String>,
+) -> Result<bool, String> {
+    let mut rep_had_images = false;
+    let mut covered_file_seqs = std::collections::HashSet::with_capacity(file_sequences.len());
+    if schema.has_file_representations {
+        let file_placeholders = make_sql_placeholders(file_sequences.len());
+        let rep_sql = format!(
+            "SELECT sequence, paths, image_path FROM clipboard_file_representations \
+             WHERE sequence IN ({file_placeholders})"
+        );
+        let mut stmt = transaction.prepare(&rep_sql).map_err(storage_error)?;
+        let mut rows = stmt
+            .query(rusqlite::params_from_iter(file_sequences.iter()))
+            .map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let seq: i64 = row.get(0).map_err(storage_error)?;
+            let paths_json: String = row.get(1).map_err(storage_error)?;
+            let rep_image: Option<String> = row.get(2).map_err(storage_error)?;
+            if let Some(rel) = rep_image.filter(|value| !value.is_empty()) {
+                rep_had_images = true;
+                if seen_candidate_images.insert(rel.clone()) {
+                    candidate_images.push(rel);
+                }
+            }
+            if let Ok(paths) = serde_json::from_str::<Vec<String>>(&paths_json) {
+                covered_file_seqs.insert(seq);
+                push_bounded_deleted_file_paths(paths, outcome, seen_file_paths);
+            }
+        }
+    }
+    if outcome.deleted_file_paths_overflowed {
+        return Ok(rep_had_images);
+    }
+    let fallback_file_seqs: Vec<i64> = file_sequences
+        .iter()
+        .copied()
+        .filter(|seq| !covered_file_seqs.contains(seq))
+        .collect();
+    if fallback_file_seqs.is_empty() {
+        return Ok(rep_had_images);
+    }
+    let fb_placeholders = make_sql_placeholders(fallback_file_seqs.len());
+    let blob_col = if schema.has_external_blobs {
+        "text_blob_path"
+    } else {
+        "NULL"
+    };
+    let fb_sql = format!(
+        "SELECT text, {blob_col} FROM clipboard_contents \
+         WHERE sequence IN ({fb_placeholders})"
+    );
+    let mut stmt = transaction.prepare(&fb_sql).map_err(storage_error)?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(fallback_file_seqs.iter()))
+        .map_err(storage_error)?;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let inline_text: String = row.get(0).map_err(storage_error)?;
+        let blob_path: Option<String> = row.get(1).map_err(storage_error)?;
+        if blob_path.is_some() {
+            // Avoid reading external blobs from disk while holding the SQLite write transaction;
+            // signal overflow so post-commit cleanup clears file probes and thumbnails cleanly.
+            seen_file_paths.clear();
+            outcome.deleted_file_paths.clear();
+            outcome.deleted_file_paths_overflowed = true;
+            break;
+        }
+        if let Ok(paths) = crate::clipboard::parse_file_paths(&inline_text) {
+            push_bounded_deleted_file_paths(paths, outcome, seen_file_paths);
+            if outcome.deleted_file_paths_overflowed {
+                break;
+            }
+        }
+    }
+    Ok(rep_had_images)
+}
+
+fn collect_batch_link_texts(
+    transaction: &rusqlite::Transaction<'_>,
+    link_sequences: &[i64],
+    has_text_subtype: bool,
+    outcome: &mut ClipboardBatchDeleteOutcome,
+    collected_link_bytes: &mut usize,
+) -> Result<(), String> {
+    let link_placeholders = make_sql_placeholders(link_sequences.len());
+    let link_expr = if has_text_subtype {
+        "CASE WHEN octet_length(text) <= ? THEN text ELSE '' END"
+    } else {
+        "CASE WHEN octet_length(text) <= ? THEN text END"
+    };
+    let link_sql = format!(
+        "SELECT {link_expr} FROM clipboard_contents WHERE sequence IN ({link_placeholders})"
+    );
+    let mut stmt = transaction.prepare(&link_sql).map_err(storage_error)?;
+    let bind_values =
+        std::iter::once(MAX_LINK_UTF8_BYTES as i64).chain(link_sequences.iter().copied());
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(bind_values))
+        .map_err(storage_error)?;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let Some(text) = row.get::<_, Option<String>>(0).map_err(storage_error)? else {
+            continue;
+        };
+        if has_text_subtype && text.is_empty() {
+            outcome.removed_links_overflowed = true;
+            outcome.removed_link_texts.clear();
+            break;
+        }
+        if !is_deleted_link_candidate(&text, has_text_subtype) {
+            continue;
+        }
+        let next_bytes = collected_link_bytes.saturating_add(text.len());
+        if outcome.removed_link_texts.len() >= MAX_DELETED_LINKS
+            || next_bytes > MAX_DELETED_LINK_BYTES
+        {
+            outcome.removed_links_overflowed = true;
+            outcome.removed_link_texts.clear();
+            break;
+        }
+        *collected_link_bytes = next_bytes;
+        outcome.removed_link_texts.push(text);
+    }
+    Ok(())
+}
+
+fn collect_batch_external_blobs(
+    transaction: &rusqlite::Transaction<'_>,
+    sequences: &[i64],
+    seq_placeholders: &str,
+    candidate_blobs: &mut Vec<String>,
+    seen_candidate_blobs: &mut std::collections::HashSet<String>,
+) -> Result<(), String> {
+    let blobs_sql = format!(
+        "SELECT c.text_blob_path, fmt.html_blob_path, fmt.rtf_blob_path \
+         FROM clipboard_contents c \
+         LEFT JOIN clipboard_text_formatting fmt ON fmt.sequence = c.sequence \
+         WHERE c.sequence IN ({seq_placeholders})"
+    );
+    let mut stmt = transaction.prepare(&blobs_sql).map_err(storage_error)?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(sequences.iter()))
+        .map_err(storage_error)?;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        for col in 0..3 {
+            if let Some(rel) = row.get::<_, Option<String>>(col).map_err(storage_error)? {
+                if seen_candidate_blobs.insert(rel.clone()) {
+                    candidate_blobs.push(rel);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn record_batch_pending_image_deletions(
+    transaction: &rusqlite::Transaction<'_>,
+    sequences: &[i64],
+    seq_placeholders: &str,
+    has_file_representations: bool,
+) -> Result<usize, String> {
+    if has_file_representations {
+        let pending_sql = format!(
+            "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path) \
+             SELECT image_path FROM clipboard_records \
+             WHERE sequence IN ({seq_placeholders}) AND image_path IS NOT NULL \
+             UNION \
+             SELECT image_path FROM clipboard_file_representations \
+             WHERE sequence IN ({seq_placeholders})"
+        );
+        let doubled = sequences.iter().chain(sequences.iter());
+        transaction
+            .execute(&pending_sql, rusqlite::params_from_iter(doubled))
+            .map_err(storage_error)
+    } else {
+        let pending_sql = format!(
+            "INSERT OR IGNORE INTO clipboard_pending_image_deletions(image_path) \
+             SELECT image_path FROM clipboard_records \
+             WHERE sequence IN ({seq_placeholders}) AND image_path IS NOT NULL"
+        );
+        transaction
+            .execute(&pending_sql, rusqlite::params_from_iter(sequences.iter()))
+            .map_err(storage_error)
     }
 }

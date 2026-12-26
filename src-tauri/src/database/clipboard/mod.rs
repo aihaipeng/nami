@@ -27,8 +27,9 @@ use std::{
 const TEXT_SUMMARY_MAX_CHARS: usize = 256;
 const MAX_SUMMARY_SCAN_BYTES: usize = 16 * 1024;
 const ORDER_GAP: i64 = 1024;
-const MAX_DELETED_LINKS: usize = 1024;
-const MAX_DELETED_LINK_BYTES: usize = 256 * 1024;
+pub const MAX_DELETED_LINKS: usize = 1024;
+pub const MAX_DELETED_LINK_BYTES: usize = 256 * 1024;
+pub const MAX_DELETED_FILE_PATHS: usize = 2048;
 
 fn is_deleted_link_candidate(text: &str, has_text_subtype: bool) -> bool {
     bounded_preview_link_text(text, has_text_subtype).is_some_and(|text| {
@@ -622,6 +623,18 @@ pub struct ClipboardEditOutcome {
     pub text_changed: bool,
     pub removed_link_text: Option<String>,
     pub unreferenced_blobs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardBatchDeleteOutcome {
+    pub deleted_ids: Vec<String>,
+    pub unreferenced_image_paths: Vec<String>,
+    pub deleted_file_paths: Vec<std::path::PathBuf>,
+    pub deleted_file_paths_overflowed: bool,
+    pub removed_link_texts: Vec<String>,
+    pub removed_links_overflowed: bool,
+    pub unreferenced_blobs: Vec<String>,
+    pub has_pending_image_deletions: bool,
 }
 
 /// Pre-persisted external blob references computed outside SQLite transactions
