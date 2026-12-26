@@ -817,12 +817,18 @@ pub(super) fn http_client(
         .map_err(|_| FetchErrorKind::Transient("http_client"))?;
 
     if !bypass_pool {
-        let mut guard = nami::lock_or_recover(pool);
-        guard.retain(|(cached_key, _)| *cached_key != key);
-        if guard.len() >= MAX_CACHED_CLIENTS {
-            guard.remove(0);
-        }
-        guard.push((key, client.clone()));
+        let insert = || {
+            let mut guard = nami::lock_or_recover(pool);
+            guard.retain(|(cached_key, _)| *cached_key != key);
+            if guard.len() >= MAX_CACHED_CLIENTS {
+                guard.remove(0);
+            }
+            guard.push((key, client.clone()));
+        };
+        #[cfg(test)]
+        super::cache::with_global_cache_state_shared(insert);
+        #[cfg(not(test))]
+        insert();
     }
     Ok(SafeHttpClient {
         inner: client,

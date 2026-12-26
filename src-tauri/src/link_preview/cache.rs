@@ -176,6 +176,54 @@ pub(super) fn clear_memory_caches_under(root: &Path) {
     favicon_memory_cache().retain(|key, _| !key.starts_with(root));
 }
 
+#[cfg(test)]
+static TEST_GLOBAL_CACHE_STATE_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+#[cfg(test)]
+std::thread_local! {
+    static TEST_HOLDS_GLOBAL_CACHE_STATE_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) struct TestGlobalCacheStateWriteGuard {
+    _guard: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for TestGlobalCacheStateWriteGuard {
+    fn drop(&mut self) {
+        TEST_HOLDS_GLOBAL_CACHE_STATE_WRITE.with(|flag| flag.set(false));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn lock_global_cache_state_exclusive() -> TestGlobalCacheStateWriteGuard {
+    let guard = TEST_GLOBAL_CACHE_STATE_LOCK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    TEST_HOLDS_GLOBAL_CACHE_STATE_WRITE.with(|flag| flag.set(true));
+    TestGlobalCacheStateWriteGuard { _guard: guard }
+}
+
+#[cfg(test)]
+pub(super) fn with_global_cache_state_shared<R>(f: impl FnOnce() -> R) -> R {
+    if TEST_HOLDS_GLOBAL_CACHE_STATE_WRITE.with(|flag| flag.get()) {
+        return f();
+    }
+    let _guard = TEST_GLOBAL_CACHE_STATE_LOCK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f()
+}
+
+pub(super) fn mark_cache_dirty() {
+    #[cfg(test)]
+    with_global_cache_state_shared(|| {
+        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+    });
+    #[cfg(not(test))]
+    LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+}
+
 pub(crate) fn take_cache_dirty() -> bool {
     LINK_PREVIEW_CACHE_DIRTY.swap(false, Ordering::AcqRel)
 }
@@ -561,7 +609,7 @@ pub(super) fn write_cached_meta(root: &Path, url_hash: &str, meta: &CachedMeta) 
                     let est = estimate_cached_meta_bytes(&target, meta);
                     meta_memory_cache().insert_if_gen(target, est, generation, || meta.clone());
                 }
-                LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+                mark_cache_dirty();
                 crate::clipboard_preferences::mark_storage_disk_changed();
                 maybe_schedule_throttled_prune(root);
             }
@@ -620,7 +668,7 @@ pub(super) async fn write_cached_asset(
                 favicon_memory_cache().insert_if_gen(target, est, generation, || (bytes, mime));
             }
         }
-        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        mark_cache_dirty();
         crate::clipboard_preferences::mark_storage_disk_changed();
         maybe_schedule_throttled_prune(&root_for_prune);
         true
@@ -846,7 +894,7 @@ pub(super) fn spawn_one_time_favicon_cleanup(root: &Path) {
         tauri::async_runtime::spawn_blocking(move || {
             let (legacy_removed, _) = prune_legacy_favicon_files(&favicons_dir);
             if legacy_removed > 0 {
-                LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+                mark_cache_dirty();
                 crate::clipboard_preferences::mark_storage_disk_changed();
             }
         });
@@ -902,7 +950,7 @@ pub(super) fn purge_deleted_link_caches_in(
         let cleared = media::clear_dir_regular_files(&meta_dir);
         meta_memory_cache().retain(|key, _| !key.starts_with(&meta_dir));
         if cleared > 0 {
-            LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+            mark_cache_dirty();
         }
         return;
     }
@@ -940,7 +988,7 @@ pub(super) fn purge_deleted_link_caches_in(
         }
     }
     if removed {
-        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        mark_cache_dirty();
         crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
@@ -967,7 +1015,7 @@ pub(super) fn remove_detail_cache_for_text_in(root: &Path, text: &str) {
         removed |= std::fs::remove_file(root.join("images").join(format!("{hash}.png"))).is_ok();
     }
     if removed {
-        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        mark_cache_dirty();
         crate::clipboard_preferences::mark_storage_disk_changed();
     }
 }
@@ -1149,7 +1197,7 @@ pub(super) fn prune_caches_in_with_ages(
             .any(|(modified, _, _)| !is_older_than(now, *modified, min_orphan_age))
     {
         // A protected young file can outlive the dirty flag. Revisit on the next idle tick.
-        LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
+        mark_cache_dirty();
     }
     if (force_orphan_scan
         || m_count > 0

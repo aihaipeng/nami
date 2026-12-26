@@ -4349,6 +4349,9 @@ mod tests {
         server.join().unwrap();
 
         // Case C: write sets dirty flag; clear_http_clients + clear_all_caches reclaim bytes and reset dirty.
+        // Serialize process-global dirty flag & HTTP client pool checks against parallel link_preview tests.
+        let _global_state_guard = super::cache::lock_global_cache_state_exclusive();
+        let _ = take_cache_dirty();
         let _ = http_client(&SystemProxyConfig::default(), &policy).unwrap();
         assert!(!http_client_pool().lock().unwrap().is_empty());
         write_cached_meta(
