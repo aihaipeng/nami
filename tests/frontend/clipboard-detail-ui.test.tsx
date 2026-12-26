@@ -46,6 +46,7 @@ beforeEach(() => {
   bridge.snapshot.window.clipboardExtent = bridge.snapshot.window.clipboardWidth;
   bridge.snapshot.window.rightExtent = 0;
   const original = bridge.invoke.getMockImplementation()!;
+  let revision = 0;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     const id = (args as { recordId?: string })?.recordId;
     if (name === 'clipboard_query') {
@@ -92,7 +93,10 @@ beforeEach(() => {
           record.characterCount = Array.from(payload.text).length;
         }
       }
-      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: 1, immediate: true } }));
+      const changePayload = action === 'delete'
+        ? { revision: ++revision, immediate: true, recordId: id, deleted: true }
+        : { revision: ++revision, immediate: true };
+      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: changePayload }));
     }
     return original(name, args);
   });
@@ -1994,6 +1998,7 @@ it('enlarges detail image records and single image files on click without adding
   bridge.snapshot.capabilities.nativeChrome = true;
   let failEnlarge = false;
   const original = bridge.invoke.getMockImplementation()!;
+  let revision = 0;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_image_enlarge') {
       if (failEnlarge) throw new Error('image_enlarge_failed');
@@ -2052,6 +2057,7 @@ it('supports click-to-enlarge without Copy or Download actions for SVG and data:
   bridge.snapshot.capabilities.nativeChrome = true;
   bridge.snapshot.capabilities.clipboardWrite = true;
   const original = bridge.invoke.getMockImplementation()!;
+  let revision = 0;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_data_image_enlarge') return null;
     return original(name, args);
@@ -4510,6 +4516,7 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   bridge.snapshot.capabilities.nativeChrome = true;
   const user = (await import('@testing-library/user-event')).default.setup();
   const original = bridge.invoke.getMockImplementation()!;
+  let revision = 0;
   bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
     if (name === 'clipboard_image_enlarge') return null;
     return original(name, args);
@@ -8231,4 +8238,89 @@ it('shows specific OCR error messages without Retry for permanent limit, missing
       expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull();
     }
   }
+});
+
+it('clears macOS dual-webview command-held hints immediately on detail modal shortcuts and ignores keyup inside modals', async () => {
+  bridge.snapshot.capabilities.platform = 'macos';
+  bridge.snapshot.capabilities.primaryModifier = 'meta';
+  bridge.snapshot.capabilities.nativeHistory = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard-detail');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.textContent).toContain('Complete first text'));
+
+  // Holding Meta in right pane forwards Meta keydown to clipboard list.
+  fireEvent.keyDown(detail, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+  const forwarded = () => calls('clipboard_key_forward').map(([, args]) => (args as { event: { eventType: string; key: string; metaKey: boolean } }).event);
+  expect(forwarded().at(-1)).toMatchObject({ eventType: 'keydown', key: 'Meta', metaKey: true });
+
+  // Pressing ⌘N opens Note editor locally AND immediately sends Meta keyup before recordsEditorOpen echoes back.
+  fireEvent.keyDown(detail, { key: 'n', code: 'KeyN', metaKey: true });
+  expect(forwarded().at(-1)).toMatchObject({ eventType: 'keyup', key: 'Meta', metaKey: false });
+  await screen.findByRole('dialog', { name: 'Note' });
+
+  // Releasing a key while Meta is held inside the editor must NOT re-forward Meta keydown.
+  const countBeforeKeyup = forwarded().length;
+  fireEvent.keyUp(window, { key: 'a', code: 'KeyA', metaKey: true });
+  expect(forwarded()).toHaveLength(countBeforeKeyup);
+});
+
+it('preserves detail cache and avoids refetching when clipboard_changed reports an unrelated or deleted recordId', async () => {
+  records = [
+    { ...first(), id: 'first', text: 'First detail' },
+    { ...first(), id: 'second', text: 'Second detail' },
+  ];
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard');
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('First detail'));
+  const detailLoadsBefore = calls('clipboard_record_detail').length;
+
+  // Deleting an unrelated record must not wipe cached detail or trigger a reload for 'first'.
+  await emit('clipboard_changed', { revision: 10, immediate: true, recordId: 'second', deleted: true });
+  await act(async () => { await Promise.resolve(); });
+  expect(calls('clipboard_record_detail')).toHaveLength(detailLoadsBefore);
+
+  // Deleting the currently displayed record must not trigger a doomed refetch of the deleted record.
+  await emit('clipboard_changed', { revision: 11, immediate: true, recordId: 'first', deleted: true });
+  await act(async () => { await Promise.resolve(); });
+  expect(calls('clipboard_record_detail')).toHaveLength(detailLoadsBefore);
+});
+
+it('clears Windows single-webview Ctrl quick-paste badges synchronously when opening a detail modal via Ctrl+N before recordsEditorOpen echoes back', async () => {
+  bridge.snapshot.capabilities.platform = 'windows';
+  bridge.snapshot.capabilities.primaryModifier = 'control';
+  bridge.snapshot.capabilities.nativeHistory = false;
+  bridge.snapshot.clipboardControls.shortcuts.note = { enabled: true, binding: { code: 'KeyN', modifiers: ['control'] } };
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'first';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  // Keep records_editor_set pending so snapshot.window.recordsEditorOpen stays false while modal opens.
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation((name, args) => (
+    name === 'records_editor_set' ? new Promise(() => {}) : original(name, args)
+  ));
+
+  await mount('clipboard');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.textContent).toContain('Complete first text'));
+
+  const badges = () => document.querySelectorAll('.clipboard-quick-paste-hint');
+  fireEvent.keyDown(detail, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+  expect(badges()).toHaveLength(3);
+
+  // Ctrl+N opens Note editor in the embedded detail pane and immediately clears list Ctrl badges.
+  fireEvent.keyDown(detail, { key: 'n', code: 'KeyN', ctrlKey: true });
+  expect(badges()).toHaveLength(0);
+  await screen.findByRole('dialog', { name: 'Note' });
+  expect(badges()).toHaveLength(0);
 });

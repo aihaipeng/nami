@@ -104,7 +104,10 @@ beforeEach(() => {
         record.isFavorite = nextIds.length > 0;
       }
       if (action === 'pin') record.isPinned = !record.isPinned;
-      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: { revision: ++revision, immediate: true } }));
+      const changePayload = action === 'delete'
+        ? { revision: ++revision, immediate: true, recordId, deleted: true }
+        : { revision: ++revision, immediate: true };
+      bridge.listeners.get('clipboard_changed')?.forEach((callback) => callback({ payload: changePayload }));
       return;
     }
     if (name === 'clipboard_record_use') return { status: 'dispatched', copyStatus: 'current', code: null };
@@ -2390,7 +2393,10 @@ describe('database clipboard history', () => {
     expect(hint('first')).toBe('2');
     expect(hint('image')).toBe('3');
     selectFooterFilter('image');
-    await waitFor(() => expect(hint('image')).toBe('1'));
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    expect(hint('image')).toBeUndefined();
+    hold();
+    expect(hint('image')).toBe('1');
     expect(hint('first')).toBeUndefined();
     expect(hint('pinned')).toBeUndefined();
     fireEvent.keyUp(search, { key: '1', code: 'Digit1', metaKey: true });
@@ -8803,6 +8809,525 @@ describe('clipboard clear history dialog and shortcut', () => {
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
     expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
     expect(calls('clipboard_clear_preview')).toHaveLength(0);
+  });
+});
+
+describe('overlay suppression for quick-paste modifier hints', () => {
+  it('suppresses quick-paste badges while filter menu, shortcuts panel, context menu, or dialogs are open on macOS and Windows', async () => {
+    records = [
+      { id: 'pin-1', kind: 'text', text: 'Pinned item', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: true },
+      { id: 'ord-1', kind: 'text', text: 'Ordinary item', date: '2026-11-16T11:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(2));
+
+    const badges = () => document.querySelectorAll('.clipboard-quick-paste-hint');
+    const holdMeta = () => fireEvent.keyDown(window, { key: 'Meta', code: 'MetaLeft', metaKey: true });
+    const releaseMeta = () => fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+
+    // Baseline: holding Meta with no overlay displays badges.
+    holdMeta();
+    expect(badges()).toHaveLength(2);
+
+    // 1) Pressing ⌘K to open Shortcuts panel immediately clears badges, and holding Meta again while open keeps them hidden.
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(screen.getByRole('dialog', { name: 'Shortcuts' })).toBeTruthy();
+    expect(badges()).toHaveLength(0);
+    holdMeta();
+    expect(badges()).toHaveLength(0);
+    // Releasing a non-modifier key while Meta is held inside an overlay must not re-enable badges.
+    fireEvent.keyUp(window, { key: 'k', code: 'KeyK', metaKey: true });
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull());
+    // Closing while Meta was never validly armed must not flash badges.
+    expect(badges()).toHaveLength(0);
+
+    // 2) Filter / tag popover suppresses badges both when already held and when pressed while open.
+    holdMeta();
+    expect(badges()).toHaveLength(2);
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.history-filter-trigger')!);
+    expect(screen.getByRole('dialog', { name: 'Filter records' })).toBeTruthy();
+    expect(badges()).toHaveLength(0);
+    holdMeta();
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filter records' })).toBeNull());
+    expect(badges()).toHaveLength(0);
+
+    // 3) Context menu suppresses badges and does not flash on close even if Meta was used inside the menu.
+    fireEvent.contextMenu(row('ord-1'), { clientX: 80, clientY: 120 });
+    expect(await screen.findByRole('menu')).toBeTruthy();
+    holdMeta();
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyUp(window, { key: 'c', code: 'KeyC', metaKey: true });
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(badges()).toHaveLength(0);
+
+    // 4) Modal dialog (Delete confirmation on pinned item): pressing Meta+A / keyup A inside modal keeps badges hidden even after cancel.
+    clickRowMenu('pin-1', 'Delete');
+    expect(await screen.findByRole('alertdialog', { name: 'Delete This Record?' })).toBeTruthy();
+    holdMeta();
+    fireEvent.keyDown(window, { key: 'a', code: 'KeyA', metaKey: true });
+    fireEvent.keyUp(window, { key: 'a', code: 'KeyA', metaKey: true });
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(badges()).toHaveLength(0);
+    releaseMeta();
+
+    // 5) Fresh deliberate Meta hold after all overlays close restores badges normally.
+    holdMeta();
+    expect(badges()).toHaveLength(2);
+    releaseMeta();
+    expect(badges()).toHaveLength(0);
+  });
+
+  it('suppresses Ctrl quick-paste badges on Windows while filter popover or shortcutsDisabled is active', async () => {
+    bridge.snapshot.capabilities.platform = 'windows';
+    bridge.snapshot.capabilities.primaryModifier = 'control';
+    bridge.snapshot.capabilities.nativeHistory = false;
+    records = [
+      { id: 'win-1', kind: 'text', text: 'Windows item', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: false },
+    ];
+    await mount('clipboard');
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+
+    const badges = () => document.querySelectorAll('.clipboard-quick-paste-hint');
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    expect(badges()).toHaveLength(1);
+
+    fireEvent.click(document.querySelector<HTMLButtonElement>('.history-filter-trigger')!);
+    expect(screen.getByRole('dialog', { name: 'Filter records' })).toBeTruthy();
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    expect(badges()).toHaveLength(0);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Filter records' })).toBeNull());
+
+    // Windows WebView2 emits Control repeat:true while held; dismissing an overlay must not flash badges on repeat.
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft', ctrlKey: true, repeat: true });
+    expect(badges()).toHaveLength(0);
+    // Fresh non-repeat Control press restores badges cleanly.
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft', ctrlKey: true, repeat: false });
+    expect(badges()).toHaveLength(1);
+    fireEvent.keyUp(window, { key: 'Control', code: 'ControlLeft', ctrlKey: false });
+
+    await emit('shortcuts_disabled_changed', true);
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    expect(badges()).toHaveLength(0);
+    expect(row('win-1').querySelector('.history-row-select')?.getAttribute('aria-keyshortcuts')).toBeNull();
+  });
+});
+
+describe('paced continuous hold-delete and boundaries', () => {
+  const stepTime = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+
+  it('deletes continuously when holding Cmd+Backspace with single-flight pacing, zero mid-burst requeries/detail churn, coalesced toast lifetime, and stops on protected records without popping confirm', async () => {
+    const pendingDelete = { release: null as (() => void) | null };
+
+    try {
+      const totalItems = 55;
+      records = [
+        { id: 'pin-1', kind: 'text', text: 'Pinned 1', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: true },
+        { id: 'ord-1', kind: 'text', text: 'Ordinary 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-2', kind: 'text', text: 'Ordinary 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-3', kind: 'text', text: 'Ordinary 3', date: '2026-11-16T11:57:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-protected', kind: 'text', text: 'Tagged item', date: '2026-11-16T11:56:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+        ...Array.from({ length: totalItems - 5 }, (_, i) => ({
+          id: `ord-tail-${i + 1}`,
+          kind: 'text' as const,
+          text: `Tail ${i + 1}`,
+          date: `2026-11-16T10:${String(50 - i).padStart(2, '0')}:00Z`,
+          isFavorite: false,
+          isPinned: false,
+        })),
+      ];
+      bridge.snapshot.bookmarkGroups = [{ id: 'bm-1', name: 'Saved', color: 'amber', position: 0, createdAt: 1 }];
+      bridge.snapshot.window.clipboardDetailVisible = true;
+      bridge.snapshot.window.clipboardDetailId = 'ord-1';
+      queryHandler = async () => {
+        const pinned = records.filter((item) => item.isPinned);
+        const unpinned = records.filter((item) => !item.isPinned);
+        return {
+          records: [...pinned, ...unpinned.slice(0, 50)],
+          cursor: unpinned.length > 50 ? { pinned: false, createdAt: 1, sequence: 1 } : null,
+          hasMore: unpinned.length > 50,
+          totalRecords: records.length,
+        };
+      };
+
+      const originalInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation(async (name, args) => {
+        if (name === 'clipboard_record_update' && (args as { action?: string })?.action === 'delete') {
+          const targetId = (args as { recordId: string }).recordId;
+          if (targetId === 'ord-2') {
+            await new Promise<void>((resolve) => { pendingDelete.release = resolve; });
+          }
+          return originalInvoke(name, args);
+        }
+        return originalInvoke(name, args);
+      });
+
+      await mount('clipboard');
+      await waitFor(() => expect(row('ord-1')).toBeTruthy());
+      vi.useFakeTimers();
+
+      const row1Btn = row('ord-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+      act(() => row1Btn.focus());
+      const queriesBefore = calls('clipboard_query').length;
+
+      // Stray unarmed repeat is still ignored.
+      fireEvent.keyDown(row1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+      expect(calls('clipboard_record_update')).toHaveLength(0);
+
+      // Step 1: initial deliberate keydown deletes ord-1 immediately.
+      await act(async () => {
+        fireEvent.keyDown(row1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['ord-1']);
+      expect(document.querySelector('[data-record-id="ord-1"]')).toBeNull();
+      expect(calls('clipboard_query')).toHaveLength(queriesBefore);
+      const initialToast = document.querySelector('.clipboard-feedback-toast');
+      expect(initialToast).toBeTruthy();
+
+      // Rapid repeat before initial delay (260ms) is ignored.
+      await stepTime(100);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update')).toHaveLength(1);
+
+      // Step 2: after initial delay, repeat starts deleting ord-2 (held in-flight).
+      await stepTime(200);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['ord-1', 'ord-2']);
+
+      // While ord-2 is still in-flight, additional repeat ticks must NOT enqueue ord-3 (single-flight, zero backlog).
+      await stepTime(200);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update')).toHaveLength(2);
+
+      // External clipboard_changed arriving mid-burst is deferred until settle (zero mid-burst requery).
+      await emit('clipboard_changed', 999);
+      expect(calls('clipboard_query')).toHaveLength(queriesBefore);
+
+      // Finish ord-2 delete; send an OS repeat tick while holding so the 320ms idle settle timer stays alive.
+      await stepTime(150);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        pendingDelete.release?.();
+        pendingDelete.release = null;
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(document.querySelector('[data-record-id="ord-2"]')).toBeNull();
+      expect(calls('clipboard_query')).toHaveLength(queriesBefore);
+      expect(document.querySelector('.clipboard-feedback-toast')).toBe(initialToast);
+      const detailSelectsAfterStep1 = calls('clipboard_details_select').length;
+
+      // Step 3: after step pacing interval (130ms), deletes ord-3.
+      await stepTime(140);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['ord-1', 'ord-2', 'ord-3']);
+      expect(document.querySelector('[data-record-id="ord-3"]')).toBeNull();
+      expect(calls('clipboard_query')).toHaveLength(queriesBefore);
+      expect(calls('clipboard_details_select')).toHaveLength(detailSelectsAfterStep1);
+
+      // Step 4: next record is ord-protected (bookmarked under 'marked' policy) -> brakes cleanly WITHOUT opening alertdialog!
+      await stepTime(150);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update')).toHaveLength(3);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(row('ord-protected')).toBeTruthy();
+      expect(document.activeElement).toBe(row('ord-protected').querySelector('.history-row-select'));
+
+      // Settled on boundary brake: detail pane synced ONCE to ord-protected, and exactly ONE replenishment/reconcile query ran.
+      expect(calls('clipboard_details_select')).toHaveLength(detailSelectsAfterStep1 + 1);
+      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'ord-protected' });
+      expect(calls('clipboard_query').length - queriesBefore).toBe(1);
+
+      // Toast stays mounted past 1250ms from Step 1 (step 1 at t=0, step 3 coalesced at t=810ms; at t=1320ms only 510ms elapsed since step 3).
+      await stepTime(350);
+      expect(document.querySelector('.clipboard-feedback-toast')).toBe(initialToast);
+      expect(initialToast?.hasAttribute('data-exiting')).toBe(false);
+      // Dismisses after 1250ms + 160ms exit from final coalesced delete.
+      await stepTime(1100);
+      expect(document.querySelector('.clipboard-feedback-toast')).toBeNull();
+
+      // Further repeats while still holding do nothing; releasing and pressing fresh opens confirmation dialog.
+      fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+      fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+      expect(screen.getByRole('alertdialog', { name: 'Delete This Record?' })).toBeTruthy();
+    } finally {
+      pendingDelete.release?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles mid-list via idle timeout when Backspace keyup is omitted on macOS, stays armed across slow >550ms initial delays, and stops at both bottom and pinned-section boundaries', async () => {
+    try {
+      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
+      bridge.snapshot.window.clipboardDetailVisible = true;
+      bridge.snapshot.window.clipboardDetailId = 'pin-1';
+      records = [
+        { id: 'pin-1', kind: 'text', text: 'Pinned 1', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: true },
+        { id: 'pin-2', kind: 'text', text: 'Pinned 2', date: '2026-11-16T11:59:30Z', isFavorite: false, isPinned: true },
+        { id: 'ord-1', kind: 'text', text: 'Ordinary 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-2', kind: 'text', text: 'Ordinary 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-3', kind: 'text', text: 'Ordinary 3', date: '2026-11-16T11:57:00Z', isFavorite: false, isPinned: false },
+        { id: 'ord-4', kind: 'text', text: 'Ordinary 4', date: '2026-11-16T11:56:00Z', isFavorite: false, isPinned: false },
+      ];
+
+      await mount('clipboard');
+      await waitFor(() => expect(row('pin-1')).toBeTruthy());
+      vi.useFakeTimers();
+
+      // 1) Pinned section boundary + slow OS initial delay (800ms > 550ms pre-refill timer):
+      // deletes pin-1 -> pin-2 and stops without spilling into ord-1.
+      const pin1Btn = row('pin-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+      act(() => pin1Btn.focus());
+      await act(async () => {
+        fireEvent.keyDown(pin1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(800);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      await stepTime(180);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['pin-1', 'pin-2']);
+      expect(row('ord-1')).toBeTruthy();
+      fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+
+      // 2) Mid-list idle-timeout settle (without Backspace keyup, nextTargetId !== null):
+      // Delete ord-1 (initial) -> ord-2 (repeat), then stop sending repeats without keyup.
+      const ord1Btn = row('ord-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+      act(() => ord1Btn.focus());
+      await act(async () => {
+        fireEvent.keyDown(ord1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(280);
+      const selectsBeforeMidRepeat = calls('clipboard_details_select').length;
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['pin-1', 'pin-2', 'ord-1', 'ord-2']);
+      // Before 320ms idle settle, detail pane has NOT synced yet.
+      await stepTime(200);
+      expect(calls('clipboard_details_select')).toHaveLength(selectsBeforeMidRepeat);
+      // After crossing 320ms idle settle (with no keyup), detail pane syncs ONCE to ord-3.
+      await stepTime(150);
+      expect(calls('clipboard_details_select')).toHaveLength(selectsBeforeMidRepeat + 1);
+      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'ord-3' });
+
+      // 3) Bottom boundary: deleting ord-4 from ord-4 stops without reversing upward to ord-3.
+      const ord4Btn = row('ord-4').querySelector<HTMLButtonElement>('.history-row-select')!;
+      act(() => ord4Btn.focus());
+      await act(async () => {
+        fireEvent.keyDown(ord4Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(300);
+      await act(async () => {
+        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_record_update').map(([, args]) => (args as { recordId: string }).recordId)).toEqual(['pin-1', 'pin-2', 'ord-1', 'ord-2', 'ord-4']);
+      expect(row('ord-3')).toBeTruthy();
+      expect(document.activeElement).toBe(row('ord-3').querySelector('.history-row-select'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('supports Windows Ctrl+Backspace hold-delete from search focus, preserves query after emptying matches, and defers settle until in-flight delete finishes', async () => {
+    const inFlightFail = { release: null as (() => void) | null };
+    try {
+      bridge.snapshot.capabilities.platform = 'windows';
+      bridge.snapshot.capabilities.primaryModifier = 'control';
+      bridge.snapshot.capabilities.nativeHistory = false;
+      bridge.snapshot.window.clipboardDetailVisible = true;
+      bridge.snapshot.window.clipboardDetailId = 'win-1';
+      bridge.snapshot.clipboardControls.shortcuts.delete = {
+        enabled: true,
+        binding: { code: 'Backspace', modifiers: ['control'] },
+      };
+      records = [
+        { id: 'win-1', kind: 'text', text: 'Alpha 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
+        { id: 'win-2', kind: 'text', text: 'Alpha 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
+        { id: 'win-3', kind: 'text', text: 'Alpha 3', date: '2026-11-16T11:57:00Z', isFavorite: false, isPinned: false },
+      ];
+      let failWin2 = true;
+      const originalInvoke = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation(async (name, args) => {
+        if (name === 'clipboard_record_update' && (args as { recordId?: string })?.recordId === 'win-2' && failWin2) {
+          await new Promise<void>((resolve) => { inFlightFail.release = resolve; });
+          throw new Error('disk_busy');
+        }
+        return originalInvoke(name, args);
+      });
+
+      await mount('clipboard');
+      await waitFor(() => expect(row('win-1')).toBeTruthy());
+      vi.useFakeTimers();
+
+      const search = screen.getByRole<HTMLInputElement>('searchbox');
+      act(() => search.focus());
+
+      // Step 1: deletes win-1 while keeping search focus and syncing detail to win-2.
+      await act(async () => {
+        fireEvent.keyDown(search, { key: 'Backspace', code: 'Backspace', ctrlKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(document.activeElement).toBe(search);
+      expect(document.querySelector('[data-record-id="win-1"]')).toBeNull();
+      expect(row('win-2').hasAttribute('data-keyboard-current')).toBe(true);
+      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'win-2' });
+
+      // Step 2: start win-2 (in-flight), release key mid-flight, then win-2 fails -> detail stays on surviving win-2 (not win-3)!
+      await stepTime(280);
+      await act(async () => {
+        fireEvent.keyDown(search, { key: 'Backspace', code: 'Backspace', ctrlKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      const selectsBeforeRelease = calls('clipboard_details_select').length;
+      fireEvent.keyUp(window, { key: 'Backspace', code: 'Backspace', ctrlKey: true });
+      // Must NOT prematurely sync detail to win-3 before in-flight delete settles.
+      expect(calls('clipboard_details_select')).toHaveLength(selectsBeforeRelease);
+
+      await act(async () => {
+        inFlightFail.release?.();
+        inFlightFail.release = null;
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(document.querySelector('.clipboard-feedback-toast')?.getAttribute('data-tone')).toBe('error');
+      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'win-2' });
+      expect(row('win-2')).toBeTruthy();
+      expect(row('win-3')).toBeTruthy();
+
+      // Now allow deletes to succeed and verify trailing repeat on empty list has defaultPrevented (never wipes search input).
+      failWin2 = false;
+      fireEvent.change(search, { target: { value: 'Alpha' } });
+      await stepTime(200);
+      await act(async () => {
+        fireEvent.keyDown(search, { key: 'Backspace', code: 'Backspace', ctrlKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      await stepTime(280);
+      await act(async () => {
+        fireEvent.keyDown(search, { key: 'Backspace', code: 'Backspace', ctrlKey: true, repeat: true });
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(listRows()).toHaveLength(0);
+      const trailingEvent = new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', ctrlKey: true, repeat: true, bubbles: true, cancelable: true });
+      act(() => { search.dispatchEvent(trailingEvent); });
+      expect(trailingEvent.defaultPrevented).toBe(true);
+      expect(search.value).toBe('Alpha');
+    } finally {
+      inFlightFail.release?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('prefetches older page on low-water hold-delete without discarding Page 2 when top anchor row is deleted in-place', async () => {
+    const page2 = { release: null as (() => void) | null };
+    try {
+      records = Array.from({ length: 22 }, (_, i) => ({
+        id: `ord-${i + 1}`,
+        kind: 'text' as const,
+        text: `Item ${i + 1}`,
+        date: `2026-11-16T10:00:${String(59 - i).padStart(2, '0')}Z`,
+        isFavorite: false,
+        isPinned: false,
+      }));
+      let holdPage2Once = true;
+      queryHandler = async (request) => {
+        const start = request.cursor ? 15 : 0;
+        const slice = records.slice(start, start + 15);
+        if (request.cursor && holdPage2Once) {
+          holdPage2Once = false;
+          await new Promise<void>((resolve) => { page2.release = resolve; });
+        }
+        const firstRow = slice[0];
+        const lastRow = slice.at(-1);
+        return {
+          records: slice,
+          firstOrdinaryCursor: firstRow ? { pinned: false, createdAt: 100 - start, sequence: 100 - start } : null,
+          lastOrdinaryCursor: lastRow ? { pinned: false, createdAt: 100 - start - slice.length + 1, sequence: 100 - start - slice.length + 1 } : null,
+          cursor: start + slice.length < records.length ? { pinned: false, createdAt: 85, sequence: 85 } : null,
+          hasMore: start + slice.length < records.length,
+          totalRecords: records.length,
+        };
+      };
+
+      await mount('clipboard');
+      await waitFor(() => expect(row('ord-1')).toBeTruthy());
+      vi.useFakeTimers();
+
+      // Focus top anchor row ord-1 (14 ordinary items remaining < 15 low-water mark) -> Step 1 triggers loadMore('older') concurrently with delete!
+      const btn1 = row('ord-1').querySelector<HTMLButtonElement>('.history-row-select')!;
+      act(() => btn1.focus());
+      const queriesBefore = calls('clipboard_query').length;
+      await act(async () => {
+        fireEvent.keyDown(btn1, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
+        await Promise.resolve();
+      });
+      expect(calls('clipboard_query').length).toBe(queriesBefore + 1);
+      expect(calls('clipboard_query').at(-1)?.[1]).toMatchObject({ cursor: { pinned: false, createdAt: 86, sequence: 86 } });
+
+      // Release Page 2 after top anchor ord-1 was already patched out in-place -> Page 2 MUST be merged, NOT discarded!
+      await act(async () => {
+        page2.release?.();
+        page2.release = null;
+        await Promise.resolve();
+      });
+      await stepTime(10);
+      expect(document.querySelector('[data-record-id="ord-1"]')).toBeNull();
+      expect(row('ord-20')).toBeTruthy();
+
+      // Releasing delete reconciles totalRecords once.
+      fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+      await stepTime(10);
+      expect(document.querySelector('.history-record-count')?.textContent).toBe('21 records');
+    } finally {
+      page2.release?.();
+      vi.useRealTimers();
+    }
   });
 });
 

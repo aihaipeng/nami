@@ -60,6 +60,7 @@ export const RecordToolbar = memo(function RecordToolbar({
   dismissSignal = 0,
   filterToggleSignal = 0,
   filterSuspended = false,
+  onFilterOpenChange,
 }: Pick<ViewProps, 't' | 'snapshot' | 'command'> & {
   query: string; onQuery: (value: string) => void;
   search: RefObject<HTMLInputElement | null>; onDetailsToggle?: () => void;
@@ -72,6 +73,7 @@ export const RecordToolbar = memo(function RecordToolbar({
   dismissSignal?: number;
   filterToggleSignal?: number;
   filterSuspended?: boolean;
+  onFilterOpenChange?: (open: boolean) => void;
 }) {
   const state = snapshot.window;
   const detailSide = state.clipboardDetailSide ?? 'right';
@@ -160,6 +162,17 @@ export const RecordToolbar = memo(function RecordToolbar({
       setFilterActiveId(activeFilterId);
     }
   }, [filterOpen, activeFilterId]);
+
+  const onFilterOpenChangeRef = useRef(onFilterOpenChange);
+  onFilterOpenChangeRef.current = onFilterOpenChange;
+
+  useLayoutEffect(() => {
+    onFilterOpenChangeRef.current?.(filterOpen);
+  }, [filterOpen]);
+
+  useEffect(() => () => {
+    onFilterOpenChangeRef.current?.(false);
+  }, []);
 
   useLayoutEffect(() => {
     const wasSuspended = wasSuspendedRef.current;

@@ -20,6 +20,13 @@ import { matchesBinding, recordWindowActions, sameBinding } from './shortcuts';
 export const CLIPBOARD_BLOCKING_OVERLAY_SELECTOR = '.clipboard-editor-layer, .clipboard-context-menu, .history-shortcuts-panel:not([data-closing=true]), .language-popover, .clipboard-navigation-confirm, .clipboard-delete-confirm, .bookmark-dialog';
 const EXCLUDED_CONTAINERS = '.translation-panel, .preview-bar';
 export const CLIPBOARD_DETAIL_ACTION_EVENT = 'nami:clipboard-detail-action';
+// Cross-platform: single-webview Windows hosts list and detail in one DOM; notify Clipboard synchronously
+// when a detail modal opens so quick-paste badges clear before records_editor_set async IPC echoes back.
+export const CLIPBOARD_CLEAR_COMMAND_HINTS_EVENT = 'nami:clipboard-clear-command-hints';
+
+export function dispatchClearClipboardCommandHints() {
+  window.dispatchEvent(new Event(CLIPBOARD_CLEAR_COMMAND_HINTS_EVENT));
+}
 
 export type ClipboardDetailAction = 'note' | 'delete' | 'favorite' | 'copy' | 'paste' | 'derivedCopy' | 'derivedPaste' | 'cycleView' | 'pageUp' | 'pageDown';
 
@@ -231,18 +238,27 @@ export function useClipboardRightKeyBridge({
     });
   });
 
+  const commandHintsBlocked = Boolean(
+    snapshot.window.recordsEditorOpen
+    || snapshot.window.clipboardDetailTranslate
+    || snapshot.shortcutsDisabled,
+  );
+
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (!active || composing.current) return;
     const decision = classifyClipboardRightKey(event, snapshot, native);
-    const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
-    if (dualWebview && macCommandHints && !inTranslateView && !isBlockedTarget(event.target, true) && !snapshot.window.recordsEditorOpen) {
+    if (dualWebview && macCommandHints) {
       const held = isQuickPasteModifier(event, snapshot.capabilities.primaryModifier);
-      if (held && event.key === 'Meta') {
-        syncCommandHeld(true);
-        return;
-      }
-      if (!held && commandHeld.current) {
-        syncCommandHeld(false);
+      const wantsActivate = !event.repeat && held && event.key === 'Meta';
+      if (wantsActivate || commandHeld.current) {
+        if (commandHintsBlocked || isBlockedTarget(event.target, true)) {
+          if (commandHeld.current) syncCommandHeld(false);
+        } else if (wantsActivate) {
+          syncCommandHeld(true);
+          return;
+        } else if (!held && commandHeld.current) {
+          syncCommandHeld(false);
+        }
       }
     }
     if (!decision) return;
@@ -250,6 +266,11 @@ export function useClipboardRightKeyBridge({
     if (!dualWebview) event.stopPropagation();
     if (event.repeat && !decision.repeatable) return;
     if (decision.localAction) {
+      if (decision.localAction === 'note' || decision.localAction === 'delete' || decision.localAction === 'favorite') {
+        syncCommandHeld(false);
+        // Cross-platform: clear single-webview Windows Ctrl badges synchronously before modal IPC completes.
+        if (!dualWebview) dispatchClearClipboardCommandHints();
+      }
       if (decision.localAction === 'copy') {
         copyKeydownHandled.current = true;
         queueMicrotask(() => { copyKeydownHandled.current = false; });
@@ -288,13 +309,19 @@ export function useClipboardRightKeyBridge({
   });
 
   const onKeyUp = useEffectEvent((event: KeyboardEvent) => {
-    if (!active || !dualWebview || !macCommandHints) return;
-    syncCommandHeld(isQuickPasteModifier(event, snapshot.capabilities.primaryModifier));
+    if (!active || !dualWebview || !macCommandHints || !commandHeld.current) return;
+    if (!isQuickPasteModifier(event, snapshot.capabilities.primaryModifier)
+      || commandHintsBlocked
+      || isBlockedTarget(event.target, true)) {
+      syncCommandHeld(false);
+    }
   });
 
   useEffect(() => {
-    if (snapshot.window.recordsEditorOpen) syncCommandHeld(false);
-  }, [snapshot.window.recordsEditorOpen]);
+    if (commandHintsBlocked) {
+      syncCommandHeld(false);
+    }
+  }, [commandHintsBlocked]);
 
   useEffect(() => {
     if (!active) {

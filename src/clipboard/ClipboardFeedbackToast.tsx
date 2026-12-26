@@ -10,6 +10,7 @@ const TOAST_EXIT_MS = 160;
 export interface ClipboardFeedbackNotice {
   kind: ClipboardFeedbackKind;
   seq: number;
+  refreshSeq?: number;
 }
 
 function FeedbackBadgeIcon({ tone }: { tone: ClipboardFeedbackTone }) {
@@ -60,7 +61,7 @@ export function ClipboardFeedbackToast({
       window.clearTimeout(hideTimer);
       if (exitTimer !== null) window.clearTimeout(exitTimer);
     };
-  }, [notice?.seq, visibleMs, reducedMotion, onExpired]);
+  }, [notice?.seq, notice?.refreshSeq, visibleMs, reducedMotion, onExpired]);
 
   const isError = meta?.tone === 'error';
 

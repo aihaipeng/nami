@@ -297,9 +297,9 @@ export function ShortcutsPopover({ id, panelRef, label, scrollLabel, headerKeys,
   </div>;
 }
 
-export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, onClearHistory, clearHistoryDisabled = false, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
+export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command, native, active, search, total, totalPending = false, clipboard = false, favoritesOnly = false, bookmarkGroup = null, onFavorites, kind = null, onShortcutsOpen, onShortcutsOpenChange, onClearHistory, clearHistoryDisabled = false, resetSignal, primaryModifier }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean; search: RefObject<HTMLInputElement | null>; total: number; totalPending?: boolean; clipboard?: boolean; favoritesOnly?: boolean; bookmarkGroup?: BookmarkGroup | null; onFavorites?: () => void;
-  kind?: ClipboardKind | null; onShortcutsOpen?: () => void; onClearHistory?: () => void; clearHistoryDisabled?: boolean; resetSignal?: number; primaryModifier?: 'meta' | 'control';
+  kind?: ClipboardKind | null; onShortcutsOpen?: () => void; onShortcutsOpenChange?: (open: boolean) => void; onClearHistory?: () => void; clearHistoryDisabled?: boolean; resetSignal?: number; primaryModifier?: 'meta' | 'control';
 }) {
   const [panelState, setPanelState] = useState<'closed' | 'open' | 'closing'>('closed');
   const panelStateRef = useRef(panelState);
@@ -366,6 +366,14 @@ export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command,
       popover.current?.focus({ preventScroll: true });
     }
   }, [open, closing]);
+  const onShortcutsOpenChangeRef = useRef(onShortcutsOpenChange);
+  onShortcutsOpenChangeRef.current = onShortcutsOpenChange;
+  useLayoutEffect(() => {
+    onShortcutsOpenChangeRef.current?.(open);
+  }, [open]);
+  useEffect(() => () => {
+    onShortcutsOpenChangeRef.current?.(false);
+  }, []);
   function restorePreviousFocus() {
     const prev = previousFocus.current;
     previousFocus.current = null;
