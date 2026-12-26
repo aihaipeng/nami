@@ -310,6 +310,25 @@ export function useFaviconRevision(host: string | null): number {
 }
 
 const detailLinkPreviewCache = new Map<string, { data: LinkPreviewData; expiresAt: number }>();
+const linkPreviewCoverSizeCache = new Map<string, { width: number; height: number }>();
+
+export function getCachedLinkPreviewCoverSize(src: string): { width: number; height: number } | undefined {
+  const value = linkPreviewCoverSizeCache.get(src);
+  if (value === undefined) return undefined;
+  linkPreviewCoverSizeCache.delete(src);
+  linkPreviewCoverSizeCache.set(src, value);
+  return value;
+}
+
+export function putCachedLinkPreviewCoverSize(src: string, width: number, height: number) {
+  if (!src || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  linkPreviewCoverSizeCache.delete(src);
+  linkPreviewCoverSizeCache.set(src, { width, height });
+  if (linkPreviewCoverSizeCache.size > MAX_DETAIL_LINK_PREVIEW_CACHE) {
+    const oldest = linkPreviewCoverSizeCache.keys().next().value;
+    if (oldest !== undefined) linkPreviewCoverSizeCache.delete(oldest);
+  }
+}
 
 export function getCachedDetailLinkPreview(key: string): LinkPreviewData | undefined {
   const value = detailLinkPreviewCache.get(key);
@@ -334,6 +353,7 @@ export function putCachedDetailLinkPreview(key: string, value: LinkPreviewData) 
 
 export function clearDetailLinkPreviewCache() {
   detailLinkPreviewCache.clear();
+  linkPreviewCoverSizeCache.clear();
 }
 
 export function evictDetailLinkPreviewCacheByRecordId(recordId: string) {

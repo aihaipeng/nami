@@ -1,11 +1,15 @@
 import type { MessageKey, Translate } from '../shared/i18n';
 import type { FileEntry } from './ClipboardMedia';
-import { normalizeLinkPreviewData } from './linkPreview';
+import { normalizeLinkPreviewData, type LinkPreviewData } from './linkPreview';
 import type { TextOpenTargetKind } from './openTarget';
 import { formatLocalTimestamp } from './smartDetail';
 import type { ClipboardRecord, ClipboardTextSubtype } from './useClipboard';
 
 export { normalizeLinkPreviewData };
+
+export interface DetailLinkPreviewPayload extends LinkPreviewData {
+  needsRefresh?: boolean;
+}
 
 export interface ClipboardDetailData extends ClipboardRecord {
   width: number | null;
@@ -19,6 +23,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   imageIndexStatus?: 'unindexed' | 'pending' | 'failed' | 'empty' | 'indexed';
   ocrText?: string;
   openTargetKind?: TextOpenTargetKind | null;
+  linkPreview?: DetailLinkPreviewPayload | null;
 }
 
 export interface FileEntriesPagePayload {
@@ -133,6 +138,17 @@ export function resolvePaletteCacheKey(recordId: string, localImageVersion: stri
   return localImageVersion ? `${recordId}:${localImageVersion}` : recordId;
 }
 
+function sameLinkPreview(a?: DetailLinkPreviewPayload | null, b?: DetailLinkPreviewPayload | null) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.title === b.title
+    && a.imageUrl === b.imageUrl
+    && a.finalUrl === b.finalUrl
+    && Boolean(a.imagePending) === Boolean(b.imagePending)
+    && a.cacheTtlSecs === b.cacheTtlSecs
+    && Boolean(a.needsRefresh) === Boolean(b.needsRefresh);
+}
+
 export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
   return a.id === b.id
     && a.kind === b.kind
@@ -153,5 +169,6 @@ export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
     && a.filesTotalCount === b.filesTotalCount
     && a.hasExistingFile === b.hasExistingFile
+    && sameLinkPreview(a.linkPreview, b.linkPreview)
     && sameFileEntries(a.files, b.files);
 }
