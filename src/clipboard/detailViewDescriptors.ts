@@ -15,6 +15,7 @@ export interface ClipboardDetailData extends ClipboardRecord {
   width: number | null;
   height: number | null;
   size: number | null;
+  imagePalette?: string[] | null;
   characterCount: number | null;
   files: FileEntry[];
   filesTotalCount?: number;
@@ -149,6 +150,16 @@ function sameLinkPreview(a?: DetailLinkPreviewPayload | null, b?: DetailLinkPrev
     && Boolean(a.needsRefresh) === Boolean(b.needsRefresh);
 }
 
+function sameImagePalette(a?: string[] | null, b?: string[] | null) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
   return a.id === b.id
     && a.kind === b.kind
@@ -165,6 +176,7 @@ export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.size === b.size
     && a.width === b.width
     && a.height === b.height
+    && sameImagePalette(a.imagePalette, b.imagePalette)
     && a.sourceApp?.name === b.sourceApp?.name
     && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
     && a.filesTotalCount === b.filesTotalCount

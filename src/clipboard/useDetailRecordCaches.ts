@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import type { ClipboardDetailData } from './detailViewDescriptors';
 import { releaseImagePaletteCanvas } from './imagePalette';
 import { evictDetailLinkPreviewCacheByRecordId } from './linkPreview';
+import type { DetailTextAnalysis } from './smartDetail';
 
 export const MAX_PALETTE_CACHE_ENTRIES = 256;
 const MAX_DETAIL_CACHE_ENTRIES = 6;
@@ -10,6 +11,8 @@ const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 4;
 const MAX_FILE_TEXT_PREVIEW_CACHE_BYTES = 256 * 1024;
 const MAX_SMART_TAB_CACHE_ENTRIES = 8;
 const MAX_SMART_TAB_CACHE_BYTES = 512 * 1024;
+export const MAX_DETAIL_ANALYSIS_CACHE_ENTRIES = 16;
+export const MAX_DETAIL_ANALYSIS_CACHE_BYTES = 512 * 1024;
 
 // Color palettes are tiny string arrays (<=5 hex codes) and outlive detail collapse/hibernation.
 const detailPaletteCache = new Map<string, string[]>();
@@ -31,6 +34,28 @@ interface SmartTabCacheEntry {
   rawText: string;
   value: unknown;
   bytes: number;
+}
+
+interface DetailAnalysisCacheEntry {
+  configKey: string;
+  rawText: string;
+  value: DetailTextAnalysis;
+  bytes: number;
+}
+
+function estimateDetailAnalysisBytes(rawText: string, value: DetailTextAnalysis): number {
+  let total = rawText.length * 2 + 64;
+  if (value.recognized) {
+    const { leading, trimmed, trailing, match } = value.recognized;
+    if (trimmed !== rawText) {
+      total += (leading.length + trimmed.length + trailing.length) * 2;
+    }
+    total += estimateSmartTabValueBytes(match);
+  }
+  if (value.smart) {
+    total += estimateSmartTabValueBytes(value.smart);
+  }
+  return total;
 }
 
 function estimateSmartTabValueBytes(value: unknown, depth = 0): number {
@@ -60,6 +85,7 @@ function estimateDetailCacheBytes(record: ClipboardDetailData): number {
     + (record.linkPreview?.title?.length ?? 0)
     + (record.linkPreview?.imageUrl?.length ?? 0)
     + (record.linkPreview?.finalUrl?.length ?? 0)
+    + (record.imagePalette ? record.imagePalette.length * 7 : 0)
   ) * 2;
   for (const file of record.files) {
     total += (file.path.length + file.name.length + (file.iconDataUrl?.length ?? 0)) * 2;
@@ -79,6 +105,8 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
   const paletteCacheRef = useRef(detailPaletteCache);
   const smartTabCacheRef = useRef(new Map<string, SmartTabCacheEntry>());
   const smartTabCacheBytesRef = useRef(0);
+  const detailAnalysisCacheRef = useRef(new Map<string, DetailAnalysisCacheEntry>());
+  const detailAnalysisCacheBytesRef = useRef(0);
 
   const clearFileTextPreviewCache = () => {
     fileTextPreviewCacheRef.current.clear();
@@ -125,9 +153,56 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     }
   };
 
+  const clearDetailAnalysisCache = () => {
+    detailAnalysisCacheRef.current.clear();
+    detailAnalysisCacheBytesRef.current = 0;
+  };
+
+  const deleteDetailAnalysisCacheEntry = (key: string) => {
+    const existing = detailAnalysisCacheRef.current.get(key);
+    if (!existing) return;
+    detailAnalysisCacheRef.current.delete(key);
+    detailAnalysisCacheBytesRef.current = Math.max(0, detailAnalysisCacheBytesRef.current - existing.bytes);
+  };
+
+  const deleteDetailAnalysisCacheForRecord = (recordId: string) => {
+    deleteDetailAnalysisCacheEntry(recordId);
+  };
+
+  const getOrComputeDetailAnalysis = (
+    recordId: string,
+    configKey: string,
+    rawText: string,
+    compute: () => DetailTextAnalysis,
+  ): DetailTextAnalysis => {
+    const cache = detailAnalysisCacheRef.current;
+    const existing = cache.get(recordId);
+    if (existing) {
+      if (existing.configKey === configKey && existing.rawText === rawText) {
+        cache.delete(recordId);
+        cache.set(recordId, existing);
+        return existing.value;
+      }
+      deleteDetailAnalysisCacheEntry(recordId);
+    }
+    const value = compute();
+    const bytes = estimateDetailAnalysisBytes(rawText, value);
+    if (bytes <= MAX_DETAIL_ANALYSIS_CACHE_BYTES) {
+      cache.set(recordId, { configKey, rawText, value, bytes });
+      detailAnalysisCacheBytesRef.current += bytes;
+      while (cache.size > MAX_DETAIL_ANALYSIS_CACHE_ENTRIES || detailAnalysisCacheBytesRef.current > MAX_DETAIL_ANALYSIS_CACHE_BYTES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        deleteDetailAnalysisCacheEntry(oldest);
+      }
+    }
+    return value;
+  };
+
   const clearSmartTabCache = () => {
     smartTabCacheRef.current.clear();
     smartTabCacheBytesRef.current = 0;
+    clearDetailAnalysisCache();
   };
 
   const deleteSmartTabCacheEntry = (key: string) => {
@@ -144,6 +219,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
         smartTabCacheBytesRef.current = Math.max(0, smartTabCacheBytesRef.current - entry.bytes);
       }
     }
+    deleteDetailAnalysisCacheForRecord(recordId);
   };
 
   const deleteSmartTabCacheByTabKeys = (tabKeys: readonly string[]) => {
@@ -281,6 +357,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     deleteSmartTabCacheForRecord,
     deleteSmartTabCacheByTabKeys,
     getOrComputeSmartTab,
+    getOrComputeDetailAnalysis,
     getPaletteCache,
     putPaletteCache,
     clearDetailCache,

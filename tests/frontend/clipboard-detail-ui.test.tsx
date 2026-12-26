@@ -8324,3 +8324,194 @@ it('clears Windows single-webview Ctrl quick-paste badges synchronously when ope
   await screen.findByRole('dialog', { name: 'Note' });
   expect(badges()).toHaveLength(0);
 });
+
+it('uses persisted imagePalette immediately without canvas sampling and persists freshly extracted palettes', async () => {
+  const persistedWrites: Array<{ recordId: string; palette: string[] }> = [];
+  const original = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name, args) => {
+    if (name === 'clipboard_image_palette_set') {
+      persistedWrites.push(args as { recordId: string; palette: string[] });
+      return null;
+    }
+    return original(name, args);
+  });
+
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+    const data = new Uint8ClampedArray(48 * 48 * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      data[i] = 34;
+      data[i + 1] = 197;
+      data[i + 2] = 94;
+      data[i + 3] = 255;
+    }
+    return {
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data })),
+    } as unknown as CanvasRenderingContext2D;
+  });
+
+  try {
+    const template = first();
+    records = [
+      template,
+      {
+        ...template,
+        id: 'img-persisted',
+        kind: 'image',
+        text: '',
+        width: 120,
+        height: 80,
+        size: 4096,
+        imagePalette: ['#1E293B', '#38BDF8'],
+        characterCount: null,
+        files: [],
+      },
+      {
+        ...template,
+        id: 'img-fresh',
+        kind: 'image',
+        text: '',
+        width: 48,
+        height: 48,
+        size: 1024,
+        characterCount: null,
+        files: [],
+      },
+      {
+        ...template,
+        id: 'img-canvas-error',
+        kind: 'image',
+        text: '',
+        width: 48,
+        height: 48,
+        size: 1024,
+        characterCount: null,
+        files: [],
+      },
+      {
+        ...template,
+        id: 'img-race',
+        kind: 'image',
+        text: '',
+        width: 48,
+        height: 48,
+        size: 1024,
+        characterCount: null,
+        files: [],
+      },
+    ];
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = true;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+    await mount('clipboard');
+    const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+
+    // Persisted palette renders immediately before <img> load and never samples canvas even after load.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-persisted' });
+    await waitFor(() => {
+      const hexes = [...detail.querySelectorAll('.clipboard-palette-hex')].map((el) => el.textContent);
+      expect(hexes).toEqual(['#1E293B', '#38BDF8']);
+    });
+    const persistedImg = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(persistedImg, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 120, configurable: true },
+      naturalHeight: { value: 80, configurable: true },
+    });
+    fireEvent.load(persistedImg);
+    await new Promise((resolve) => window.setTimeout(resolve, 15));
+    expect(getContext).not.toHaveBeenCalled();
+    expect(persistedWrites).toHaveLength(0);
+
+    // Fresh image without persisted palette samples canvas on load and persists via IPC.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-fresh' });
+    const img = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(img, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 48, configurable: true },
+      naturalHeight: { value: 48, configurable: true },
+    });
+    fireEvent.load(img);
+    await waitFor(() => {
+      expect(detail.querySelector('.clipboard-palette-hex')?.textContent).toBe('#22C55E');
+    });
+    await waitFor(() => {
+      expect(persistedWrites).toEqual([{ recordId: 'img-fresh', palette: ['#22C55E'] }]);
+    });
+
+    // Transient canvas failure (empty extracted palette) must NOT persist [] to SQLite
+    // and must NOT poison detailPaletteCache so a subsequent reopen retries cleanly.
+    getContext.mockReturnValueOnce(null);
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-canvas-error' });
+    const errorImg = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(errorImg, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 48, configurable: true },
+      naturalHeight: { value: 48, configurable: true },
+    });
+    fireEvent.load(errorImg);
+    await waitFor(() => expect(getContext).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => window.setTimeout(resolve, 15));
+    expect(persistedWrites).toEqual([{ recordId: 'img-fresh', palette: ['#22C55E'] }]);
+
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    await waitFor(() => expect(detail.querySelector('.clipboard-image-preview img')).toBeNull());
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-canvas-error' });
+    const retryImg = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(retryImg, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 48, configurable: true },
+      naturalHeight: { value: 48, configurable: true },
+    });
+    fireEvent.load(retryImg);
+    await waitFor(() => {
+      expect(detail.querySelector('.clipboard-palette-hex')?.textContent).toBe('#22C55E');
+    });
+    await waitFor(() => {
+      expect(persistedWrites).toEqual([
+        { recordId: 'img-fresh', palette: ['#22C55E'] },
+        { recordId: 'img-canvas-error', palette: ['#22C55E'] },
+      ]);
+    });
+
+    // Switching records before the deferred setTimeout(0) palette extraction fires cancels it.
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'img-race' });
+    const raceImg = await waitFor(() => {
+      const node = detail.querySelector<HTMLImageElement>('.clipboard-image-preview img');
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    Object.defineProperties(raceImg, {
+      complete: { value: true, configurable: true },
+      naturalWidth: { value: 48, configurable: true },
+      naturalHeight: { value: 48, configurable: true },
+    });
+    fireEvent.load(raceImg);
+    await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'first' });
+    await new Promise((resolve) => window.setTimeout(resolve, 20));
+    expect(persistedWrites).toEqual([
+      { recordId: 'img-fresh', palette: ['#22C55E'] },
+      { recordId: 'img-canvas-error', palette: ['#22C55E'] },
+    ]);
+  } finally {
+    getContext.mockRestore();
+  }
+});

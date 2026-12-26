@@ -67,7 +67,7 @@ import { prepareSmartImageForEnlarge, rasterizeVectorImageForEnlarge } from './i
 import { analyzeDetailText, buildSmartImageDataSrc, formatSmartJson, formatSmartXml, markdownToPlainText, parseCurlRequest, parseMarkdownBlocks, parseTableData, parseUrlQueryParams, type SmartImageData } from './smartDetail';
 import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { shouldConfirmRecordDelete } from '../shared/clipboardShortcuts';
-import { isEffectiveLinkPreviewEnabled, isResolvedSmartViewEnabled, resolveSmartViews } from '../shared/smartViews';
+import { isEffectiveLinkPreviewEnabled, isResolvedSmartViewEnabled, resolveSmartViews, smartViewsSignature } from '../shared/smartViews';
 import type { ClipboardResult } from '../shared/contracts';
 import { classifyRecordTextSubtype, type ClipboardTextSubtype } from './useClipboard';
 import './clipboard.css';
@@ -183,6 +183,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     deleteSmartTabCacheForRecord,
     deleteSmartTabCacheByTabKeys,
     getOrComputeSmartTab,
+    getOrComputeDetailAnalysis,
     getPaletteCache,
     putPaletteCache,
     clearDetailCache,
@@ -523,20 +524,34 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
   }, [localImageVersion]);
   useEffect(() => {
+    const cancelPendingPalette = () => {
+      if (paletteTimerRef.current !== null) {
+        window.clearTimeout(paletteTimerRef.current);
+        paletteTimerRef.current = null;
+      }
+    };
     if (!imagePaletteEnabled || !paletteCacheKey) {
+      cancelPendingPalette();
       paletteRecord.current = null;
       setImagePalette([]);
       return;
     }
     const cachedPalette = getPaletteCache(paletteCacheKey);
-    if (cachedPalette) {
+    if (cachedPalette && cachedPalette.length > 0) {
+      cancelPendingPalette();
       paletteRecord.current = paletteCacheKey;
       setImagePalette(cachedPalette);
+    } else if (current?.kind === 'image' && Array.isArray(current.imagePalette) && current.imagePalette.length > 0) {
+      cancelPendingPalette();
+      putPaletteCache(paletteCacheKey, current.imagePalette);
+      paletteRecord.current = paletteCacheKey;
+      setImagePalette(current.imagePalette);
     } else if (paletteRecord.current !== paletteCacheKey) {
+      cancelPendingPalette();
       paletteRecord.current = null;
       setImagePalette([]);
     }
-  }, [paletteCacheKey, imagePaletteEnabled]);
+  }, [paletteCacheKey, imagePaletteEnabled, current?.kind, current?.imagePalette]);
   const prevImageFilePreviewEnabledRef = useRef(imageFilePreviewEnabled);
   useEffect(() => {
     if (prevImageFilePreviewEnabledRef.current === imageFilePreviewEnabled) return;
@@ -551,9 +566,26 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
   }, [imageFilePreviewEnabled, active, current?.kind]);
   const singleImage = shown?.kind === 'image' || (imageFilePreviewEnabled && shown?.kind === 'files' && isSingleImage(shown.files) && !localImageFailed);
+  const detailAnalysisConfigKey = useMemo(
+    () => `${snapshot.capabilities.platform}:${smartViewsSignature(smartViews)}`,
+    [snapshot.capabilities.platform, smartViews],
+  );
+  const detailAnalysisInputsRef = useRef({ smartViews, platform: snapshot.capabilities.platform });
+  detailAnalysisInputsRef.current = { smartViews, platform: snapshot.capabilities.platform };
   const { recognized: recognizedText, smart } = useMemo(
-    () => (current?.kind === 'text' ? analyzeDetailText(current.text, smartViews, snapshot.capabilities.platform) : { recognized: null, smart: null }),
-    [current?.kind, current?.text, smartViews, snapshot.capabilities.platform],
+    () => (current?.kind === 'text'
+      ? getOrComputeDetailAnalysis(
+        current.id,
+        detailAnalysisConfigKey,
+        current.text,
+        () => analyzeDetailText(
+          current.text,
+          detailAnalysisInputsRef.current.smartViews,
+          detailAnalysisInputsRef.current.platform,
+        ),
+      )
+      : { recognized: null, smart: null }),
+    [current?.id, current?.kind, current?.text, detailAnalysisConfigKey],
   );
   const recognizedSubtype: ClipboardTextSubtype | null =
     recognizedText?.match.kind === 'link'
@@ -1654,19 +1686,43 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!imagePaletteEnabled) return;
     if (paletteRecord.current === cacheKey) return;
     paletteRecord.current = cacheKey;
+    const cancelPendingPalette = () => {
+      if (paletteTimerRef.current !== null) {
+        window.clearTimeout(paletteTimerRef.current);
+        paletteTimerRef.current = null;
+      }
+    };
     const cached = getPaletteCache(cacheKey);
-    if (cached) {
+    if (cached && cached.length > 0) {
+      cancelPendingPalette();
       setImagePalette(cached);
       return;
     }
+    if (
+      current?.kind === 'image'
+      && current.id === cacheKey
+      && Array.isArray(current.imagePalette)
+      && current.imagePalette.length > 0
+    ) {
+      cancelPendingPalette();
+      putPaletteCache(cacheKey, current.imagePalette);
+      setImagePalette(current.imagePalette);
+      return;
+    }
     const targetCacheKey = cacheKey;
-    if (paletteTimerRef.current !== null) window.clearTimeout(paletteTimerRef.current);
+    const persistRecordId = native && current?.kind === 'image' && current.id === cacheKey ? current.id : null;
+    cancelPendingPalette();
     paletteTimerRef.current = window.setTimeout(() => {
       paletteTimerRef.current = null;
       if (paletteRecord.current !== targetCacheKey) return;
       const colors = extractImagePalette(img);
-      putPaletteCache(targetCacheKey, colors);
+      if (colors.length > 0) {
+        putPaletteCache(targetCacheKey, colors);
+      }
       setImagePalette(colors);
+      if (persistRecordId && colors.length > 0) {
+        void invoke('clipboard_image_palette_set', { recordId: persistRecordId, palette: colors }).catch(() => {});
+      }
     }, 0);
   };
   const triggerImagePaletteExtractRef = useRef(triggerImagePaletteExtract);

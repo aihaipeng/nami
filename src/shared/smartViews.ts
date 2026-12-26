@@ -304,6 +304,14 @@ export function resolveSmartViews(value?: Partial<SmartViewsOptions> | null): Sm
   return resolved;
 }
 
+export function smartViewsSignature(resolved: SmartViewsOptions): string {
+  let bits = '';
+  for (const key of SMART_VIEW_KEYS) {
+    bits += resolved[key] ? '1' : '0';
+  }
+  return bits;
+}
+
 export function isResolvedSmartViewEnabled(
   resolved: SmartViewsOptions,
   item: SmartViewsItemKey,
