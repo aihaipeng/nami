@@ -45,11 +45,14 @@ Nami/
 
 ## 3. 跨平台协同与知识沉淀
 
-项目领域知识按职责收口于 `.agents/skills/` 下的四项共享 Skill（随 Git 同步至 macOS 与 Windows）：
-- [UI 设计规范](.agents/skills/nami-ui-standards/SKILL.md)：CSS 级联、尺寸与视觉 token、键鼠悬停互斥与真实 CSS 验收。
-- [跨平台工程规范](.agents/skills/nami-cross-platform/SKILL.md)：macOS / Windows 能力矩阵、平台缺陷防回归约束与单 `main` 协同纪律。
-- [通用工程经验库](.agents/skills/nami-lessons/SKILL.md)：通用架构、并发、SQLite、性能、测试与工具链反模式。
-- [代码审查与交付规范](.agents/skills/nami-code-review/SKILL.md)：多子 Agent 并行审查、核验去噪、分级修复复测、文档/经验沉淀与双端 CI 闭环。
+项目领域知识与工程流程按单一职责收口于 `.agents/skills/` 下的五项共享 Skill（随 Git 同步至 macOS 与 Windows）：
+- **知识规范（编码时按领域加载）**：
+  - [UI 设计规范](.agents/skills/nami-ui-standards/SKILL.md)：CSS 级联、尺寸与视觉 token、键鼠悬停互斥与真实 CSS 验收。
+  - [跨平台工程规范](.agents/skills/nami-cross-platform/SKILL.md)：macOS / Windows 能力矩阵、平台缺陷防回归约束与单 `main` 协同纪律。
+  - [通用工程经验库](.agents/skills/nami-lessons/SKILL.md)：通用架构、并发、SQLite、性能、测试与工具链反模式。
+- **工程流程（按阶段先后触发，职责解耦）**：
+  - [代码质量审查规范](.agents/skills/nami-code-review/SKILL.md)：改完代码、准备最终真机验收与提交前触发；负责分级多子 Agent 并行审查、主 Agent 核验去噪、P0/P1 修复复测与经验沉淀，不触碰 Git 提交推送。
+  - [提交与推送交付规范](.agents/skills/nami-ship/SKILL.md)：准备提交推送时触发；负责远端同步与上次双端 CI 回查、漏审兜底（已审不重跑）、文档终检、分批提交与非阻塞推送。
 
 - **单 `main` 同步与异步 CI 纪律**：macOS 与 Windows 共享单一 `main` 主干开发。改动共享层（`src/`、`src-tauri/src/commands/`、`src-tauri/src/database/`、`src-tauri/src/platform/mod.rs`、`src-tauri/src/shortcuts.rs`、`src-tauri/src/portable_windows.rs`）或准备提交前，先执行 `git fetch origin && git log --oneline -n 10 --stat origin/main && gh run list --branch main --limit 3` 确认另一端近期变更与上次双端 CI 状态（若上次 CI 失败则拉取日志优先修复）；推送后不阻塞等待 CI，直接继续后续开发，由 `.github/workflows/check.yml` 异步验证并在下次同步/提交前统一闭环；仅在跨天重构或双端需同时修改同一共享模块时临时使用短生命周期分支。
 - **平台领地与兼容保护**：纯平台代码分别收口于 `platform/macos/` 与 `platform/windows/`；共享层中的跨平台兼容逻辑、能力守卫与 `html[data-platform=...]` 规则须保留 `// Cross-platform:` 注释说明，代码重构或清理时不得以单平台视角误删。
@@ -69,9 +72,11 @@ Nami/
    - 样式优先级或浮层布局改动须基于真实 CSS 预览，并在 Vitest 中注入真实样式表验证 `getComputedStyle`。
    - 原生窗口交互、DPI 对齐、材质与透明度、快捷键、剪贴板投递及系统权限必须在对应目标 OS 真机验收，不得以 jsdom、`portable-ui` 或纯几何测试替代。
    - 如需离线检查或操作本地数据库 `nami.sqlite3`（macOS `~/Library/Application Support/dev.local.nami/`、Windows `%APPDATA%\dev.local.nami\`），必须先退出运行中的应用，写入后通过 `PRAGMA quick_check` 校验完整性再重启。
+5. **量化指标实测对照**：涉及耗时、内存、CPU、磁盘 I/O、查询性能或包体大小等可量化指标的改动，须在同环境、同口径下采集改前基线与改后实测数据并给出真实对比（附测量命令与样本规模），优先复用项目既有基准工具（`npm run test:dfx:performance`、`tools/resource-benchmark.ts`、`tools/benchmark-disk.ts`）；禁止以理论估算替代实测，受限无法测量时须如实说明。
 
 ## 5. 仓库卫生与交付规范
 
 - **工作区与数据保护**：严禁覆盖、回退或清理无关的未提交改动与用户数据；未经明确要求，不执行 `git commit`、`git push` 或修改 Git 配置。
-- **审查与提交管理**：大规模、跨模块或核心链路改动收尾，以及提交推送前，必须按 [代码审查与交付规范](.agents/skills/nami-code-review/SKILL.md) 执行分级多视角代码审查、主 Agent 核验去噪、P0/P1 修复与复测、文档与经验沉淀及全量本机验收；推送后不阻塞等待 CI，下次开工或提交前自动回查上次双端 CI 状态并在失败时优先统一修复。仅纳入当前任务相关改动并按功能边界分批提交；提交信息使用简洁英文，仅描述项目变更；涉及共享层且需另一端联动验证时，可在正文附注 `Shared impact:` 与 `Other-OS verify:`。
+- **代码质量审查**：大规模、跨模块或核心链路改动在完成实现与核心测试后（最终 `build:app && install:app` 真机验收与 `git commit` 之前），须按 [代码质量审查规范](.agents/skills/nami-code-review/SKILL.md) 执行分级多视角审查、核验去噪、P0/P1 修复复测与经验沉淀。
+- **提交与推送交付**：获明确授权准备提交或推送时，须按 [提交与推送交付规范](.agents/skills/nami-ship/SKILL.md) 执行远端对齐与上次双端 CI 回查、审查兜底（已审过且未再改代码时不重复审查）、文档同步终检、按功能分批英文提交（共享层附注 `Shared impact:` 与 `Other-OS verify:`）及严格 `pre-push` 推送；推送后不阻塞等待 CI，留待下次同步或提交前自动回查。
 - **变更汇报**：默认使用中文沟通（代码、命令、日志与标识符保留原文）。交付结果须清晰列出：变更摘要、实际执行的验证命令与结果、未执行或受限项及原因、以及需人工真机确认的检查点。
