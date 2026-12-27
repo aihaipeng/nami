@@ -19,6 +19,10 @@ jobs:
     name: macOS (aarch64)
     timeout-minutes: 45
     runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -67,13 +71,24 @@ jobs:
               unset "$var"
             fi
           done
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] && { [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; }; then
+            # Without an Apple Developer certificate, explicitly ad-hoc sign the bundle so
+            # Apple Silicon Gatekeeper does not report it as damaged and SMAppService works.
+            export APPLE_SIGNING_IDENTITY="-"
+          fi
           npm run tauri -- build --target aarch64-apple-darwin --bundles dmg
+          codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Nami.app
 
       - name: Collect macOS artifacts
         shell: bash
         run: |
           mkdir -p release-artifacts
           cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg release-artifacts/
+
+      - name: Attest macOS DMG build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: release-artifacts/*.dmg
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -85,6 +100,10 @@ jobs:
     name: Windows (x64 NSIS)
     timeout-minutes: 45
     runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -169,6 +188,11 @@ jobs:
           if (Test-Path "src-tauri\target\release\bundle\nsis\*.exe.sig") {
             Copy-Item "src-tauri\target\release\bundle\nsis\*.exe.sig" "release-artifacts\"
           }
+
+      - name: Attest Windows installer build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: release-artifacts/*.exe
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
