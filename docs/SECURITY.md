@@ -21,4 +21,4 @@ We aim to acknowledge reports within 72 hours and coordinate a fix before public
 - **Link Preview SSRF & Privacy Guards**: Blocks private/loopback/link-local IPv4 and IPv6 ranges, local hostnames, HTTPS→HTTP redirect downgrades, sensitive query parameters, and DNS-rebinding bypasses.
 - **Local File & Open-Target Safety**: Blocks UNC/SMB paths for local image/wallpaper reads and falls back to revealing executable/script/disk-image extensions in Finder/Explorer instead of executing them.
 - **Zero-Telemetry Logging**: Diagnostic output never logs clipboard contents, URLs, or credentials.
-- **Supply-Chain Verification**: Windows offline PP-OCRv5 models are SHA-256 verified during release builds, and official release artifacts are published from GitHub Actions with `SHA256SUMS.txt` checksums.
+- **Supply-Chain Verification**: Windows offline PP-OCRv5 models are SHA-256 verified during release builds, and official release installers are built on GitHub Actions with `SHA256SUMS.txt` checksums and GitHub Artifact Attestations (`gh attestation verify <installer> --owner aihaipeng`).

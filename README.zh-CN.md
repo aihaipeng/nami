@@ -43,7 +43,7 @@
    - **完全磁盘访问** *（可选）* —— 仅在需要预览受保护目录（如邮件/信息附件）中的文件时使用。
 
 <details>
-<summary>macOS 首次打开提示</summary>
+<summary>macOS 首次打开与升级提示</summary>
 
 如果首次打开时系统弹出开发者验证提示，前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**，或在终端执行：
 
@@ -51,12 +51,21 @@
 xattr -cr /Applications/Nami.app
 ```
 
+覆盖升级到新版本后，如果辅助功能或屏幕录制显示已开启但实际未生效，请在 **系统设置 → 隐私与安全性** 中先移除旧的 **Nami** 条目再重新授权（或在终端执行 `tccutil reset Accessibility com.namipaste.nami`）。
+
 </details>
 
 ### Windows (10+)
 
 1. 下载并运行 `Nami_*_x64-setup.exe` 安装程序。
 2. 安装完成后从开始菜单或系统托盘打开即可使用。
+
+<details>
+<summary>Windows 首次运行提示</summary>
+
+如果运行安装程序时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
+
+</details>
 
 > **说明：** 受 Windows 系统 UIPI 安全机制限制，普通权限运行的 Nami 无法向管理员权限窗口自动粘贴。
 

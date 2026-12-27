@@ -30,7 +30,7 @@ Nami makes outbound network requests **only** in the following user-controlled c
 
 ## 3. Release Verification
 
-Official release binaries are built directly from this public repository via GitHub Actions and published with `SHA256SUMS.txt` checksums on GitHub Releases.
+Official release binaries are built directly from this public repository via GitHub Actions and published with `SHA256SUMS.txt` checksums and GitHub Artifact Attestations on GitHub Releases.
 
 ## 4. Data Control & Deletion
 

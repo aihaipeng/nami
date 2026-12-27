@@ -43,7 +43,7 @@ Download the latest installer from [GitHub Releases](https://github.com/aihaipen
    - **Full Disk Access** *(optional)* — Only needed to preview files inside protected folders (such as Mail or Messages attachments).
 
 <details>
-<summary>First-launch tip on macOS</summary>
+<summary>First-launch & upgrade tips on macOS</summary>
 
 If macOS displays a developer verification prompt on first launch, open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
 
@@ -51,12 +51,21 @@ If macOS displays a developer verification prompt on first launch, open **System
 xattr -cr /Applications/Nami.app
 ```
 
+After updating to a new version, if Accessibility or Screen Recording stops working while still toggled on, remove the old **Nami** entry in **System Settings → Privacy & Security** (or run `tccutil reset Accessibility com.namipaste.nami`) and grant permission again.
+
 </details>
 
 ### Windows (10+)
 
 1. Download and run `Nami_*_x64-setup.exe`.
 2. Open **Nami** from the Start menu or system tray.
+
+<details>
+<summary>First-launch tip on Windows</summary>
+
+If Microsoft Defender SmartScreen displays a warning when running the installer, click **More info → Run anyway**.
+
+</details>
 
 > **Note:** Due to Windows UIPI isolation, non-elevated apps cannot auto-paste into Administrator windows.
 
