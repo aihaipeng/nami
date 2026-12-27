@@ -465,6 +465,7 @@ export function AppearanceSettings({
               <div className="theme-gallery-grid" role="radiogroup" aria-label={t('themePalette')}>
                 {THEME_PRESETS.map((preset, index) => {
                   const selected = !activeWallpaperId && preset.id === activeTheme;
+                  const presetLabel = snapshot.locale === 'zh-CN' ? preset.name['zh-CN'] : preset.name.en;
                   return (
                     <div key={preset.id} className="theme-gallery-cell">
                       <button
@@ -474,7 +475,7 @@ export function AppearanceSettings({
                         className="theme-gallery-card"
                         data-theme-id={preset.id}
                         aria-checked={selected}
-                        aria-label={preset.name.en}
+                        aria-label={presetLabel}
                         tabIndex={selected ? 0 : -1}
                         onClick={() => selectBuiltinTheme(preset.id)}
                         onKeyDown={(event) => handleGalleryKeyDown(event, index)}
@@ -484,7 +485,7 @@ export function AppearanceSettings({
                           className="theme-card-art-title"
                           style={{ color: themeCardInkColor(preset.id, isDark) }}
                         >
-                          {preset.name.en}
+                          {presetLabel}
                         </span>
                       </button>
                     </div>

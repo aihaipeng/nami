@@ -2744,7 +2744,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }, []);
 
   return <div className="clipboard-panel-host">
-    <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
+    <ClipboardFeedbackToast
+      notice={feedback}
+      t={t}
+      accessibilityPermission={snapshot.capabilities.accessibilityPermission}
+      onExpired={handleFeedbackExpired}
+    />
     <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
     <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />

@@ -443,7 +443,7 @@ describe('shared clipboard host and platform capabilities', () => {
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]));
 
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
-      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 322 }]));
     } finally {
       style.remove();
     }

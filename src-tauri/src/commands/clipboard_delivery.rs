@@ -218,6 +218,7 @@ pub(super) fn copy_feedback_kind(result: &OperationResult) -> Option<&'static st
         Some("cancelled") => None,
         Some("clipboard_file_missing") => Some("copyFileMissing"),
         Some("clipboard_file_denied") => Some("copyFileDenied"),
+        Some("clipboard_file_too_large") => Some("copyFileTooLarge"),
         Some("clipboard_image_missing") => Some("copyImageMissing"),
         _ => Some("copyFailed"),
     }
@@ -231,8 +232,10 @@ fn paste_feedback_kind(result: &OperationResult, allow_success: bool) -> Option<
         Some("cancelled") => None,
         Some("clipboard_file_missing") => Some("copyFileMissing"),
         Some("clipboard_file_denied") => Some("copyFileDenied"),
+        Some("clipboard_file_too_large") => Some("copyFileTooLarge"),
         Some("clipboard_image_missing") => Some("copyImageMissing"),
         Some("ocr_no_text") => Some("pasteNoText"),
+        Some("permission_required") => Some("pastePermissionRequired"),
         _ => Some("pasteFailed"),
     }
 }

@@ -1,6 +1,6 @@
 {
   "name": "nami",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -8,6 +8,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "npm run typecheck && vite build",
     "signing:setup": "node tools/local-app.ts setup",
+    "prepare:ocr-models": "node tools/prepare-ocr-models.ts",
     "build:app": "node tools/local-app.ts build",
     "install:app": "node tools/local-app.ts install",
     "test:signing": "node tools/dev.ts signing",

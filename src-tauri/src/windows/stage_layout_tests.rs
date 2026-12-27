@@ -570,7 +570,8 @@ fn resolve_settings_default_dimensions_fit_and_clamp_to_screen() {
     assert_eq!(resolve_settings_default_height(Some(720.0)), 680.0);
     assert_eq!(resolve_settings_default_height(Some(640.0)), 600.0);
     assert_eq!(resolve_settings_default_height(Some(500.0)), 460.0);
-    assert_eq!(resolve_settings_default_height(Some(400.0)), 460.0);
+    assert_eq!(resolve_settings_default_height(Some(400.0)), 360.0);
+    assert_eq!(resolve_settings_default_height(Some(320.0)), 320.0);
     assert_eq!(resolve_settings_default_height(Some(f64::NAN)), 840.0);
 }
 
@@ -741,8 +742,8 @@ fn wallpaper_image_frame_clips_left_when_collapsed_and_reveals_full_on_expand() 
 
 #[test]
 fn settings_target_height_fits_content_and_clamps_to_screen_bounds() {
-    // Fits fixed tab heights down to SETTINGS_MIN_HEIGHT (460px) and normal tabs verbatim (ceil).
-    assert_eq!(resolve_settings_target_height(180.0, Some(900.0)), 460.0);
+    // Fits fixed tab heights down to SETTINGS_MIN_HEIGHT (320px) and normal tabs verbatim (ceil).
+    assert_eq!(resolve_settings_target_height(180.0, Some(900.0)), 320.0);
     assert_eq!(resolve_settings_target_height(499.2, Some(900.0)), 500.0);
     assert_eq!(resolve_settings_target_height(640.0, Some(900.0)), 640.0);
     // Clamps tall tabs to visible_height - SETTINGS_SCREEN_MARGIN (40px).
@@ -831,7 +832,7 @@ fn settings_initial_height_matches_all_pages_and_aliases() {
     );
     assert_eq!(settings_initial_height_for_page(Some("data")), 460.0);
     assert_eq!(settings_initial_height_for_page(Some("storage")), 460.0);
-    assert_eq!(settings_initial_height_for_page(Some("about")), 470.0);
+    assert_eq!(settings_initial_height_for_page(Some("about")), 360.0);
 }
 
 #[test]

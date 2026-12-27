@@ -66,7 +66,7 @@ export function runSigningCheck(): void {
       '--sign',
       fingerprint,
       '--requirements',
-      '=designated => identifier "dev.local.nami"',
+      '=designated => identifier "com.namipaste.nami"',
       apps[1],
     ]);
     expectThrows(() => verify(apps[1], fingerprint), 'weakened requirement must fail verify');

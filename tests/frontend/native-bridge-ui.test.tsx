@@ -192,9 +192,10 @@ describe('native view connection and feedback', () => {
     expect(bridge.listeners.get('translation_preferences_changed')?.size).toBe(2);
     expect(bridge.listeners.get('bookmark_groups_changed')?.size).toBe(1);
     expect(bridge.listeners.get('translation_screenshot_ocr_ready')?.size).toBe(1);
+    expect(bridge.listeners.get('onboarding_completed_changed')?.size).toBe(1);
     expect(bridge.moved).toHaveBeenCalledTimes(1);
     expect(bridge.resized).toHaveBeenCalledTimes(1);
-    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(23);
+    expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(24);
     view.unmount(); await act(async () => {});
     expect([...bridge.listeners.values()].reduce((count, listeners) => count + listeners.size, 0)).toBe(0);
     expect(document.documentElement.dataset.windowMoving).toBeUndefined();

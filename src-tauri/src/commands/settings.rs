@@ -888,21 +888,44 @@ pub fn permission_request(window: Webview, permission: Option<String>) -> Result
     }
 }
 
+const PROJECT_WEBSITE_URL: &str = "https://namipaste.com";
 const PROJECT_GITHUB_URL: &str = "https://github.com/aihaipeng/nami";
-const PROJECT_SUPPORT_EMAIL_URL: &str = "mailto:aihaipeng2023@gmail.com";
+const PROJECT_SUPPORT_EMAIL_URL: &str = "mailto:support@namipaste.com";
+const PROJECT_RELEASES_URL: &str = "https://github.com/aihaipeng/nami/releases/latest";
 
-#[tauri::command]
-pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(), String> {
+async fn open_fixed_settings_link(
+    window: &Webview,
+    app: &AppHandle,
+    raw_url: &str,
+) -> Result<(), String> {
     use nami::clipboard::open_target::OpenExecution;
-    authorize(&window, &["settings"])?;
+    authorize(window, &["settings"])?;
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
-    let url = reqwest::Url::parse(PROJECT_GITHUB_URL).map_err(|_| "invalid_argument".to_owned())?;
-    on_main(&app, move |_| {
+    let url = reqwest::Url::parse(raw_url).map_err(|_| "invalid_argument".to_owned())?;
+    on_main(app, move |_| {
         platform::open_clipboard_target(OpenExecution::Link(url))
     })
     .await?
+}
+
+#[tauri::command]
+pub async fn settings_open_website(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    open_fixed_settings_link(&window, &app, PROJECT_WEBSITE_URL).await
+}
+
+#[tauri::command]
+pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    open_fixed_settings_link(&window, &app, PROJECT_GITHUB_URL).await
+}
+
+#[tauri::command]
+pub async fn settings_open_releases(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    open_fixed_settings_link(&window, &app, PROJECT_RELEASES_URL).await
 }
 
 #[tauri::command]
@@ -918,4 +941,233 @@ pub async fn settings_open_support_email(window: Webview, app: AppHandle) -> Res
         platform::open_clipboard_target(OpenExecution::Email(url))
     })
     .await?
+}
+
+#[tauri::command]
+pub async fn app_update_check(
+    window: Webview,
+    app: AppHandle,
+) -> Result<crate::updater::UpdateCheckResult, String> {
+    authorize(&window, &["settings"])?;
+    crate::updater::check_for_updates(&app).await
+}
+
+#[tauri::command]
+pub async fn app_update_install(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    crate::updater::install_update(&app).await
+}
+
+fn emit_to_all_webviews<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: T) {
+    for label in crate::ALL_WEBVIEWS {
+        if let Some(view) = app.get_webview(label) {
+            let _ = view.emit(event, payload.clone());
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn onboarding_complete(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    let db_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = db_app.state::<AppState>();
+        let mut db_guard = nami::lock_or_recover(&state.database);
+        if let Some(database) = db_guard.as_mut() {
+            database.preference_set("onboarding_completed", "true")?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())??;
+    app.state::<AppState>()
+        .onboarding_completed
+        .store(true, Ordering::SeqCst);
+    emit_to_all_webviews(&app, "onboarding_completed_changed", true);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn storage_open_data_dir(window: Webview, app: AppHandle) -> Result<(), String> {
+    use nami::clipboard::open_target::OpenExecution;
+    authorize(&window, crate::ALL_WEBVIEWS)?;
+    if !platform::capabilities().clipboard_open_target {
+        return Err("platform_unavailable".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "storage_unavailable".to_owned())?;
+    let execution = tauri::async_runtime::spawn_blocking(move || {
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let db_path = dir.join("nami.sqlite3");
+        if db_path.exists() {
+            OpenExecution::RevealFiles(vec![db_path])
+        } else {
+            OpenExecution::OpenFile(dir)
+        }
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())?;
+    on_main(&app, move |_| platform::open_clipboard_target(execution)).await?
+}
+
+fn create_unique_backup_dir(
+    backup_root: &std::path::Path,
+    timestamp_secs: u64,
+) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(backup_root).map_err(|_| "storage_unavailable".to_owned())?;
+    for attempt in 0u32..1000 {
+        let name = if attempt == 0 {
+            format!("backup-{timestamp_secs}")
+        } else {
+            format!("backup-{timestamp_secs}-{attempt}")
+        };
+        let candidate = backup_root.join(name);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("storage_unavailable".to_owned()),
+        }
+    }
+    Err("storage_unavailable".to_owned())
+}
+
+pub(crate) fn backup_corrupt_database_files(
+    dir: &std::path::Path,
+    timestamp_secs: u64,
+) -> Result<std::path::PathBuf, String> {
+    let backup_root = dir.join("corrupt-backups");
+    let backup_dir = create_unique_backup_dir(&backup_root, timestamp_secs)?;
+    for file_name in [
+        "nami.sqlite3",
+        "nami.sqlite3-wal",
+        "nami.sqlite3-shm",
+        "nami.sqlite3-journal",
+    ] {
+        let src = dir.join(file_name);
+        if src.exists() {
+            let dst = backup_dir.join(file_name);
+            if std::fs::rename(&src, &dst).is_err() {
+                std::fs::copy(&src, &dst).map_err(|_| "storage_unavailable".to_owned())?;
+                std::fs::remove_file(&src).map_err(|_| "storage_unavailable".to_owned())?;
+            }
+        }
+    }
+    Ok(backup_dir)
+}
+
+#[tauri::command]
+pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, crate::ALL_WEBVIEWS)?;
+    let _task_guard = crate::StorageTaskGuard::new(&app);
+    let state = app.state::<AppState>();
+    let _write = state.clipboard_writes.lock().await;
+    if nami::lock_or_recover(&state.storage_error).is_none() {
+        return Err("storage_healthy".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "storage_unavailable".to_owned())?;
+    let reset_app = app.clone();
+    let capture_enabled =
+        crate::initial_clipboard_capture_enabled(platform::capabilities().clipboard_write);
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let state = reset_app.state::<AppState>();
+        if nami::lock_or_recover(&state.storage_error).is_none() {
+            return Err("storage_healthy".into());
+        }
+        *nami::lock_or_recover(&state.read_database) = None;
+        *nami::lock_or_recover(&state.database) = None;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = backup_corrupt_database_files(&dir, ts)?;
+        let db_path = dir.join("nami.sqlite3");
+        let mut database = crate::database::HistoryDatabase::open(&db_path)?;
+        let _ = database.preference_set("onboarding_completed", "true");
+        let read_database = crate::database::HistoryDatabase::open_read_only(&db_path).ok();
+        if let Some(ro) = read_database.as_ref() {
+            ro.seed_read_only_total_cache(database.clipboard_total_records());
+        }
+        *nami::lock_or_recover(&state.database) = Some(database);
+        *nami::lock_or_recover(&state.read_database) = read_database;
+        *nami::lock_or_recover(&state.storage_error) = None;
+        state
+            .clipboard_enabled
+            .store(capture_enabled, Ordering::SeqCst);
+        state.onboarding_completed.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "storage_worker".to_owned())??;
+    crate::tray_menu::sync(&app);
+    emit_to_all_webviews(&app, "storage_error", Option::<String>::None);
+    emit_to_all_webviews(&app, "clipboard_capture_changed", capture_enabled);
+    emit_to_all_webviews(&app, "onboarding_completed_changed", true);
+    emit_to_all_webviews(&app, "clipboard_changed", ());
+    Ok(())
+}
+
+#[cfg(test)]
+mod storage_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn backup_corrupt_database_files_moves_sqlite_wal_shm_and_journal_siblings() {
+        let dir = std::env::temp_dir().join(format!("nami-corrupt-bak-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("nami.sqlite3"), b"corrupt-main").unwrap();
+        std::fs::write(dir.join("nami.sqlite3-wal"), b"corrupt-wal").unwrap();
+        std::fs::write(dir.join("nami.sqlite3-shm"), b"corrupt-shm").unwrap();
+        std::fs::write(dir.join("nami.sqlite3-journal"), b"corrupt-journal").unwrap();
+
+        let backup_dir = backup_corrupt_database_files(&dir, 1_700_000_000).unwrap();
+        assert!(!dir.join("nami.sqlite3").exists());
+        assert!(!dir.join("nami.sqlite3-wal").exists());
+        assert!(!dir.join("nami.sqlite3-shm").exists());
+        assert!(!dir.join("nami.sqlite3-journal").exists());
+        assert_eq!(
+            std::fs::read(backup_dir.join("nami.sqlite3")).unwrap(),
+            b"corrupt-main"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("nami.sqlite3-wal")).unwrap(),
+            b"corrupt-wal"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("nami.sqlite3-shm")).unwrap(),
+            b"corrupt-shm"
+        );
+        assert_eq!(
+            std::fs::read(backup_dir.join("nami.sqlite3-journal")).unwrap(),
+            b"corrupt-journal"
+        );
+
+        // Same-second backup creates a distinct directory without overwriting the first backup.
+        std::fs::write(dir.join("nami.sqlite3"), b"second-corrupt").unwrap();
+        let second_backup = backup_corrupt_database_files(&dir, 1_700_000_000).unwrap();
+        assert_ne!(backup_dir, second_backup);
+        assert_eq!(
+            std::fs::read(backup_dir.join("nami.sqlite3")).unwrap(),
+            b"corrupt-main"
+        );
+        assert_eq!(
+            std::fs::read(second_backup.join("nami.sqlite3")).unwrap(),
+            b"second-corrupt"
+        );
+
+        // Fresh HistoryDatabase::open succeeds cleanly after backup even when WAL/SHM were absent.
+        let fresh = crate::database::HistoryDatabase::open(&dir.join("nami.sqlite3")).unwrap();
+        assert_eq!(fresh.clipboard_total_records(), 0);
+        drop(fresh);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

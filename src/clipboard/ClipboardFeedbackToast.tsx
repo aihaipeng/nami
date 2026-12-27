@@ -27,10 +27,12 @@ export function ClipboardFeedbackToast({
   notice,
   t,
   onExpired,
+  accessibilityPermission = true,
 }: {
   notice: ClipboardFeedbackNotice | null;
   t: Translate;
   onExpired: (seq: number) => void;
+  accessibilityPermission?: boolean;
 }) {
   const reducedMotion = useReducedMotion();
   const [exitingSeq, setExitingSeq] = useState<number | null>(null);
@@ -64,9 +66,14 @@ export function ClipboardFeedbackToast({
   }, [notice?.seq, notice?.refreshSeq, visibleMs, reducedMotion, onExpired]);
 
   const isError = meta?.tone === 'error';
+  // Cross-platform: macOS reports missing Accessibility permission while Windows
+  // reports UIPI elevation blocks under the shared `permission_required` code.
+  const labelKey = notice?.kind === 'pastePermissionRequired' && !accessibilityPermission
+    ? 'clipboardFeedbackPasteBlockedByAdmin'
+    : meta?.label;
 
   return <div className="clipboard-feedback-host" aria-live={isError ? 'assertive' : 'polite'} aria-atomic="true">
-    {notice && meta && <div
+    {notice && meta && labelKey && <div
       key={notice.seq}
       className="clipboard-feedback-toast"
       data-tone={meta.tone}
@@ -74,7 +81,7 @@ export function ClipboardFeedbackToast({
       data-exiting={exiting || undefined}
     >
       <FeedbackBadgeIcon tone={meta.tone} />
-      <span className="clipboard-feedback-label">{t(meta.label)}</span>
+      <span className="clipboard-feedback-label">{t(labelKey)}</span>
     </div>}
   </div>;
 }

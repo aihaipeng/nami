@@ -215,7 +215,7 @@ fn app_paths_file() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
-    Some(base.join("dev.local.nami").join("app-paths.json"))
+    Some(base.join(nami::APP_BUNDLE_ID).join("app-paths.json"))
 }
 
 fn load_app_meta_from_disk() -> HashMap<String, AppMetaEntry> {
@@ -962,14 +962,14 @@ pub fn apply_app_theme(_theme: nami::theme::ThemeId) {
 }
 
 // ---------------------------------------------------------------------------
-// Window Size Persistence (%LOCALAPPDATA%\dev.local.nami\window-sizes.json)
+// Window Size Persistence (%LOCALAPPDATA%\com.namipaste.nami\window-sizes.json)
 // ---------------------------------------------------------------------------
 
 fn window_sizes_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
-    Some(base.join("dev.local.nami").join("window-sizes.json"))
+    Some(base.join(nami::APP_BUNDLE_ID).join("window-sizes.json"))
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]

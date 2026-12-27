@@ -7,6 +7,8 @@ pub mod sieve_cache;
 pub mod theme;
 pub mod translation;
 
+pub const APP_BUNDLE_ID: &str = "com.namipaste.nami";
+
 pub fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()

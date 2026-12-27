@@ -9,7 +9,8 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English", "SimpChinese"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "nsis/hooks.nsh"
       }
     }
   }

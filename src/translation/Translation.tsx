@@ -6,7 +6,7 @@ import { ArrowLeftRight, ChevronDown, CircleCheck, ClipboardPaste, Globe, Maximi
 import type { MessageKey } from '../shared/i18n';
 import type { ViewProps } from '../App';
 import { ClipboardFeedbackToast, type ClipboardFeedbackNotice } from '../clipboard/ClipboardFeedbackToast';
-import type { ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
+import { resolvePasteFeedbackKind, type ClipboardFeedbackKind } from '../clipboard/clipboardFeedback';
 import { countUnicodeScalars } from '../clipboard/previewText';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { createOutsideInteractionSwallower, ShortcutsPopover, type ShortcutEntry, type ShortcutGroup } from '../shared/HistoryFooter';
@@ -1774,13 +1774,16 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       const result = part === 'image'
         ? await (async () => {
           const current = screenshotRef.current;
-          if (!current) return { status: 'failed' as const };
+          if (!current) return { status: 'failed' as const, copyStatus: 'not_written' as const, code: null };
           return invoke<ClipboardResult>('translation_screenshot_paste', { screenshotId: current.id });
         })()
         : await invoke<ClipboardResult>('clipboard_text_paste', { text });
       const dispatched = copyPasteRevision.current === revision && result.status === 'dispatched';
       if (dispatched) announce(t('clipboardFeedbackPasted'));
-      else if (copyPasteRevision.current === revision) showFeedback('pasteFailed', epoch);
+      else if (copyPasteRevision.current === revision) {
+        const failureKind = resolvePasteFeedbackKind(result, false);
+        if (failureKind) showFeedback(failureKind, epoch);
+      }
       return dispatched;
     } catch {
       if (copyPasteRevision.current === revision) showFeedback('pasteFailed', epoch);
@@ -2429,7 +2432,12 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
             if (event.defaultPrevented) event.stopPropagation();
           }
         }}>
-        <ClipboardFeedbackToast notice={feedback} t={t} onExpired={handleFeedbackExpired} />
+        <ClipboardFeedbackToast
+          notice={feedback}
+          t={t}
+          accessibilityPermission={snapshot.capabilities.accessibilityPermission}
+          onExpired={handleFeedbackExpired}
+        />
         <ActivityBeam label={t('working')} active={standaloneVisible && (standalonePending > 0 || anyRetrying || ocrPending || enlargingScreenshot)} delay={0} />
         <div className="drag-strip" data-tauri-drag-region />
         <header className="source-bar" data-detected-language={detectedSource ?? undefined} data-screenshot-mode={isScreenshotMode || undefined} data-tauri-drag-region>

@@ -125,7 +125,7 @@ fn settings_title_for_locale(locale: &str) -> &'static str {
 pub(crate) const SETTINGS_DEFAULT_WIDTH: f64 = 500.0;
 pub(crate) const SETTINGS_DEFAULT_HEIGHT: f64 = 840.0;
 pub(crate) const SETTINGS_MIN_WIDTH: f64 = 460.0;
-pub(crate) const SETTINGS_MIN_HEIGHT: f64 = 460.0;
+pub(crate) const SETTINGS_MIN_HEIGHT: f64 = 320.0;
 pub(crate) const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
 
 fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
@@ -166,7 +166,7 @@ pub(crate) fn settings_initial_height_for_page_on(page: Option<&str>, is_windows
     if is_windows {
         // Windows uses the native OS titlebar (no 38px virtual `.settings-titlebar`),
         // omits macOS-only System Permissions on General, omits Recent Copy in Menu Bar
-        // (-36px on Appearance), and clamps short tabs to the 460px minimum window height.
+        // (-36px on Appearance), and keeps short tabs aligned with their compact Windows heights.
         // Mirrors `WINDOWS_SETTINGS_PAGE_HEIGHTS`.
         match page {
             Some("appearance" | "smartViews") => 667.0,
@@ -174,7 +174,7 @@ pub(crate) fn settings_initial_height_for_page_on(page: Option<&str>, is_windows
             Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 466.0,
             Some("translation" | "translationPage") => 475.0,
             Some("data" | "storage") => 460.0,
-            Some("about") => 460.0,
+            Some("about") => 322.0,
             _ => 460.0,
         }
     } else {
@@ -184,7 +184,7 @@ pub(crate) fn settings_initial_height_for_page_on(page: Option<&str>, is_windows
             Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 504.0,
             Some("translation" | "translationPage") => 513.0,
             Some("data" | "storage") => 460.0,
-            Some("about") => 470.0,
+            Some("about") => 360.0,
             _ => 510.0,
         }
     }
@@ -234,7 +234,7 @@ mod tests {
             (Some("translationPage"), 475.0),
             (Some("data"), 460.0),
             (Some("storage"), 460.0),
-            (Some("about"), 460.0),
+            (Some("about"), 322.0),
         ] {
             assert_eq!(settings_initial_height_for_page_on(page, true), expected);
         }
@@ -256,7 +256,7 @@ mod tests {
             (Some("translationPage"), 513.0),
             (Some("data"), 460.0),
             (Some("storage"), 460.0),
-            (Some("about"), 470.0),
+            (Some("about"), 360.0),
         ] {
             assert_eq!(settings_initial_height_for_page_on(page, false), expected);
         }
@@ -287,7 +287,7 @@ mod tests {
         );
         assert_eq!(resolve_settings_default_height(Some(720.0)), 680.0);
         assert_eq!(
-            resolve_settings_default_height(Some(420.0)),
+            resolve_settings_default_height(Some(320.0)),
             SETTINGS_MIN_HEIGHT
         );
 

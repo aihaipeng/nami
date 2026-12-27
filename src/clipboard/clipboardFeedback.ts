@@ -53,6 +53,7 @@ export type ClipboardFeedbackKind =
   | 'previewUnavailable'
   | 'copyFailed'
   | 'pasteNoText'
+  | 'pastePermissionRequired'
   | 'pasteFailed'
   | 'actionFailed';
 
@@ -101,6 +102,7 @@ export const CLIPBOARD_FEEDBACK_META: Record<
   previewUnavailable: { tone: 'error', label: 'clipboardFeedbackPreviewUnavailable' },
   copyFailed: { tone: 'error', label: 'clipboardFeedbackCopyFailed' },
   pasteNoText: { tone: 'error', label: 'clipboardFeedbackPasteNoText' },
+  pastePermissionRequired: { tone: 'error', label: 'clipboardFeedbackPastePermissionRequired' },
   pasteFailed: { tone: 'error', label: 'clipboardFeedbackPasteFailed' },
   actionFailed: { tone: 'error', label: 'clipboardFeedbackActionFailed' },
 };
@@ -136,6 +138,7 @@ export function resolvePasteFeedbackKind(
   if (result.code === 'clipboard_file_too_large') return 'copyFileTooLarge';
   if (result.code === 'clipboard_image_missing') return 'copyImageMissing';
   if (result.code === 'ocr_no_text') return 'pasteNoText';
+  if (result.code === 'permission_required') return 'pastePermissionRequired';
   return 'pasteFailed';
 }
 

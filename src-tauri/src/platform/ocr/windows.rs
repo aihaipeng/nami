@@ -127,7 +127,7 @@ pub(crate) fn resolve_pp_ocr_models_dir() -> Option<PathBuf> {
 
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let candidate = PathBuf::from(local_app_data)
-            .join("dev.local.nami")
+            .join(nami::APP_BUNDLE_ID)
             .join("models")
             .join("ocr");
         if has_pp_ocr_model_files(&candidate) {

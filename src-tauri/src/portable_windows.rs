@@ -938,7 +938,11 @@ pub fn install_windows_startup(app: &AppHandle) {
         });
     });
     let start_hidden = std::env::args().any(|arg| arg == "--background");
-    if !start_hidden {
+    let onboarding_completed = app
+        .state::<AppState>()
+        .onboarding_completed
+        .load(Ordering::SeqCst);
+    if !start_hidden && onboarding_completed {
         let startup_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let main_app = startup_app.clone();

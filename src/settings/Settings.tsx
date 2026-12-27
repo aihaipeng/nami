@@ -6,20 +6,19 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AlertTriangle,
   Ban,
+  Check,
   ClipboardList,
-  Hash,
+  Download,
   Info,
   Languages,
-  Mail,
   Palette,
-  Send,
+  RefreshCw,
   Settings as SettingsIcon,
 } from 'lucide-react';
 import type { ViewProps } from '../App';
-import type { Locale } from '../shared/contracts';
+import type { AppUpdateCheckResult, Locale } from '../shared/contracts';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { resolveLanguage, type MessageKey } from '../shared/i18n';
-import { OpenExternalIcon } from '../shared/OpenExternalIcon';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { suppressHover } from '../shared/windowMoveGuard';
@@ -31,6 +30,7 @@ import { ClipboardTabSettings } from './ClipboardSettings';
 import { GlobalShortcutsSection, shortcutFailureMessageKey } from './HotKeySettings';
 import { HistoryStorageSettings } from './HistoryStorageSettings';
 import { IgnoreTabSettings, type IgnoreSubTab } from './IgnoreSettings';
+import { OnboardingView } from './OnboardingView';
 import { SettingsModalBeamContext } from './SettingsDialog';
 import { SettingsField } from './SettingsField';
 import { SettingsOverlayScrollbar } from './SettingsOverlayScrollbar';
@@ -43,16 +43,13 @@ import {
 } from './autoSave';
 import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
-const FALLBACK_APP_VERSION = '0.1.0';
+const FALLBACK_APP_VERSION = '1.0.0';
+const PROJECT_WEBSITE_URL = 'https://namipaste.com';
 const PROJECT_GITHUB_URL = 'https://github.com/aihaipeng/nami';
-const PROJECT_SUPPORT_EMAIL = 'aihaipeng2023@gmail.com';
+const PROJECT_SUPPORT_EMAIL = 'support@namipaste.com';
+const PROJECT_RELEASES_URL = 'https://github.com/aihaipeng/nami/releases/latest';
 const PERMISSION_POLL_INTERVAL_MS = 2000;
-
-function AboutGithubIcon() {
-  return <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-    <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z" />
-  </svg>;
-}
+const UPDATE_FEEDBACK_RESET_MS = 2400;
 
 function StorageHardDriveIcon({ 'aria-hidden': ariaHidden = true }: { 'aria-hidden'?: boolean }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden={ariaHidden}>
@@ -78,13 +75,13 @@ export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   ignore: 504,
   translation: 513,
   data: 460,
-  about: 470,
+  about: 360,
 };
 
 // Mirrors Rust `windows_common::settings_initial_height_for_page` on Windows:
 // deducts the 38px virtual titlebar (Windows uses the native OS caption bar),
 // omits macOS-only System Permissions on General, omits Recent Copy on Appearance (-36px),
-// and clamps short tabs to the 460px minimum window height.
+// and keeps short tabs aligned with their compact Windows heights.
 export const WINDOWS_SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   general: 460,
   appearance: 667,
@@ -92,10 +89,11 @@ export const WINDOWS_SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   ignore: 466,
   translation: 475,
   data: 460,
-  about: 460,
+  about: 322,
 };
 
-function settingsHeightForPage(page: SettingsPage, platform: string): number {
+function settingsHeightForPage(page: SettingsPage, platform: string, onboarding = false): number {
+  if (onboarding) return platform === 'windows' ? 480 : 560;
   return platform === 'windows' ? WINDOWS_SETTINGS_PAGE_HEIGHTS[page] : SETTINGS_PAGE_HEIGHTS[page];
 }
 
@@ -210,7 +208,17 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const [savingLaunch, setSavingLaunch] = useState(false);
   const [openingGithub, setOpeningGithub] = useState(false);
   const [openingEmail, setOpeningEmail] = useState(false);
+  const [openingLink, setOpeningLink] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [updateCheckFailed, setUpdateCheckFailed] = useState(false);
+  const updateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [storageRefreshSignal, setStorageRefreshSignal] = useState(0);
+  const isOnboarding = snapshot.onboardingCompleted === false && !snapshot.storageError && !onboardingDismissed;
+  const isOnboardingRef = useRef(isOnboarding);
+  isOnboardingRef.current = isOnboarding;
 
   const switchingPage = useRef(false);
   const permissionRefreshInFlight = useRef(false);
@@ -246,11 +254,13 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const needsAccessibility = canAccessibility && !snapshot.accessibility;
   const needsScreenRecording = canScreenRecording && !snapshot.screenRecording;
   const needsFullDiskAccess = canFullDiskAccess && !snapshot.fullDiskAccess;
-  const hasUngrantedPermission = page === 'general'
-    ? needsAccessibility || needsScreenRecording || needsFullDiskAccess
-    : page === 'translation'
-      ? needsAccessibility || needsScreenRecording
-      : page === 'clipboard' && needsAccessibility;
+  const hasUngrantedPermission = isOnboarding
+    ? needsAccessibility
+    : page === 'general'
+      ? needsAccessibility || needsScreenRecording || needsFullDiskAccess
+      : page === 'translation'
+        ? needsAccessibility || needsScreenRecording
+        : page === 'clipboard' && needsAccessibility;
 
   useLayoutEffect(() => {
     if (!native) return;
@@ -261,7 +271,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const notifyReady = () => {
       if (notified) return;
       notified = true;
-      const height = settingsHeightForPage(pageRef.current, platformRef.current);
+      const height = settingsHeightForPage(pageRef.current, platformRef.current, isOnboardingRef.current);
       readySentRef.current = true;
       lastReportedHeightRef.current = height;
       void invoke('settings_ready', { height }).catch(() => {});
@@ -282,7 +292,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   useLayoutEffect(() => {
     if (!native || !readySentRef.current) return;
-    const nextHeight = settingsHeightForPage(page, snapshot.capabilities.platform);
+    const nextHeight = settingsHeightForPage(page, snapshot.capabilities.platform, isOnboarding);
     if (lastReportedHeightRef.current === nextHeight) return;
     lastReportedHeightRef.current = nextHeight;
     contentRef.current?.setAttribute('data-resizing', 'true');
@@ -299,7 +309,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       }
       contentRef.current?.removeAttribute('data-resizing');
     };
-  }, [native, page, snapshot.capabilities.platform]);
+  }, [native, page, snapshot.capabilities.platform, isOnboarding]);
 
   useEffect(() => {
     if (!native) return;
@@ -311,7 +321,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }, [native]);
 
   useEffect(() => {
-    if (!native || !anyPermissionAvailable || (page !== 'general' && page !== 'clipboard' && page !== 'translation')) return;
+    if (!native || !anyPermissionAvailable || (!isOnboarding && page !== 'general' && page !== 'clipboard' && page !== 'translation')) return;
     const refreshPermissions = () => {
       if (document.hidden || permissionRefreshInFlight.current) return;
       permissionRefreshInFlight.current = true;
@@ -332,7 +342,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [native, anyPermissionAvailable, hasUngrantedPermission, windowFocused, page, settingsCommand]);
+  }, [native, anyPermissionAvailable, hasUngrantedPermission, windowFocused, page, isOnboarding, settingsCommand]);
 
   useEffect(() => {
     const onFocus = () => setWindowFocused(true);
@@ -492,8 +502,104 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     if (!snapshot.capabilities.clipboardOpenTarget) return;
     setOpeningGithub(true);
     try { await invoke('settings_open_github'); }
-    catch { toast.error(t('settingsOpenGithubFailed')); }
+    catch { toast.error(t('settingsOpenLinkFailed')); }
     finally { setOpeningGithub(false); }
+  }
+
+  async function openFixedLink(
+    key: string,
+    commandName: 'settings_open_website' | 'settings_open_releases',
+    fallbackUrl: string,
+  ) {
+    if (openingLink === key) return;
+    if (!native) {
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (!snapshot.capabilities.clipboardOpenTarget) return;
+    setOpeningLink(key);
+    try { await invoke(commandName); }
+    catch { toast.error(t('settingsOpenLinkFailed')); }
+    finally { setOpeningLink((current) => (current === key ? null : current)); }
+  }
+
+  const mountedRef = useRef(true);
+  const updateCheckSeqRef = useRef(0);
+
+  const clearUpdateResetTimer = useCallback(() => {
+    if (updateResetTimerRef.current !== null) {
+      clearTimeout(updateResetTimerRef.current);
+      updateResetTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      updateCheckSeqRef.current += 1;
+      clearUpdateResetTimer();
+    };
+  }, [clearUpdateResetTimer]);
+
+  useEffect(() => {
+    if (page !== 'about') {
+      updateCheckSeqRef.current += 1;
+      clearUpdateResetTimer();
+      setCheckingUpdate(false);
+      setUpdateCheckFailed(false);
+      setUpdateResult((current) => (current?.status === 'upToDate' ? null : current));
+    }
+  }, [page, clearUpdateResetTimer]);
+
+  async function checkForUpdates() {
+    if (!native || checkingUpdate || installingUpdate) return;
+    const seq = ++updateCheckSeqRef.current;
+    clearUpdateResetTimer();
+    setUpdateCheckFailed(false);
+    setCheckingUpdate(true);
+    try {
+      const result = await invoke<AppUpdateCheckResult>('app_update_check');
+      if (!mountedRef.current || updateCheckSeqRef.current !== seq) return;
+      setUpdateResult(result);
+      if (result.status === 'upToDate') {
+        updateResetTimerRef.current = setTimeout(() => {
+          if (!mountedRef.current || updateCheckSeqRef.current !== seq) return;
+          setUpdateResult((current) => (current?.status === 'upToDate' ? null : current));
+          updateResetTimerRef.current = null;
+        }, UPDATE_FEEDBACK_RESET_MS);
+      }
+    } catch {
+      if (!mountedRef.current || updateCheckSeqRef.current !== seq) return;
+      setUpdateResult(null);
+      setUpdateCheckFailed(true);
+      toast.error(t('settingsUpdateCheckFailed'));
+      updateResetTimerRef.current = setTimeout(() => {
+        if (!mountedRef.current || updateCheckSeqRef.current !== seq) return;
+        setUpdateCheckFailed(false);
+        updateResetTimerRef.current = null;
+      }, UPDATE_FEEDBACK_RESET_MS);
+    } finally {
+      if (mountedRef.current && updateCheckSeqRef.current === seq) {
+        setCheckingUpdate(false);
+      }
+    }
+  }
+
+  async function installOrDownloadUpdate() {
+    if (!updateResult || installingUpdate) return;
+    if (native && updateResult.canInstall && snapshot.capabilities.autoUpdater) {
+      setInstallingUpdate(true);
+      try {
+        await invoke('app_update_install');
+      } catch {
+        toast.error(t('settingsUpdateInstallFailed'));
+      } finally {
+        setInstallingUpdate(false);
+      }
+      return;
+    }
+    await openFixedLink('releases', 'settings_open_releases', updateResult.releaseUrl || PROJECT_RELEASES_URL);
   }
 
   async function openSupportEmail() {
@@ -507,6 +613,21 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     try { await invoke('settings_open_support_email'); }
     catch { toast.error(t('settingsOpenSupportEmailFailed')); }
     finally { setOpeningEmail(false); }
+  }
+
+  async function completeOnboarding(openSettingsAfter: boolean) {
+    if (native) {
+      try {
+        await invoke('onboarding_complete');
+      } catch {
+        toast.error(t('settingsSaveFailed'));
+        return;
+      }
+    }
+    setOnboardingDismissed(true);
+    if (!openSettingsAfter) {
+      requestWindowClose();
+    }
   }
 
   const pageTitle = t(settingsPageTitleKey(page));
@@ -525,6 +646,33 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       <header className="settings-titlebar" data-tauri-drag-region />
     )}
 
+    {isOnboarding ? (
+      <div className="settings-content-viewport">
+        <section id={contentId} className="settings-content" ref={contentRef} aria-label={t('onboardingTitle')}>
+          <div ref={pageContentRef} className="settings-page">
+            <OnboardingView
+              t={t}
+              snapshot={snapshot}
+              native={native}
+              savingLaunch={savingLaunch}
+              onToggleLaunchAtLogin={saveLaunchAtLogin}
+              onSwitchLocale={async (locale) => { await settingsCommand('locale_set', { locale }); }}
+              onRequestAccessibility={async () => { await settingsCommand('permission_request', { permission: 'accessibility' }); }}
+              onComplete={completeOnboarding}
+            />
+          </div>
+        </section>
+        {useOverlayScrollbar && (
+          <SettingsOverlayScrollbar
+            scrollContainerRef={contentRef}
+            scrollContentRef={pageContentRef}
+            controlsId={contentId}
+            resetKey="onboarding"
+            scrollLabel={t('scrollNamedAria').replace('{label}', t('onboardingTitle'))}
+          />
+        )}
+      </div>
+    ) : <>
     <nav
       className="settings-tabbar"
       data-sliding="true"
@@ -650,63 +798,110 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
         </div>}
 
         {page === 'about' && <div className="settings-sections settings-about-page">
-          <div className="settings-about-hero">
-            <AboutBrandLogo className="settings-about-logo" />
-            <h2 className="sr-only">Nami</h2>
-          </div>
-
-          <section aria-labelledby="settings-about-links-heading">
+          <section className="settings-about-canvas" aria-labelledby="settings-about-links-heading">
             <h2 id="settings-about-links-heading" className="sr-only">{t('settingsAboutNamiHeading')}</h2>
-            <div className="settings-group">
-              <div className="settings-search-row" data-setting-key="general.version">
-                <div className="settings-field settings-about-row">
-                  <span className="settings-about-lead">
-                    <Hash aria-hidden="true" />
-                    <span className="settings-field-content">{t('settingsVersionLabel')}</span>
-                  </span>
-                  <span className="settings-about-value">{appVersion}</span>
-                  <span className="settings-about-action-slot" aria-hidden="true" />
-                </div>
-              </div>
-              <div className="settings-search-row" data-setting-key="general.github">
-                <div className="settings-field settings-about-row">
-                  <span className="settings-about-lead">
-                    <AboutGithubIcon />
-                    <span className="settings-field-content">{t('settingsGithub')}</span>
-                  </span>
-                  <span className="settings-about-value">{PROJECT_GITHUB_URL}</span>
+            <div className="settings-about-main">
+              <div className="settings-about-hero">
+                <AboutBrandLogo className="settings-about-logo" />
+                <h2 className="sr-only">Nami</h2>
+                <p className="settings-about-ver-line">
+                  <span>{t('settingsVersionLabel')}</span>
+                  <span>{appVersion}</span>
+                </p>
+                <div className="settings-about-links">
                   <button
                     type="button"
-                    className="settings-action settings-icon-only settings-about-icon-btn"
-                    aria-label={t('settingsOpenAction')}
+                    className="settings-about-link"
+                    disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                    aria-disabled={openingLink === 'website' || undefined}
+                    onClick={() => void openFixedLink('website', 'settings_open_website', PROJECT_WEBSITE_URL)}
+                  >
+                    {t('settingsWebsite')}
+                  </button>
+                  <span className="settings-about-sep" aria-hidden="true">|</span>
+                  <button
+                    type="button"
+                    className="settings-about-link"
                     disabled={native && !snapshot.capabilities.clipboardOpenTarget}
                     aria-disabled={openingGithub || undefined}
                     onClick={() => void openGithub()}
                   >
-                    <OpenExternalIcon />
+                    {t('settingsGithub')}
                   </button>
-                </div>
-              </div>
-              <div className="settings-search-row" data-setting-key="general.support">
-                <div className="settings-field settings-about-row">
-                  <span className="settings-about-lead">
-                    <Mail aria-hidden="true" />
-                    <span className="settings-field-content">{t('settingsSupportContact')}</span>
-                  </span>
-                  <span className="settings-about-value">{PROJECT_SUPPORT_EMAIL}</span>
+                  <span className="settings-about-sep" aria-hidden="true">|</span>
                   <button
                     type="button"
-                    className="settings-action settings-icon-only settings-about-icon-btn"
-                    aria-label={t('settingsSendEmailAction')}
+                    className="settings-about-link"
                     disabled={native && !snapshot.capabilities.clipboardOpenTarget}
                     aria-disabled={openingEmail || undefined}
                     onClick={() => void openSupportEmail()}
                   >
-                    <Send aria-hidden="true" />
+                    {t('settingsSupportContact')}
                   </button>
                 </div>
               </div>
+
+              {(native || updateResult?.status === 'available') && (
+                <div className="settings-about-update-area">
+                  {updateResult?.status === 'available' ? (
+                    <div className="settings-about-update-banner" role="status">
+                      <div className="settings-about-update-copy">
+                        <span className="settings-about-update-title">
+                          {t('settingsUpdateAvailable').replace('{version}', updateResult.latestVersion)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="settings-action settings-about-update-install"
+                        disabled={installingUpdate}
+                        onClick={() => void installOrDownloadUpdate()}
+                      >
+                        <Download size={12} strokeWidth={2} aria-hidden="true" />
+                        <span>
+                          {installingUpdate
+                            ? t('settingsUpdatingNow')
+                            : updateResult.canInstall && snapshot.capabilities.autoUpdater
+                              ? t('settingsUpdateNow')
+                              : t('settingsDownloadUpdate')}
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="settings-action settings-about-update-btn"
+                      data-state={
+                        updateResult?.status === 'upToDate'
+                          ? 'uptodate'
+                          : updateCheckFailed
+                            ? 'error'
+                            : undefined
+                      }
+                      disabled={checkingUpdate || installingUpdate}
+                      onClick={() => void checkForUpdates()}
+                    >
+                      {checkingUpdate ? (
+                        <>
+                          <RefreshCw size={12} strokeWidth={1.9} className="settings-spin" aria-hidden="true" />
+                          <span>{t('settingsCheckingUpdates')}</span>
+                        </>
+                      ) : updateResult?.status === 'upToDate' ? (
+                        <>
+                          <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                          <span>{t('settingsUpToDate')}</span>
+                        </>
+                      ) : updateCheckFailed ? (
+                        <span>{t('settingsUpdateCheckFailedShort')}</span>
+                      ) : (
+                        <span>{t('settingsCheckUpdates')}</span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+
+            <p className="settings-about-copyright">Copyright © 2026 Nami</p>
           </section>
         </div>}
       </div>
@@ -721,6 +916,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
         />
       )}
     </div>
+    </>}
 
     <SettingsToastHost />
     <ActionTooltipHost />

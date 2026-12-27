@@ -68,7 +68,7 @@ const FILE_ICON_SIZE: usize = 44;
 const APP_ICON_CACHE_MAX_ENTRIES: usize = 32;
 const APP_ICON_POSITIVE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const APP_ICON_NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-const NAMI_BUNDLE_ID: &str = "dev.local.nami";
+const NAMI_BUNDLE_ID: &str = nami::APP_BUNDLE_ID;
 const UNIVERSAL_CLIPBOARD_BUNDLE_ID: &str = "com.apple.finder.Open-iCloudDrive";
 
 #[derive(Clone, Debug)]
@@ -1423,6 +1423,80 @@ unsafe fn zoom_out_cursor() -> Option<Retained<AnyObject>> {
         }
     }
     msg_send![cls, pointingHandCursor]
+}
+
+static INSTANCE_LOCK: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+pub(crate) fn ensure_single_instance_or_activate() -> bool {
+    if cfg!(feature = "ui-tests") {
+        return true;
+    }
+    use std::fs::OpenOptions;
+    use std::os::fd::AsRawFd;
+    use std::path::PathBuf;
+
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+
+    unsafe extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+
+    let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let dir = PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join(NAMI_BUNDLE_ID);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return true;
+    }
+    let lock_path = dir.join(".instance.lock");
+    let Ok(file) = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+    else {
+        return true;
+    };
+    // Hold an exclusive advisory lock for the process lifetime so `open -n` or CLI launches
+    // cannot run two instances concurrently against the same SQLite database and shortcuts.
+    loop {
+        if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+            *nami::lock_or_recover(&INSTANCE_LOCK) = Some(file);
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if err.kind() == std::io::ErrorKind::WouldBlock {
+            unsafe {
+                let apps: Retained<NSArray<AnyObject>> = msg_send![
+                    class!(NSRunningApplication),
+                    runningApplicationsWithBundleIdentifier: &*NSString::from_str(NAMI_BUNDLE_ID)
+                ];
+                let current_pid = std::process::id() as i32;
+                for app in apps.iter() {
+                    let pid: i32 = msg_send![&*app, processIdentifier];
+                    if pid != current_pid {
+                        let _: bool = msg_send![&*app, activateWithOptions: 1usize << 1];
+                        break;
+                    }
+                }
+            }
+            return false;
+        }
+        // Fail open on filesystems that do not support advisory `flock`.
+        return true;
+    }
+}
+
+pub(crate) fn release_single_instance_lock() {
+    *nami::lock_or_recover(&INSTANCE_LOCK) = None;
 }
 
 mod enlarged_preview;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use windows::core::{w, GUID, PCWSTR};
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
+    GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
@@ -66,7 +66,7 @@ static DISPLAY_DPI_OBSERVER: OnceLock<Mutex<Option<DisplayDpiObserver>>> = OnceL
 static SLEEP_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static WAKE_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static LISTENER_STARTED: OnceLock<()> = OnceLock::new();
-static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
+static SINGLE_INSTANCE_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static ACTIVATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static CLIPBOARD_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
@@ -137,7 +137,7 @@ pub(crate) fn install_display_sleep_observer(
 /// If another instance is already running, notifies it to show its window and returns `false`.
 pub(crate) fn ensure_single_instance_or_activate() -> bool {
     unsafe {
-        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\dev.local.nami.single_instance"))
+        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\com.namipaste.nami.single_instance"))
         else {
             return true;
         };
@@ -159,8 +159,19 @@ pub(crate) fn ensure_single_instance_or_activate() -> bool {
             }
             return false;
         }
-        let _ = SINGLE_INSTANCE_HANDLE.set(mutex.0 as isize);
+        SINGLE_INSTANCE_HANDLE.store(mutex.0 as isize, Ordering::Release);
         true
+    }
+}
+
+pub(crate) fn release_single_instance_lock() {
+    let raw = SINGLE_INSTANCE_HANDLE.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(
+                raw as *mut std::ffi::c_void,
+            ));
+        }
     }
 }
 
@@ -400,25 +411,46 @@ fn format_viewer_ignore() -> u32 {
     *ID.get_or_init(|| register_format("Clipboard Viewer Ignore"))
 }
 
-fn read_format_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
+enum FormatReadResult {
+    Missing,
+    Oversized,
+    Bytes(Vec<u8>),
+}
+
+fn read_format_bytes_detailed(format: u32, max_bytes: usize) -> FormatReadResult {
+    if format == 0 {
+        return FormatReadResult::Missing;
+    }
     unsafe {
         if IsClipboardFormatAvailable(format).is_err() {
-            return None;
+            return FormatReadResult::Missing;
         }
-        let handle = GetClipboardData(format).ok()?;
+        let Ok(handle) = GetClipboardData(format) else {
+            return FormatReadResult::Missing;
+        };
         let hglobal = HGLOBAL(handle.0);
         let size = GlobalSize(hglobal);
-        if size == 0 || size > max_bytes {
-            return None;
+        if size == 0 {
+            return FormatReadResult::Missing;
+        }
+        if size > max_bytes {
+            return FormatReadResult::Oversized;
         }
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
-            return None;
+            return FormatReadResult::Missing;
         }
         let slice = std::slice::from_raw_parts(ptr.cast::<u8>(), size);
         let bytes = slice.to_vec();
         let _ = GlobalUnlock(hglobal);
-        Some(bytes)
+        FormatReadResult::Bytes(bytes)
+    }
+}
+
+fn read_format_bytes(format: u32, max_bytes: usize) -> Option<Vec<u8>> {
+    match read_format_bytes_detailed(format, max_bytes) {
+        FormatReadResult::Bytes(bytes) => Some(bytes),
+        FormatReadResult::Missing | FormatReadResult::Oversized => None,
     }
 }
 
@@ -736,23 +768,97 @@ fn encode_image_to_dib_via_wic(input_bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-fn read_clipboard_image(max_bytes: usize) -> Option<(Vec<u8>, String)> {
-    if let Some(png) = read_format_bytes(format_png(), max_bytes) {
-        if super::super::clipboard_common::plausible_image_container(&png, "png") {
-            return Some((png, "png".into()));
+enum ImageReadOutcome {
+    Missing,
+    SkippedOversized,
+    Accepted(ClipboardPayload),
+}
+
+fn has_clipboard_image_format() -> bool {
+    unsafe {
+        let png = format_png();
+        (png != 0 && IsClipboardFormatAvailable(png).is_ok())
+            || IsClipboardFormatAvailable(u32::from(CF_DIBV5.0)).is_ok()
+            || IsClipboardFormatAvailable(u32::from(CF_DIB.0)).is_ok()
+    }
+}
+
+fn read_clipboard_image(max_bytes: usize) -> ImageReadOutcome {
+    if !has_clipboard_image_format() {
+        return ImageReadOutcome::Missing;
+    }
+    let mut saw_oversized = false;
+    match read_format_bytes_detailed(format_png(), max_bytes) {
+        FormatReadResult::Bytes(png) => {
+            if super::super::clipboard_common::plausible_image_container(&png, "png") {
+                return ImageReadOutcome::Accepted(ClipboardPayload::Image {
+                    bytes: png,
+                    extension: "png".into(),
+                });
+            }
         }
+        FormatReadResult::Oversized => saw_oversized = true,
+        FormatReadResult::Missing => {}
     }
     // Uncompressed 32bpp DIBs (e.g. 4K screenshots) are much larger than their PNG
     // encoding; allow up to 8x (capped at 64 MiB) before enforcing `max_bytes` on the PNG.
     let dib_budget = max_bytes.saturating_mul(8).min(64 * 1024 * 1024);
-    let dib = read_format_bytes(u32::from(CF_DIBV5.0), dib_budget)
-        .or_else(|| read_format_bytes(u32::from(CF_DIB.0), dib_budget))?;
-    let bmp = dib_to_bmp(&dib)?;
-    let png = encode_image_to_png_via_wic(&bmp)?;
+    let dib = match read_format_bytes_detailed(u32::from(CF_DIBV5.0), dib_budget) {
+        FormatReadResult::Bytes(bytes) => Some(bytes),
+        FormatReadResult::Oversized => {
+            saw_oversized = true;
+            None
+        }
+        FormatReadResult::Missing => None,
+    }
+    .or_else(
+        || match read_format_bytes_detailed(u32::from(CF_DIB.0), dib_budget) {
+            FormatReadResult::Bytes(bytes) => Some(bytes),
+            FormatReadResult::Oversized => {
+                saw_oversized = true;
+                None
+            }
+            FormatReadResult::Missing => None,
+        },
+    );
+    let Some(dib) = dib else {
+        return if saw_oversized {
+            ImageReadOutcome::SkippedOversized
+        } else {
+            ImageReadOutcome::Missing
+        };
+    };
+    let Some(bmp) = dib_to_bmp(&dib) else {
+        return ImageReadOutcome::Missing;
+    };
+    let Some(png) = encode_image_to_png_via_wic(&bmp) else {
+        return ImageReadOutcome::Missing;
+    };
     if png.len() <= max_bytes {
-        Some((png, "png".into()))
+        ImageReadOutcome::Accepted(ClipboardPayload::Image {
+            bytes: png,
+            extension: "png".into(),
+        })
     } else {
-        None
+        ImageReadOutcome::SkippedOversized
+    }
+}
+
+fn read_text_payload(text_limit: usize) -> Option<ClipboardPayload> {
+    let text = read_unicode_text(text_limit)
+        .filter(|t| super::super::clipboard_common::has_meaningful_plain_text(t))?;
+    let html_limit = text_limit.min(MAX_CLIPBOARD_HTML_BYTES);
+    let rtf_limit = text_limit.min(MAX_CLIPBOARD_RTF_BYTES);
+    let html =
+        read_format_bytes(format_html(), html_limit).and_then(|raw| extract_cf_html_fragment(&raw));
+    let rtf = read_format_bytes(format_rtf(), rtf_limit).filter(|raw| !raw.is_empty());
+    if html.is_some() || rtf.is_some() {
+        Some(ClipboardPayload::RichText {
+            text,
+            formatting: nami::clipboard::ClipboardTextFormatting { html, rtf },
+        })
+    } else {
+        Some(ClipboardPayload::Text(text))
     }
 }
 
@@ -805,6 +911,11 @@ pub fn read_clipboard_filtered(
     _sample: Option<RichTextSample>,
     _remaining: Option<&mut RemainingFiles>,
 ) -> Result<Option<ClipboardCapture>, &'static str> {
+    // Check UIA password focus before acquiring the global Win32 clipboard lock.
+    if super::selection::secure_input() {
+        return Ok(None);
+    }
+
     let (version, source_identity, payload) = {
         let _guard = ClipboardGuard::open()?;
         let version = clipboard_version();
@@ -832,30 +943,26 @@ pub fn read_clipboard_filtered(
             .max_text_bytes
             .unwrap_or(nami::clipboard::MAX_TEXT_BYTES)
             .min(nami::clipboard::MAX_TEXT_BYTES);
+        let prefer_text_over_image = source_identity
+            .as_ref()
+            .is_some_and(super::target_and_paste::ProcessIdentity::prefers_text_over_image);
 
         // 1. File list (CF_HDROP) takes precedence over text/image representations.
+        // 2. Match macOS precedence: Office apps prefer text/rich text over preview bitmaps,
+        //    while browsers and general apps prefer raster images over accompanying alt/URL text.
         let payload = if let Some(paths) = read_hdrop_paths() {
             Some(ClipboardPayload::Files(paths))
-        } else if let Some(text) = read_unicode_text(text_limit)
-            .filter(|t| super::super::clipboard_common::has_meaningful_plain_text(t))
-        {
-            // 2. Text / RichText
-            let html = read_format_bytes(format_html(), MAX_CLIPBOARD_HTML_BYTES)
-                .and_then(|raw| extract_cf_html_fragment(&raw));
-            let rtf = read_format_bytes(format_rtf(), MAX_CLIPBOARD_RTF_BYTES)
-                .filter(|raw| !raw.is_empty());
-            if html.is_some() || rtf.is_some() {
-                Some(ClipboardPayload::RichText {
-                    text,
-                    formatting: nami::clipboard::ClipboardTextFormatting { html, rtf },
-                })
-            } else {
-                Some(ClipboardPayload::Text(text))
-            }
+        } else if prefer_text_over_image {
+            read_text_payload(text_limit).or_else(|| match read_clipboard_image(image_limit) {
+                ImageReadOutcome::Accepted(payload) => Some(payload),
+                ImageReadOutcome::Missing | ImageReadOutcome::SkippedOversized => None,
+            })
         } else {
-            // 3. Raster image (PNG or DIB/DIBV5)
-            read_clipboard_image(image_limit)
-                .map(|(bytes, extension)| ClipboardPayload::Image { bytes, extension })
+            match read_clipboard_image(image_limit) {
+                ImageReadOutcome::Accepted(payload) => Some(payload),
+                ImageReadOutcome::SkippedOversized => None,
+                ImageReadOutcome::Missing => read_text_payload(text_limit),
+            }
         };
 
         (version, source_identity, payload)
@@ -879,11 +986,15 @@ fn set_clipboard_bytes(format: u32, data: &[u8]) -> Result<(), &'static str> {
         let hglobal = GlobalAlloc(GMEM_MOVEABLE, data.len()).map_err(|_| "clipboard_write")?;
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
+            let _ = GlobalFree(Some(hglobal));
             return Err("clipboard_write");
         }
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u8>(), data.len());
         let _ = GlobalUnlock(hglobal);
-        SetClipboardData(format, Some(HANDLE(hglobal.0))).map_err(|_| "clipboard_write")?;
+        if SetClipboardData(format, Some(HANDLE(hglobal.0))).is_err() {
+            let _ = GlobalFree(Some(hglobal));
+            return Err("clipboard_write");
+        }
         Ok(())
     }
 }

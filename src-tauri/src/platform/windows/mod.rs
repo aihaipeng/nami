@@ -7,7 +7,7 @@
 //! - Open target (`ShellExecuteW`) and reveal in Explorer (`SHOpenFolderAndSelectItems`)
 //! - File & application icon extraction (`SHGetFileInfoW` -> WIC PNG)
 //! - Launch at login (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`)
-//! - Window sizes persistence (`%LOCALAPPDATA%\dev.local.nami\window-sizes.json`)
+//! - Window sizes persistence (`%LOCALAPPDATA%\com.namipaste.nami\window-sizes.json`)
 
 mod clipboard;
 mod drag_drop;
@@ -38,8 +38,9 @@ pub use clipboard::{
     write_text, RemainingFiles, RichTextSample,
 };
 pub(crate) use clipboard::{
-    ensure_single_instance_or_activate, install_display_sleep_observer, set_display_dpi_observer,
-    set_frontmost_clipboard_observer, set_reopen_observer, set_system_theme_observer,
+    ensure_single_instance_or_activate, install_display_sleep_observer,
+    release_single_instance_lock, set_display_dpi_observer, set_frontmost_clipboard_observer,
+    set_reopen_observer, set_system_theme_observer,
 };
 pub(crate) use drag_drop::start_clipboard_drag;
 pub(crate) use dwm::{
@@ -138,6 +139,7 @@ pub(crate) fn windows_capabilities() -> super::Capabilities {
         accessibility_permission: false,
         screen_recording_permission: false,
         full_disk_access_permission: false,
+        auto_updater: crate::updater::configured_updater_pubkey().is_some(),
         primary_modifier: "control",
     }
 }

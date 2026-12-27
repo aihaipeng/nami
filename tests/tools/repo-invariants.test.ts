@@ -511,7 +511,7 @@ describe('repository invariants', () => {
     const tauriConf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8')) as {
       identifier: string;
     };
-    expect(tauriConf.identifier).toBe('dev.local.nami');
+    expect(tauriConf.identifier).toBe('com.namipaste.nami');
     const localApp = fs.readFileSync(path.join(ROOT, 'tools/local-app.ts'), 'utf8');
     expect(localApp).toContain('Nami Local Development');
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {

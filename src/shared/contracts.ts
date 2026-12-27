@@ -158,7 +158,17 @@ export interface PlatformCapabilities {
   accessibilityPermission: boolean;
   screenRecordingPermission: boolean;
   fullDiskAccessPermission: boolean;
+  autoUpdater?: boolean;
   primaryModifier: 'meta' | 'control';
+}
+
+export interface AppUpdateCheckResult {
+  status: 'upToDate' | 'available';
+  currentVersion: string;
+  latestVersion: string;
+  releaseNotes?: string | null;
+  releaseUrl: string;
+  canInstall: boolean;
 }
 
 export interface ExcludedAppCandidate {
@@ -259,6 +269,7 @@ export interface AppSnapshot {
   showInMenuBar: boolean;
   menuBarIcon: MenuBarIcon;
   showRecentCopyInMenuBar: boolean;
+  onboardingCompleted?: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
   appleLanguages?: CatalogLanguage[];

@@ -11860,7 +11860,7 @@ return {ready:title==='Storage'&&total&&total!=='—'&&spread<1.5,total,spread};
             r#"
 const title=document.querySelector('#settings-page-title')?.textContent;
 const ver=document.querySelector('.version-row')?.lastElementChild?.textContent??'';
-return {ready:title==='Privacy & data'&&ver==='0.1.0',ver};
+return {ready:title==='Privacy & data'&&ver==='1.0.0',ver};
 "#,
         )?;
         snapshot_settings("14_settings_privacy_en.png");

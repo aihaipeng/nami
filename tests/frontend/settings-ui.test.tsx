@@ -55,8 +55,12 @@ describe('Settings', () => {
       const title = within(region).getByRole('heading', { level: 1 });
       expect(title.textContent).toBe(page);
       expect(title.classList.contains('sr-only')).toBe(true);
-      expect(region.querySelector('.settings-group')).not.toBeNull();
-      if (page === 'About') expect(region.querySelector('.settings-about-logo')?.tagName.toLowerCase()).toBe('svg');
+      if (page === 'About') {
+        expect(region.querySelector('.settings-about-canvas')).not.toBeNull();
+        expect(region.querySelector('.settings-about-logo')?.tagName.toLowerCase()).toBe('svg');
+      } else {
+        expect(region.querySelector('.settings-group')).not.toBeNull();
+      }
     }
 
     // Storage tab groups Disk Usage (first) and Retention Rules (without Backup & Data Folder).
@@ -334,8 +338,8 @@ describe('Settings', () => {
     const zhAppearanceGroup = screen.getByRole('radiogroup', { name: '外观' });
     expect(within(zhAppearanceGroup).getAllByRole('radio').map((btn) => btn.textContent)).toEqual(['浅色', '深色', '跟随系统']);
     expect(screen.getByRole('radiogroup', { name: '主题' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: 'Nebula' })).toBeTruthy();
-    expect(screen.getByRole('radio', { name: 'Lunar' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '星云' })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: '月影' })).toBeTruthy();
     expect(screen.getByRole('region', { name: '智能视图' })).toBeTruthy();
     await emit('locale_changed', 'en');
 
@@ -519,24 +523,52 @@ describe('Settings', () => {
     expect(document.querySelector('.settings-about-tagline')).toBeNull();
     const aboutSection = screen.getByRole('region', { name: 'About Nami' });
     expect(within(aboutSection).getByText('Version')).toBeTruthy();
-    expect(within(aboutSection).getByText('0.1.0')).toBeTruthy();
-    expect(within(aboutSection).queryByRole('button', { name: 'Check for Updates' })).toBeNull();
+    expect(within(aboutSection).getByText('1.0.0')).toBeTruthy();
+    expect(within(aboutSection).getByRole('button', { name: 'Check for Updates' })).toBeTruthy();
     expect(within(aboutSection).queryByRole('checkbox', { name: 'Automatic Updates' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
-    expect(within(aboutSection).getByText('https://github.com/aihaipeng/nami')).toBeTruthy();
-    expect(within(aboutSection).getByText('Contact')).toBeTruthy();
-    expect(within(aboutSection).getByText('aihaipeng2023@gmail.com')).toBeTruthy();
+    expect(within(aboutSection).queryByRole('button', { name: 'Privacy Policy' })).toBeNull();
+    expect(within(aboutSection).queryByRole('button', { name: 'Open Source Licenses' })).toBeNull();
+    expect(within(aboutSection).getByText('Copyright © 2026 Nami')).toBeTruthy();
 
-    const openGithubButton = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Open' });
-    expect(openGithubButton.disabled).toBe(false);
-    expect(openGithubButton.getAttribute('title')).toBeNull();
-    fireEvent.click(openGithubButton);
+    const defaultInvoke = bridge.invoke.getMockImplementation();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(within(aboutSection).getByRole('button', { name: 'Check for Updates' }));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(calls('app_update_check')).toHaveLength(1);
+      expect(within(aboutSection).getByText('Up to Date')).toBeTruthy();
+      // Transient "Up to Date" feedback resets back to the initial button state.
+      await act(async () => { vi.advanceTimersByTime(2400); });
+      expect(within(aboutSection).getByRole('button', { name: 'Check for Updates' })).toBeTruthy();
+
+      // Failed update check shows transient failure state and resets back to idle.
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+        if (name === 'app_update_check') return Promise.reject(new Error('update_check_failed'));
+        return defaultInvoke ? defaultInvoke(name, args) : Promise.resolve(undefined);
+      });
+      fireEvent.click(within(aboutSection).getByRole('button', { name: 'Check for Updates' }));
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(within(aboutSection).getByRole('button', { name: 'Check Failed' }).dataset.state).toBe('error');
+      await act(async () => { vi.advanceTimersByTime(2400); });
+      expect(within(aboutSection).getByRole('button', { name: 'Check for Updates' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      if (defaultInvoke) bridge.invoke.mockImplementation(defaultInvoke);
+    }
+
+    const websiteBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Website' });
+    const githubBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'GitHub' });
+    const supportBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Support' });
+    for (const btn of [websiteBtn, githubBtn, supportBtn]) {
+      expect(btn.disabled).toBe(false);
+      expect(btn.getAttribute('title')).toBeNull();
+    }
+    fireEvent.click(websiteBtn);
+    await waitFor(() => expect(calls('settings_open_website')).toHaveLength(1));
+    fireEvent.click(githubBtn);
     await waitFor(() => expect(calls('settings_open_github')).toHaveLength(1));
-
-    const sendEmailButton = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Send Email' });
-    expect(sendEmailButton.disabled).toBe(false);
-    expect(sendEmailButton.getAttribute('title')).toBeNull();
-    fireEvent.click(sendEmailButton);
+    fireEvent.click(supportBtn);
     await waitFor(() => expect(calls('settings_open_support_email')).toHaveLength(1));
 
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
@@ -555,9 +587,11 @@ describe('Settings', () => {
     expect(within(zhRetention).getByRole('button', { name: /^周期: 永久$/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '关于' }));
     const zhAbout = screen.getByRole('region', { name: '关于 Nami' });
-    expect(within(zhAbout).getByText('联系反馈')).toBeTruthy();
-    expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '打开' })).toBeTruthy();
-    expect(within(zhAbout).getByRole<HTMLButtonElement>('button', { name: '发邮件' })).toBeTruthy();
+    expect(within(zhAbout).getByRole('button', { name: '官网' })).toBeTruthy();
+    expect(within(zhAbout).getByRole('button', { name: 'GitHub' })).toBeTruthy();
+    expect(within(zhAbout).getByRole('button', { name: '支持' })).toBeTruthy();
+    expect(within(zhAbout).queryByRole('button', { name: '隐私政策' })).toBeNull();
+    expect(within(zhAbout).queryByRole('button', { name: '开源许可' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
     const zhPerms = screen.getByRole('region', { name: '系统权限' });
     expect(within(zhPerms).getByRole('button', { name: '允许应用执行自动粘贴、读取选中文本及定位输入光标' })).toBeTruthy();
@@ -810,14 +844,16 @@ describe('Settings', () => {
       await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 510 }]]));
       expect(calls('settings_resize_height')).toHaveLength(0);
 
-      // Switching to About uses its fixed height (470), fades in, hides scrollbar during resize, and vertically centers.
+      // Switching to About uses its compact fixed height (360), fades in, hides scrollbar during resize, and anchors hero high.
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
-      await waitFor(() => expect(calls('settings_resize_height')).toEqual([['settings_resize_height', { height: 470 }]]));
+      await waitFor(() => expect(calls('settings_resize_height')).toEqual([['settings_resize_height', { height: 360 }]]));
       const aboutPage = document.querySelector<HTMLElement>('.settings-page')!;
       expect(aboutPage.dataset.page).toBe('about');
       expect(aboutPage.dataset.entering).toBe('true');
       expect(getComputedStyle(aboutPage).display).toBe('flex');
-      expect(getComputedStyle(aboutPage).justifyContent).toBe('center');
+      const aboutMain = document.querySelector<HTMLElement>('.settings-about-main')!;
+      expect(getComputedStyle(aboutMain).justifyContent).toBe('flex-start');
+      expect(getComputedStyle(aboutMain).paddingTop).toBe('8px');
       expect(getComputedStyle(aboutPage).animationName).toBe('settings-page-enter');
       const aboutContent = document.querySelector<HTMLElement>('.settings-content')!;
       expect(aboutContent.dataset.resizing).toBe('true');
@@ -827,7 +863,7 @@ describe('Settings', () => {
       // Switching to Ignore sets fixed 504px; changing Ignore sub-tabs never resizes the window.
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
       await waitFor(() => expect(calls('settings_resize_height')).toEqual([
-        ['settings_resize_height', { height: 470 }],
+        ['settings_resize_height', { height: 360 }],
         ['settings_resize_height', { height: 504 }],
       ]));
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
@@ -1305,17 +1341,29 @@ describe('Settings', () => {
       expect(getComputedStyle(usageTooltip).whiteSpace).toBe('pre-line');
       fireEvent.keyDown(document, { key: 'Escape' });
 
-      // About mermaid wordmark logo, 3-column rows, and blue icon button.
+      // About mermaid wordmark logo, bright version text, borderless pill button, no-highlight links, and bottom copyright under real CSS.
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
       const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo')!;
       expect(getComputedStyle(aboutLogo).display).toBe('block');
-      expect(getComputedStyle(aboutLogo).width).toBe('196px');
+      expect(getComputedStyle(aboutLogo).width).toBe('178px');
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(240, 240, 242)');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(22, 23, 26)');
       document.documentElement.dataset.appearance = 'dark';
-      const githubIconBtn = document.querySelector<HTMLButtonElement>('.settings-about-icon-btn')!;
-      expect(getComputedStyle(githubIconBtn).color).toBe('rgb(76, 162, 255)');
+      const aboutVersion = document.querySelector<HTMLElement>('.settings-about-ver-line')!;
+      expect(getComputedStyle(aboutVersion).color).toBe('rgba(255, 255, 255, 0.8)');
+      const aboutLink = document.querySelector<HTMLButtonElement>('.settings-about-link')!;
+      expect(getComputedStyle(aboutLink).color).toBe('rgb(76, 162, 255)');
+      aboutLink.setAttribute('data-hovered', 'true');
+      expect(getComputedStyle(aboutLink).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(getComputedStyle(aboutLink).textDecorationLine).toBe('none');
+      aboutLink.removeAttribute('data-hovered');
+      const updateBtn = document.querySelector<HTMLButtonElement>('.settings-about-update-btn')!;
+      expect(getComputedStyle(updateBtn).height).toBe('27px');
+      expect(getComputedStyle(updateBtn).borderTopWidth).toBe('0px');
+      expect(getComputedStyle(updateBtn).backgroundColor).toBe('rgb(50, 50, 54)');
+      const copyrightEl = document.querySelector<HTMLElement>('.settings-about-copyright')!;
+      expect(getComputedStyle(copyrightEl).marginTop).toBe('auto');
 
       // Cleanup option checkbox & dialog layout under real CSS when protected items exist (matches nami-ui-standards).
       bridge.invoke.mockImplementation((name: string, args?: unknown) => {
@@ -1785,5 +1833,194 @@ describe('Settings', () => {
       shell.remove();
       style.remove();
     }
+  });
+
+  it('shows first-run onboarding with styled controls, handles interactions, and transitions cleanly across platforms', async () => {
+    bridge.snapshot.onboardingCompleted = false;
+    bridge.snapshot.accessibility = false;
+    bridge.snapshot.launchAtLogin = false;
+    const style = document.createElement('style');
+    style.textContent = SETTINGS_CSS;
+    document.head.appendChild(style);
+    try {
+      const view = await mount('settings');
+      const fallback = bridge.invoke.getMockImplementation();
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+        if (name === 'onboarding_complete') return Promise.resolve(undefined);
+        return fallback ? fallback(name, args) : Promise.resolve(undefined);
+      });
+
+      expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
+      expect(screen.getByText('Core Shortcuts')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Get Started' })).toBeTruthy();
+      expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
+      await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 560 }));
+
+      // Real CSS checks: wrapper has settings-page class, switch uses settings-checkbox, desc wraps cleanly.
+      expect(document.querySelector('.settings-content > .settings-page .onboarding-view')).toBeTruthy();
+      const launchToggle = screen.getByRole<HTMLInputElement>('switch', { name: /Launch at Login/i });
+      expect(launchToggle.className).toBe('settings-checkbox');
+      const descEl = screen.getByText('Required for auto-paste and capturing selected text');
+      expect(getComputedStyle(descEl.parentElement!).whiteSpace).toBe('normal');
+
+      // Exercise accessibility permission request, launch-at-login toggle, and locale toggle.
+      fireEvent.click(screen.getByRole('button', { name: 'Request Permission' }));
+      await waitFor(() => expect(calls('permission_request')).toHaveLength(1));
+      fireEvent.click(launchToggle);
+      await waitFor(() => expect(calls('launch_at_login_set')).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Language' }));
+      await waitFor(() => expect(calls('locale_set')).toHaveLength(1));
+      await emit('locale_changed', 'en');
+
+      // Complete onboarding via Open Settings -> reveals Settings tabbar.
+      fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      await waitFor(() => expect(calls('onboarding_complete')).toHaveLength(1));
+      await emit('onboarding_completed_changed', true);
+      await waitFor(() => expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy());
+      view.unmount();
+
+      // Windows onboarding hides macOS Accessibility row, sizes to 480px, and renders overlay scrollbar.
+      bridge.snapshot.onboardingCompleted = false;
+      bridge.snapshot.capabilities = {
+        ...bridge.snapshot.capabilities,
+        platform: 'windows',
+        nativeChrome: false,
+        nativeMaterial: false,
+        accessibilityPermission: false,
+      };
+      const winView = await mount('settings');
+      expect(screen.queryByText('Accessibility')).toBeNull();
+      await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 480 }));
+      const onboardingContent = document.querySelector<HTMLElement>('.settings-content')!;
+      Object.defineProperties(onboardingContent, {
+        clientHeight: { configurable: true, value: 360 },
+        scrollHeight: { configurable: true, value: 520 },
+      });
+      fireEvent.wheel(onboardingContent, { deltaY: 40 });
+      expect(await screen.findByRole('scrollbar', { name: 'Scroll Welcome to Nami' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Get Started' }));
+      await waitFor(() => expect(calls('onboarding_complete')).toHaveLength(2));
+      winView.unmount();
+    } finally {
+      style.remove();
+    }
+  });
+
+  it('handles available update banners for macOS download and Windows auto-install, plus stale tab-switch guard', async () => {
+    const fallback = bridge.invoke.getMockImplementation();
+    // 1. macOS available update opens GitHub Releases without Homebrew hint.
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'app_update_check') {
+        return Promise.resolve({
+          status: 'available',
+          currentVersion: '1.0.0',
+          latestVersion: '1.1.0',
+          releaseNotes: 'Bug fixes',
+          releaseUrl: 'https://github.com/aihaipeng/nami/releases/tag/v1.1.0',
+          canInstall: false,
+        });
+      }
+      return fallback ? fallback(name, args) : Promise.resolve(undefined);
+    });
+    const macView = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'About' }));
+    const macAbout = screen.getByRole('region', { name: 'About Nami' });
+    fireEvent.click(within(macAbout).getByRole('button', { name: 'Check for Updates' }));
+    await waitFor(() => expect(within(macAbout).getByText('Version 1.1.0 available')).toBeTruthy());
+    expect(within(macAbout).queryByText(/Homebrew/i)).toBeNull();
+    fireEvent.click(within(macAbout).getByRole('button', { name: 'Download' }));
+    await waitFor(() => expect(calls('settings_open_releases')).toHaveLength(1));
+    macView.unmount();
+
+    // 2. Windows autoUpdater available update triggers app_update_install and shows toast on failure.
+    bridge.snapshot.capabilities = {
+      ...bridge.snapshot.capabilities,
+      platform: 'windows',
+      autoUpdater: true,
+    };
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'app_update_check') {
+        return Promise.resolve({
+          status: 'available',
+          currentVersion: '1.0.0',
+          latestVersion: '1.2.0',
+          releaseNotes: null,
+          releaseUrl: 'https://github.com/aihaipeng/nami/releases/latest',
+          canInstall: true,
+        });
+      }
+      if (name === 'app_update_install') {
+        return Promise.reject(new Error('update_install_failed'));
+      }
+      return fallback ? fallback(name, args) : Promise.resolve(undefined);
+    });
+    const winView = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'About' }));
+    const winAbout = screen.getByRole('region', { name: 'About Nami' });
+    fireEvent.click(within(winAbout).getByRole('button', { name: 'Check for Updates' }));
+    await waitFor(() => expect(within(winAbout).getByRole('button', { name: 'Update Now' })).toBeTruthy());
+    fireEvent.click(within(winAbout).getByRole('button', { name: 'Update Now' }));
+    await waitFor(() => expect(calls('app_update_install')).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText(/Automatic update failed/i)).toBeTruthy());
+
+    // 3. Switching away from About while a check is in flight ignores stale failure.
+    let rejectPending!: (reason?: unknown) => void;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'app_update_check') {
+        return new Promise((_resolve, reject) => { rejectPending = reject; });
+      }
+      return fallback ? fallback(name, args) : Promise.resolve(undefined);
+    });
+    winView.unmount();
+
+    const raceView = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'About' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Check for Updates' }));
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    rejectPending(new Error('late_network_error'));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByText(/Couldn’t check for updates/i)).toBeNull();
+    raceView.unmount();
+    if (fallback) bridge.invoke.mockImplementation(fallback);
+  });
+
+  it('offers Open Data Folder, two-step Backup & Reset with Cancel, distinct error states, and clears banner on storage_error null', async () => {
+    bridge.snapshot.storageError = 'storage_corrupt';
+    await mount('settings');
+    const fallback = bridge.invoke.getMockImplementation();
+    let failOpenDir = true;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'storage_open_data_dir') {
+        return failOpenDir ? Promise.reject(new Error('open_failed')) : Promise.resolve(undefined);
+      }
+      if (name === 'storage_backup_and_reset') {
+        return Promise.resolve(undefined);
+      }
+      return fallback ? fallback(name, args) : Promise.resolve(undefined);
+    });
+
+    const alert = screen.getByRole('alert');
+    const openBtn = within(alert).getByRole('button', { name: 'Open Data Folder' });
+    fireEvent.click(openBtn);
+    await waitFor(() => expect(within(alert).getByText(/Couldn’t open the data folder/i)).toBeTruthy());
+
+    failOpenDir = false;
+    fireEvent.click(openBtn);
+    await waitFor(() => expect(calls('storage_open_data_dir')).toHaveLength(2));
+
+    // Enter confirm state, cancel cleanly, then confirm reset.
+    fireEvent.click(within(alert).getByRole('button', { name: 'Backup & Reset' }));
+    expect(calls('storage_backup_and_reset')).toHaveLength(0);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Cancel' }));
+    expect(within(alert).getByRole('button', { name: 'Backup & Reset' })).toBeTruthy();
+
+    fireEvent.click(within(alert).getByRole('button', { name: 'Backup & Reset' }));
+    fireEvent.click(within(alert).getByRole('button', { name: 'Confirm Reset' }));
+    await waitFor(() => expect(calls('storage_backup_and_reset')).toHaveLength(1));
+
+    // Clearing storage_error hides the alert banner and refreshes snapshot.
+    bridge.snapshot.storageError = null;
+    await emit('storage_error', null);
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 });

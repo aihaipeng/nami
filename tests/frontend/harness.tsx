@@ -654,10 +654,28 @@ beforeEach(() => {
       }
       throw new Error('invalid_argument');
     }
-    if (name === 'settings_open_github' || name === 'settings_open_support_email') {
+    if (
+      name === 'settings_open_website'
+      || name === 'settings_open_github'
+      || name === 'settings_open_releases'
+      || name === 'settings_open_support_email'
+    ) {
       if (!bridge.snapshot.capabilities.clipboardOpenTarget) {
         throw new Error('platform_unavailable');
       }
+      return undefined;
+    }
+    if (name === 'app_update_check') {
+      return {
+        status: 'upToDate',
+        currentVersion: '1.0.0',
+        latestVersion: '1.0.0',
+        releaseNotes: null,
+        releaseUrl: 'https://github.com/aihaipeng/nami/releases/latest',
+        canInstall: false,
+      };
+    }
+    if (name === 'app_update_install') {
       return undefined;
     }
     if (name === 'app_snapshot') return structuredClone(bridge.snapshot);

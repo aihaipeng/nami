@@ -338,6 +338,7 @@ pub struct Capabilities {
     pub accessibility_permission: bool,
     pub screen_recording_permission: bool,
     pub full_disk_access_permission: bool,
+    pub auto_updater: bool,
     pub primary_modifier: &'static str,
 }
 
@@ -381,6 +382,7 @@ pub fn capabilities() -> Capabilities {
             accessibility_permission: native,
             screen_recording_permission: native,
             full_disk_access_permission: native,
+            auto_updater: false,
             primary_modifier: if macos { "meta" } else { "control" },
         }
     }

@@ -7893,6 +7893,7 @@ describe('detail link preview lifecycle', () => {
 
 it('renders access-denied files without missing strikethrough, styles the right-aligned red denied badge, maps denied feedback, and verifies real computed CSS', async () => {
   const { ClipboardFilesCard } = await import('../../src/clipboard/ClipboardSmartDetail');
+  const { ClipboardFeedbackToast } = await import('../../src/clipboard/ClipboardFeedbackToast');
   const { FileList } = await import('../../src/clipboard/ClipboardMedia');
   const { resolveCopyFeedbackKind, resolvePasteFeedbackKind } = await import('../../src/clipboard/clipboardFeedback');
   const { isClipboardFileDeniedError, resolveClipboardFileErrorFeedback } = await import('../../src/clipboard/openTarget');
@@ -7901,9 +7902,32 @@ it('renders access-denied files without missing strikethrough, styles the right-
 
   expect(resolveCopyFeedbackKind({ status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_denied' })).toBe('copyFileDenied');
   expect(resolvePasteFeedbackKind({ status: 'failed', copyStatus: 'not_written', code: 'clipboard_file_denied' }, true)).toBe('copyFileDenied');
+  expect(resolvePasteFeedbackKind({ status: 'failed', copyStatus: 'not_written', code: 'permission_required' }, true)).toBe('pastePermissionRequired');
   expect(isClipboardFileDeniedError('clipboard_file_denied')).toBe(true);
   expect(resolveClipboardFileErrorFeedback('clipboard_file_denied')).toBe('copyFileDenied');
   expect(FILE_TEXT_PREVIEW_ERROR_KEYS.denied).toBe('clipboardFileContentDenied');
+
+  const macPermToast = render(
+    <ClipboardFeedbackToast
+      notice={{ kind: 'pastePermissionRequired', seq: 1 }}
+      t={translator('en')}
+      accessibilityPermission={true}
+      onExpired={() => {}}
+    />,
+  );
+  expect(macPermToast.getByText('Accessibility permission required')).toBeTruthy();
+  macPermToast.unmount();
+
+  const winPermToast = render(
+    <ClipboardFeedbackToast
+      notice={{ kind: 'pastePermissionRequired', seq: 2 }}
+      t={translator('en')}
+      accessibilityPermission={false}
+      onExpired={() => {}}
+    />,
+  );
+  expect(winPermToast.getByText('Can’t paste into administrator window')).toBeTruthy();
+  winPermToast.unmount();
 
   const deniedEntry = {
     name: 'Protected.pdf',

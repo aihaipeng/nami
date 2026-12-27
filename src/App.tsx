@@ -108,6 +108,7 @@ function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): bo
     && current.showInMenuBar === refreshed.showInMenuBar
     && current.menuBarIcon === refreshed.menuBarIcon
     && current.showRecentCopyInMenuBar === refreshed.showRecentCopyInMenuBar
+    && (current.onboardingCompleted ?? true) === (refreshed.onboardingCompleted ?? true)
     && current.shortcutsDisabled === refreshed.shortcutsDisabled
     && current.appearance === refreshed.appearance
     && current.theme === refreshed.theme
@@ -134,6 +135,9 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot>(initialSnapshot);
   const [connected, setConnected] = useState(!native);
   const [error, setError] = useState(false);
+  const [confirmStorageReset, setConfirmStorageReset] = useState(false);
+  const [resettingStorage, setResettingStorage] = useState(false);
+  const [storageActionError, setStorageActionError] = useState<'openDir' | 'reset' | null>(null);
   const [connectAttempt, setConnectAttempt] = useState(0);
   const [pending, setPending] = useState(0);
   const [beamSuppressed, setBeamSuppressed] = useState(0);
@@ -165,6 +169,7 @@ export default function App() {
     let latestMenuBarIcon: MenuBarIcon | undefined;
     let latestShowRecentCopyInMenuBar: boolean | undefined;
     let latestShortcutsDisabled: boolean | undefined;
+    let latestOnboardingCompleted: boolean | undefined;
     async function connect() {
       const viewChunk = preloadTarget(currentTarget());
       viewChunk.catch(() => undefined);
@@ -220,7 +225,22 @@ export default function App() {
           latestBookmarkGroups = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, bookmarkGroups: payload }));
         }),
-        () => listen<string>('storage_error', ({ payload }) => { if (!disposed) setSnapshot((current) => ({ ...current, storageError: payload })); }),
+        () => listen<boolean>('onboarding_completed_changed', ({ payload }) => {
+          latestOnboardingCompleted = payload;
+          if (!disposed) setSnapshot((current) => ({ ...current, onboardingCompleted: payload }));
+        }),
+        () => listen<string | null>('storage_error', ({ payload }) => {
+          if (!disposed) {
+            setSnapshot((current) => ({ ...current, storageError: payload ?? null }));
+            if (payload === null) {
+              setConfirmStorageReset(false);
+              setStorageActionError(null);
+              void invoke<AppSnapshot>('app_snapshot').then((fresh) => {
+                if (!disposed) setSnapshot((current) => (sameRefreshedSnapshot(current, fresh) ? current : fresh));
+              }).catch(() => {});
+            }
+          }
+        }),
         () => listen('layout_error', () => { if (!disposed) setError(true); }),
         () => listen<WindowState>('window_state', ({ payload }) => {
           latestWindow = payload;
@@ -304,7 +324,7 @@ export default function App() {
             hasNativeWindowBackdrop(data.capabilities),
           );
           const resolvedMenuBarIcon = latestMenuBarIcon ?? data.menuBarIcon ?? (data.showInMenuBar ? 'default' : 'hidden');
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, onboardingCompleted: latestOnboardingCompleted ?? data.onboardingCompleted, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -497,7 +517,7 @@ export default function App() {
         ? await invoke<AppSnapshot>('app_snapshot')
         : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
       if (refreshed) {
-        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, menuBarIcon: refreshed.menuBarIcon ?? (refreshed.showInMenuBar ? 'default' : 'hidden'), showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, wallpapers: refreshed.wallpapers ?? [], activeWallpaperId: refreshed.activeWallpaperId ?? null, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, menuBarIcon: refreshed.menuBarIcon ?? (refreshed.showInMenuBar ? 'default' : 'hidden'), showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, onboardingCompleted: refreshed.onboardingCompleted, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, wallpapers: refreshed.wallpapers ?? [], activeWallpaperId: refreshed.activeWallpaperId ?? null, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
       }
     } catch (err) {
       if (targetRef.current === 'settings') throw err;
@@ -543,6 +563,32 @@ export default function App() {
     return () => window.removeEventListener('contextmenu', suppressDefaultContextMenu);
   }, [snapshot.capabilities.platform]);
 
+  async function openStorageDataDir() {
+    if (!native) return;
+    setStorageActionError(null);
+    try { await invoke('storage_open_data_dir'); }
+    catch { setStorageActionError('openDir'); }
+  }
+
+  async function handleStorageResetClick() {
+    if (!native || resettingStorage) return;
+    if (!confirmStorageReset) {
+      setConfirmStorageReset(true);
+      setStorageActionError(null);
+      return;
+    }
+    setResettingStorage(true);
+    setStorageActionError(null);
+    try {
+      await invoke('storage_backup_and_reset');
+      setConfirmStorageReset(false);
+    } catch {
+      setStorageActionError('reset');
+    } finally {
+      setResettingStorage(false);
+    }
+  }
+
   const activity = useCallback((delta: 1 | -1) => { setPending((count) => Math.max(0, count + delta)); }, []);
   const suppressActivityBeam = useCallback((delta: 1 | -1) => { setBeamSuppressed((count) => Math.max(0, count + delta)); }, []);
   const common = { t, snapshot, command, native, activity, suppressActivityBeam };
@@ -551,7 +597,48 @@ export default function App() {
       <span className="preview-brand"><Waves /><strong>Nami</strong><span>{t('preview')}</span></span>
       <div className="preview-navigation">{(['translation', 'clipboard', 'settings'] as const).map((name) => <button key={name} aria-pressed={target === name} onClick={() => setTarget(name)}>{t(name)}</button>)}</div>
     </nav>}
-    {snapshot.storageError && <div role="alert" className="global-error">{t('historyStorageError')}</div>}
+    {snapshot.storageError && <div role="alert" className="global-error">
+      <span className="global-error-text">
+        {storageActionError === 'reset'
+          ? t('storageBackupResetFailed')
+          : storageActionError === 'openDir'
+            ? t('storageOpenDataDirFailed')
+            : t('historyStorageError')}
+      </span>
+      {native && <div className="global-error-actions">
+        {snapshot.capabilities.clipboardOpenTarget && !confirmStorageReset && (
+          <button
+            type="button"
+            className="global-error-btn"
+            disabled={resettingStorage}
+            onClick={() => void openStorageDataDir()}
+          >
+            {t('storageOpenDataDirAction')}
+          </button>
+        )}
+        {confirmStorageReset && !resettingStorage && (
+          <button
+            type="button"
+            className="global-error-btn"
+            onClick={() => setConfirmStorageReset(false)}
+          >
+            {t('clipboardCancel')}
+          </button>
+        )}
+        <button
+          type="button"
+          className={cn('global-error-btn', confirmStorageReset && 'global-error-btn-danger')}
+          disabled={resettingStorage}
+          onClick={() => void handleStorageResetClick()}
+        >
+          {resettingStorage
+            ? t('storageBackupResetRunning')
+            : confirmStorageReset
+              ? t('storageBackupResetConfirm')
+              : t('storageBackupResetAction')}
+        </button>
+      </div>}
+    </div>}
     {error && <div role="alert" className="global-error">
       <span>{t('nativeError')}</span>
       {!connected && <button type="button" onClick={() => { setError(false); setConnectAttempt((value) => value + 1); }}>{t('retry')}</button>}

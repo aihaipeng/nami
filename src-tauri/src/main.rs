@@ -20,6 +20,7 @@ use nami::{
 mod platform;
 mod selection;
 mod tray_menu;
+mod updater;
 mod wallpaper;
 #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
 mod windows;
@@ -313,6 +314,7 @@ pub struct AppState {
     show_in_menu_bar: AtomicBool,
     menu_bar_icon: Mutex<model::MenuBarIcon>,
     show_recent_copy_in_menu_bar: AtomicBool,
+    onboarding_completed: AtomicBool,
     tray_title_generation: AtomicU64,
     appearance: Mutex<model::AppearanceMode>,
     theme: Mutex<nami::theme::ThemeId>,
@@ -483,12 +485,7 @@ impl Default for AppState {
         if load_saved_sizes {
             windows.apply_saved_window_sizes(platform::saved_window_sizes());
         }
-        let initial_menu_bar_icon =
-            if cfg!(target_os = "windows") || !platform::capabilities().menu_bar_toggle {
-                model::MenuBarIcon::Default
-            } else {
-                model::MenuBarIcon::default()
-            };
+        let initial_menu_bar_icon = model::MenuBarIcon::Default;
         Self {
             records_dirty: AtomicBool::new(false),
             records_editor_view: Mutex::new(None),
@@ -588,6 +585,7 @@ impl Default for AppState {
             show_in_menu_bar: AtomicBool::new(initial_menu_bar_icon.is_visible()),
             menu_bar_icon: Mutex::new(initial_menu_bar_icon),
             show_recent_copy_in_menu_bar: AtomicBool::new(false),
+            onboarding_completed: AtomicBool::new(true),
             tray_title_generation: AtomicU64::new(0),
             appearance: Mutex::new(model::AppearanceMode::default()),
             theme: Mutex::new(nami::theme::ThemeId::default()),
@@ -679,29 +677,24 @@ pub(crate) fn initial_clipboard_capture_enabled(can_write: bool) -> bool {
     can_write
 }
 
-pub(crate) fn ensure_default_launch_at_login<F, G>(
-    database: &mut database::HistoryDatabase,
-    supported: bool,
-    is_enabled: F,
-    set_enabled: G,
-) where
-    F: FnOnce() -> bool,
-    G: FnOnce(bool) -> Result<bool, String>,
-{
-    if !supported {
-        return;
+pub(crate) fn resolve_initial_menu_bar_icon(stored: Option<&str>) -> model::MenuBarIcon {
+    match stored {
+        // Fresh installs show the menu bar / tray icon by default on both macOS and Windows
+        // so first-time users can immediately locate Nami; explicit user opt-outs are honored.
+        None => model::MenuBarIcon::Default,
+        other => model::MenuBarIcon::parse(other),
     }
-    if database
-        .preference("launch_at_login_initialized")
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        return;
+}
+
+pub(crate) fn resolve_onboarding_completed(
+    prefs: &std::collections::HashMap<String, String>,
+    total_records: usize,
+) -> bool {
+    if let Some(stored) = prefs.get("onboarding_completed").map(String::as_str) {
+        return stored == "true";
     }
-    if is_enabled() || set_enabled(true).is_ok() {
-        let _ = database.preference_set("launch_at_login_initialized", "true");
-    }
+    // Existing users upgrading with saved preferences or history skip the first-run guide.
+    !prefs.is_empty() || total_records > 0
 }
 
 pub(crate) fn load_clipboard_binding(
@@ -828,7 +821,10 @@ fn main() {
     if let Some(code) = platform::maybe_run_vision_worker() {
         std::process::exit(code);
     }
-    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
     if !platform::ensure_single_instance_or_activate() {
         return;
     }
@@ -860,6 +856,12 @@ fn main() {
             media::MEDIA_SCHEME,
             media::handle_uri_scheme_request,
         );
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    let builder = if updater::configured_updater_pubkey().is_some() {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
     let builder = if platform::capabilities().global_shortcuts {
         builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1132,8 +1134,15 @@ fn main() {
             commands::show_recent_copy_in_menu_bar_set,
             commands::shortcuts_disabled_set,
             commands::settings_section_reset,
+            commands::settings_open_website,
             commands::settings_open_github,
+            commands::settings_open_releases,
             commands::settings_open_support_email,
+            commands::app_update_check,
+            commands::app_update_install,
+            commands::onboarding_complete,
+            commands::storage_open_data_dir,
+            commands::storage_backup_and_reset,
             commands::permission_request,
         ])
         .setup(|app| {
@@ -1218,18 +1227,20 @@ fn main() {
                         .map_err(|_| "storage_unavailable")?;
                 }
                 let db_path = directory.join("nami.sqlite3");
-                let database = database::HistoryDatabase::open(&db_path)?;
+                let mut database = database::HistoryDatabase::open(&db_path)?;
                 let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
+                let total_records = database.clipboard_total_records();
                 if let Some(ro) = read_database.as_ref() {
-                    ro.seed_read_only_total_cache(database.clipboard_total_records());
+                    ro.seed_read_only_total_cache(total_records);
                 }
                 let prefs = database.all_preferences()?;
                 let pref = |key: &str| prefs.get(key).map(String::as_str);
                 let ui_locale = parse_ui_locale(pref("ui_locale"));
-                let menu_bar_icon = match pref("show_in_menu_bar") {
-                    None if cfg!(target_os = "windows") => model::MenuBarIcon::Default,
-                    other => model::MenuBarIcon::parse(other),
-                };
+                let menu_bar_icon = resolve_initial_menu_bar_icon(pref("show_in_menu_bar"));
+                let onboarding_completed = resolve_onboarding_completed(&prefs, total_records);
+                if onboarding_completed && !prefs.contains_key("onboarding_completed") {
+                    let _ = database.preference_set("onboarding_completed", "true");
+                }
                 let show_recent_copy_in_menu_bar =
                     parse_show_recent_copy_in_menu_bar(pref("show_recent_copy_in_menu_bar"));
                 let initial_recent_copy_title = if platform::capabilities().menu_bar_recent_copy
@@ -1299,15 +1310,17 @@ fn main() {
                     clipboard_shortcut,
                     clipboard_options,
                     bookmark_groups,
+                    onboarding_completed,
                 ))
             })
             .join()
             .map_err(|_| "storage_worker".to_owned())
             .and_then(|loaded| loaded);
             let mut startup_recent_copy_title: Option<String> = None;
+            let mut should_show_onboarding = false;
             match loaded {
                 Ok((
-                    mut database,
+                    database,
                     read_database,
                     ui_locale,
                     menu_bar_icon,
@@ -1324,15 +1337,14 @@ fn main() {
                     clipboard_shortcut,
                     clipboard_options,
                     bookmark_groups,
+                    onboarding_completed,
                 )) => {
                     startup_recent_copy_title = initial_recent_copy_title;
-                    ensure_default_launch_at_login(
-                        &mut database,
-                        platform::capabilities().launch_at_login,
-                        platform::launch_at_login_enabled,
-                        platform::set_launch_at_login,
-                    );
+                    should_show_onboarding = !onboarding_completed;
                     let state = app.state::<AppState>();
+                    state
+                        .onboarding_completed
+                        .store(onboarding_completed, Ordering::SeqCst);
                     *nami::lock_or_recover(&state.locale) = ui_locale;
                     let effective_icon =
                         if platform::capabilities().menu_bar_toggle || menu_bar_icon.is_visible() {
@@ -1593,6 +1605,28 @@ fn main() {
             clipboard_runtime::start(app.handle());
             #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
             windows::install_windows_startup(app.handle());
+            if should_show_onboarding
+                && !cfg!(feature = "ui-tests")
+                && !cfg!(feature = "portable-ui")
+                && !std::env::args().any(|arg| arg == "--background")
+            {
+                let onboarding_app = app.handle().clone();
+                #[cfg(target_os = "macos")]
+                platform::defer_on_main(move || {
+                    if let Err(code) = records_runtime::open_settings_window(&onboarding_app) {
+                        eprintln!("Nami first-run onboarding: {code}");
+                    }
+                });
+                #[cfg(not(target_os = "macos"))]
+                tauri::async_runtime::spawn(async move {
+                    let main_app = onboarding_app.clone();
+                    let _ = onboarding_app.run_on_main_thread(move || {
+                        if let Err(code) = records_runtime::open_settings_window(&main_app) {
+                            eprintln!("Nami first-run onboarding: {code}");
+                        }
+                    });
+                });
+            }
             let trim_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let state = trim_app.state::<AppState>();
@@ -1626,6 +1660,18 @@ fn main() {
                 selection::clear_screenshot_session(app);
                 platform::close_enlarged_qr();
                 platform::shutdown_vision_worker();
+                let state = app.state::<AppState>();
+                *nami::lock_or_recover(&state.read_database) = None;
+                let database = nami::lock_or_recover(&state.database).take();
+                if let Some(db) = database {
+                    db.checkpoint_truncate();
+                    drop(db);
+                }
+                #[cfg(all(
+                    any(target_os = "macos", target_os = "windows"),
+                    not(feature = "portable-ui")
+                ))]
+                platform::release_single_instance_lock();
             }
             _ => {}
         });
@@ -1959,40 +2005,31 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn launch_at_login_defaults_enabled_once_without_overriding_user_opt_out() {
-        let mut database =
-            database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
-        let mut calls = 0;
-        // First run enables launch at login and records the one-time initialization flag.
-        ensure_default_launch_at_login(
-            &mut database,
-            true,
-            || false,
-            |enabled| {
-                calls += 1;
-                assert!(enabled);
-                Ok(true)
-            },
-        );
-        assert_eq!(calls, 1);
+    fn onboarding_and_initial_menu_bar_defaults_match_fresh_and_upgrading_installs() {
+        let empty = std::collections::HashMap::new();
+        assert!(!resolve_onboarding_completed(&empty, 0));
+        assert!(resolve_onboarding_completed(&empty, 1));
         assert_eq!(
-            database
-                .preference("launch_at_login_initialized")
-                .unwrap()
-                .as_deref(),
-            Some("true")
+            resolve_initial_menu_bar_icon(None),
+            model::MenuBarIcon::Default
         );
-        // Subsequent launches never re-enable after the user disables Launch at Login.
-        ensure_default_launch_at_login(
-            &mut database,
-            true,
-            || false,
-            |_| {
-                calls += 1;
-                Ok(true)
-            },
+        assert_eq!(
+            resolve_initial_menu_bar_icon(Some("hidden")),
+            model::MenuBarIcon::Hidden
         );
-        assert_eq!(calls, 1);
+        assert_eq!(
+            resolve_initial_menu_bar_icon(Some("false")),
+            model::MenuBarIcon::Hidden
+        );
+
+        let mut existing = std::collections::HashMap::new();
+        existing.insert("ui_locale".into(), "zh-CN".into());
+        assert!(resolve_onboarding_completed(&existing, 0));
+
+        existing.insert("onboarding_completed".into(), "false".into());
+        assert!(!resolve_onboarding_completed(&existing, 10));
+        existing.insert("onboarding_completed".into(), "true".into());
+        assert!(resolve_onboarding_completed(&existing, 0));
     }
 
     #[test]
