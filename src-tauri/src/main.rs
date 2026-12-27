@@ -233,6 +233,8 @@ pub struct AppState {
     clipboard_ready: AtomicBool,
     clipboard_pending_show: AtomicBool,
     clipboard_show_generation: AtomicU64,
+    clipboard_detail_ready_seen: AtomicBool,
+    clipboard_detail_pending_reveal_rev: AtomicU64,
     settings_closing: AtomicBool,
     settings_close_generation: AtomicU64,
     settings_destroying: AtomicBool,
@@ -448,12 +450,26 @@ impl AppState {
         self.clipboard_pending_show.store(false, Ordering::SeqCst);
         self.clipboard_show_generation
             .fetch_add(1, Ordering::SeqCst);
+        self.reset_clipboard_detail_presentation();
     }
 
     pub(crate) fn cancel_clipboard_pending_show(&self) {
         self.clipboard_pending_show.store(false, Ordering::SeqCst);
         self.clipboard_show_generation
             .fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn reset_clipboard_detail_presentation(&self) {
+        self.clipboard_detail_ready_seen
+            .store(false, Ordering::SeqCst);
+        self.clipboard_detail_pending_reveal_rev
+            .store(0, Ordering::SeqCst);
+    }
+
+    pub(crate) fn cancel_clipboard_detail_pending_reveal(&self) -> bool {
+        self.clipboard_detail_pending_reveal_rev
+            .swap(0, Ordering::SeqCst)
+            != 0
     }
 }
 
@@ -488,6 +504,8 @@ impl Default for AppState {
             clipboard_ready: AtomicBool::new(false),
             clipboard_pending_show: AtomicBool::new(false),
             clipboard_show_generation: AtomicU64::new(0),
+            clipboard_detail_ready_seen: AtomicBool::new(false),
+            clipboard_detail_pending_reveal_rev: AtomicU64::new(0),
             settings_closing: AtomicBool::new(false),
             settings_close_generation: AtomicU64::new(0),
             settings_destroying: AtomicBool::new(false),
@@ -1013,6 +1031,7 @@ fn main() {
             commands::settings_ready,
             commands::settings_resize_height,
             commands::clipboard_ready,
+            commands::clipboard_detail_ready,
             commands::settings_close_complete,
             commands::window_pin,
             commands::window_start_drag,

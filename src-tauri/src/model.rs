@@ -450,6 +450,7 @@ pub struct WindowState {
     pub clipboard_detail_modes: VecDeque<(String, ClipboardDetailMode)>,
     #[serde(skip)]
     pub detail_selection_revision: u64,
+    pub detail_reveal_revision: u64,
     #[serde(skip)]
     pub preview_qr_revision: u64,
     pub records_editor_open: bool,
@@ -509,6 +510,7 @@ impl Default for WindowState {
             clipboard_detail_derived: false,
             clipboard_detail_modes: VecDeque::new(),
             detail_selection_revision: 0,
+            detail_reveal_revision: 0,
             preview_qr_revision: 0,
             records_editor_open: false,
             records_session: 0,
@@ -1062,6 +1064,39 @@ impl WindowState {
     }
 }
 
+/// Aligns clipboard detail expand/collapse duration with Maccy 2.8.0 (`SlideoutController.animationDuration`).
+pub const DETAIL_ANIMATION_DURATION_SECS: f64 = 0.25;
+
+/// Evaluates the standard `ease-in-out` cubic Bézier `(0.42, 0.0, 0.58, 1.0)`
+/// (matching `CAMediaTimingFunction(name: .easeInEaseOut)`), returning `(value, d_value/d_progress)`.
+pub fn ease_in_out_bezier(progress: f64) -> (f64, f64) {
+    if progress.is_nan() {
+        return (0.0, 0.0);
+    }
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        return (0.0, 0.0);
+    }
+    if p >= 1.0 {
+        return (1.0, 0.0);
+    }
+    // x(u) = ((0.52 * u - 0.78) * u + 1.26) * u is strictly monotonic with x'(u) >= 0.87.
+    let mut u = p;
+    for _ in 0..6 {
+        let x = ((0.52 * u - 0.78) * u + 1.26) * u;
+        let dx = (1.56 * u - 1.56) * u + 1.26;
+        let err = x - p;
+        if err.abs() < 1e-13 {
+            break;
+        }
+        u = (u - err / dx).clamp(0.0, 1.0);
+    }
+    let y = u * u * (3.0 - 2.0 * u);
+    let dy = 6.0 * u * (1.0 - u);
+    let dx = (1.56 * u - 1.56) * u + 1.26;
+    (y, dy / dx)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PanelFrame {
     pub left: f64,
@@ -1090,19 +1125,19 @@ impl PanelFrame {
                 (speed - 32.0 * coefficient * elapsed) * decay,
             )
         };
-        let duration = 0.28;
+        let duration = DETAIL_ANIMATION_DURATION_SECS;
         let progress = (elapsed / duration).clamp(0.0, 1.0);
-        let sample_hermite = |start: f64, end: f64, speed: f64| {
+        let (eased, eased_deriv) = ease_in_out_bezier(progress);
+        let carry = progress * (1.0 - progress).powi(2);
+        let carry_deriv = 1.0 - 4.0 * progress + 3.0 * progress * progress;
+        let sample_ease_in_out = |start: f64, end: f64, speed: f64| {
             if progress >= 1.0 {
                 (end, 0.0)
             } else {
                 let delta = end - start;
-                let eased = progress * progress * (3.0 - 2.0 * progress);
-                let carry = progress * (1.0 - progress).powi(2);
                 (
                     start + delta * eased + speed * duration * carry,
-                    delta * 6.0 * progress * (1.0 - progress) / duration
-                        + speed * (1.0 - 4.0 * progress + 3.0 * progress * progress),
+                    delta * eased_deriv / duration + speed * carry_deriv,
                 )
             }
         };
@@ -1110,10 +1145,10 @@ impl PanelFrame {
             (self.clipboard - target.clipboard).abs() < 0.5 && velocity.clipboard.abs() < 0.5;
         let (clipboard, clipboard_speed) =
             sample_spring(self.clipboard, target.clipboard, velocity.clipboard);
-        let (right, right_speed) = sample_hermite(self.right, target.right, velocity.right);
+        let (right, right_speed) = sample_ease_in_out(self.right, target.right, velocity.right);
         let sample_anchor = |start: f64, end: f64, speed: f64| {
             if detail_only {
-                sample_hermite(start, end, speed)
+                sample_ease_in_out(start, end, speed)
             } else {
                 sample_spring(start, end, speed)
             }
@@ -1405,7 +1440,17 @@ mod tests {
     }
 
     #[test]
-    fn details_open_and_close_have_mirrored_motion_and_finish_in_280ms() {
+    fn details_open_and_close_have_mirrored_motion_and_finish_in_250ms() {
+        // Verify cubic-bezier(0.42, 0, 0.58, 1) checkpoints, symmetry, and NaN/clamping guards.
+        assert_eq!(ease_in_out_bezier(f64::NAN), (0.0, 0.0));
+        assert_eq!(ease_in_out_bezier(-0.5), (0.0, 0.0));
+        assert_eq!(ease_in_out_bezier(0.0), (0.0, 0.0));
+        assert_eq!(ease_in_out_bezier(1.0), (1.0, 0.0));
+        assert_eq!(ease_in_out_bezier(1.5), (1.0, 0.0));
+        assert!((ease_in_out_bezier(0.5).0 - 0.5).abs() < 1e-12);
+        assert!((ease_in_out_bezier(0.25).0 - 0.129_161_76).abs() < 1e-5);
+        assert!((ease_in_out_bezier(0.75).0 - (1.0 - ease_in_out_bezier(0.25).0)).abs() < 1e-12);
+
         for width in [440.0, 480.0, 920.0] {
             let closed = PanelFrame {
                 left: 100.0,
@@ -1416,10 +1461,16 @@ mod tests {
                 right: width,
                 ..closed
             };
-            for tick in 0..=28 {
+            for tick in 0..=25 {
                 let elapsed = tick as f64 / 100.0;
                 let opening = closed.spring(open, PanelFrame::default(), elapsed).0;
-                let closing = open.spring(closed, PanelFrame::default(), 0.28 - elapsed).0;
+                let closing = open
+                    .spring(
+                        closed,
+                        PanelFrame::default(),
+                        DETAIL_ANIMATION_DURATION_SECS - elapsed,
+                    )
+                    .0;
                 assert!(
                     (opening.right - closing.right).abs() < 1e-8,
                     "width={width}, elapsed={elapsed}: open={}, close={}",
@@ -1428,13 +1479,50 @@ mod tests {
                 );
             }
             assert_eq!(
-                closed.spring(open, PanelFrame::default(), 0.28).0.right,
+                closed
+                    .spring(open, PanelFrame::default(), DETAIL_ANIMATION_DURATION_SECS)
+                    .0
+                    .right,
                 width
             );
             assert_eq!(
-                open.spring(closed, PanelFrame::default(), 0.28).0.right,
+                open.spring(
+                    closed,
+                    PanelFrame::default(),
+                    DETAIL_ANIMATION_DURATION_SECS
+                )
+                .0
+                .right,
                 0.0
             );
+        }
+    }
+
+    #[test]
+    fn details_reversal_preserves_position_and_velocity_then_finishes_in_250ms() {
+        let closed = PanelFrame {
+            left: 100.0,
+            clipboard: 360.0,
+            right: 0.0,
+        };
+        let open = PanelFrame {
+            right: 480.0,
+            ..closed
+        };
+        for elapsed in [0.04, 0.125, 0.21] {
+            let (frame, velocity) = closed.spring(open, PanelFrame::default(), elapsed);
+            let (reversed, speed) = frame.spring(closed, velocity, 0.0);
+            assert_eq!(reversed.right, frame.right);
+            assert_eq!(speed.right, velocity.right);
+            let next = frame.spring(closed, velocity, 1e-8).0;
+            assert!(
+                ((next.right - frame.right) / 1e-8 - velocity.right).abs() < 0.05,
+                "C1 derivative mismatch at elapsed={elapsed}"
+            );
+            let (finished, final_speed) =
+                frame.spring(closed, velocity, DETAIL_ANIMATION_DURATION_SECS);
+            assert_eq!(finished.right, 0.0);
+            assert_eq!(final_speed.right, 0.0);
         }
     }
 
@@ -1726,13 +1814,18 @@ mod tests {
             clipboard: list_width,
             right: detail_width,
         };
-        for tick in 0..=28 {
+        for tick in 0..=25 {
             let elapsed = tick as f64 / 100.0;
             let opening = closed
                 .spring_for_side(open, PanelFrame::default(), elapsed, true)
                 .0;
             let closing = open
-                .spring_for_side(closed, PanelFrame::default(), 0.28 - elapsed, true)
+                .spring_for_side(
+                    closed,
+                    PanelFrame::default(),
+                    DETAIL_ANIMATION_DURATION_SECS - elapsed,
+                    true,
+                )
                 .0;
             // List screen X is window.left + detail_extent (= frame.left + frame.right).
             assert!(
@@ -1858,7 +1951,7 @@ mod tests {
         let mut prev_left = left_start.left;
         let mut prev_right = left_start.right;
         let mut prev_end = left_start.left + left_start.clipboard + left_start.right;
-        for tick in 0..=28 {
+        for tick in 0..=25 {
             let elapsed = tick as f64 / 100.0;
             let sample = left_start
                 .spring_for_side(left_target, PanelFrame::default(), elapsed, true)
@@ -1901,7 +1994,7 @@ mod tests {
         let mut prev_left = right_start.left;
         let mut prev_right = right_start.right;
         let mut prev_end = right_start.left + right_start.clipboard + right_start.right;
-        for tick in 0..=28 {
+        for tick in 0..=25 {
             let elapsed = tick as f64 / 100.0;
             let sample = right_start
                 .spring_for_side(right_target, PanelFrame::default(), elapsed, false)

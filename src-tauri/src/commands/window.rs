@@ -203,6 +203,19 @@ pub fn clipboard_ready(window: Webview, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn clipboard_detail_ready(
+    window: Webview,
+    app: AppHandle,
+    revision: u64,
+) -> Result<(), String> {
+    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
+    if revision == 0 {
+        return Err("invalid_argument".into());
+    }
+    windows::mark_clipboard_detail_ready(&app, revision)
+}
+
+#[tauri::command]
 pub async fn settings_close_complete(
     window: Webview,
     app: AppHandle,

@@ -143,9 +143,13 @@ pub(super) fn begin_clipboard_resize_for_direction(
 ) -> Result<(), String> {
     notify_window_moving(app, "clipboard");
     // Complete any interrupted extension before the native drag establishes its limits.
-    let animating = nami::lock_or_recover(&app.state::<AppState>().windows)
-        .motion_anchor
-        .is_some();
+    let cancelled_pending = app
+        .state::<AppState>()
+        .cancel_clipboard_detail_pending_reveal();
+    let animating = cancelled_pending
+        || nami::lock_or_recover(&app.state::<AppState>().windows)
+            .motion_anchor
+            .is_some();
     if animating {
         layout_clipboard(app, false)?;
     }
@@ -454,6 +458,11 @@ fn split_clipboard_divider(app: &AppHandle, width: f64, finished: bool) -> Resul
         let state = app.state::<AppState>();
         let mut windows = nami::lock_or_recover(&state.windows);
         if windows.motion_anchor.is_some()
+            || state
+                .clipboard_detail_pending_reveal_rev
+                .load(Ordering::SeqCst)
+                != 0
+            || windows.right_extent <= 0.5
             || !windows.clipboard_visible
             || !windows.clipboard_detail_visible
         {
@@ -622,12 +631,12 @@ pub(super) fn quantize_panel_frame(frame: PanelFrame, left_detail: bool) -> Pane
 }
 
 pub(super) fn smoothstep_y(start: f64, target: f64, elapsed: f64) -> f64 {
-    const DURATION: f64 = 0.28;
-    if (start - target).abs() < 0.5 || elapsed >= DURATION {
+    let duration = crate::model::DETAIL_ANIMATION_DURATION_SECS;
+    if (start - target).abs() < 0.5 || elapsed >= duration {
         return target.round();
     }
-    let progress = (elapsed / DURATION).clamp(0.0, 1.0);
-    let eased = progress * progress * (3.0 - 2.0 * progress);
+    let progress = (elapsed / duration).clamp(0.0, 1.0);
+    let (eased, _) = crate::model::ease_in_out_bezier(progress);
     (start + (target - start) * eased).round()
 }
 
@@ -1117,10 +1126,56 @@ pub(super) fn layout_standalone_translation_with_visibility(
     emit_state_with_visibility(app, false, sync_webview)
 }
 
+fn resume_deferred_detail_reveal(app: &AppHandle, revision: u64) -> Result<(), String> {
+    let should_start = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        crate::windows_common::can_resume_deferred_detail_reveal(
+            &windows,
+            revision,
+            windows.motion_anchor.is_some(),
+        )
+    };
+    if should_start {
+        layout_clipboard_core(app, true, true, false)?;
+    }
+    Ok(())
+}
+
+pub fn mark_clipboard_detail_ready(app: &AppHandle, revision: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state
+        .clipboard_detail_ready_seen
+        .store(true, Ordering::SeqCst);
+    if !crate::windows_common::consume_pending_detail_reveal(
+        &state.clipboard_detail_pending_reveal_rev,
+        revision,
+    ) {
+        return Ok(());
+    }
+    if objc2::MainThreadMarker::new().is_some() {
+        return resume_deferred_detail_reveal(app, revision);
+    }
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let _ = resume_deferred_detail_reveal(&handle, revision);
+    })
+    .map_err(|_| "window_geometry".to_owned())
+}
+
 pub(super) fn layout_clipboard_with_visibility(
     app: &AppHandle,
     animated: bool,
     sync_webviews: bool,
+) -> Result<(), String> {
+    layout_clipboard_core(app, animated, sync_webviews, true)
+}
+
+fn layout_clipboard_core(
+    app: &AppHandle,
+    animated: bool,
+    sync_webviews: bool,
+    allow_defer_detail_reveal: bool,
 ) -> Result<(), String> {
     let Some(window) = app.get_window("clipboard") else {
         return emit_state_with_visibility(app, sync_webviews, false);
@@ -1157,11 +1212,23 @@ pub(super) fn layout_clipboard_with_visibility(
         native_visible_frame,
     );
     let screen_visible = placement.screen_visible;
-    let (start, velocity, mut target, target_height, min_height, revision, left_detail) = {
+    let had_detail_webview = app.get_webview("clipboard-detail").is_some();
+    let (
+        start,
+        velocity,
+        mut target,
+        target_height,
+        min_height,
+        revision,
+        left_detail,
+        detail_opening_from_closed,
+        has_detail_content,
+    ) = {
         let mut state = nami::lock_or_recover(&app_state.windows);
         state.motion_revision += 1;
         if !state.clipboard_visible {
             app_state.cancel_clipboard_pending_show();
+            app_state.cancel_clipboard_detail_pending_reveal();
             let prev_origin = if visible {
                 current_ns_before.map(|frame| {
                     let left_shift = clipboard_left_detail_shift(&state);
@@ -1220,6 +1287,7 @@ pub(super) fn layout_clipboard_with_visibility(
             let _ = cancel_detail_idle_destroy(app);
             ensure_clipboard_detail_webview(app, &window)?;
         } else {
+            app_state.cancel_clipboard_detail_pending_reveal();
             schedule_detail_idle_destroy(app);
         }
         let mut state = nami::lock_or_recover(&app_state.windows);
@@ -1234,6 +1302,8 @@ pub(super) fn layout_clipboard_with_visibility(
             && state.clipboard_detail_visible
             && state.right_extent <= 0.5
             && state.motion_anchor.is_none();
+        let has_detail_content =
+            state.clipboard_detail_id.is_some() || state.clipboard_detail_translate;
         if detail_opening_from_closed {
             if let Some(vf) = screen_visible {
                 state.clipboard_detail_side = compute_clipboard_detail_side(
@@ -1290,6 +1360,8 @@ pub(super) fn layout_clipboard_with_visibility(
             state.clipboard_min_height(),
             state.motion_revision,
             left_detail,
+            detail_opening_from_closed,
+            has_detail_content,
         )
     };
     let mut top = position.y;
@@ -1395,6 +1467,7 @@ pub(super) fn layout_clipboard_with_visibility(
             && (start.right - target.right).abs() < 0.5
             && (start.left - target.left).abs() < 0.5)
     {
+        app_state.cancel_clipboard_detail_pending_reveal();
         set_panel_frame_ns_y_with_visibility(
             app,
             &window,
@@ -1407,6 +1480,42 @@ pub(super) fn layout_clipboard_with_visibility(
         )?;
         return Ok(());
     }
+    if allow_defer_detail_reveal
+        && detail_opening_from_closed
+        && has_detail_content
+        && (start.right - target.right).abs() >= 0.5
+    {
+        let reveal_rev = {
+            let mut windows = nami::lock_or_recover(&app_state.windows);
+            windows.motion_anchor = None;
+            windows.motion_velocity = PanelFrame::default();
+            windows.right_extent = 0.0;
+            let next_rev =
+                crate::windows_common::next_detail_reveal_revision(windows.detail_reveal_revision);
+            windows.detail_reveal_revision = next_rev;
+            next_rev
+        };
+        let fallback_ms = crate::windows_common::detail_ready_fallback_ms(
+            had_detail_webview && app_state.clipboard_detail_ready_seen.load(Ordering::SeqCst),
+        );
+        app_state
+            .clipboard_detail_pending_reveal_rev
+            .store(reveal_rev, Ordering::SeqCst);
+        // Position the full-width detail WKWebView immediately outside the clipped window edge
+        // and unhide it offscreen so WebKit finishes layout & first paint before frame 0 opens.
+        sync_clipboard_views(app, &window)?;
+        emit_state_with_visibility(app, true, false)?;
+        crate::windows_common::spawn_deferred_detail_reveal_fallback(
+            app,
+            reveal_rev,
+            fallback_ms,
+            |main_app, rev| {
+                let _ = resume_deferred_detail_reveal(main_app, rev);
+            },
+        );
+        return Ok(());
+    }
+    app_state.cancel_clipboard_detail_pending_reveal();
     let refresh_rate = unsafe {
         let native = window
             .ns_window()

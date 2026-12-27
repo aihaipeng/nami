@@ -419,27 +419,27 @@ fn divider_stroke_and_gradient_match_spec() {
 #[test]
 fn spring_step_coalescer_caps_high_refresh_ticks_until_settled() {
     assert!(should_step_spring_tick(None, 0.004, false));
-    // 240Hz (4.17ms) and 120Hz (8.33ms) intermediate ticks are skipped.
+    // 240Hz (4.17ms) intermediate ticks are skipped so motion caps at 120fps.
     assert!(!should_step_spring_tick(
         Some(0.010),
         0.010 + 1.0 / 240.0,
         false
     ));
-    assert!(!should_step_spring_tick(
+    assert!(!should_step_spring_tick(Some(0.010), 0.010 + 0.006, false));
+    // 120Hz ProMotion (~8.33ms, including slight VSync jitter) and 60Hz (~16.67ms) ticks advance.
+    assert!(should_step_spring_tick(
         Some(0.010),
         0.010 + 1.0 / 120.0,
         false
     ));
-    assert!(!should_step_spring_tick(Some(0.010), 0.010 + 0.0125, false));
-    // 60Hz ticks (~16.67ms, including slight VSync jitter) advance.
+    assert!(should_step_spring_tick(Some(0.010), 0.010 + 0.0080, false));
     assert!(should_step_spring_tick(
         Some(0.010),
         0.010 + 1.0 / 60.0,
         false
     ));
-    assert!(should_step_spring_tick(Some(0.010), 0.010 + 0.0163, false));
     // Final settled frame is never skipped regardless of interval.
-    assert!(should_step_spring_tick(Some(0.278), 0.280, true));
+    assert!(should_step_spring_tick(Some(0.248), 0.250, true));
 }
 
 #[test]
@@ -548,10 +548,10 @@ fn explicit_left_detail_frames_weld_list_to_realized_bounds_width() {
 
 #[test]
 fn smoothstep_y_interpolates_monotonically_and_snaps_when_settled() {
-    assert_eq!(smoothstep_y(100.0, 100.2, 0.14), 100.0);
+    assert_eq!(smoothstep_y(100.0, 100.2, 0.125), 100.0);
     assert_eq!(smoothstep_y(100.0, 160.0, 0.0), 100.0);
-    assert_eq!(smoothstep_y(100.0, 160.0, 0.14), 130.0);
-    assert_eq!(smoothstep_y(100.0, 160.0, 0.28), 160.0);
+    assert_eq!(smoothstep_y(100.0, 160.0, 0.125), 130.0);
+    assert_eq!(smoothstep_y(100.0, 160.0, 0.25), 160.0);
     assert_eq!(smoothstep_y(100.0, 160.0, 0.50), 160.0);
 }
 
@@ -870,4 +870,154 @@ fn settings_top_pinned_webview_frame_and_mask_support_both_coordinate_modes() {
         compute_top_pinned_webview_frame(super_bounds, 0.0, false),
         NSRect::new(NSPoint::new(0.0, 570.0), NSSize::new(580.0, 1.0))
     );
+}
+
+#[test]
+fn deferred_detail_reveal_places_full_width_detail_offscreen_on_both_sides() {
+    // Right-side deferred reveal: window width is still list-only (360), detail (480) sits at x=360.
+    let right_stage = geometry(
+        StageMode::Explicit,
+        360.0,
+        0.0,
+        360.0,
+        480.0,
+        true,
+        true,
+        ClipboardDetailSide::Right,
+        NativeResizePane::Detail,
+    );
+    let right_frames = right_stage.frames(360.0);
+    assert_eq!(
+        right_frames.history,
+        StageFrame {
+            x: 0.0,
+            width: 360.0
+        }
+    );
+    assert_eq!(
+        right_frames.translation,
+        StageFrame {
+            x: 360.0,
+            width: 480.0
+        }
+    );
+
+    // Left-side deferred reveal: window width is still list-only (360), detail (480) sits at x=-480.
+    let left_stage = geometry(
+        StageMode::Explicit,
+        360.0,
+        0.0,
+        360.0,
+        480.0,
+        true,
+        true,
+        ClipboardDetailSide::Left,
+        NativeResizePane::Detail,
+    );
+    let left_frames = left_stage.frames(360.0);
+    assert_eq!(
+        left_frames.history,
+        StageFrame {
+            x: 0.0,
+            width: 360.0
+        }
+    );
+    assert_eq!(
+        left_frames.translation,
+        StageFrame {
+            x: -480.0,
+            width: 480.0
+        }
+    );
+}
+
+#[test]
+fn app_state_detail_reveal_presentation_cancel_and_reset_lifecycle() {
+    let state = AppState::default();
+    assert!(!state.clipboard_detail_ready_seen.load(Ordering::SeqCst));
+    assert_eq!(
+        state
+            .clipboard_detail_pending_reveal_rev
+            .load(Ordering::SeqCst),
+        0
+    );
+    assert!(!state.cancel_clipboard_detail_pending_reveal());
+
+    state
+        .clipboard_detail_ready_seen
+        .store(true, Ordering::SeqCst);
+    state
+        .clipboard_detail_pending_reveal_rev
+        .store(5, Ordering::SeqCst);
+    // Cancelling clears only the pending revision while preserving warm ready-seen status.
+    assert!(state.cancel_clipboard_detail_pending_reveal());
+    assert!(!state.cancel_clipboard_detail_pending_reveal());
+    assert!(state.clipboard_detail_ready_seen.load(Ordering::SeqCst));
+
+    // Full clipboard presentation reset cascades into detail presentation reset.
+    state
+        .clipboard_detail_pending_reveal_rev
+        .store(9, Ordering::SeqCst);
+    state.reset_clipboard_presentation();
+    assert!(!state.clipboard_detail_ready_seen.load(Ordering::SeqCst));
+    assert_eq!(
+        state
+            .clipboard_detail_pending_reveal_rev
+            .load(Ordering::SeqCst),
+        0
+    );
+}
+
+#[test]
+fn stage_geometry_divider_visibility_and_interactivity_gate_deferred_and_closing_states() {
+    // Deferred reveal (right_visible = true, window width still list-only): hidden and non-interactive.
+    let deferred = geometry(
+        StageMode::Explicit,
+        360.0,
+        0.0,
+        360.0,
+        480.0,
+        true,
+        true,
+        ClipboardDetailSide::Right,
+        NativeResizePane::Detail,
+    );
+    assert!(!deferred.divider_visible(360.0));
+    assert!(!deferred.divider_interactive(360.0));
+    // Once window opens past clipboard_extent + 0.5, divider becomes visible and interactive.
+    assert!(deferred.divider_visible(362.0));
+    assert!(deferred.divider_interactive(362.0));
+
+    // Closing animation (right_visible = false, width still > clipboard_extent): visible during glide, non-interactive.
+    let closing = geometry(
+        StageMode::Explicit,
+        360.0,
+        240.0,
+        360.0,
+        480.0,
+        true,
+        false,
+        ClipboardDetailSide::Left,
+        NativeResizePane::Detail,
+    );
+    assert!(closing.divider_visible(600.0));
+    assert!(!closing.divider_interactive(600.0));
+    // Once settled at list-only width, divider hides cleanly.
+    assert!(!closing.divider_visible(360.0));
+    assert!(!closing.divider_interactive(360.0));
+
+    // NativeResize mode follows right_visible directly.
+    let resizing = geometry(
+        StageMode::NativeResize,
+        360.0,
+        480.0,
+        360.0,
+        480.0,
+        true,
+        true,
+        ClipboardDetailSide::Right,
+        NativeResizePane::Detail,
+    );
+    assert!(resizing.divider_visible(360.0));
+    assert!(resizing.divider_interactive(360.0));
 }

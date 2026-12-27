@@ -781,9 +781,12 @@ impl WallpaperSurface {
                 bounds.size.height,
                 self.ivars().full_canvas_width.get(),
             );
-            without_ca_actions(|| {
-                let _: () = objc2::msg_send![&*image_layer, setFrame: frame];
-            });
+            let current: NSRect = objc2::msg_send![&*image_layer, frame];
+            if current != frame {
+                without_ca_actions(|| {
+                    let _: () = objc2::msg_send![&*image_layer, setFrame: frame];
+                });
+            }
         }
     }
 
@@ -1139,6 +1142,20 @@ impl StageGeometry {
             frames.translation.x
         }
     }
+
+    fn divider_visible(self, width: f64) -> bool {
+        self.clipboard_visible
+            && match self.mode {
+                StageMode::Explicit => width > self.clipboard_extent + 0.5,
+                StageMode::NativeResize => self.right_visible,
+            }
+    }
+
+    fn divider_interactive(self, width: f64) -> bool {
+        self.clipboard_visible
+            && self.right_visible
+            && (self.mode == StageMode::NativeResize || width > self.clipboard_extent + 0.5)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1268,9 +1285,9 @@ impl StageState {
     }
 }
 
-const SPRING_MAX_FPS: f64 = 60.0;
-// Allow 0.5 ms VSync jitter so a 60 Hz display does not drop to 30 Hz while still
-// skipping intermediate 120 Hz (8.33 ms) and 240 Hz (4.17 ms) display-link ticks.
+const SPRING_MAX_FPS: f64 = 120.0;
+// Allow 0.5 ms VSync jitter so a 120 Hz ProMotion display does not drop to 60 Hz while still
+// skipping intermediate 240 Hz (4.17 ms) display-link ticks.
 const SPRING_MIN_STEP_SECS: f64 = (1.0 / SPRING_MAX_FPS) - 0.0005;
 
 fn should_step_spring_tick(last_step_elapsed: Option<f64>, elapsed: f64, settled: bool) -> bool {
@@ -1393,8 +1410,9 @@ objc2::define_class!(
                 }
                 let state = self.ivars();
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
-                let seam = state.geometry().seam(bounds.size.width);
-                if state.clipboard_visible.get() && state.right_visible.get()
+                let geometry = state.geometry();
+                let seam = geometry.seam(bounds.size.width);
+                if geometry.divider_interactive(bounds.size.width)
                     && point.x >= seam - 6.0 && point.x < seam + 6.0 && point.y >= native_resize::EDGE && point.y < bounds.size.height-native_resize::EDGE {
                     let cached = state.divider_view.get() as *mut AnyObject;
                     if !cached.is_null() {
@@ -1419,9 +1437,12 @@ objc2::define_class!(
                     let _: () = objc2::msg_send![self, addCursorRect: bounds, cursor: &**cursor];
                     return;
                 }
-                if !state.clipboard_visible.get() || !state.right_visible.get() { return; }
                 let bounds: objc2_foundation::NSRect = objc2::msg_send![self, bounds];
-                let seam = state.geometry().seam(bounds.size.width);
+                let geometry = state.geometry();
+                if !geometry.divider_interactive(bounds.size.width) {
+                    return;
+                }
+                let seam = geometry.seam(bounds.size.width);
                 let area = objc2_foundation::NSRect::new(objc2_foundation::NSPoint::new(seam-6.0,native_resize::EDGE),objc2_foundation::NSSize::new(12.0,(bounds.size.height-2.0*native_resize::EDGE).max(0.0)));
                 let cursor: *mut AnyObject = objc2::msg_send![objc2::class!(NSCursor), resizeLeftRightCursor];
                 let _: () = objc2::msg_send![self, addCursorRect: area, cursor: cursor];
@@ -1604,9 +1625,6 @@ impl TranslationStage {
                     }
                 }
             }
-            let detail_shown = state.right_visible.get()
-                || (geometry.mode == StageMode::Explicit
-                    && bounds.size.width > geometry.clipboard_extent + 0.5);
             let mut divider = state.divider_view.get() as *mut AnyObject;
             if divider.is_null() {
                 divider = objc2::msg_send![self, viewWithTag: 206isize];
@@ -1629,7 +1647,7 @@ impl TranslationStage {
                         let _: () = objc2::msg_send![divider, setNeedsDisplay: true];
                     }
                 }
-                let hidden = !state.clipboard_visible.get() || !detail_shown;
+                let hidden = !geometry.divider_visible(bounds.size.width);
                 let is_hidden: bool = objc2::msg_send![divider, isHidden];
                 if is_hidden != hidden {
                     let _: () = objc2::msg_send![divider, setHidden: hidden];

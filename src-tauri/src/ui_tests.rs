@@ -4323,12 +4323,12 @@ fn run_records_geometry(app: &AppHandle) -> DomCase {
                         .clipboard_detail_visible = visible;
                     apply_translation(app)
                 })?;
-                std::thread::sleep(Duration::from_millis(320));
+                std::thread::sleep(Duration::from_millis(290));
                 let frame = on_main(app, move |app| {
                     let state = app.state::<AppState>();
                     let state = state.windows.lock().unwrap();
                     if state.motion_anchor.is_some() {
-                        return Err("detail motion exceeded 280ms plus two frame allowance".into());
+                        return Err("detail motion exceeded 250ms plus two frame allowance".into());
                     }
                     equal(
                         state.right_extent,

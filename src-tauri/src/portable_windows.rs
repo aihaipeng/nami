@@ -565,7 +565,15 @@ fn attach_clipboard_host_subclass(app: &AppHandle, window: &Window, webview: &ta
                 })),
                 on_enter_size_move: Some(Box::new(move || {
                     notify_window_moving(&app_enter, "clipboard");
+                    let cancelled_pending = app_enter
+                        .state::<AppState>()
+                        .cancel_clipboard_detail_pending_reveal();
                     cancel_clipboard_motion(Some(&app_enter));
+                    if cancelled_pending {
+                        // Complete any deferred detail reveal synchronously before Win32
+                        // enters its modal drag/resize loop (aligns with macOS resize.rs).
+                        let _ = layout_clipboard_core(&app_enter, false, false, false, false);
+                    }
                 })),
                 on_sizing_edge: Some(Box::new(move |edge| {
                     let Some(w) = app_sizing.get_window("clipboard") else {
@@ -820,39 +828,6 @@ fn notify_webview_parent_moved(app: &AppHandle, label: &str) {
     }
 }
 
-/// Computes the physical `(child_x, full_w, h)` for the single full-canvas child WebView2
-/// hosting the clipboard list + detail pane.
-///
-/// Invariant: `left_detail` stays aligned with `state.clipboard_detail_side` in BOTH
-/// collapsed and expanded states so `.history-clip` sits at the exact right-anchored
-/// offset before left-side expand/collapse — eliminating cross-process flex-flip flashes.
-#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-fn compute_clipboard_stage_bounds(
-    state: &WindowState,
-    scale: f64,
-    inner_height_phys: i32,
-) -> (i32, i32, i32) {
-    let list_phys = (state.clipboard_width * scale).round() as i32;
-    let full_detail_phys = (state.clipboard_detail_width * scale).round() as i32;
-    let full_w_phys = (list_phys + full_detail_phys).max(1);
-    let h_phys = inner_height_phys.max(1);
-    let detail_open = state.right_visible() || state.right_extent > 0.5;
-    let left_detail = state.clipboard_detail_side == ClipboardDetailSide::Left;
-    let detail_phys = if detail_open {
-        (state.right_extent * scale)
-            .round()
-            .clamp(0.0, f64::from(full_detail_phys)) as i32
-    } else {
-        0
-    };
-    let child_x_phys = if left_detail {
-        detail_phys - full_detail_phys
-    } else {
-        0
-    };
-    (child_x_phys, full_w_phys, h_phys)
-}
-
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 fn sync_clipboard_stage_webview(app: &AppHandle, window: &Window) {
     let Some(webview) = app.get_webview("clipboard") else {
@@ -870,7 +845,7 @@ fn sync_clipboard_stage_webview(app: &AppHandle, window: &Window) {
     let (child_x, full_w, h) = {
         let state = app.state::<AppState>();
         let windows = nami::lock_or_recover(&state.windows);
-        compute_clipboard_stage_bounds(&windows, scale, inner_h)
+        crate::windows_common::compute_clipboard_stage_bounds(&windows, scale, inner_h)
     };
     let _ = webview.with_webview(move |wv| {
         platform::set_webview_controller_size(&wv.controller(), full_w, h);
@@ -1472,6 +1447,14 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 if CLIPBOARD_ANIMATING.load(Ordering::SeqCst) {
                     return;
                 }
+                if handle
+                    .state::<AppState>()
+                    .clipboard_detail_pending_reveal_rev
+                    .load(Ordering::SeqCst)
+                    != 0
+                {
+                    return;
+                }
                 if let Some(window) = handle.get_window("clipboard") {
                     let scale = window.scale_factor().unwrap_or(1.0);
                     let logical = size.to_logical::<f64>(scale);
@@ -1771,7 +1754,7 @@ fn start_windows_clipboard_spring(
                     return;
                 }
                 let elapsed = began.elapsed().as_secs_f64();
-                if !should_step_windows_motion(elapsed, 0.45, last_step.elapsed().as_secs_f64()) {
+                if !should_step_windows_motion(elapsed, 0.40, last_step.elapsed().as_secs_f64()) {
                     continue;
                 }
                 last_step = std::time::Instant::now();
@@ -1789,7 +1772,7 @@ fn start_windows_clipboard_spring(
                     cfg.left_detail,
                     cfg.start_frame.clipboard,
                 );
-                let settled = sample.settled(cfg.target_frame, speed) || elapsed >= 0.45;
+                let settled = sample.settled(cfg.target_frame, speed) || elapsed >= 0.40;
                 let frame = if settled { cfg.target_frame } else { sample };
                 *nami::lock_or_recover(clipboard_motion_state()) =
                     if settled { None } else { Some((frame, speed)) };
@@ -1883,6 +1866,45 @@ fn start_windows_clipboard_spring(
     Ok(())
 }
 
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+fn resume_deferred_detail_reveal(app: &AppHandle, revision: u64) -> Result<(), String> {
+    let should_start = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        crate::windows_common::can_resume_deferred_detail_reveal(
+            &windows,
+            revision,
+            CLIPBOARD_ANIMATING.load(Ordering::SeqCst),
+        )
+    };
+    if should_start {
+        layout_clipboard_core(app, false, false, false, true)?;
+    }
+    Ok(())
+}
+
+pub fn mark_clipboard_detail_ready(app: &AppHandle, revision: u64) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    state
+        .clipboard_detail_ready_seen
+        .store(true, Ordering::SeqCst);
+    if !crate::windows_common::consume_pending_detail_reveal(
+        &state.clipboard_detail_pending_reveal_rev,
+        revision,
+    ) {
+        return Ok(());
+    }
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    {
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let _ = resume_deferred_detail_reveal(&handle, revision);
+        })
+        .map_err(|_| "window_geometry".to_owned())?;
+    }
+    Ok(())
+}
+
 fn layout_clipboard(app: &AppHandle, anchor_right: bool) -> Result<(), String> {
     layout_clipboard_inner(app, anchor_right, true)
 }
@@ -1891,6 +1913,16 @@ fn layout_clipboard_inner(
     app: &AppHandle,
     anchor_right: bool,
     present_if_hidden: bool,
+) -> Result<(), String> {
+    layout_clipboard_core(app, anchor_right, present_if_hidden, true, true)
+}
+
+fn layout_clipboard_core(
+    app: &AppHandle,
+    anchor_right: bool,
+    present_if_hidden: bool,
+    allow_defer_detail_reveal: bool,
+    allow_animate: bool,
 ) -> Result<(), String> {
     let Some(window) = app.get_window("clipboard") else {
         return emit_state(app);
@@ -1913,7 +1945,7 @@ fn layout_clipboard_inner(
         }
     });
     let was_visible = window.is_visible().ok() == Some(true);
-    let (state, anchor_right, prev_right_extent, left_detail) = {
+    let (state, anchor_right, prev_right_extent, left_detail, deferred_reveal_rev) = {
         let state = app.state::<AppState>();
         let mut state = nami::lock_or_recover(&state.windows);
         let prev_right_extent = state.right_extent;
@@ -1942,7 +1974,31 @@ fn layout_clipboard_inner(
         } else {
             0.0
         };
-        state.right_extent = state.right_target_width();
+        #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+        let defer_detail_reveal = allow_defer_detail_reveal
+            && was_visible
+            && state.clipboard_visible
+            && state.clipboard_detail_visible
+            && prev_right_extent <= 0.5
+            && !CLIPBOARD_ANIMATING.load(Ordering::SeqCst)
+            && !platform::reduce_motion()
+            && (state.clipboard_detail_id.is_some() || state.clipboard_detail_translate)
+            && (size.width - (state.clipboard_width + state.clipboard_detail_width)).abs() > 0.5;
+        #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+        let defer_detail_reveal = {
+            let _ = allow_defer_detail_reveal;
+            false
+        };
+        let deferred_reveal_rev = if defer_detail_reveal {
+            state.right_extent = 0.0;
+            let next_rev =
+                crate::windows_common::next_detail_reveal_revision(state.detail_reveal_revision);
+            state.detail_reveal_revision = next_rev;
+            Some(next_rev)
+        } else {
+            state.right_extent = state.right_target_width();
+            None
+        };
         // Never mutate `clipboard_detail_side` while a detail toggle/collapse animation
         // is about to run — otherwise React flips side while the spring still animates
         // the previous side (causing blank list). Predicted side updates after settle.
@@ -1957,8 +2013,42 @@ fn layout_clipboard_inner(
                 state.update_predicted_detail_side(list_left, work);
             }
         }
-        (state.clone(), anchor_right, prev_right_extent, left_detail)
+        (
+            state.clone(),
+            anchor_right,
+            prev_right_extent,
+            left_detail,
+            deferred_reveal_rev,
+        )
     };
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    if let Some(reveal_rev) = deferred_reveal_rev {
+        let app_state = app.state::<AppState>();
+        let fallback_ms = crate::windows_common::detail_ready_fallback_ms(
+            app_state.clipboard_detail_ready_seen.load(Ordering::SeqCst),
+        );
+        app_state
+            .clipboard_detail_pending_reveal_rev
+            .store(reveal_rev, Ordering::SeqCst);
+        sync_clipboard_stage_webview(app, &window);
+        window
+            .set_always_on_top(state.clipboard_pinned)
+            .map_err(|_| "window_pin")?;
+        emit_state(app)?;
+        crate::windows_common::spawn_deferred_detail_reveal_fallback(
+            app,
+            reveal_rev,
+            fallback_ms,
+            |main_app, rev| {
+                let _ = resume_deferred_detail_reveal(main_app, rev);
+            },
+        );
+        return Ok(());
+    }
+    #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]
+    let _ = (deferred_reveal_rev, allow_animate);
+    app.state::<AppState>()
+        .cancel_clipboard_detail_pending_reveal();
     if !state.clipboard_visible {
         #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
         {
@@ -2038,7 +2128,8 @@ fn layout_clipboard_inner(
     {
         let detail_toggled = (prev_right_extent > 0.5) != right_visible
             || CLIPBOARD_ANIMATING.load(Ordering::SeqCst);
-        if was_visible
+        if allow_animate
+            && was_visible
             && detail_toggled
             && !platform::reduce_motion()
             && (size.width - width).abs() > 0.5
@@ -2178,10 +2269,17 @@ fn layout_clipboard_inner(
                 let extra_h = outer_size_phys.height as i32 - inner_size_phys.height as i32;
                 let target_w_phys = (width * scale).round() as i32 + extra_w;
                 let target_h_phys = (height * scale).round() as i32 + extra_h;
-                let target_x_phys = if anchor_right {
+                let unclamped_x_phys = if anchor_right {
                     pos_phys.x + outer_size_phys.width as i32 - target_w_phys
                 } else {
                     pos_phys.x
+                };
+                let target_x_phys = if let Some(work) = work_rect {
+                    let min_x = (work.x * scale).round() as i32;
+                    let max_x = ((work.x + work.width) * scale).round() as i32 - target_w_phys;
+                    unclamped_x_phys.clamp(min_x, max_x.max(min_x))
+                } else {
+                    unclamped_x_phys
                 };
                 platform::set_window_frame_atomic(
                     &window,

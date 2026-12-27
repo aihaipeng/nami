@@ -32,6 +32,7 @@ fn main() {
             "settings_ready",
             "settings_resize_height",
             "clipboard_ready",
+            "clipboard_detail_ready",
             "settings_close_complete",
             "window_pin",
             "window_start_drag",

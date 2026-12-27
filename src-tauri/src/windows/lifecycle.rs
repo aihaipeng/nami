@@ -2,6 +2,7 @@
 use super::*;
 
 const SECONDARY_VIEW_IDLE_DESTROY_SECS: u64 = 3;
+const DETAIL_VISIBLE_IDLE_DESTROY_SECS: u64 = 60;
 const TRANSLATION_IDLE_DESTROY_SECS: u64 = 10;
 const DEEP_SLEEP_TOTAL_DELAY_SECS: u64 = 60;
 
@@ -285,15 +286,26 @@ pub(super) fn purge_surviving_webviews_memory_cache(app: &AppHandle, excluding: 
 
 fn destroy_clipboard_detail_webview(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let can_destroy = {
+    let (still_closed, pending_reveal, transiently_busy) = {
         let windows = nami::lock_or_recover(&state.windows);
-        (!windows.clipboard_visible || !windows.clipboard_detail_visible)
-            && !windows.native_resizing
-            && windows.motion_anchor.is_none()
-            && !state.records_dirty.load(Ordering::SeqCst)
-            && !state.clipboard_dragging.load(Ordering::SeqCst)
+        let closed = !windows.clipboard_visible || !windows.clipboard_detail_visible;
+        let pending = state
+            .clipboard_detail_pending_reveal_rev
+            .load(Ordering::SeqCst)
+            != 0;
+        let busy = windows.native_resizing
+            || windows.motion_anchor.is_some()
+            || state.records_dirty.load(Ordering::SeqCst)
+            || state.clipboard_dragging.load(Ordering::SeqCst);
+        (closed, pending, busy)
     };
-    if !can_destroy {
+    if !still_closed || pending_reveal {
+        return;
+    }
+    if transiently_busy {
+        // Retry idle destruction after the transient resize/drag/edit completes so a
+        // hidden detail WKWebView never leaks indefinitely in a pinned clipboard window.
+        schedule_detail_idle_destroy(app);
         return;
     }
     let Some(view) = app.get_webview("clipboard-detail") else {
@@ -305,6 +317,7 @@ fn destroy_clipboard_detail_webview(app: &AppHandle) {
     {
         return;
     }
+    state.reset_clipboard_detail_presentation();
     if let Some(window) = app.get_window("clipboard") {
         if let Ok(stage) = clipboard_stage(&window) {
             stage.ivars().detail_view.set(0);
@@ -377,13 +390,19 @@ pub(super) fn schedule_detail_idle_destroy(app: &AppHandle) {
     if app.get_webview("clipboard-detail").is_none() {
         return;
     }
+    let delay_secs = {
+        let state = app.state::<AppState>();
+        let windows = nami::lock_or_recover(&state.windows);
+        if windows.clipboard_visible {
+            DETAIL_VISIBLE_IDLE_DESTROY_SECS
+        } else {
+            SECONDARY_VIEW_IDLE_DESTROY_SECS
+        }
+    };
     let generation = cancel_detail_idle_destroy(app);
     let task_app = app.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(
-            SECONDARY_VIEW_IDLE_DESTROY_SECS,
-        ))
-        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(delay_secs)).await;
         let still_closed = {
             let state = task_app.state::<AppState>();
             let windows = nami::lock_or_recover(&state.windows);
@@ -854,7 +873,11 @@ objc2::define_class!(
     impl TranslationResizeObserver {
         #[unsafe(method(willMove:))]
         fn will_move(&self, _: *mut AnyObject) {
-            notify_window_moving(self.ivars(), "clipboard");
+            let app = self.ivars();
+            notify_window_moving(app, "clipboard");
+            if app.state::<AppState>().cancel_clipboard_detail_pending_reveal() {
+                let _ = layout_clipboard(app, false);
+            }
         }
 
         #[unsafe(method(didMove:))]
@@ -1533,6 +1556,10 @@ fn create_on_main(
                 let windows = nami::lock_or_recover(&state.windows);
                 windows.native_resizing
                     || windows.motion_anchor.is_some()
+                    || state
+                        .clipboard_detail_pending_reveal_rev
+                        .load(Ordering::SeqCst)
+                        != 0
                     || !windows.clipboard_visible
             };
             if !skip {
