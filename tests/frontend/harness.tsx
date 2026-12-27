@@ -679,7 +679,7 @@ beforeEach(() => {
         currentVersion: '1.0.0',
         latestVersion: '1.0.0',
         releaseNotes: null,
-        releaseUrl: 'https://github.com/aihaipeng/nami/releases/latest',
+        releaseUrl: 'https://github.com/atheboron/nami/releases/latest',
         canInstall: false,
       };
     }

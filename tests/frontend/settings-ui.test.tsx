@@ -1925,7 +1925,7 @@ describe('Settings', () => {
           currentVersion: '1.0.0',
           latestVersion: '1.1.0',
           releaseNotes: 'Bug fixes',
-          releaseUrl: 'https://github.com/aihaipeng/nami/releases/tag/v1.1.0',
+          releaseUrl: 'https://github.com/atheboron/nami/releases/tag/v1.1.0',
           canInstall: false,
         });
       }
@@ -1954,7 +1954,7 @@ describe('Settings', () => {
           currentVersion: '1.0.0',
           latestVersion: '1.2.0',
           releaseNotes: null,
-          releaseUrl: 'https://github.com/aihaipeng/nami/releases/latest',
+          releaseUrl: 'https://github.com/atheboron/nami/releases/latest',
           canInstall: true,
         });
       }

@@ -3,10 +3,10 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 pub(crate) const UPDATER_ENDPOINT: &str =
-    "https://github.com/aihaipeng/nami/releases/latest/download/latest.json";
+    "https://github.com/atheboron/nami/releases/latest/download/latest.json";
 pub(crate) const GITHUB_LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/aihaipeng/nami/releases/latest";
-pub(crate) const GITHUB_RELEASES_URL: &str = "https://github.com/aihaipeng/nami/releases/latest";
+    "https://api.github.com/repos/atheboron/nami/releases/latest";
+pub(crate) const GITHUB_RELEASES_URL: &str = "https://github.com/atheboron/nami/releases/latest";
 const MAX_RELEASE_METADATA_BYTES: usize = 256 * 1024;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const UPDATER_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -84,7 +84,7 @@ fn safe_release_url(candidate: Option<&str>) -> String {
         Ok(url)
             if url.scheme() == "https"
                 && url.host_str() == Some("github.com")
-                && url.path().starts_with("/aihaipeng/nami/") =>
+                && url.path().starts_with("/atheboron/nami/") =>
         {
             url.to_string()
         }
@@ -402,9 +402,9 @@ mod tests {
     fn safe_release_url_accepts_only_official_nami_github_urls() {
         assert_eq!(
             safe_release_url(Some(
-                "https://github.com/aihaipeng/nami/releases/tag/v1.0.1"
+                "https://github.com/atheboron/nami/releases/tag/v1.0.1"
             )),
-            "https://github.com/aihaipeng/nami/releases/tag/v1.0.1"
+            "https://github.com/atheboron/nami/releases/tag/v1.0.1"
         );
         assert_eq!(
             safe_release_url(Some("https://evil.example/nami")),

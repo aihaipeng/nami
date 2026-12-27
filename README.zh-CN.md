@@ -32,7 +32,7 @@
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) 或 [namipaste.com](https://namipaste.com) 下载最新安装包。
+前往 [GitHub Releases](https://github.com/atheboron/nami/releases/latest) 或 [namipaste.com](https://namipaste.com) 下载最新安装包。
 
 ### macOS (13.0+, Apple Silicon)
 

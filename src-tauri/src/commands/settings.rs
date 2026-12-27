@@ -889,9 +889,9 @@ pub fn permission_request(window: Webview, permission: Option<String>) -> Result
 }
 
 const PROJECT_WEBSITE_URL: &str = "https://namipaste.com";
-const PROJECT_GITHUB_URL: &str = "https://github.com/aihaipeng/nami";
+const PROJECT_GITHUB_URL: &str = "https://github.com/atheboron/nami";
 const PROJECT_SUPPORT_EMAIL_URL: &str = "mailto:support@namipaste.com";
-const PROJECT_RELEASES_URL: &str = "https://github.com/aihaipeng/nami/releases/latest";
+const PROJECT_RELEASES_URL: &str = "https://github.com/atheboron/nami/releases/latest";
 
 async fn open_fixed_settings_link(
     window: &Webview,

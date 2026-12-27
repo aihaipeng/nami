@@ -26,7 +26,7 @@ Nami makes outbound network requests **only** in the following user-controlled c
    - Selected or copied text is sent to **Microsoft Edge Translate** or **Google Translate** solely to return the translation.
    - On macOS 15+, you can select **Apple Translate** and disable **Auto-Fallback** to keep translation 100% offline.
 3. **Update Checks & Signed Downloads** (only when you click **Check for Updates** or **Update Now** in **Settings → About**):
-   - Nami queries GitHub Releases (`api.github.com` / `github.com/aihaipeng/nami/releases`) to check whether a newer version is available.
+   - Nami queries GitHub Releases (`api.github.com` / `github.com/atheboron/nami/releases`) to check whether a newer version is available.
    - On signed Windows releases, clicking **Update Now** downloads the signed update installer directly from GitHub Releases and verifies its signature before launching it.
 
 ## 3. Release Verification

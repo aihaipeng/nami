@@ -195,10 +195,10 @@ describe('tools/local-app.ts', () => {
       identifier: string;
     };
     expect(pkg.name).toBe('nami');
-    expect(pkg.repository).toEqual({ type: 'git', url: 'https://github.com/aihaipeng/nami.git' });
+    expect(pkg.repository).toEqual({ type: 'git', url: 'https://github.com/atheboron/nami.git' });
     const cargo = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.toml'), 'utf8');
     expect(cargo).toContain('name = "nami"');
-    expect(cargo).toContain('repository = "https://github.com/aihaipeng/nami.git"');
+    expect(cargo).toContain('repository = "https://github.com/atheboron/nami.git"');
     expect(tauri.productName).toBe('Nami');
     expect(tauri.identifier).toBe(BUNDLE_ID);
     expect(BUNDLE_ID).toBe('com.namipaste.nami');

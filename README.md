@@ -32,7 +32,7 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Download & Install
 
-Download the latest installer from [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) or [namipaste.com](https://namipaste.com).
+Download the latest installer from [GitHub Releases](https://github.com/atheboron/nami/releases/latest) or [namipaste.com](https://namipaste.com).
 
 ### macOS (13.0+, Apple Silicon)
 

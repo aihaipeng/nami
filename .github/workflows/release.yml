@@ -225,7 +225,7 @@ jobs:
                 plugins = @{
                   updater = @{
                     pubkey = $env:NAMI_UPDATER_PUBKEY.Trim()
-                    endpoints = @("https://github.com/aihaipeng/nami/releases/latest/download/latest.json")
+                    endpoints = @("https://github.com/atheboron/nami/releases/latest/download/latest.json")
                   }
                 }
               } | ConvertTo-Json -Depth 5
@@ -369,7 +369,7 @@ jobs:
                 platforms: {
                   "windows-x86_64": {
                     signature: sig,
-                    url: `https://github.com/aihaipeng/nami/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(exe)}`,
+                    url: `https://github.com/atheboron/nami/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(exe)}`,
                   },
                 },
               };

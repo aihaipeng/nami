@@ -45,9 +45,9 @@ import { StorageTaskContext, StorageTaskStore } from './storageTaskState';
 
 const FALLBACK_APP_VERSION = '1.0.0';
 const PROJECT_WEBSITE_URL = 'https://namipaste.com';
-const PROJECT_GITHUB_URL = 'https://github.com/aihaipeng/nami';
+const PROJECT_GITHUB_URL = 'https://github.com/atheboron/nami';
 const PROJECT_SUPPORT_EMAIL = 'support@namipaste.com';
-const PROJECT_RELEASES_URL = 'https://github.com/aihaipeng/nami/releases/latest';
+const PROJECT_RELEASES_URL = 'https://github.com/atheboron/nami/releases/latest';
 const PERMISSION_POLL_INTERVAL_MS = 2000;
 const UPDATE_FEEDBACK_RESET_MS = 2400;
 
