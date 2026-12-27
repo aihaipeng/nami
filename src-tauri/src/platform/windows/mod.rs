@@ -17,6 +17,7 @@ mod imaging;
 mod screenshot;
 mod selection;
 mod settings_drop;
+mod small_icon;
 mod system;
 mod target_and_paste;
 
@@ -37,7 +38,7 @@ pub use clipboard::{
     write_text, RemainingFiles, RichTextSample,
 };
 pub(crate) use clipboard::{
-    ensure_single_instance_or_activate, install_display_sleep_observer,
+    ensure_single_instance_or_activate, install_display_sleep_observer, set_display_dpi_observer,
     set_frontmost_clipboard_observer, set_reopen_observer, set_system_theme_observer,
 };
 pub(crate) use drag_drop::start_clipboard_drag;
@@ -83,6 +84,10 @@ pub use selection::{
     CopySnapshot, SelectionRead,
 };
 pub(crate) use settings_drop::{clear_settings_drop_targets, install_settings_drop_targets};
+pub(crate) use small_icon::{
+    apply_settings_window_icons, record_applied_tray_icon_size, windows_tray_icon_for_refresh,
+    windows_tray_icon_image,
+};
 #[allow(unused_imports)]
 pub use system::{
     accessibility, apply_app_appearance, apply_app_theme, file_icon_data_url,

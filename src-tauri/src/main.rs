@@ -1547,13 +1547,21 @@ fn main() {
             let tray = tray
                 .icon(tray_menu::icon_image(startup_icon))
                 .icon_as_template(true);
+            // Cross-platform: Windows builds the tray with a DPI-exact boxed small icon
+            // rather than letting Shell downscale the 32x32 `default_window_icon`.
             #[cfg(target_os = "windows")]
-            let tray = tray.icon(app.default_window_icon().ok_or("missing app icon")?.clone());
+            let (tray, windows_tray_size) = {
+                let (icon, size) =
+                    tray_menu::windows_tray_icon(app.handle()).ok_or("missing app icon")?;
+                (tray.icon(icon), size)
+            };
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             let tray = tray
                 .title("N")
                 .icon(app.default_window_icon().ok_or("missing app icon")?.clone());
             tray.build(app)?;
+            #[cfg(target_os = "windows")]
+            tray_menu::record_windows_tray_icon_size(windows_tray_size);
             if !startup_icon.is_visible() {
                 if let Err(error) = tray_menu::apply_icon_mode(app.handle(), startup_icon) {
                     eprintln!("Nami tray visibility: {error}");

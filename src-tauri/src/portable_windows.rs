@@ -791,8 +791,16 @@ fn attach_settings_host_subclass(app: &AppHandle, window: &Window, webview: &tau
                 on_app_deactivate: None,
                 on_dpi_changed: Some(Box::new(move |_scale| {
                     post_to_main_thread(&app_dpi, |app| {
-                        if !SETTINGS_HEIGHT_ANIMATING.load(Ordering::SeqCst) {
-                            if let Some(w) = app.get_window("settings") {
+                        if app
+                            .state::<AppState>()
+                            .settings_destroying
+                            .load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        if let Some(w) = app.get_window("settings") {
+                            platform::apply_settings_window_icons(&w);
+                            if !SETTINGS_HEIGHT_ANIMATING.load(Ordering::SeqCst) {
                                 sync_settings_child_webview(&app, &w, None);
                             }
                         }
@@ -921,6 +929,22 @@ pub fn install_windows_startup(app: &AppHandle) {
             sync_settings_background(&main_app);
         });
     });
+    let display_app = app.clone();
+    platform::set_display_dpi_observer(move |force_tray_refresh| {
+        let main_app = display_app.clone();
+        let _ = display_app.run_on_main_thread(move || {
+            crate::tray_menu::refresh_windows_tray_icon(&main_app, force_tray_refresh);
+            if !main_app
+                .state::<AppState>()
+                .settings_destroying
+                .load(Ordering::SeqCst)
+            {
+                if let Some(window) = main_app.get_window("settings") {
+                    platform::apply_settings_window_icons(&window);
+                }
+            }
+        });
+    });
     let reopen_app = app.clone();
     platform::set_reopen_observer(move || {
         let main_app = reopen_app.clone();
@@ -999,9 +1023,15 @@ pub fn sync_settings_background(app: &AppHandle) {
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
     {
         sync_theme(app);
-        let mode = *nami::lock_or_recover(&app.state::<AppState>().appearance);
-        if let Some(window) = app.get_window("settings") {
-            platform::apply_settings_window_chrome(&window, mode);
+        if !app
+            .state::<AppState>()
+            .settings_destroying
+            .load(Ordering::SeqCst)
+        {
+            let mode = *nami::lock_or_recover(&app.state::<AppState>().appearance);
+            if let Some(window) = app.get_window("settings") {
+                platform::apply_settings_window_chrome(&window, mode);
+            }
         }
     }
     #[cfg(not(all(target_os = "windows", not(feature = "portable-ui"))))]

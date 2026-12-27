@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -33,11 +33,12 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetForegroundWindow,
-    GetMessageW, PostMessageW, RegisterClassW, TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, REGISTER_NOTIFICATION_FLAGS,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLIPBOARDUPDATE, WM_POWERBROADCAST, WM_SETTINGCHANGE,
-    WNDCLASSW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
+    GetForegroundWindow, GetMessageW, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    TranslateMessage, EVENT_SYSTEM_FOREGROUND, MSG, MSGFLT_ALLOW, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, REGISTER_NOTIFICATION_FLAGS, SPI_SETLOGICALDPIOVERRIDE,
+    SPI_SETWORKAREA, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLIPBOARDUPDATE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_POWERBROADCAST, WM_SETTINGCHANGE, WNDCLASSW,
 };
 
 use super::super::{ClipboardCapture, ClipboardPayload, ClipboardRichSettleProbe};
@@ -56,16 +57,19 @@ const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe6_9556_704a_47a0_8
 type ClipboardObserver = Box<dyn Fn(i64) + Send + Sync + 'static>;
 type ReopenObserver = Box<dyn Fn() + Send + Sync + 'static>;
 type SimpleObserver = Box<dyn Fn() + Send + Sync + 'static>;
+type DisplayDpiObserver = Box<dyn Fn(bool) + Send + Sync + 'static>;
 
 static CLIPBOARD_OBSERVER: OnceLock<Mutex<Option<ClipboardObserver>>> = OnceLock::new();
 static REOPEN_OBSERVER: OnceLock<Mutex<Option<ReopenObserver>>> = OnceLock::new();
 static THEME_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
+static DISPLAY_DPI_OBSERVER: OnceLock<Mutex<Option<DisplayDpiObserver>>> = OnceLock::new();
 static SLEEP_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static WAKE_OBSERVER: OnceLock<Mutex<Option<SimpleObserver>>> = OnceLock::new();
 static LISTENER_STARTED: OnceLock<()> = OnceLock::new();
 static SINGLE_INSTANCE_HANDLE: OnceLock<isize> = OnceLock::new();
 static ACTIVATION_EPOCH: AtomicU64 = AtomicU64::new(1);
 static CLIPBOARD_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
 pub fn activation_epoch() -> u64 {
     ACTIVATION_EPOCH.load(Ordering::Acquire)
@@ -98,6 +102,10 @@ fn theme_slot() -> &'static Mutex<Option<SimpleObserver>> {
     THEME_OBSERVER.get_or_init(|| Mutex::new(None))
 }
 
+fn display_dpi_slot() -> &'static Mutex<Option<DisplayDpiObserver>> {
+    DISPLAY_DPI_OBSERVER.get_or_init(|| Mutex::new(None))
+}
+
 fn sleep_slot() -> &'static Mutex<Option<SimpleObserver>> {
     SLEEP_OBSERVER.get_or_init(|| Mutex::new(None))
 }
@@ -108,6 +116,11 @@ fn wake_slot() -> &'static Mutex<Option<SimpleObserver>> {
 
 pub(crate) fn set_system_theme_observer(observer: impl Fn() + Send + Sync + 'static) {
     *nami::lock_or_recover(theme_slot()) = Some(Box::new(observer));
+    ensure_listener_started();
+}
+
+pub(crate) fn set_display_dpi_observer(observer: impl Fn(bool) + Send + Sync + 'static) {
+    *nami::lock_or_recover(display_dpi_slot()) = Some(Box::new(observer));
     ensure_listener_started();
 }
 
@@ -206,7 +219,27 @@ unsafe extern "system" fn clipboard_listener_wndproc(
                 }
             }
         }
-        return LRESULT(0);
+        if wparam.0 == SPI_SETWORKAREA.0 as usize
+            || wparam.0 == SPI_SETLOGICALDPIOVERRIDE.0 as usize
+        {
+            if let Some(observer) = nami::lock_or_recover(display_dpi_slot()).as_ref() {
+                observer(false);
+            }
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    if msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED {
+        if let Some(observer) = nami::lock_or_recover(display_dpi_slot()).as_ref() {
+            observer(false);
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let taskbar_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+    if taskbar_created != 0 && msg == taskbar_created {
+        if let Some(observer) = nami::lock_or_recover(display_dpi_slot()).as_ref() {
+            observer(true);
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     if msg == WM_POWERBROADCAST {
         let event = wparam.0 as u32;
@@ -268,6 +301,11 @@ fn run_clipboard_listener_loop() {
         };
         if AddClipboardFormatListener(hwnd).is_err() {
             return;
+        }
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        if taskbar_created != 0 {
+            TASKBAR_CREATED_MSG.store(taskbar_created, Ordering::Relaxed);
+            let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, None);
         }
         CLIPBOARD_OWNER_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         super::target_and_paste::record_foreground_hwnd(GetForegroundWindow());

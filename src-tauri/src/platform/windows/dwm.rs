@@ -367,6 +367,7 @@ pub(crate) fn apply_settings_window_chrome(window: &tauri::Window, mode: Appeara
             std::mem::size_of::<u32>() as u32,
         );
     }
+    super::small_icon::apply_settings_window_icons(window);
 }
 
 const CHILD_WEBVIEW_HOST_SUBCLASS_ID: usize = 0x4E41_4D49; // "NAMI"
@@ -1328,6 +1329,7 @@ unsafe extern "system" fn child_webview_host_subclass_proc(
         WM_NCDESTROY => {
             nami::lock_or_recover(host_stage_states()).remove(&(hwnd.0 as isize));
             nami::lock_or_recover(applied_floating_chrome()).remove(&(hwnd.0 as isize));
+            super::small_icon::forget_window_icon_state(hwnd.0 as isize);
             let removed =
                 RemoveWindowSubclass(hwnd, Some(child_webview_host_subclass_proc), uid_subclass)
                     .as_bool();

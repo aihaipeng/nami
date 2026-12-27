@@ -461,6 +461,57 @@ pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<
     }
 }
 
+// Cross-platform: Windows native renders a DPI-exact boxed small icon sized to
+// `SM_CXSMICON`; `portable-ui` falls back to `default_window_icon`.
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_tray_icon(app: &AppHandle) -> Option<(tauri::image::Image<'static>, u32)> {
+    #[cfg(not(feature = "portable-ui"))]
+    {
+        platform::windows_tray_icon_image(app.default_window_icon())
+    }
+    #[cfg(feature = "portable-ui")]
+    {
+        app.default_window_icon().map(|icon| {
+            let width = icon.width();
+            (
+                tauri::image::Image::new_owned(icon.rgba().to_vec(), width, icon.height()),
+                width,
+            )
+        })
+    }
+}
+
+// Cross-platform: tracks the last applied Windows tray `SM_CXSMICON` size so display/DPI
+// updates skip redundant `Shell_NotifyIconW(NIM_MODIFY)` calls when the metric is unchanged.
+#[cfg(target_os = "windows")]
+pub(crate) fn record_windows_tray_icon_size(size: u32) {
+    #[cfg(not(feature = "portable-ui"))]
+    platform::record_applied_tray_icon_size(size);
+    #[cfg(feature = "portable-ui")]
+    let _ = size;
+}
+
+// Cross-platform: refreshes the Windows tray icon on DPI/display changes or `TaskbarCreated`.
+#[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+pub(crate) fn refresh_windows_tray_icon(app: &AppHandle, force: bool) {
+    if !app
+        .state::<AppState>()
+        .show_in_menu_bar
+        .load(Ordering::SeqCst)
+    {
+        return;
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Some((icon, size)) =
+            platform::windows_tray_icon_for_refresh(app.default_window_icon(), force)
+        {
+            if tray.set_icon(Some(icon)).is_ok() {
+                platform::record_applied_tray_icon_size(size);
+            }
+        }
+    }
+}
+
 pub(crate) fn apply_icon_mode(
     app: &AppHandle,
     icon: nami::model::MenuBarIcon,
@@ -477,11 +528,13 @@ pub(crate) fn apply_icon_mode(
                 tray.set_icon_as_template(true)
                     .map_err(|_| "tray_icon_failed".to_owned())?;
             }
+            // Cross-platform: Windows keeps the boxed app icon at exact taskbar `SM_CXSMICON`.
             #[cfg(target_os = "windows")]
             {
-                if let Some(app_icon) = app.default_window_icon() {
-                    tray.set_icon(Some(app_icon.clone()))
+                if let Some((tray_icon, size)) = windows_tray_icon(app) {
+                    tray.set_icon(Some(tray_icon))
                         .map_err(|_| "tray_icon_failed".to_owned())?;
+                    record_windows_tray_icon_size(size);
                 }
             }
             sync(app);
