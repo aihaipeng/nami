@@ -84,11 +84,13 @@ where
         if bytes > self.max_bytes {
             return false;
         }
-        let mut cache = nami::lock_or_recover(&self.inner);
-        if self.generation.load(Ordering::Acquire) != expected_gen {
-            return false;
-        }
-        cache.insert(key, build(), bytes, None)
+        with_global_cache_state_guard(|| {
+            let mut cache = nami::lock_or_recover(&self.inner);
+            if self.generation.load(Ordering::Acquire) != expected_gen {
+                return false;
+            }
+            cache.insert(key, build(), bytes, None)
+        })
     }
 
     fn remove<Q>(&self, key: &Q) -> u64
@@ -96,22 +98,28 @@ where
         K: std::borrow::Borrow<Q>,
         Q: Eq + ?Sized,
     {
-        let mut cache = nami::lock_or_recover(&self.inner);
-        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        cache.remove(key);
-        next
+        with_global_cache_state_guard(|| {
+            let mut cache = nami::lock_or_recover(&self.inner);
+            let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            cache.remove(key);
+            next
+        })
     }
 
     fn retain(&self, keep: impl FnMut(&K, &V) -> bool) {
-        let mut cache = nami::lock_or_recover(&self.inner);
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        cache.retain(keep);
+        with_global_cache_state_guard(|| {
+            let mut cache = nami::lock_or_recover(&self.inner);
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            cache.retain(keep);
+        });
     }
 
     fn clear(&self) {
-        let mut cache = nami::lock_or_recover(&self.inner);
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        cache.clear();
+        with_global_cache_state_guard(|| {
+            let mut cache = nami::lock_or_recover(&self.inner);
+            self.generation.fetch_add(1, Ordering::AcqRel);
+            cache.clear();
+        });
     }
 }
 
@@ -215,13 +223,22 @@ pub(super) fn with_global_cache_state_shared<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-pub(super) fn mark_cache_dirty() {
+#[inline]
+fn with_global_cache_state_guard<R>(f: impl FnOnce() -> R) -> R {
     #[cfg(test)]
-    with_global_cache_state_shared(|| {
+    {
+        with_global_cache_state_shared(f)
+    }
+    #[cfg(not(test))]
+    {
+        f()
+    }
+}
+
+pub(super) fn mark_cache_dirty() {
+    with_global_cache_state_guard(|| {
         LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
     });
-    #[cfg(not(test))]
-    LINK_PREVIEW_CACHE_DIRTY.store(true, Ordering::Release);
 }
 
 pub(crate) fn take_cache_dirty() -> bool {
@@ -1375,6 +1392,7 @@ mod tests {
 
     #[test]
     fn meta_memory_cache_serves_hot_reads_and_invalidates_on_delete_overwrite_or_clear() {
+        let _global_state_guard = lock_global_cache_state_exclusive();
         let root = TempRoot::new();
         let url = "https://example.com/cached-meta";
         let hash = meta_url_hash(&Url::parse(url).unwrap());
@@ -1438,6 +1456,7 @@ mod tests {
 
     #[test]
     fn favicon_memory_cache_populates_on_cold_read_and_evicts_on_trim_or_clear() {
+        let _global_state_guard = lock_global_cache_state_exclusive();
         let root = TempRoot::new();
         let host = "cache-test.example.com";
         let hash = favicon_hash(host).unwrap();
@@ -1487,5 +1506,41 @@ mod tests {
         runtime.clear_all_caches(Some(&root.0));
         assert!(favicon_memory_cache().get_cloned(&disk_path).is_none());
         assert!(read_cached_favicon_in(&root.0, host).is_none());
+    }
+
+    #[test]
+    fn exclusive_global_cache_lock_blocks_parallel_mutations_and_permits_same_thread_reentrancy() {
+        let guard = lock_global_cache_state_exclusive();
+        let gen_before = meta_memory_cache().generation();
+
+        // Same-thread TempRoot::drop calls clear_memory_caches_under without deadlocking.
+        {
+            let nested = TempRoot::new();
+            std::fs::create_dir_all(&nested.0).unwrap();
+        }
+        let gen_after_local_drop = meta_memory_cache().generation();
+        assert!(gen_after_local_drop > gen_before);
+
+        // Concurrent thread calling TempRoot::drop blocks until the exclusive guard is released.
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let other = TempRoot::new();
+            let _ = started_tx.send(());
+            drop(other);
+            let _ = done_tx.send(());
+        });
+        started_rx.recv().unwrap();
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_millis(40))
+            .is_err());
+        assert_eq!(meta_memory_cache().generation(), gen_after_local_drop);
+
+        drop(guard);
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        worker.join().unwrap();
+        assert!(meta_memory_cache().generation() > gen_after_local_drop);
     }
 }
