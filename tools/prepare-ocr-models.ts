@@ -1,7 +1,7 @@
 /**
  * Download and prepare Nami's Windows PP-OCRv5 offline model bundle (<= 50 MB).
  *
- * Fetches official RapidOCR PP-OCRv5 ONNX weights from ModelScope:
+ * Fetches official RapidOCR v3.6.0 PP-OCRv5 ONNX weights with mandatory SHA-256 verification:
  *   - PP-OCRv5_mobile_det.onnx (~4.60 MB)
  *   - PP-OCRv5_server_rec (FP32 ~80.66 MB -> weight-FP16 ~40.51 MB)
  *   - PP-OCRv5_server_rec_fp16.keys.txt (~0.07 MB)
@@ -12,6 +12,7 @@
  * CPU speed with >99.98% numerical parity.
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,23 +25,38 @@ const ONNX_FLOAT = 1;
 const ONNX_FLOAT16 = 10;
 const ONNX_ATTR_INT = 2;
 
-const MODELS = {
+export const MODELS = {
   det: {
     name: 'PP-OCRv5_mobile_det.onnx',
-    url: 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_mobile_det.onnx',
+    sha256: '4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae',
+    urls: [
+      'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_mobile_det.onnx',
+      'https://huggingface.co/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_mobile_det.onnx',
+    ],
   },
   recFp32: {
     name: 'ch_PP-OCRv5_rec_server_infer.onnx',
-    url: 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer.onnx',
+    sha256: 'e09385400eaaaef34ceff54aeb7c4f0f1fe014c27fa8b9905d4709b65746562a',
+    urls: [
+      'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer.onnx',
+      'https://huggingface.co/RapidAI/RapidOCR/resolve/v3.6.0/onnx/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer.onnx',
+    ],
   },
   keys: {
     name: 'PP-OCRv5_server_rec_fp16.keys.txt',
-    url: 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt',
+    sha256: 'd1979e9f794c644c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b',
+    urls: [
+      'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt',
+      'https://huggingface.co/RapidAI/RapidOCR/resolve/v3.6.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt',
+    ],
   },
 } as const;
 
 const REC_FP16_NAME = 'PP-OCRv5_server_rec_fp16.onnx';
+const REC_FP16_HASH_SIDECAR = '.rec-fp16.sha256';
 const MAX_MODEL_BUNDLE_BYTES = 50 * 1024 * 1024;
+const DOWNLOAD_ATTEMPTS_PER_URL = 2;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 type ProtoField =
   | { fieldNum: number; wireType: 0; value: bigint }
@@ -266,46 +282,141 @@ export function convertModelWeightsToFp16(srcPath: string, dstPath: string, minE
     }
   }
 
-  fs.writeFileSync(dstPath, serializeFields(newModelFields));
+  const tmpPath = `${dstPath}.fp16-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, serializeFields(newModelFields));
+    fs.renameSync(tmpPath, dstPath);
+  } catch (err) {
+    fs.rmSync(tmpPath, { force: true });
+    throw err;
+  }
 }
 
-async function downloadFile(url: string, dstPath: string): Promise<void> {
-  const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!response.ok) {
-    throw new Error(`Failed to download ${url} (${response.status})`);
+export function sha256File(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+export function verifyFileSha256(filePath: string, expectedSha256: string, label: string): void {
+  const actual = sha256File(filePath);
+  if (actual !== expectedSha256.toLowerCase()) {
+    throw new Error(
+      `SHA-256 mismatch for ${label}: expected ${expectedSha256.toLowerCase()}, got ${actual}`,
+    );
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  fs.writeFileSync(dstPath, bytes);
+}
+
+function orderedUrls(urls: readonly string[], preferGlobalMirror: boolean): string[] {
+  if (!preferGlobalMirror) return [...urls];
+  return [...urls].sort((a, b) => {
+    const aHf = a.includes('huggingface.co') ? 0 : 1;
+    const bHf = b.includes('huggingface.co') ? 0 : 1;
+    return aHf - bHf;
+  });
+}
+
+async function downloadVerified(
+  urls: readonly string[],
+  expectedSha256: string,
+  dstPath: string,
+  label: string,
+  preferGlobalMirror = false,
+): Promise<void> {
+  const errors: string[] = [];
+  for (const url of orderedUrls(urls, preferGlobalMirror)) {
+    for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS_PER_URL; attempt++) {
+      const tmpPath = `${dstPath}.download-${process.pid}-${Date.now()}`;
+      try {
+        const response = await fetch(url, {
+          headers: { 'User-Agent': 'Nami/1.0' },
+          signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const bytes = Buffer.from(await response.arrayBuffer());
+        fs.writeFileSync(tmpPath, bytes);
+        verifyFileSha256(tmpPath, expectedSha256, label);
+        fs.renameSync(tmpPath, dstPath);
+        return;
+      } catch (err) {
+        fs.rmSync(tmpPath, { force: true });
+        const detail = err instanceof Error ? err.message : String(err);
+        errors.push(`${url} (attempt ${attempt}): ${detail}`);
+        if (attempt < DOWNLOAD_ATTEMPTS_PER_URL) {
+          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        }
+      }
+    }
+  }
+  throw new Error(`Failed to download verified ${label}:\n  ${errors.join('\n  ')}`);
+}
+
+function hasValidVerifiedFile(filePath: string, expectedSha256: string): boolean {
+  return fs.existsSync(filePath) && fs.statSync(filePath).size > 0 && sha256File(filePath) === expectedSha256;
+}
+
+function hasValidRecFp16Cache(recFp16Path: string, sidecarPath: string): boolean {
+  if (!fs.existsSync(recFp16Path) || !fs.existsSync(sidecarPath)) return false;
+  if (fs.statSync(recFp16Path).size === 0) return false;
+  const expected = fs.readFileSync(sidecarPath, 'utf8').trim();
+  const prefix = `${MODELS.recFp32.sha256}:`;
+  if (!expected.startsWith(prefix)) return false;
+  return sha256File(recFp16Path) === expected.slice(prefix.length);
 }
 
 async function main(): Promise<void> {
   const force = process.argv.includes('--force');
+  const release = process.argv.includes('--release');
+  const preferGlobalMirror = release || process.env.CI === 'true';
   const outDir = DEFAULT_OUT_DIR;
   fs.mkdirSync(outDir, { recursive: true });
 
   const detPath = path.join(outDir, MODELS.det.name);
   const keysPath = path.join(outDir, MODELS.keys.name);
   const recFp16Path = path.join(outDir, REC_FP16_NAME);
+  const recFp16Sidecar = path.join(outDir, REC_FP16_HASH_SIDECAR);
 
-  if (force || !fs.existsSync(detPath) || fs.statSync(detPath).size === 0) {
-    console.log(`Downloading ${MODELS.det.name}...`);
-    await downloadFile(MODELS.det.url, detPath);
+  if (force || !hasValidVerifiedFile(detPath, MODELS.det.sha256)) {
+    console.log(`Downloading and verifying ${MODELS.det.name}...`);
+    await downloadVerified(MODELS.det.urls, MODELS.det.sha256, detPath, MODELS.det.name, preferGlobalMirror);
+  } else {
+    verifyFileSha256(detPath, MODELS.det.sha256, MODELS.det.name);
   }
-  if (force || !fs.existsSync(keysPath) || fs.statSync(keysPath).size === 0) {
-    console.log(`Downloading ${MODELS.keys.name}...`);
-    await downloadFile(MODELS.keys.url, keysPath);
+
+  if (force || !hasValidVerifiedFile(keysPath, MODELS.keys.sha256)) {
+    console.log(`Downloading and verifying ${MODELS.keys.name}...`);
+    await downloadVerified(MODELS.keys.urls, MODELS.keys.sha256, keysPath, MODELS.keys.name, preferGlobalMirror);
+  } else {
+    verifyFileSha256(keysPath, MODELS.keys.sha256, MODELS.keys.name);
   }
-  if (force || !fs.existsSync(recFp16Path) || fs.statSync(recFp16Path).size === 0) {
+
+  if (force || release || !hasValidRecFp16Cache(recFp16Path, recFp16Sidecar)) {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nami-ppocr-'));
     try {
       const fp32Path = path.join(tmpDir, MODELS.recFp32.name);
-      console.log(`Downloading ${MODELS.recFp32.name}...`);
-      await downloadFile(MODELS.recFp32.url, fp32Path);
+      console.log(`Downloading and verifying ${MODELS.recFp32.name}...`);
+      await downloadVerified(
+        MODELS.recFp32.urls,
+        MODELS.recFp32.sha256,
+        fp32Path,
+        MODELS.recFp32.name,
+        preferGlobalMirror,
+      );
       console.log(`Converting ${MODELS.recFp32.name} -> ${REC_FP16_NAME}...`);
       convertModelWeightsToFp16(fp32Path, recFp16Path);
+      if (!release) {
+        fs.writeFileSync(recFp16Sidecar, `${MODELS.recFp32.sha256}:${sha256File(recFp16Path)}\n`, 'utf8');
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  }
+
+  if (release) {
+    // Strip tracked placeholders and local cache sidecars before NSIS resource glob packaging
+    // so non-model files are never shipped inside the end-user installer.
+    fs.rmSync(path.join(outDir, '.gitkeep'), { force: true });
+    fs.rmSync(recFp16Sidecar, { force: true });
   }
 
   let totalBytes = 0;

@@ -12,6 +12,12 @@ import {
   ROOT,
   setup,
 } from '../../tools/local-app.ts';
+import {
+  convertModelWeightsToFp16,
+  MODELS,
+  sha256File,
+  verifyFileSha256,
+} from '../../tools/prepare-ocr-models.ts';
 
 function withTempDir(fn: (dir: string) => void): void {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nami-local-app-test-'));
@@ -195,7 +201,7 @@ describe('tools/local-app.ts', () => {
     expect(cargo).toContain('repository = "https://github.com/aihaipeng/nami.git"');
     expect(tauri.productName).toBe('Nami');
     expect(tauri.identifier).toBe(BUNDLE_ID);
-    expect(BUNDLE_ID).toBe('dev.local.nami');
+    expect(BUNDLE_ID).toBe('com.namipaste.nami');
     expect(path.basename(PRODUCT)).toBe('Nami.app');
     expect(path.basename(INSTALLED)).toBe('Nami.app');
   });
@@ -254,6 +260,74 @@ describe('tools/local-app.ts', () => {
       expect(order).toEqual(['ditto', 'lsregister -f', 'open']);
       expect(mtimeAtRegister).toBeGreaterThan(staleMs);
       expect(fs.statSync(installed).mtimeMs).toBeGreaterThan(staleMs);
+    });
+  });
+
+  it('prepare-ocr-models pins SHA-256 digests and rejects tampered files', () => {
+    for (const model of Object.values(MODELS)) {
+      expect(model.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(model.urls.length).toBeGreaterThanOrEqual(2);
+    }
+    withTempDir((tmpDir) => {
+      const sample = path.join(tmpDir, 'sample.bin');
+      fs.writeFileSync(sample, Buffer.from('nami-ocr-checksum-test'));
+      const digest = sha256File(sample);
+      expect(() => verifyFileSha256(sample, digest, 'sample.bin')).not.toThrow();
+      expect(() => verifyFileSha256(sample, '0'.repeat(64), 'sample.bin')).toThrow(/SHA-256 mismatch/);
+    });
+  });
+
+  it('prepare-ocr-models converts eligible FP32 tensors to FP16 + Cast and skips small or non-finite tensors', () => {
+    const varint = (n: number): Buffer => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return Buffer.from(out);
+    };
+    const lenField = (fieldNum: number, payload: Buffer): Buffer =>
+      Buffer.concat([varint((fieldNum << 3) | 2), varint(payload.length), payload]);
+    const intField = (fieldNum: number, value: number): Buffer =>
+      Buffer.concat([varint((fieldNum << 3) | 0), varint(value)]);
+    const makeFloatTensor = (name: string, values: number[]): Buffer => {
+      const raw = Buffer.alloc(values.length * 4);
+      values.forEach((v, i) => raw.writeFloatLE(v, i * 4));
+      return Buffer.concat([
+        intField(2, 1), // ONNX_FLOAT
+        lenField(8, Buffer.from(name, 'utf8')),
+        lenField(9, raw),
+      ]);
+    };
+
+    const bigValid = makeFloatTensor('w_big', [1.5, -2.25, 0.5, 4.0]);
+    const smallSkip = makeFloatTensor('w_small', [1.0, 2.0]);
+    const nonFiniteSkip = makeFloatTensor('w_nan', [1.0, Number.NaN, 2.0, 3.0]);
+    const overflowSkip = makeFloatTensor('w_huge', [1.0, 70000.0, 2.0, 3.0]);
+    const graph = Buffer.concat([
+      lenField(5, bigValid),
+      lenField(5, smallSkip),
+      lenField(5, nonFiniteSkip),
+      lenField(5, overflowSkip),
+    ]);
+    const model = lenField(7, graph);
+
+    withTempDir((tmpDir) => {
+      const src = path.join(tmpDir, 'mini_fp32.onnx');
+      const dst = path.join(tmpDir, 'mini_fp16.onnx');
+      fs.writeFileSync(src, model);
+      convertModelWeightsToFp16(src, dst, 4);
+
+      const out = fs.readFileSync(dst);
+      expect(out.length).toBeGreaterThan(0);
+      expect(out.includes(Buffer.from('w_big__fp16', 'utf8'))).toBe(true);
+      expect(out.includes(Buffer.from('Cast', 'utf8'))).toBe(true);
+      expect(out.includes(Buffer.from('w_small__fp16', 'utf8'))).toBe(false);
+      expect(out.includes(Buffer.from('w_nan__fp16', 'utf8'))).toBe(false);
+      expect(out.includes(Buffer.from('w_huge__fp16', 'utf8'))).toBe(false);
+      expect(fs.readdirSync(tmpDir).sort()).toEqual(['mini_fp16.onnx', 'mini_fp32.onnx']);
     });
   });
 });

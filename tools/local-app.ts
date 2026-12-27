@@ -16,7 +16,8 @@ export const WINDOWS_INSTALLED = path.join(
   'Nami',
   'Nami.exe',
 );
-export const BUNDLE_ID = 'dev.local.nami';
+export const BUNDLE_ID = 'com.namipaste.nami';
+const LEGACY_BUNDLE_ID = 'dev.local.nami';
 
 export interface RunResult {
   readonly status: number | null;
@@ -211,7 +212,7 @@ export function build(fingerprint: string, deps: LocalAppDeps = {}): void {
   try {
     const config = path.join(directory, 'signing.json');
     fs.writeFileSync(config, JSON.stringify({ bundle: { macOS: { signingIdentity: fingerprint } } }), 'utf8');
-    exec('npm', ['run', 'tauri', '--', 'build', '--config', config], { cwd: root });
+    exec('npm', ['run', 'tauri', '--', 'build', '--bundles', 'app', '--config', config], { cwd: root });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -242,17 +243,22 @@ export function install(fingerprint: string, deps: LocalAppDeps = {}): void {
   const log = deps.log ?? ((msg: string) => console.log(msg));
 
   verify(product, fingerprint, exec);
+  let installedBundleId: string | null = null;
   if (fs.existsSync(installed)) {
-    if (readPlistBundleId(path.join(installed, 'Contents/Info.plist'), exec) !== BUNDLE_ID) {
+    installedBundleId = readPlistBundleId(path.join(installed, 'Contents/Info.plist'), exec);
+    if (installedBundleId !== BUNDLE_ID && installedBundleId !== LEGACY_BUNDLE_ID) {
       throw new Error('The installed path belongs to a different app; replacement stopped');
     }
-    const old = requirement(installed, exec);
-    if (!old.includes('cdhash')) {
-      exec('codesign', ['--verify', '--strict', '-R', `=${old}`, product]);
+    if (installedBundleId === BUNDLE_ID) {
+      const old = requirement(installed, exec);
+      if (!old.includes('cdhash')) {
+        exec('codesign', ['--verify', '--strict', '-R', `=${old}`, product]);
+      }
     }
   }
   if (running(exec, installed).length > 0) {
-    exec('osascript', ['-e', 'tell application id "dev.local.nami" to quit']);
+    const quitId = installedBundleId ?? BUNDLE_ID;
+    exec('osascript', ['-e', `tell application id "${quitId}" to quit`]);
     for (let i = 0; i < 30; i++) {
       if (running(exec, installed).length === 0) break;
       sleepMs(100);
