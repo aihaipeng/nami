@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" alt="Nami" width="128" height="128" />
-
-# [Nami](https://namipaste.com)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-assets/brand-logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/readme-assets/brand-logo-light.svg" />
+  <img alt="Nami" src="docs/readme-assets/brand-logo-light.svg" width="260" height="119" />
+</picture>
 
 轻量、本地优先的剪贴板管理与即时翻译工具。
 
@@ -12,7 +14,7 @@
 
 ## 总览
 
-- 基于 Tauri 2、Rust 与 React 构建，支持 **macOS 13.0+** 与 **Windows 10+**。
+- 基于 Tauri 2、Rust 与 React 构建，支持 **macOS 13.0+（Apple Silicon）** 与 **Windows 10+**。
 - 提供剪贴板历史、离线 OCR、18 种智能内容预览与即时翻译。
 - 本地优先，无需账号登录，没有任何遥测。
 
@@ -32,9 +34,9 @@
 
 前往 [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) 或 [namipaste.com](https://namipaste.com) 下载最新安装包。
 
-### macOS (13.0+)
+### macOS (13.0+, Apple Silicon)
 
-1. 下载对应架构的 `.dmg` 安装镜像（Apple Silicon 选 `aarch64`，Intel 选 `x86_64`），将 **Nami.app** 拖入 **应用程序（Applications）**。
+1. 下载 `.dmg` 安装镜像，将 **Nami.app** 拖入 **应用程序（Applications）**。
 2. 打开 **Nami**，按首次引导按需授予权限即可使用：
    - **辅助功能** —— 用于自动粘贴与获取选中文本。
    - **屏幕录制** —— 仅用于截图翻译。
@@ -53,7 +55,7 @@ xattr -cr /Applications/Nami.app
 
 ### Windows (10+)
 
-1. 下载并运行 `Nami_*_x64-setup.exe` 安装程序（已内置离线 PP-OCRv5 模型并支持应用内更新）。
+1. 下载并运行 `Nami_*_x64-setup.exe` 安装程序。
 2. 安装完成后从开始菜单或系统托盘打开即可使用。
 
 > **说明：** 受 Windows 系统 UIPI 安全机制限制，普通权限运行的 Nami 无法向管理员权限窗口自动粘贴。

@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="src-tauri/icons/icon.png" alt="Nami" width="128" height="128" />
-
-# [Nami](https://namipaste.com)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-assets/brand-logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/readme-assets/brand-logo-light.svg" />
+  <img alt="Nami" src="docs/readme-assets/brand-logo-light.svg" width="260" height="119" />
+</picture>
 
 A lightweight, local-first clipboard manager and instant translator.
 
@@ -12,7 +14,7 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Overview
 
-- Built with Tauri 2, Rust, and React. Supports **macOS 13.0+** and **Windows 10+**.
+- Built with Tauri 2, Rust, and React. Supports **macOS 13.0+ (Apple Silicon)** and **Windows 10+**.
 - Provides clipboard history, offline OCR, 18 smart content previews, and instant translation.
 - Local-first with no account required and no telemetry.
 
@@ -32,9 +34,9 @@ English | [简体中文](./README.zh-CN.md)
 
 Download the latest installer from [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) or [namipaste.com](https://namipaste.com).
 
-### macOS (13.0+)
+### macOS (13.0+, Apple Silicon)
 
-1. Download the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel) and drag **Nami.app** into **Applications**.
+1. Download the `.dmg` installer and drag **Nami.app** into **Applications**.
 2. Open **Nami** and follow the quick first-run setup to grant permissions as needed:
    - **Accessibility** — Required for auto-paste and capturing selected text.
    - **Screen Recording** — Required only for Screenshot Translate.
@@ -53,7 +55,7 @@ xattr -cr /Applications/Nami.app
 
 ### Windows (10+)
 
-1. Download and run `Nami_*_x64-setup.exe` (includes offline PP-OCRv5 OCR models and in-app updates).
+1. Download and run `Nami_*_x64-setup.exe`.
 2. Open **Nami** from the Start menu or system tray.
 
 > **Note:** Due to Windows UIPI isolation, non-elevated apps cannot auto-paste into Administrator windows.
