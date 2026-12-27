@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are provided for the latest stable `1.x` release of Nami (`com.namipaste.nami`) on macOS 13.0+ and Windows 10+.
+Security fixes are provided for the latest stable `1.x` release of Nami (`com.namipaste.nami`) on macOS 13.0+ (Apple Silicon) and Windows 10+ (x64).
 
 ## Reporting a Vulnerability
 
@@ -17,7 +17,7 @@ We aim to acknowledge reports within 72 hours and coordinate a fix before public
 
 ## Security Architecture Highlights
 
-- **Strict WebView isolation**: Tauri Content Security Policy (CSP) forbids remote scripts and arbitrary navigation; every IPC command is allowlisted per WebView (`clipboard`, `translation`, `settings`) and re-verified on the Rust side.
+- **Strict WebView isolation**: Tauri Content Security Policy (CSP) forbids remote scripts and arbitrary navigation; every IPC command is allowlisted per WebView (`clipboard`, `clipboard-detail`, `translation`, `settings`) and re-verified on the Rust side.
 - **Link Preview SSRF & Privacy Guards**: Blocks private/loopback/link-local IPv4 and IPv6 ranges, local hostnames, HTTPS→HTTP redirect downgrades, sensitive query parameters, and DNS-rebinding bypasses.
 - **Local File & Open-Target Safety**: Blocks UNC/SMB paths for local image/wallpaper reads and falls back to revealing executable/script/disk-image extensions in Finder/Explorer instead of executing them.
 - **Zero-Telemetry Logging**: Diagnostic output never logs clipboard contents, URLs, or credentials.
