@@ -8550,3 +8550,483 @@ it('handles batch deleted clipboard_changed recordIds by invalidating only delet
   await emit('window_state', { ...bridge.snapshot.window, clipboardDetailId: 'del-1' });
   await waitFor(() => expect(calls('clipboard_record_detail').length).toBeGreaterThan(loadsBefore));
 });
+
+it('retains detail content, toolbar buttons, active smart tab, and metadata during collapse animation until rightExtent reaches zero', async () => {
+  const template = first();
+  records = [
+    template,
+    { ...template, id: 'json-rec', kind: 'text', text: '{"alpha":1,"beta":2}' },
+  ];
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'json-rec';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard-detail');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.textContent).toContain('"alpha"'));
+
+  // Switch to Pretty tab before collapsing so we also verify derived view retention.
+  const prettyTab = within(detail).getByRole('tab', { name: 'Pretty' });
+  fireEvent.click(prettyTab);
+  await waitFor(() => expect(prettyTab.getAttribute('aria-selected')).toBe('true'));
+  expect(detail.querySelector('.clipboard-detail-metadata')).not.toBeNull();
+  expect(detail.querySelector<HTMLButtonElement>('[data-action=copy] button')?.disabled).toBe(false);
+  expect(detail.querySelector<HTMLButtonElement>('[data-action=pin] button')?.disabled).toBe(false);
+
+  const detailLoadsBeforeCollapse = calls('clipboard_record_detail').length;
+
+  // Start collapse animation: clipboardDetailVisible turns false while rightExtent is still > 0.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'json-rec',
+    rightExtent: 360,
+  });
+
+  // Content, active formatted tab, enabled-styled toolbar buttons, and metadata stay intact
+  // while the closing clip container is marked inert/aria-hidden to block mid-collapse clicks.
+  expect(detail.closest('.translation-clip')?.hasAttribute('inert')).toBe(true);
+  expect(detail.textContent).toContain('"alpha"');
+  expect(within(detail).getByRole('tab', { name: 'Pretty', hidden: true }).getAttribute('aria-selected')).toBe('true');
+  expect(detail.querySelector<HTMLButtonElement>('[data-action=copy] button')?.disabled).toBe(false);
+  expect(detail.querySelector<HTMLButtonElement>('[data-action=delete] button')?.disabled).toBe(false);
+  expect(detail.querySelector('.clipboard-detail-metadata')).not.toBeNull();
+  expect(calls('clipboard_record_detail')).toHaveLength(detailLoadsBeforeCollapse);
+
+  // Mid-collapse reversal back open keeps the same view intact without clearing.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'json-rec',
+    rightExtent: 240,
+  });
+  expect(detail.textContent).toContain('"alpha"');
+  expect(within(detail).getByRole('tab', { name: 'Pretty' }).getAttribute('aria-selected')).toBe('true');
+
+  // Collapse to completion: stays visible mid-flight, clears cleanly once rightExtent settles to 0.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'json-rec',
+    rightExtent: 120,
+  });
+  expect(detail.textContent).toContain('"alpha"');
+
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'json-rec',
+    rightExtent: 0,
+  });
+  await waitFor(() => {
+    expect(detail.querySelector('.clipboard-detail-content')).toBeNull();
+    expect(detail.querySelector('.clipboard-detail-metadata')).toBeNull();
+  });
+});
+
+it('keeps translate view content, active tab, and enabled actions frozen during collapse animation and signals frame-0 ready', async () => {
+  const template = first();
+  records = [
+    template,
+    { ...template, id: 'tr-rec', kind: 'text', text: 'Hello world' },
+  ];
+  let tookOnce = false;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_detail_ready') return null;
+    if (name === 'clipboard_translation_take') {
+      if (tookOnce) return null;
+      tookOnce = true;
+      return { recordId: 'tr-rec', text: 'Hello world' };
+    }
+    if (name === 'translation_run') {
+      const req = args as { text: string; source: string; targets: string[] };
+      return {
+        id: 'tr-test',
+        text: req.text,
+        sourceLanguage: req.source,
+        translation: {
+          requestedSource: req.source,
+          engine: bridge.snapshot.translationEngine,
+          strategyVersion: 1,
+          detections: [{ language: 'en', confidence: 0.99 }],
+        },
+        targetLanguages: req.targets,
+        translations: req.targets.map((target) => (target === 'ja' ? 'こんにちは' : '你好世界')),
+      };
+    }
+    return baseInvoke(name, args);
+  });
+  bridge.snapshot.translationPreferences = {
+    ...bridge.snapshot.translationPreferences,
+    sourceLanguage: 'auto',
+    primaryLanguage: 'zh-CN',
+    secondaryLanguage: 'ja',
+  };
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = false;
+  bridge.snapshot.window.clipboardDetailTranslate = false;
+  bridge.snapshot.window.clipboardDetailId = 'tr-rec';
+  bridge.snapshot.window.rightExtent = 0;
+
+  await mount('clipboard-detail');
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailTranslate: true,
+    clipboardDetailId: 'tr-rec',
+    rightExtent: 0,
+    detailRevealRevision: 11,
+  });
+
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(detail.getAttribute('data-translate-view')).toBe('true'));
+  await flushFrames();
+  await flushFrames();
+  await waitFor(() => {
+    expect(calls('clipboard_detail_ready').map((call) => call[1])).toEqual([{ revision: 11 }]);
+  });
+
+  await waitFor(() => expect(within(detail).getByText('你好世界')).toBeTruthy());
+  const secondaryTab = within(detail).getByRole('tab', { name: /Japanese|Secondary/i });
+  fireEvent.click(secondaryTab);
+  await waitFor(() => expect(within(detail).getByText('こんにちは')).toBeTruthy());
+  expect(secondaryTab.getAttribute('aria-selected')).toBe('true');
+  const copyBtnBefore = detail.querySelector<HTMLButtonElement>('[data-action="copy"] button');
+  expect(copyBtnBefore?.disabled).toBe(false);
+
+  // Rust resets clipboardDetailTranslate = false (and may clear clipboardDetailId) on collapse frame 0 while rightExtent > 0.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailTranslate: false,
+    clipboardDetailId: null,
+    rightExtent: 280,
+    detailRevealRevision: 11,
+  });
+  expect(detail.getAttribute('data-translate-view')).toBe('true');
+  expect(within(detail).getByText('こんにちは')).toBeTruthy();
+  expect(detail.querySelector('[role="tab"][data-tab="secondary"]')?.getAttribute('aria-selected')).toBe('true');
+  expect(detail.querySelector('[data-meta="characters"]')?.textContent).toContain('5');
+  expect(detail.querySelector<HTMLButtonElement>('[data-action="copy"] button')?.disabled).toBe(false);
+
+  // Once settled at rightExtent = 0, translate view clears cleanly.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailTranslate: false,
+    clipboardDetailId: null,
+    rightExtent: 0,
+    detailRevealRevision: 11,
+  });
+  await waitFor(() => expect(detail.getAttribute('data-translate-view')).toBeNull());
+});
+
+it('signals clipboard_detail_ready via dual-rAF only after frame-0 content commits, deduplicates per revision, and invalidates warm L1 cache while closed', async () => {
+  const template = first();
+  records = [
+    template,
+    { ...template, id: 'gated-rec', kind: 'text', text: 'Ready-gated detail body' },
+  ];
+  let releaseDetail: ((value: unknown) => void) | null = null;
+  let detailFetchCount = 0;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_detail_ready') return null;
+    if (name === 'clipboard_record_detail' && (args as { recordId?: string })?.recordId === 'gated-rec') {
+      detailFetchCount += 1;
+      if (detailFetchCount === 1) {
+        return new Promise((resolve) => { releaseDetail = resolve; });
+      }
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = false;
+  bridge.snapshot.window.clipboardDetailId = 'gated-rec';
+  bridge.snapshot.window.rightExtent = 0;
+  bridge.snapshot.window.detailRevealRevision = 0;
+
+  await mount('clipboard-detail');
+  // Transition into true deferred reveal (rightExtent === 0) without mount() overwriting rightExtent.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'gated-rec',
+    rightExtent: 0,
+    detailRevealRevision: 7,
+  });
+  await waitFor(() => expect(releaseDetail).not.toBeNull());
+  await flushFrames();
+  await flushFrames();
+  // Must NOT signal ready while clipboard_record_detail is still in flight.
+  expect(calls('clipboard_detail_ready')).toHaveLength(0);
+
+  await act(async () => {
+    releaseDetail!({
+      ...records[1],
+      sourceApp: null,
+      files: [],
+      filesTotalCount: 0,
+      hasExistingFile: false,
+    });
+  });
+
+  // Primary dual-rAF path signals ready after two frames (without relying on the 24ms timer).
+  await flushFrames();
+  await flushFrames();
+  await waitFor(() => {
+    expect(calls('clipboard_detail_ready').map((call) => call[1])).toEqual([{ revision: 7 }]);
+  });
+
+  // Same revision updates (e.g. animation frames) must not emit duplicate ready calls.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'gated-rec',
+    rightExtent: 240,
+    detailRevealRevision: 7,
+  });
+  await flushFrames();
+  await flushFrames();
+  expect(calls('clipboard_detail_ready')).toHaveLength(1);
+
+  // Close completely (warm visible clipboard session) and mutate record via clipboard_changed.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'gated-rec',
+    rightExtent: 0,
+    detailRevealRevision: 7,
+  });
+  const fetchesBeforeChanged = detailFetchCount;
+  records[1] = { ...records[1], text: 'Updated after closed invalidation' };
+  await emit('clipboard_changed', { changedIds: ['gated-rec'] });
+  // Must NOT spuriously re-fetch while detail pane is closed.
+  expect(detailFetchCount).toBe(fetchesBeforeChanged);
+
+  // Re-opening with revision 8 fetches fresh content (evicted by clipboard_changed) and signals revision 8.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'gated-rec',
+    rightExtent: 0,
+    detailRevealRevision: 8,
+  });
+  await waitFor(() => expect(screen.getByText('Updated after closed invalidation')).toBeTruthy());
+  await flushFrames();
+  await flushFrames();
+  await waitFor(() => {
+    expect(calls('clipboard_detail_ready').map((call) => call[1])).toEqual([
+      { revision: 7 },
+      { revision: 8 },
+    ]);
+  });
+});
+
+it('does not flash previous record when collapsing during a cold switch and recovers in-flight image OCR on mid-collapse reversal', async () => {
+  const template = first();
+  records = [
+    template,
+    { ...template, id: 'cold-a', kind: 'text', text: 'Record A body' },
+    { ...template, id: 'cold-b', kind: 'text', text: 'Record B body' },
+    {
+      ...template,
+      id: 'ocr-img',
+      kind: 'image',
+      text: '',
+      ocrText: '',
+      imageIndexStatus: 'pending',
+      width: 320,
+      height: 240,
+      size: 4096,
+      characterCount: null,
+    },
+  ];
+  let holdColdB = true;
+  let ocrAttempts = 0;
+  let releaseSecondOcr: ((text: string) => void) | null = null;
+  const baseInvoke = bridge.invoke.getMockImplementation()!;
+  bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+    if (name === 'clipboard_detail_ready') return null;
+    if (name === 'clipboard_record_detail' && (args as { recordId?: string })?.recordId === 'cold-b' && holdColdB) {
+      return new Promise(() => {});
+    }
+    if (name === 'clipboard_image') return 'data:image/png;base64,iVBORw0KGgo=';
+    if (name === 'clipboard_image_text_extract') {
+      ocrAttempts += 1;
+      if (ocrAttempts === 1) {
+        return new Promise(() => {});
+      }
+      return new Promise<string>((resolve) => { releaseSecondOcr = resolve; });
+    }
+    return baseInvoke(name, args);
+  });
+
+  bridge.snapshot.capabilities.imageOcr = true;
+  bridge.snapshot.window.clipboardVisible = true;
+  bridge.snapshot.window.clipboardDetailVisible = true;
+  bridge.snapshot.window.clipboardDetailId = 'cold-a';
+  bridge.snapshot.window.rightExtent = bridge.snapshot.window.clipboardDetailWidth;
+
+  await mount('clipboard-detail');
+  const detail = await screen.findByRole('region', { name: 'Clipboard preview' });
+  await waitFor(() => expect(within(detail).getByText('Record A body')).toBeTruthy());
+
+  // Cold-switch to uncached cold-b (held forever), then collapse mid-load: cold-a must NOT flash back.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'cold-b',
+    rightExtent: bridge.snapshot.window.clipboardDetailWidth,
+  });
+  expect(within(detail).queryByText('Record A body')).toBeNull();
+
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'cold-b',
+    rightExtent: 240,
+  });
+  expect(within(detail).queryByText('Record A body')).toBeNull();
+  holdColdB = false;
+
+  // Settle closed, then open image record and start OCR extraction.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'ocr-img',
+    rightExtent: 0,
+  });
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'ocr-img',
+    rightExtent: bridge.snapshot.window.clipboardDetailWidth,
+  });
+  const textTab = await within(detail).findByRole('tab', { name: 'Text' });
+  fireEvent.click(textTab);
+  await waitFor(() => expect(ocrAttempts).toBe(1));
+
+  // Collapse mid-OCR (cancels attempt 1), then reverse mid-collapse back to the same record.
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: false,
+    clipboardDetailId: 'ocr-img',
+    rightExtent: 240,
+  });
+  await emit('window_state', {
+    ...bridge.snapshot.window,
+    clipboardVisible: true,
+    clipboardDetailVisible: true,
+    clipboardDetailId: 'ocr-img',
+    rightExtent: 240,
+  });
+  await waitFor(() => expect(ocrAttempts).toBe(2));
+  await act(async () => { releaseSecondOcr?.('Recovered OCR text'); });
+  await waitFor(() => expect(within(detail).getByText('Recovered OCR text')).toBeTruthy());
+});
+
+it('keeps Windows offscreen detail mounted yet non-interactive during deferred reveal, gates viewport/divider until rightExtent opens, and aligns CSS transition to 250ms ease-in-out', async () => {
+  const stylesCss = readFileSync('src/styles.css', 'utf8');
+  const clipboardCss = readFileSync('src/clipboard/clipboard.css', 'utf8');
+  const style = document.createElement('style');
+  style.textContent = `${stylesCss}\n${clipboardCss}`;
+  document.head.appendChild(style);
+  const prevPlatform = document.documentElement.dataset.platform;
+  const prevNativeHistory = document.documentElement.dataset.nativeHistory;
+  try {
+    bridge.snapshot.capabilities.platform = 'windows';
+    bridge.snapshot.capabilities.nativeHistory = false;
+    bridge.snapshot.window.clipboardVisible = true;
+    bridge.snapshot.window.clipboardDetailVisible = false;
+    bridge.snapshot.window.clipboardDetailId = 'first';
+    bridge.snapshot.window.rightExtent = 0;
+
+    await mount('clipboard');
+    await waitFor(() => expect(row('first')).toBeTruthy());
+
+    // Enter deferred reveal: detail is visible & mounted offscreen, rightExtent is still 0.
+    await emit('window_state', {
+      ...bridge.snapshot.window,
+      clipboardVisible: true,
+      clipboardDetailVisible: true,
+      clipboardDetailId: 'first',
+      rightExtent: 0,
+      detailRevealRevision: 1,
+    });
+    const shell = document.querySelector<HTMLElement>('.translation-shell');
+    const detailClip = document.querySelector<HTMLElement>('.translation-clip');
+    const historyClip = document.querySelector<HTMLElement>('.history-clip');
+    expect(detailClip).not.toBeNull();
+    expect(detailClip?.hidden).toBe(false);
+    expect(detailClip?.getAttribute('aria-hidden')).toBe('true');
+    expect(detailClip?.hasAttribute('inert')).toBe(true);
+    expect(shell?.dataset.viewportWidth).toBe(String(bridge.snapshot.window.clipboardWidth));
+    expect(document.querySelector('.history-divider')).toBeNull();
+
+    // Windows full-canvas stage disables CSS width transition on .history-clip.
+    expect(window.getComputedStyle(historyClip!).transition).toBe('none');
+
+    // Non-native preview (non-windows) aligns .history-clip width transition to 0.25s cubic-bezier(0.42, 0, 0.58, 1).
+    document.documentElement.dataset.platform = 'macos';
+    document.documentElement.dataset.nativeHistory = 'false';
+    const previewStyle = window.getComputedStyle(historyClip!);
+    expect(previewStyle.transitionDuration).toBe('0.25s');
+    expect(previewStyle.transitionTimingFunction).toBe('cubic-bezier(0.42, 0, 0.58, 1)');
+
+    // Once rightExtent > 0 starts opening, the Windows divider appears and detail becomes interactive.
+    await emit('window_state', {
+      ...bridge.snapshot.window,
+      clipboardVisible: true,
+      clipboardDetailVisible: true,
+      clipboardDetailId: 'first',
+      rightExtent: 120,
+      detailRevealRevision: 1,
+    });
+    await waitFor(() => expect(document.querySelector('.history-divider')).not.toBeNull());
+    expect(detailClip?.getAttribute('aria-hidden')).toBe('false');
+    expect(detailClip?.hasAttribute('inert')).toBe(false);
+    expect(shell?.dataset.viewportWidth).toBe(
+      String(bridge.snapshot.window.clipboardWidth + bridge.snapshot.window.clipboardDetailWidth),
+    );
+
+    // During collapse (clipboardDetailVisible = false, rightExtent > 0), divider stays visible while detail turns inert.
+    await emit('window_state', {
+      ...bridge.snapshot.window,
+      clipboardVisible: true,
+      clipboardDetailVisible: false,
+      clipboardDetailId: 'first',
+      rightExtent: 120,
+      detailRevealRevision: 1,
+    });
+    expect(document.querySelector('.history-divider')).not.toBeNull();
+    expect(detailClip?.hidden).toBe(false);
+    expect(detailClip?.getAttribute('aria-hidden')).toBe('true');
+    expect(detailClip?.hasAttribute('inert')).toBe(true);
+  } finally {
+    style.remove();
+    if (prevPlatform === undefined) delete document.documentElement.dataset.platform;
+    else document.documentElement.dataset.platform = prevPlatform;
+    if (prevNativeHistory === undefined) delete document.documentElement.dataset.nativeHistory;
+    else document.documentElement.dataset.nativeHistory = prevNativeHistory;
+  }
+});

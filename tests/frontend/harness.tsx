@@ -396,7 +396,7 @@ beforeEach(() => {
     if (name === 'clipboard_width_set') return undefined;
     if (name === 'settings_ready') return undefined;
     if (name === 'settings_resize_height') return undefined;
-    if (name === 'clipboard_ready') return undefined;
+    if (name === 'clipboard_ready' || name === 'clipboard_detail_ready') return undefined;
     if (name === 'settings_close_complete') return undefined;
     if (name === 'translation_preferences_set') {
       const patch = args as Partial<TranslationPreferences>;

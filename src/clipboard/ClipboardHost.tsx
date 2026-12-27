@@ -1,7 +1,7 @@
-import { Suspense, useLayoutEffect, useRef, type CSSProperties } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import type { ViewProps } from '../App';
 import { cn } from '../lib/utils';
-import { RecordsWorkspace } from '../shared/lazyView';
+import { isClipboardDetailLoaded, loadClipboardDetail, RecordsWorkspace } from '../shared/lazyView';
 import { HistoryDivider } from '../translation/HistoryDivider';
 import { ClipboardDetailHost } from './ClipboardDetailHost';
 
@@ -10,9 +10,17 @@ export function ClipboardHost(props: ViewProps) {
   const state = snapshot.window;
   const detailSide = state.clipboardDetailSide ?? 'right';
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
-  const detailExpanded = clipboardRightVisible || state.rightExtent > 0;
   const fullCanvasWidth = state.clipboardWidth + state.clipboardDetailWidth;
   const windowsFullStage = native && snapshot.capabilities.platform === 'windows' && !snapshot.capabilities.nativeHistory;
+  // Cross-platform: On Windows full-canvas stage, keep viewport bounds and offscreen detail
+  // non-interactive (`inert`/`aria-hidden`) until `rightExtent > 0` actually reveals the pane,
+  // so deferred offscreen pre-paint never steals Tab focus or shifts viewport overlays early.
+  const detailExpanded = windowsFullStage
+    ? state.rightExtent > 0
+    : (clipboardRightVisible || state.rightExtent > 0);
+  const detailInteractive = windowsFullStage
+    ? (clipboardRightVisible && state.rightExtent > 0)
+    : clipboardRightVisible;
   // On Windows full-canvas stage, keep `data-detail-side` locked to the predicted/active
   // `detailSide` in BOTH collapsed and expanded states so `.history-clip` sits at the exact
   // right-anchored coordinates before left-side expand/collapse and never flips flex-direction
@@ -32,6 +40,19 @@ export function ClipboardHost(props: ViewProps) {
   useLayoutEffect(() => {
     committedClipboardWidth.current = state.clipboardWidth;
   }, [state.clipboardWidth]);
+
+  useEffect(() => {
+    if (!state.clipboardVisible || isClipboardDetailLoaded()) return;
+    const preload = () => {
+      void loadClipboardDetail().catch(() => undefined);
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      const idleId = window.requestIdleCallback(preload, { timeout: 450 });
+      return () => { window.cancelIdleCallback?.(idleId); };
+    }
+    const timer = window.setTimeout(preload, 450);
+    return () => window.clearTimeout(timer);
+  }, [state.clipboardVisible]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -64,7 +85,6 @@ export function ClipboardHost(props: ViewProps) {
   const shellStyle = {
     '--history-width': `${state.clipboardWidth}px`,
     '--history-extent': `${state.clipboardExtent}px`,
-    '--translation-extent': `${state.rightExtent}px`,
     '--clipboard-detail-width': `${state.clipboardDetailWidth}px`,
   } as CSSProperties;
 
@@ -90,12 +110,12 @@ export function ClipboardHost(props: ViewProps) {
       <div
         className="translation-clip"
         hidden={!clipboardRightVisible && state.rightExtent === 0}
-        aria-hidden={!clipboardRightVisible}
-        inert={!clipboardRightVisible}
+        aria-hidden={!detailInteractive}
+        inert={!detailInteractive}
       >
         <ClipboardDetailHost {...props} embedded />
       </div>
-      {(clipboardRightVisible || state.rightExtent > 0) && <HistoryDivider />}
+      {detailExpanded && <HistoryDivider />}
     </div>
   );
 }

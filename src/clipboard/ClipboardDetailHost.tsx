@@ -1,10 +1,12 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { ViewProps } from '../App';
 import { useClipboardRightKeyBridge } from '../shared/clipboardRightKeys';
+import { ClipboardDetailView } from '../shared/lazyView';
 import { useRecordsPreviewShortcut } from '../shared/recordPreviewShortcut';
 
-const LazyClipboardDetail = lazy(() => import('./ClipboardDetail').then((module) => ({ default: module.ClipboardDetail })));
+const DETAIL_HIDDEN_UNMOUNT_MS = 3_000;
+const DETAIL_VISIBLE_IDLE_UNMOUNT_MS = 60_000;
 
 export interface ClipboardDetailHostProps extends ViewProps {
   embedded?: boolean;
@@ -20,18 +22,20 @@ export function ClipboardDetailHost({
 }: ClipboardDetailHostProps) {
   const state = snapshot.window;
   const clipboardRightVisible = state.clipboardVisible && state.clipboardDetailVisible;
-  const [detailEverOpened, setDetailEverOpened] = useState(() => clipboardRightVisible);
+  const detailRevealed = clipboardRightVisible || (state.clipboardVisible && state.rightExtent > 0);
+  const [detailEverOpened, setDetailEverOpened] = useState(() => detailRevealed);
   const [cacheClearEpoch, setCacheClearEpoch] = useState(0);
-  if (clipboardRightVisible && !detailEverOpened) {
+  if (detailRevealed && !detailEverOpened) {
     setDetailEverOpened(true);
   }
   useEffect(() => {
-    if (clipboardRightVisible || !detailEverOpened) return;
+    if (detailRevealed || !detailEverOpened) return;
+    const delayMs = state.clipboardVisible ? DETAIL_VISIBLE_IDLE_UNMOUNT_MS : DETAIL_HIDDEN_UNMOUNT_MS;
     const timer = window.setTimeout(() => {
       setDetailEverOpened(false);
-    }, 3_000);
+    }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [clipboardRightVisible, detailEverOpened]);
+  }, [detailRevealed, detailEverOpened, state.clipboardVisible]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -61,14 +65,12 @@ export function ClipboardDetailHost({
     native,
   });
 
-  const detailRevealed = clipboardRightVisible || state.rightExtent > 0;
-
   const panes = (
     <div hidden={!detailRevealed} className="clipboard-right-panes">
-      <div hidden={!state.clipboardDetailVisible && state.rightExtent === 0} className="clipboard-detail-slot">
+      <div hidden={!detailRevealed} className="clipboard-detail-slot">
         {detailEverOpened && (
           <Suspense fallback={null}>
-            <LazyClipboardDetail
+            <ClipboardDetailView
               t={t}
               snapshot={snapshot}
               command={command}

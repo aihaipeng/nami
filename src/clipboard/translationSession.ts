@@ -221,6 +221,7 @@ export function useClipboardTranslationSession({
   native,
   active,
   translateActive,
+  keepEntryVisible = false,
   recordId,
   openNamiToTranslate,
   clipboardReadError,
@@ -231,6 +232,7 @@ export function useClipboardTranslationSession({
   native: boolean;
   active: boolean;
   translateActive: boolean;
+  keepEntryVisible?: boolean;
   recordId: string | null;
   openNamiToTranslate: string;
   clipboardReadError: string;
@@ -1557,7 +1559,7 @@ export function useClipboardTranslationSession({
     }
   }, [forgetRecord, readEntry]);
 
-  const entry = active && translateActive && recordId ? (readEntry(recordId) ?? null) : null;
+  const entry = ((active && translateActive) || keepEntryVisible) && recordId ? (readEntry(recordId) ?? null) : null;
 
   return {
     entry,

@@ -115,6 +115,7 @@ export interface WindowState {
   clipboardDetailId?: string | null;
   clipboardDetailTranslate?: boolean;
   clipboardDetailDerived?: boolean;
+  detailRevealRevision?: number;
   recordsSession?: number;
   recordsFocus?: number;
   standaloneFocus?: number;

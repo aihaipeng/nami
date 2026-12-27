@@ -90,9 +90,15 @@ const RAPID_IMAGE_LOAD_DELAY_MS = 70;
 // Link previews outlive the detail component when the pane hibernates.
 let lastExternalCacheClearEpoch = 0;
 
-export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch, embedded = false }: ViewProps & { cacheClearEpoch?: number; embedded?: boolean }) {
+export type ClipboardDetailProps = ViewProps & { cacheClearEpoch?: number; embedded?: boolean };
+
+export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native, t, command, cacheClearEpoch, embedded = false }: ClipboardDetailProps) {
   const id = snapshot.window.clipboardDetailId;
   const active = snapshot.window.clipboardVisible && snapshot.window.clipboardDetailVisible;
+  const isClosing = snapshot.window.clipboardVisible && !snapshot.window.clipboardDetailVisible && snapshot.window.rightExtent > 0;
+  const visuallyOpen = active || isClosing;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [detail, setDetail] = useState<ClipboardDetailData | null>(null);
   const [failed, setFailed] = useState<'unavailable' | 'retry' | null>(null);
   const [loading, setLoading] = useState(false);
@@ -100,7 +106,12 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const [busy, setBusy] = useState(false);
   const [enlarging, setEnlarging] = useState(false);
   const [imageViewMode, setImageViewMode] = useState<'image' | 'text'>('image');
+  const imageViewModeRef = useRef(imageViewMode);
+  imageViewModeRef.current = imageViewMode;
   const [imageOcr, setImageOcr] = useState<{ recordId: string; status: 'loading' | 'ready' | 'empty' | 'error'; text?: string; errorKind?: ImageOcrErrorKind } | null>(null);
+  const imageOcrRef = useRef(imageOcr);
+  imageOcrRef.current = imageOcr;
+  const requestImageOcrRef = useRef<((recordId: string, recordKind?: string) => void) | null>(null);
   const [imageDataPreviewOpen, setImageDataPreviewOpen] = useState(false);
   const [imageDataPreviewState, setImageDataPreviewState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [jsonViewMode, setJsonViewMode] = useState<'raw' | 'pretty' | 'minified'>('raw');
@@ -240,14 +251,21 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   useEffect(() => {
     const sessionChanged = lastSessionRef.current !== snapshot.window.recordsSession;
     lastSessionRef.current = snapshot.window.recordsSession;
-    setEditing(null);
-    if (!active) returnFocusAction.current = null;
     if (!active || sessionChanged) {
+      setEditing(null);
+      setConfirmDelete(false);
+      setPickingBookmark(false);
+      setCreatingBookmark(null);
+      returnFocusAction.current = null;
+    }
+    if (sessionChanged) {
       clearTransientDetailCaches();
+    }
+    if (!visuallyOpen || sessionChanged) {
       resetDetailPreviewState();
       setFileTextPreviewError(null);
     }
-  }, [active, snapshot.window.recordsSession]);
+  }, [active, visuallyOpen, snapshot.window.recordsSession]);
   const invalidateEmbeddedLinkPreviews = () => {
     linkPreviewEpochRef.current += 1;
     setDetail((prev) => (prev?.linkPreview ? { ...prev, linkPreview: undefined } : prev));
@@ -312,7 +330,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   const loadDetailRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
   const changedListenerReady = useRef<Promise<void> | null>(null);
   useEffect(() => {
-    if (!active || !native) {
+    if (!snapshot.window.clipboardVisible || !native) {
       changedListenerReady.current = null;
       subFailed.current = false;
       return;
@@ -330,7 +348,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         for (const changedId of changedIds) {
           invalidateRecordCaches(changedId);
         }
-        if (!deleted && currentId && changedIds.includes(currentId)) {
+        if (activeRef.current && !deleted && currentId && changedIds.includes(currentId)) {
           void loadDetailRef.current?.(true);
         }
       } else if (immediate) {
@@ -342,10 +360,10 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         setFileTextPreviewError(null);
         invalidateEmbeddedLinkPreviews();
         invalidateLinkPreviewEpochRef.current();
-        void loadDetailRef.current?.(true);
+        if (activeRef.current) void loadDetailRef.current?.(true);
       } else if (currentId) {
         invalidateRecordCaches(currentId);
-        void loadDetailRef.current?.(true);
+        if (activeRef.current) void loadDetailRef.current?.(true);
       }
     });
     changedListenerReady.current = subscription.then(() => undefined, (error) => {
@@ -357,14 +375,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       changedListenerReady.current = null;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [active, native, subAttempt]);
+  }, [snapshot.window.clipboardVisible, native, subAttempt]);
   useEffect(() => {
-    if (!active) return;
+    if (!snapshot.window.clipboardVisible) return;
     const onLocalFileStatus = (event: Event) => {
       const detail = (event as CustomEvent<ClipboardFileStatusDetail | undefined>).detail;
       if (!detail || detail.source === 'detail' || typeof detail.recordId !== 'string') return;
       invalidateRecordCaches(detail.recordId);
-      if (detail.recordId === activeIdRef.current) {
+      if (activeRef.current && detail.recordId === activeIdRef.current) {
         void loadDetailRef.current?.(true);
       }
     };
@@ -376,7 +394,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     const subscription = listen<unknown>('clipboard_file_status_changed', ({ payload }) => {
       if (disposed || typeof payload !== 'string' || !payload) return;
       invalidateRecordCaches(payload);
-      if (payload === activeIdRef.current) {
+      if (activeRef.current && payload === activeIdRef.current) {
         void loadDetailRef.current?.(true);
       }
     });
@@ -385,26 +403,113 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       window.removeEventListener(CLIPBOARD_FILE_STATUS_EVENT, onLocalFileStatus);
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [active, native]);
+  }, [snapshot.window.clipboardVisible, native]);
+  const lastLoadedRecordRef = useRef<string | null>(null);
+  const wasInactiveRef = useRef(false);
   useEffect(() => {
-    ++operation.current; processing.current = false; enlargingRef.current = false;
-    fileTextPreviewRequestRef.current += 1; fileTextPreviewLoadingRef.current = false;
-    filesPageRequestRef.current += 1; loadingMoreFilesRef.current = false;
-    imageOcrRequestRef.current += 1;
-    setBusy(false); setEnlarging(false); setFailed(null); setConfirmDelete(false); setPickingBookmark(false); setCreatingBookmark(null); setImageViewMode('image'); setImageOcr(null); setImageDataPreviewOpen(false); resetSmartTextViewModes(); setFileTextPreviewOpen(false); setFileTextPreview(null); setFileTextPreviewLoading(false); setFileTextPreviewError(null); setExtraFiles(null); setLoadingMoreFiles(false); setLoadMoreFilesError(false); setQrCodes([]); setOpenTargetKind(null); setLocalImageFailed(false);
-    list.current?.scrollTo(0, 0);
     const clearPaletteTimer = () => {
       if (paletteTimerRef.current !== null) {
         window.clearTimeout(paletteTimerRef.current);
         paletteTimerRef.current = null;
+        // Clear pending extraction key so mid-collapse reversal can re-extract cleanly.
+        paletteRecord.current = null;
       }
     };
-    if (!active || !native || !id) {
+    const cancelInFlightRequests = () => {
+      ++operation.current;
+      processing.current = false;
+      enlargingRef.current = false;
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      filesPageRequestRef.current += 1;
+      loadingMoreFilesRef.current = false;
+      imageOcrRequestRef.current += 1;
+    };
+    const resetTransientActions = () => {
+      setBusy(false);
+      setEnlarging(false);
+      setConfirmDelete(false);
+      setPickingBookmark(false);
+      setCreatingBookmark(null);
+    };
+    const resetRecordViewState = () => {
+      setImageViewMode('image');
+      setImageOcr(null);
+      setImageDataPreviewOpen(false);
+      resetSmartTextViewModes();
+      resetFileTextPreviewState();
+      setExtraFiles(null);
+      setLoadingMoreFiles(false);
+      setLoadMoreFilesError(false);
+      setQrCodes([]);
+      setOpenTargetKind(null);
+      setLocalImageFailed(false);
+    };
+    const clearLoadedDetail = () => {
       paletteRecord.current = null;
       previewImgRef.current = null;
       clearPaletteTimer();
-      loadDetailRef.current = null; setDetail(null); setLoading(false); setImagePalette([]); return;
+      lastLoadedRecordRef.current = null;
+      loadDetailRef.current = null;
+      setDetail(null);
+      setLoading(false);
+      setImagePalette([]);
+    };
+
+    if (!visuallyOpen) {
+      wasInactiveRef.current = true;
+      cancelInFlightRequests();
+      resetTransientActions();
+      setFailed(null);
+      resetRecordViewState();
+      clearLoadedDetail();
+      return;
     }
+    if (!active) {
+      // Preserve the rendered content, toolbar buttons, and view state throughout the
+      // collapse animation (matching Maccy SlideoutState.closing) until rightExtent settles to 0.
+      wasInactiveRef.current = true;
+      cancelInFlightRequests();
+      clearPaletteTimer();
+      loadDetailRef.current = null;
+      resetTransientActions();
+      setLoading(false);
+      setFileTextPreviewLoading(false);
+      setLoadingMoreFiles(false);
+      return;
+    }
+    ++operation.current;
+    processing.current = false;
+    enlargingRef.current = false;
+    resetTransientActions();
+    setFailed(null);
+    if (!native || !id) {
+      cancelInFlightRequests();
+      resetRecordViewState();
+      clearLoadedDetail();
+      return;
+    }
+    const resumingSameVisibleRecord = lastLoadedRecordRef.current === id && detailRef.current?.id === id && attempt === 0;
+    const reopenedFromInactive = wasInactiveRef.current;
+    wasInactiveRef.current = false;
+    if (!resumingSameVisibleRecord) {
+      fileTextPreviewRequestRef.current += 1;
+      fileTextPreviewLoadingRef.current = false;
+      filesPageRequestRef.current += 1;
+      loadingMoreFilesRef.current = false;
+      imageOcrRequestRef.current += 1;
+      resetRecordViewState();
+      list.current?.scrollTo(0, 0);
+    } else if (imageOcrRef.current?.recordId === id && imageOcrRef.current.status === 'loading') {
+      // Collapse cancelled the in-flight OCR request; re-dispatch on mid-collapse reversal
+      // so the text tab never remains stuck in loading state.
+      if (imageViewModeRef.current === 'text') {
+        requestImageOcrRef.current?.(id, detailRef.current?.kind);
+      } else {
+        setImageOcr(null);
+      }
+    }
+    lastLoadedRecordRef.current = id;
     const cached = attempt === 0 && !subFailed.current ? detailCacheGet(id) : undefined;
     const initialPaletteKey = resolvePaletteCacheKey(id, resolveLocalImageVersion(cached));
     if (previewImgRef.current && previewImgRef.current.key !== initialPaletteKey) {
@@ -473,10 +578,11 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     loadDetailRef.current = load;
     const ready = changedListenerReady.current ?? Promise.resolve();
     if (cached) {
+      const shouldRevalidateOnOpen = reopenedFromInactive && !resumingSameVisibleRecord;
       setDetail(cached);
       setLoading(false);
-      if (cached.kind === 'files') {
-        if (detailImageLoadDelayRef.current > 0 && rapidSwitchStreakRef.current >= 3) {
+      if (cached.kind === 'files' || shouldRevalidateOnOpen) {
+        if (cached.kind === 'files' && !shouldRevalidateOnOpen && detailImageLoadDelayRef.current > 0 && rapidSwitchStreakRef.current >= 3) {
           revalidateTimer = window.setTimeout(() => {
             revalidateTimer = null;
             if (!disposed) {
@@ -501,10 +607,17 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       if (loadDetailRef.current === load) loadDetailRef.current = null;
       ++operation.current;
     };
-  }, [id, active, native, snapshot.window.recordsSession, attempt]);
+  }, [id, active, visuallyOpen, native, snapshot.window.recordsSession, attempt]);
   const cachedForId = active && native && id && attempt === 0 && !subFailed.current ? detailCacheGet(id) ?? null : null;
-  const shown = active && !failed ? (detail?.id === id ? detail : cachedForId ?? detail) : null;
-  const current = shown?.id === id ? shown : null;
+  const activeCurrent = active && !failed ? (detail?.id === id ? detail : cachedForId) : null;
+  const lastActiveCurrentRef = useRef<ClipboardDetailData | null>(null);
+  if (active) {
+    lastActiveCurrentRef.current = activeCurrent;
+  } else if (!visuallyOpen) {
+    lastActiveCurrentRef.current = null;
+  }
+  const current = active ? activeCurrent : (isClosing ? lastActiveCurrentRef.current : null);
+  const shown = active && !failed ? (activeCurrent ?? detail) : (isClosing ? lastActiveCurrentRef.current : null);
   const localImageVersion = resolveLocalImageVersion(current);
   const paletteCacheKey = current ? resolvePaletteCacheKey(current.id, localImageVersion) : null;
   const paletteCacheKeyRef = useRef<string | null>(paletteCacheKey);
@@ -676,17 +789,18 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!canSwitchUrlView) setUrlViewMode('raw');
   }, [canPreviewImageData, canPreviewFileText, canSwitchJsonView, canSwitchMarkdownView, canSwitchTableView, canSwitchCurlView, canSwitchUrlView]);
   useEffect(() => {
-    if (!active || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
+    if (!visuallyOpen || !native || !current || current.kind !== 'text' || !snapshot.capabilities.clipboardOpenTarget) { setOpenTargetKind(null); return; }
     if (current.openTargetKind !== undefined) {
       setOpenTargetKind(normalizeTextOpenTargetKind(current.openTargetKind));
       return;
     }
+    if (!active) return;
     let disposed = false;
     void clipboardOpenTarget(current.id, false)
       .then((kind) => { if (!disposed) setOpenTargetKind(normalizeTextOpenTargetKind(kind)); })
       .catch(() => { if (!disposed) setOpenTargetKind(null); });
     return () => { disposed = true; };
-  }, [active, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
+  }, [active, visuallyOpen, native, current?.id, current?.kind, current?.text, current?.openTargetKind, snapshot.capabilities.clipboardOpenTarget]);
   useEffect(() => {
     if (!filePreviewEnabled) {
       clearFileTextPreviewCache();
@@ -726,7 +840,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     }
   }, [singleImage, imagePaletteEnabled]);
   useEffect(() => {
-    if (!active || !native || !imageQrEnabled || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) { setQrCodes([]); return; }
+    if (!visuallyOpen || !native || !imageQrEnabled || !current || current.kind !== 'image' || !snapshot.capabilities.imageOcr) { setQrCodes([]); return; }
+    if (!active) return;
     let disposed = false;
     const timer = window.setTimeout(() => {
       void invoke<string[]>('clipboard_image_qr_codes', { recordId: current.id })
@@ -734,7 +849,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         .catch(() => { if (!disposed) setQrCodes([]); });
     }, QR_PREVIEW_DWELL_MS);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [active, native, imageQrEnabled, current?.id, current?.kind, snapshot.capabilities.imageOcr, snapshot.window.recordsSession]);
+  }, [active, visuallyOpen, native, imageQrEnabled, current?.id, current?.kind, snapshot.capabilities.imageOcr, snapshot.window.recordsSession]);
   function handleFileMissing(recordId: string) {
     invalidateRecordCaches(recordId);
     dispatchLocalClipboardFileStatus(recordId, 'detail');
@@ -1224,8 +1339,60 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     && snapshot.window.clipboardDetailTranslate
     && id !== null,
   );
+  const lastVisualTranslateRef = useRef(false);
+  const lastVisualTranslateRecordIdRef = useRef<string | null>(null);
+  if (active) {
+    lastVisualTranslateRef.current = translateActive;
+    lastVisualTranslateRecordIdRef.current = translateActive ? (id ?? null) : null;
+  } else if (!visuallyOpen) {
+    lastVisualTranslateRef.current = false;
+    lastVisualTranslateRecordIdRef.current = null;
+  }
+  const renderTranslate = translateActive || (isClosing && lastVisualTranslateRef.current);
+  const visualTranslateRecordId = translateActive
+    ? (id ?? null)
+    : (renderTranslate ? lastVisualTranslateRecordIdRef.current : null);
   const translateMountedRef = useRef(false);
-  if (translateActive) translateMountedRef.current = true;
+  if (renderTranslate) translateMountedRef.current = true;
+  const detailRevealRevision = snapshot.window.detailRevealRevision ?? 0;
+  const lastSignaledRevealRevRef = useRef(0);
+  const [translatePaintedRev, setTranslatePaintedRev] = useState(0);
+  const handleTranslatePainted = useCallback(() => {
+    if (detailRevealRevision > 0) {
+      setTranslatePaintedRev(detailRevealRevision);
+    }
+  }, [detailRevealRevision]);
+  const detailContentReady = translateActive
+    ? translatePaintedRev === detailRevealRevision
+    : (id === null || failed !== null || (current !== null && current.id === id));
+  const shouldSignalDetailReady = native
+    && active
+    && detailRevealRevision > 0
+    && lastSignaledRevealRevRef.current !== detailRevealRevision
+    && detailContentReady;
+  useLayoutEffect(() => {
+    if (!shouldSignalDetailReady) return;
+    const rev = detailRevealRevision;
+    void panel.current?.offsetHeight;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    const notify = () => {
+      if (cancelled || lastSignaledRevealRevRef.current === rev) return;
+      lastSignaledRevealRevRef.current = rev;
+      void invoke('clipboard_detail_ready', { revision: rev }).catch(() => {});
+    };
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(notify);
+    });
+    const timer = window.setTimeout(notify, 24);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(timer);
+    };
+  }, [shouldSignalDetailReady, detailRevealRevision]);
   const invalidateTranslationRef = useRef<((recordId: string, text: string) => void) | null>(null);
   const [translateBusy, setTranslateBusy] = useState(false);
   const isSingleRasterImageFile = Boolean(
@@ -1288,6 +1455,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         setImageOcr({ recordId, status: 'error', errorKind });
       });
   };
+  requestImageOcrRef.current = requestImageOcr;
   const selectImageViewMode = (nextMode: 'image' | 'text') => {
     setImageViewMode(nextMode);
     if (nextMode !== 'text' || !current || !canOcrCurrent) return;
@@ -1393,8 +1561,8 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     lastSyncedDerivedRef.current = derivedViewActive;
     void invoke('clipboard_detail_derived_set', { active: derivedViewActive }).catch(() => {});
   }, [native, snapshot.capabilities.nativeHistory, derivedViewActive]);
-  const switchingCold = Boolean((loading || (active && id !== null && !failed)) && !current && shown !== null && !translateActive);
-  if (!active || translateActive || failed || !shown) {
+  const switchingCold = Boolean((loading || (active && id !== null && !failed)) && !current && shown !== null && !renderTranslate);
+  if (!visuallyOpen || renderTranslate || failed || !shown) {
     retainedActionsRef.current = null;
   } else if (current && !loading) {
     retainedActionsRef.current = {
@@ -1550,13 +1718,14 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     invalidateLinkPreviewRecord,
     invalidateLinkPreviewEpoch,
   } = useDetailLinkPreview({
-    active,
+    active: visuallyOpen,
+    frozen: isClosing,
     native,
     linkPreviewEnabled,
     isHttpLinkRecord,
     currentId: current?.id ?? null,
     trimmedText: recognizedText?.trimmed ?? null,
-    translateActive,
+    translateActive: renderTranslate,
     initialPreview: current?.linkPreview ?? null,
   });
   invalidateLinkPreviewRecordRef.current = invalidateLinkPreviewRecord;
@@ -1782,7 +1951,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       key={current.id}
       recordId={current.id}
       native={native}
-      active={active}
+      active={visuallyOpen}
       maxDisplayHeight={isSingleImageFile ? FILE_IMAGE_OVERVIEW_HEIGHT : undefined}
       overviewStage={isSingleImageFile}
       detailScope
@@ -1889,7 +2058,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       {smart?.kind === 'ip' && <ClipboardIpCard ipInfo={smart} canCopy={canCopyDerived} onCopy={copyDerivedText} t={t} />}
     </>;
   };
-  return <section ref={panel} tabIndex={-1} inert={inlineModalOpen} data-external-inert={externalInertDimmed || undefined} className="history-panel clipboard-detail" data-translate-view={translateActive || undefined} data-switching={(!translateActive && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={translateActive ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
+  return <section ref={panel} tabIndex={-1} inert={inlineModalOpen} data-external-inert={externalInertDimmed || undefined} className="history-panel clipboard-detail" data-translate-view={renderTranslate || undefined} data-switching={(!renderTranslate && (!current || loading)) || undefined} aria-label={t('clipboardDetailsRegion')} aria-busy={renderTranslate ? translateBusy || busy : loading} onMouseDownCapture={(event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
     if (target.closest('.clipboard-editor-layer, .clipboard-delete-confirm, [role=dialog], [role=menu], [role=listbox]')) return;
@@ -1923,13 +2092,15 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       native={native}
       active={active}
       translateActive={translateActive}
-      recordId={id ?? null}
+      renderTranslate={renderTranslate}
+      recordId={visualTranslateRecordId}
       busy={busy}
       onExitTranslate={exitDetailMode}
       invalidateIfTextChangedRef={invalidateTranslationRef}
       onTranslateBusyChange={setTranslateBusy}
+      onTranslatePainted={handleTranslatePainted}
     /></Suspense>}
-    {!translateActive && <>
+    {!renderTranslate && <>
       <ActivityBeam label={t('working')} active={active && (loading || busy || enlarging || linkPreviewLoading || fileTextPreviewLoading || imageOcrLoading)} />
       <header className="clipboard-detail-toolbar" data-tauri-drag-region>
         {toolbarMode}
@@ -1943,7 +2114,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </header>
       <HistoryList
         scrollOnly
-        active={active}
+        active={visuallyOpen}
         contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${structuredFormatKind ?? ''}:${activeJsonMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewEnabled}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}
         list={list}

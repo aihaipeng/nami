@@ -22,6 +22,7 @@ let nextRequestId = Date.now() * 1000;
 
 export function useDetailLinkPreview({
   active,
+  frozen = false,
   native,
   linkPreviewEnabled,
   isHttpLinkRecord,
@@ -31,6 +32,7 @@ export function useDetailLinkPreview({
   initialPreview = null,
 }: {
   active: boolean;
+  frozen?: boolean;
   native: boolean;
   linkPreviewEnabled: boolean;
   isHttpLinkRecord: boolean;
@@ -68,7 +70,7 @@ export function useDetailLinkPreview({
   const previewUrl = active && native && linkPreviewEnabled && isHttpLinkRecord && currentId !== null
     && !translateActive && trimmedText && trimmedText.length <= MAX_LINK_OR_EMAIL_UTF16 ? trimmedText : null;
   const linkPreviewKey = previewUrl !== null ? `${linkPreviewCacheEpoch}:${currentId}:${previewUrl}` : null;
-  const canListen = active && native && linkPreviewEnabled && !translateActive;
+  const canListen = active && !frozen && native && linkPreviewEnabled && !translateActive;
   const hasInitialPreview = initialPreview !== null && initialPreview !== undefined;
   const initialTitle = initialPreview?.title;
   const initialImageUrl = initialPreview?.imageUrl;
@@ -117,6 +119,7 @@ export function useDetailLinkPreview({
 
   useEffect(() => {
     setLoadingKey(null);
+    if (frozen) return;
     if (linkPreviewKey === null || currentId === null || previewUrl === null) {
       setLinkPreview(null);
       return;
@@ -229,7 +232,7 @@ export function useDetailLinkPreview({
     }
     lastMiss.current = now;
     return target.stop;
-  }, [linkPreviewKey, currentId, previewUrl, seededPreview]);
+  }, [linkPreviewKey, currentId, previewUrl, seededPreview, frozen]);
 
   let activePreview: { key: string; data: LinkPreviewData; imageFailed?: boolean } | null = null;
   if (linkPreviewKey) {

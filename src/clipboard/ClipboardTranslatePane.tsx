@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Undo2 } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -26,12 +26,14 @@ export function ClipboardDetailTranslate({
   command,
   native,
   active,
+  renderTranslate = active,
   recordId,
   busy,
   session,
   onExitTranslate,
 }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean;
+  renderTranslate?: boolean;
   recordId: string | null;
   busy: boolean;
   session: ClipboardTranslationSession;
@@ -431,7 +433,7 @@ export function ClipboardDetailTranslate({
     </header>
     <HistoryList
       scrollOnly
-      active={active}
+      active={renderTranslate}
       contentKey={`${recordId ?? ''}:${currentTab}:${activeEngine}:${activeResult.length}:${draft.length}:${activeSlotError ?? ''}:${sourceContextError ?? ''}:${activeSlotUnsupported ?? ''}:${taskStatus ?? ''}:${activeColumnPending}`}
       scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')}
       list={resultList}
@@ -496,19 +498,23 @@ export function ClipboardDetailTranslateHost({
   native,
   active,
   translateActive,
+  renderTranslate = translateActive,
   recordId,
   busy,
   onExitTranslate,
   invalidateIfTextChangedRef,
   onTranslateBusyChange,
+  onTranslatePainted,
 }: Pick<ViewProps, 't' | 'snapshot' | 'command' | 'native'> & {
   active: boolean;
   translateActive: boolean;
+  renderTranslate?: boolean;
   recordId: string | null;
   busy: boolean;
   onExitTranslate: () => Promise<boolean> | void;
   invalidateIfTextChangedRef?: MutableRefObject<((recordId: string, text: string) => void) | null>;
   onTranslateBusyChange?: (busy: boolean) => void;
+  onTranslatePainted?: () => void;
 }) {
   const session = useClipboardTranslationSession({
     snapshot,
@@ -516,6 +522,7 @@ export function ClipboardDetailTranslateHost({
     native,
     active,
     translateActive,
+    keepEntryVisible: renderTranslate,
     recordId,
     openNamiToTranslate: t('openNamiToTranslate'),
     clipboardReadError: t('clipboardReadError'),
@@ -544,7 +551,13 @@ export function ClipboardDetailTranslateHost({
     onTranslateBusyChange?.(false);
   }, [onTranslateBusyChange]);
 
-  if (!translateActive) return null;
+  useLayoutEffect(() => {
+    if (translateActive && renderTranslate) {
+      onTranslatePainted?.();
+    }
+  }, [translateActive, renderTranslate, recordId, snapshot.window.detailRevealRevision, onTranslatePainted]);
+
+  if (!renderTranslate) return null;
 
   return (
     <ClipboardDetailTranslate
@@ -553,6 +566,7 @@ export function ClipboardDetailTranslateHost({
       command={command}
       native={native}
       active={translateActive}
+      renderTranslate={renderTranslate}
       recordId={recordId}
       busy={busy}
       session={session}

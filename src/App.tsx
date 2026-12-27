@@ -13,7 +13,7 @@ import { resolveLanguage, translator } from './shared/i18n';
 import { Waves } from 'lucide-react';
 import { cn } from './lib/utils';
 import { ActivityBeam, type ActivityTracker } from './shared/ActivityBeam';
-import { ClipboardDetailHost, ClipboardHost, lazyView, loadClipboardDetailHost, loadClipboardHost, loadRecordsWorkspace, RecordsWorkspace } from './shared/lazyView';
+import { ClipboardDetailHost, ClipboardHost, lazyView, loadClipboardDetail, loadClipboardDetailHost, loadClipboardHost, loadRecordsWorkspace, RecordsWorkspace } from './shared/lazyView';
 
 const [Translation, loadTranslation] = lazyView(() => import('./translation/Translation').then((module) => ({ default: module.Translation })));
 const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').then((module) => ({ default: module.Settings })));
@@ -21,7 +21,7 @@ const [Settings, loadSettings] = lazyView(() => import('./settings/Settings').th
 function preloadTarget(target: ViewTarget) {
   if (target === 'translation') return loadTranslation();
   if (target === 'clipboard') return loadRecordsWorkspace();
-  if (target === 'clipboard-detail') return loadClipboardDetailHost();
+  if (target === 'clipboard-detail') return Promise.all([loadClipboardDetailHost(), loadClipboardDetail()]);
   return loadSettings();
 }
 
@@ -60,7 +60,12 @@ function activeWallpaperImageUrl(
   return wallpapers.find((item) => item.id === activeWallpaperId)?.imageUrl ?? null;
 }
 
-function sameWindowStateForTarget(target: ViewTarget, current: WindowState, next: WindowState): boolean {
+function sameWindowStateForTarget(
+  target: ViewTarget,
+  nativeHistory: boolean,
+  current: WindowState,
+  next: WindowState,
+): boolean {
   if (target === 'settings') return true;
   if (target === 'translation') {
     return current.standaloneTranslationVisible === next.standaloneTranslationVisible
@@ -72,7 +77,7 @@ function sameWindowStateForTarget(target: ViewTarget, current: WindowState, next
       && current.translationResizePane === next.translationResizePane
       && current.clipboardWidth === next.clipboardWidth;
   }
-  return current.recordsBrowsing === next.recordsBrowsing
+  const commonSame = current.recordsBrowsing === next.recordsBrowsing
     && current.recordsEditorOpen === next.recordsEditorOpen
     && current.clipboardDetailId === next.clipboardDetailId
     && current.clipboardDetailTranslate === next.clipboardDetailTranslate
@@ -84,9 +89,18 @@ function sameWindowStateForTarget(target: ViewTarget, current: WindowState, next
     && current.clipboardDetailSide === next.clipboardDetailSide
     && current.clipboardPinned === next.clipboardPinned
     && current.clipboardWidth === next.clipboardWidth
-    && current.clipboardDetailWidth === next.clipboardDetailWidth
+    && current.clipboardDetailWidth === next.clipboardDetailWidth;
+  if (!commonSame) return false;
+  // macOS native list webview never reads detail reveal revision or pane extents, so skip
+  // re-rendering the entire list view during detail expand/collapse animation updates.
+  if (target === 'clipboard' && nativeHistory) return true;
+  const rightOpenSame = (current.rightExtent > 0) === (next.rightExtent > 0);
+  if (target === 'clipboard-detail') {
+    return current.detailRevealRevision === next.detailRevealRevision && rightOpenSame;
+  }
+  return current.detailRevealRevision === next.detailRevealRevision
     && current.clipboardExtent === next.clipboardExtent
-    && current.rightExtent === next.rightExtent;
+    && rightOpenSame;
 }
 
 function sameRefreshedSnapshot(current: AppSnapshot, refreshed: AppSnapshot): boolean {
@@ -211,7 +225,14 @@ export default function App() {
         () => listen<WindowState>('window_state', ({ payload }) => {
           latestWindow = payload;
           if (!disposed) {
-            setSnapshot((current) => (sameWindowStateForTarget(targetRef.current, current.window, payload) ? current : { ...current, window: payload }));
+            setSnapshot((current) => (
+              sameWindowStateForTarget(
+                targetRef.current,
+                current.capabilities.nativeHistory,
+                current.window,
+                payload,
+              ) ? current : { ...current, window: payload }
+            ));
           }
         }),
         () => listen<Locale>('locale_changed', ({ payload }) => {

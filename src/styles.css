@@ -282,7 +282,7 @@
   .history-clip[hidden], .translation-clip[hidden] { display: none; }
   html[data-native-history=true] .translation-clip { flex: 1; }
   html[data-native-history=true] .translation-panel { width: 100%; }
-  html:not([data-native-history=true]) .history-clip { transition: width .28s cubic-bezier(.33, 0, .67, 1); }
+  html:not([data-native-history=true]) .history-clip { transition: width .25s cubic-bezier(.42, 0, .58, 1); }
   html:not([data-native-history=true]) .translation-shell[data-resizing=true] .history-clip { transition: none; }
   .translation-panel { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; height: 100%; background: transparent; user-select: none; -webkit-user-select: none; }
   .source-bar { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 12px 8px 16px; height: 48px; flex-shrink: 0; }
