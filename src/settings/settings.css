@@ -1,7 +1,7 @@
 /* ==========================================================================
  * Settings Window Theme Isolation & Design Tokens
  * Decoupled from Nami theme palettes; follows light/dark appearance only.
- * Compact macOS Preferences aesthetic (580 x 680 single-column top-tabbed window).
+ * Compact macOS Preferences aesthetic (500px-wide single-column top-tabbed window).
  * ========================================================================== */
 
 html:root[data-window="settings"],
@@ -426,8 +426,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   flex: none;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
-  padding: 4px 12px 8px;
+  gap: 2px;
+  padding: 4px 8px 8px;
   background: var(--s-page-bg);
   user-select: none;
   -webkit-user-select: none;
@@ -437,11 +437,11 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   position: absolute;
   top: 4px;
   bottom: 8px;
-  left: 12px;
-  width: calc((100% - 24px - (var(--seg-count, 7) - 1) * 4px) / var(--seg-count, 7));
+  left: 8px;
+  width: calc((100% - 16px - (var(--seg-count, 7) - 1) * 2px) / var(--seg-count, 7));
   pointer-events: none;
   z-index: 0;
-  transform: translate3d(calc(var(--seg-index, 0) * (100% + 4px)), 0, 0);
+  transform: translate3d(calc(var(--seg-index, 0) * (100% + 2px)), 0, 0);
   transition: transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1);
   will-change: transform;
 }
@@ -474,8 +474,9 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   background: transparent;
   color: var(--s-tab-inactive-fg);
   font: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
+  letter-spacing: -0.015em;
   line-height: 1.2;
   cursor: pointer;
   transition: color 180ms ease;
@@ -669,7 +670,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   flex-direction: column;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: 6px 20px 24px;
+  padding: 4px 16px 18px;
   background: var(--s-page-bg);
 }
 
@@ -754,12 +755,8 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
 
 .settings-page {
   width: 100%;
-  max-width: 540px;
+  max-width: 468px;
   margin-inline: auto;
-}
-
-.settings-content:has(> .settings-page[data-page="ignore"]) {
-  padding-bottom: 20px;
 }
 
 .settings-page[data-page="about"] {
@@ -777,14 +774,14 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
 }
 
 .settings-about-page {
-  padding-bottom: 18px;
+  padding-bottom: 14px;
 }
 
 .settings-sections,
 .clipboard-settings {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 12px;
 }
 
 .settings-section-heading {
@@ -792,8 +789,8 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-height: 22px;
-  margin: 0 0 6px;
+  min-height: 18px;
+  margin: 0 0 5px;
   padding: 0 4px;
 }
 
@@ -826,8 +823,8 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 40px;
-  padding-block: 7px;
+  min-height: 36px;
+  padding-block: 5px;
 }
 
 .settings-group > .settings-field + .settings-field,
@@ -1515,8 +1512,8 @@ html:root[data-window="settings"] *:focus-visible {
 .settings-theme-gallery-row {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 11px 0 13px;
+  gap: 8px;
+  padding: 9px 0 11px;
 }
 
 .settings-theme-gallery-head {
@@ -1606,11 +1603,11 @@ html:root[data-window="settings"] *:focus-visible {
 .theme-gallery-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
   padding: 2px;
 }
 
-@media (max-width: 480px) {
+@media (max-width: 420px) {
   .theme-gallery-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1699,7 +1696,7 @@ html[data-appearance="dark"] .theme-gallery-card[aria-checked="true"] {
   place-items: center;
   text-align: center;
   font-family: 'Times New Roman', 'New York', 'Palatino', Georgia, serif;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 400;
   line-height: 1;
   letter-spacing: 0.05em;
@@ -2020,14 +2017,14 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   display: flex;
   align-items: center;
   gap: 10px;
-  width: 188px;
+  width: 180px;
   flex: none;
 }
 
 .settings-slider {
   appearance: none;
   -webkit-appearance: none;
-  width: 144px;
+  width: 136px;
   height: 16px;
   margin: 0;
   padding: 0;
@@ -2130,8 +2127,8 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 38px;
-  padding: 6px var(--settings-group-inset);
+  min-height: 36px;
+  padding: 5px var(--settings-group-inset);
 }
 
 .settings-sv-group-toggle {
@@ -2194,8 +2191,8 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 44px;
-  padding: 8px 12px;
+  min-height: 40px;
+  padding: 6px 12px;
   position: relative;
 }
 
@@ -2425,26 +2422,6 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   padding: 0 10px;
 }
 
-.settings-menubar-segmented {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  flex: none;
-}
-
-.settings-menubar-segmented .settings-segmented-btn {
-  width: 34px;
-  padding: 0;
-}
-
-.settings-menubar-segmented .settings-segmented-btn > svg.menu-bar-icon-glyph {
-  width: 15px;
-  height: 15px;
-}
-
-.settings-menubar-segmented .settings-segmented-btn > svg.menu-bar-icon-glyph-muted {
-  width: 14px;
-  height: 14px;
-}
-
 .settings-segmented-btn[data-hovered="true"]:not([aria-selected="true"]):not([aria-checked="true"]) {
   color: var(--s-text-primary);
 }
@@ -2519,55 +2496,78 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   min-height: 100%;
   display: flex;
   flex-direction: column;
+  padding: 6px;
+  box-sizing: border-box;
 }
 
 .settings-rule-row + .settings-rule-row::before,
 .settings-rule-composer + .settings-rule-list > .settings-rule-row:first-child::before {
   content: '';
   position: absolute;
-  top: 0;
-  inset-inline: var(--settings-group-inset);
+  top: calc(var(--hairline) * -1);
+  inset-inline: 8px;
   height: var(--hairline);
   background: var(--s-divider);
   pointer-events: none;
   z-index: 1;
 }
 
+.settings-rule-list-apps > .settings-rule-row + .settings-rule-row::before {
+  display: none;
+}
+
 .settings-rule-row[data-selected="true"]::before,
-.settings-rule-row[data-selected="true"] + .settings-rule-row::before {
+.settings-rule-row[data-selected="true"] + .settings-rule-row::before,
+.settings-rule-row:has(> .settings-rule-row-btn[data-hovered="true"])::before,
+.settings-rule-row:has(> .settings-rule-row-btn[data-hovered="true"]) + .settings-rule-row::before,
+:where(:root:not([data-focus-modality=pointer])) .settings-rule-row:has(> .settings-rule-row-btn:not(:disabled, [aria-disabled="true"]):focus-visible)::before,
+:where(:root:not([data-focus-modality=pointer])) .settings-rule-row:has(> .settings-rule-row-btn:not(:disabled, [aria-disabled="true"]):focus-visible) + .settings-rule-row::before {
   opacity: 0;
 }
 
-.settings-shell .settings-rule-input,
-.settings-shell .settings-rule-edit-input {
+.settings-shell .settings-rule-input {
   flex: 1;
-  height: 25px;
-  min-height: 25px;
+  height: 24px;
+  min-height: 24px;
   padding-inline: 8px;
+  border-radius: 6px;
   text-align: start;
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
-  font-size: 11.5px;
+  font-family: inherit;
+  font-size: 12.5px;
 }
 
 .settings-rule-list {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.settings-rule-list-apps {
+  gap: 2px;
 }
 
 .settings-rule-row {
   position: relative;
   display: flex;
   align-items: stretch;
-  min-height: 36px;
+  min-height: 28px;
   padding: 0;
+}
+
+.settings-rule-list-apps > .settings-rule-row {
+  min-height: 30px;
 }
 
 .settings-rule-row.settings-rule-row-editing {
   align-items: center;
-  padding: 5px var(--settings-group-inset);
+  padding: 2px 0;
+}
+
+.settings-rule-composer {
+  margin-bottom: 1px;
 }
 
 .settings-rule-row-btn {
@@ -2575,12 +2575,13 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
-  min-height: 36px;
+  min-height: 28px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px var(--settings-group-inset);
+  padding: 4px 8px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--s-text-primary);
   font: inherit;
@@ -2588,6 +2589,11 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.settings-rule-list-apps .settings-rule-row-btn {
+  min-height: 30px;
+  padding: 5px 8px;
 }
 
 .settings-shell .settings-rule-row-btn[data-hovered="true"]:not([data-selected="true"]):not(:disabled, [aria-disabled="true"]) {
@@ -2645,8 +2651,10 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', Menlo, Consolas, monospace;
-  font-size: 11.5px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
   color: var(--s-text-primary);
 }
 
@@ -2661,7 +2669,9 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
   color: var(--s-text-primary);
 }
 
@@ -2736,6 +2746,12 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   height: 14px;
   border-radius: 3px;
   object-fit: contain;
+}
+
+.settings-rule-list-apps .clipboard-excluded-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 4.5px;
 }
 
 .clipboard-icon-fallback {
@@ -3001,7 +3017,7 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
  * ========================================================================== */
 
 .storage-usage-overview {
-  padding: 9px 0;
+  padding: 7px 0;
 }
 
 .storage-usage-header {
@@ -3129,7 +3145,7 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 10px 12px 24px;
+  padding: 8px 12px 20px;
 }
 
 .settings-about-logo {

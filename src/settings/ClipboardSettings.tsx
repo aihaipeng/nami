@@ -105,77 +105,76 @@ export function ClipboardTabSettings({
       command={command}
       needsAccessibilityPermission={needsAccessibilityPermission}
       native={native}
+      afterWindowSection={<section aria-labelledby="clipboard-capture-rules-heading">
+        <div className="settings-section-heading clipboard-section-heading">
+          <h2 id="clipboard-capture-rules-heading">{t('settingsCaptureLimitsHeading')}</h2>
+        </div>
+        <div className="settings-group">
+          <div className="settings-search-row" data-setting-key="clipboard.recordingTypes">
+            <SettingsField
+              label={t('clipboardRecordingTypes')}
+              dimmed={!canCapture}
+            >
+              {canCapture ? (
+                <div className="settings-inline-checks" role="group" aria-label={t('clipboardRecordingTypes')}>
+                  {captureTypeRows.map(({ kind, id, label }) => {
+                    const checked = types[kind];
+                    return <label key={kind} className="settings-inline-check-item" htmlFor={id} data-kind={kind}>
+                      <input
+                        id={id}
+                        type="checkbox"
+                        className="settings-sv-check"
+                        checked={checked}
+                        aria-disabled={savingKey === kind || undefined}
+                        onChange={(event) => { if (!pendingCapture.current) void saveCapture(kind, event.target.checked); }}
+                      />
+                      <span>{t(label)}</span>
+                    </label>;
+                  })}
+                </div>
+              ) : (
+                <span className="settings-badge">{unavailableLabel}</span>
+              )}
+            </SettingsField>
+          </div>
+
+          {canCapture && !types.text && !types.image && !types.files && (
+            <SettingsWarningBanner role="status" message={t('clipboardNoTypes')} />
+          )}
+
+          <div className="settings-search-row" data-setting-key="clipboard.autoImageOcr">
+            <SettingsField
+              htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}
+              label={t('clipboardAutoImageOcr')}
+              help={t('clipboardAutoImageOcrHelp')}
+              dimmed={!canImageOcr || !ocrTypeEnabled}
+            >
+              {canImageOcr ? (
+                <input
+                  className="settings-checkbox"
+                  id="clipboard-auto-image-ocr"
+                  type="checkbox"
+                  checked={autoImageOcr}
+                  disabled={!ocrTypeEnabled}
+                  aria-disabled={savingKey === 'autoImageOcr' || undefined}
+                  onChange={(event) => { if (!pendingCapture.current) void saveAutoImageOcr(event.target.checked); }}
+                />
+              ) : (
+                <span className="settings-badge">{unavailableLabel}</span>
+              )}
+            </SettingsField>
+          </div>
+
+          <ClipboardCaptureSizeLimits
+            t={t}
+            state={options}
+            available={canCapture}
+            unavailableLabel={unavailableLabel}
+            textDimmed={!types.text}
+            imageDimmed={!types.image}
+          />
+        </div>
+      </section>}
     />
-
-    <section aria-labelledby="clipboard-capture-rules-heading">
-      <div className="settings-section-heading clipboard-section-heading">
-        <h2 id="clipboard-capture-rules-heading">{t('settingsCaptureLimitsHeading')}</h2>
-      </div>
-      <div className="settings-group">
-        <div className="settings-search-row" data-setting-key="clipboard.recordingTypes">
-          <SettingsField
-            label={t('clipboardRecordingTypes')}
-            dimmed={!canCapture}
-          >
-            {canCapture ? (
-              <div className="settings-inline-checks" role="group" aria-label={t('clipboardRecordingTypes')}>
-                {captureTypeRows.map(({ kind, id, label }) => {
-                  const checked = types[kind];
-                  return <label key={kind} className="settings-inline-check-item" htmlFor={id} data-kind={kind}>
-                    <input
-                      id={id}
-                      type="checkbox"
-                      className="settings-sv-check"
-                      checked={checked}
-                      aria-disabled={savingKey === kind || undefined}
-                      onChange={(event) => { if (!pendingCapture.current) void saveCapture(kind, event.target.checked); }}
-                    />
-                    <span>{t(label)}</span>
-                  </label>;
-                })}
-              </div>
-            ) : (
-              <span className="settings-badge">{unavailableLabel}</span>
-            )}
-          </SettingsField>
-        </div>
-
-        {canCapture && !types.text && !types.image && !types.files && (
-          <SettingsWarningBanner role="status" message={t('clipboardNoTypes')} />
-        )}
-
-        <div className="settings-search-row" data-setting-key="clipboard.autoImageOcr">
-          <SettingsField
-            htmlFor={canImageOcr ? 'clipboard-auto-image-ocr' : undefined}
-            label={t('clipboardAutoImageOcr')}
-            help={t('clipboardAutoImageOcrHelp')}
-            dimmed={!canImageOcr || !ocrTypeEnabled}
-          >
-            {canImageOcr ? (
-              <input
-                className="settings-checkbox"
-                id="clipboard-auto-image-ocr"
-                type="checkbox"
-                checked={autoImageOcr}
-                disabled={!ocrTypeEnabled}
-                aria-disabled={savingKey === 'autoImageOcr' || undefined}
-                onChange={(event) => { if (!pendingCapture.current) void saveAutoImageOcr(event.target.checked); }}
-              />
-            ) : (
-              <span className="settings-badge">{unavailableLabel}</span>
-            )}
-          </SettingsField>
-        </div>
-
-        <ClipboardCaptureSizeLimits
-          t={t}
-          state={options}
-          available={canCapture}
-          unavailableLabel={unavailableLabel}
-          textDimmed={!types.text}
-          imageDimmed={!types.image}
-        />
-      </div>
-    </section>
   </div>;
 }

@@ -1041,7 +1041,10 @@ pub fn sync_window_opacity(app: &AppHandle) {
     sync_theme(app);
 }
 
-use crate::windows_common::settings_initial_height_for_page;
+use crate::windows_common::{
+    resolve_settings_default_width, resolve_settings_target_height,
+    settings_initial_height_for_page, SETTINGS_MIN_HEIGHT, SETTINGS_MIN_WIDTH,
+};
 
 fn any_nami_window_focused(app: &AppHandle) -> bool {
     ["clipboard", "translation", "settings"]
@@ -1125,16 +1128,9 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 .ok()
                 .flatten()
                 .map(|m| m.work_area().size.to_logical::<f64>(m.scale_factor()));
-            let width = match visible.map(|s| s.width) {
-                Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
-                _ => 580.0,
-            };
-            let max_h = match visible.map(|s| s.height) {
-                Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).max(460.0).floor(),
-                _ => 840.0,
-            };
-            let height = desired_height.ceil().clamp(460.0, max_h);
-            (width, height, 540.0, 460.0)
+            let width = resolve_settings_default_width(visible.map(|s| s.width));
+            let height = resolve_settings_target_height(desired_height, visible.map(|s| s.height));
+            (width, height, SETTINGS_MIN_WIDTH, SETTINGS_MIN_HEIGHT)
         }
         _ => return Err("invalid_argument".into()),
     };
@@ -2701,15 +2697,8 @@ fn apply_windows_settings_height(
     let visible_logical = monitor
         .as_ref()
         .map(|m| m.work_area().size.to_logical::<f64>(scale));
-    let width = match visible_logical.map(|s| s.width) {
-        Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
-        _ => 580.0,
-    };
-    let max_h = match visible_logical.map(|s| s.height) {
-        Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).max(460.0).floor(),
-        _ => 840.0,
-    };
-    let clamped_h = height.ceil().clamp(460.0, max_h);
+    let width = resolve_settings_default_width(visible_logical.map(|s| s.width));
+    let clamped_h = resolve_settings_target_height(height, visible_logical.map(|s| s.height));
     let visible = window.is_visible().unwrap_or(false);
     if !animated || !visible || platform::reduce_motion() {
         let _ = window.set_size(LogicalSize::new(width, clamped_h));
@@ -2841,15 +2830,8 @@ fn apply_portable_settings_height(app: &AppHandle, height: f64, center_if_hidden
         .ok()
         .flatten()
         .map(|m| m.work_area().size.to_logical::<f64>(m.scale_factor()));
-    let width = match visible.map(|s| s.width) {
-        Some(w) if w.is_finite() && w > 0.0 => (w - 40.0).clamp(540.0, 580.0).floor(),
-        _ => 580.0,
-    };
-    let max_h = match visible.map(|s| s.height) {
-        Some(h) if h.is_finite() && h > 0.0 => (h - 40.0).max(460.0).floor(),
-        _ => 840.0,
-    };
-    let clamped = height.ceil().clamp(460.0, max_h);
+    let width = resolve_settings_default_width(visible.map(|s| s.width));
+    let clamped = resolve_settings_target_height(height, visible.map(|s| s.height));
     let _ = window.set_size(LogicalSize::new(width, clamped));
     if center_if_hidden && !window.is_visible().unwrap_or(false) {
         let _ = window.center();

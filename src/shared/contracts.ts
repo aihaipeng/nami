@@ -9,7 +9,7 @@ import type { ThemeId } from '../themes/schema';
 export type { ThemeId, DeleteConfirmPolicy, SmartViewsOptions, SmartViewsPatch };
 export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
-export type MenuBarIcon = 'hidden' | 'default' | 'shell' | 'fin';
+export type MenuBarIcon = 'hidden' | 'default';
 export const DEFAULT_WINDOW_OPACITY = 72;
 export const DEFAULT_WALLPAPER_OPACITY = 45;
 export const MAX_WALLPAPERS = 12;

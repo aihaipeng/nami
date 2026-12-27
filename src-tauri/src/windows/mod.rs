@@ -26,43 +26,13 @@ use tauri::{
 
 const STAGE_DETAIL_TAG: isize = 2;
 const STAGE_CLIPBOARD_TAG: isize = 3;
-const SETTINGS_DEFAULT_WIDTH: f64 = 580.0;
-const SETTINGS_DEFAULT_HEIGHT: f64 = 840.0;
-const SETTINGS_MIN_WIDTH: f64 = 540.0;
-const SETTINGS_MIN_HEIGHT: f64 = 460.0;
-const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
 
-use crate::windows_common::settings_initial_height_for_page;
-
-fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
-    match visible {
-        Some(value) if value.is_finite() && value > 0.0 => {
-            (value - SETTINGS_SCREEN_MARGIN).clamp(min, default).floor()
-        }
-        _ => default,
-    }
-}
-
-fn resolve_settings_default_width(visible_width: Option<f64>) -> f64 {
-    resolve_settings_default_dimension(visible_width, SETTINGS_MIN_WIDTH, SETTINGS_DEFAULT_WIDTH)
-}
-
-fn resolve_settings_default_height(visible_height: Option<f64>) -> f64 {
-    resolve_settings_default_dimension(visible_height, SETTINGS_MIN_HEIGHT, SETTINGS_DEFAULT_HEIGHT)
-}
-
-fn resolve_settings_target_height(desired: f64, visible_height: Option<f64>) -> f64 {
-    if !desired.is_finite() || desired <= 0.0 {
-        return resolve_settings_default_height(visible_height);
-    }
-    let max_height = match visible_height {
-        Some(value) if value.is_finite() && value > 0.0 => (value - SETTINGS_SCREEN_MARGIN)
-            .max(SETTINGS_MIN_HEIGHT)
-            .floor(),
-        _ => SETTINGS_DEFAULT_HEIGHT,
-    };
-    desired.ceil().clamp(SETTINGS_MIN_HEIGHT, max_height)
-}
+#[cfg(test)]
+use crate::windows_common::{resolve_settings_default_height, SETTINGS_DEFAULT_HEIGHT};
+use crate::windows_common::{
+    resolve_settings_default_width, resolve_settings_target_height,
+    settings_initial_height_for_page, SETTINGS_MIN_HEIGHT, SETTINGS_MIN_WIDTH,
+};
 
 fn compute_top_anchored_frame(
     current: NSRect,

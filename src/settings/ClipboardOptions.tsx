@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { beginActivity, type ActivityTracker } from '../shared/ActivityBeam';
@@ -324,6 +324,7 @@ export function InteractionBehaviorSettings({
   command,
   needsAccessibilityPermission = false,
   native = true,
+  afterWindowSection,
 }: {
   t: Translate;
   state: OptionsState;
@@ -337,6 +338,7 @@ export function InteractionBehaviorSettings({
   command: ViewProps['command'];
   needsAccessibilityPermission?: boolean;
   native?: boolean;
+  afterWindowSection?: ReactNode;
 }) {
   const toast = useSettingsToast();
   const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | 'previewDelay' | null>(null);
@@ -525,6 +527,8 @@ export function InteractionBehaviorSettings({
         </div>
       </div>
     </section>
+
+    {afterWindowSection}
 
     <section aria-labelledby="clipboard-paste-actions-heading">
       <div className="settings-section-heading clipboard-section-heading">

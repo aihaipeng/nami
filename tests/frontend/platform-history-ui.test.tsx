@@ -388,17 +388,30 @@ describe('shared clipboard host and platform capabilities', () => {
       bridge.snapshot.shortcutErrors = ['Alt+KeyC'];
       await mount('settings');
 
-      // E-03: Windows initial ready height matches Rust `settings_initial_height_for_page` (478).
-      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 478 }]]));
+      // E-03: Windows initial ready height matches Rust `settings_initial_height_for_page` (460).
+      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 460 }]]));
 
-      // E-04 + F-01: real CSS verification on Windows Settings shell & content.
+      // E-04 + F-01: real CSS verification on Windows Settings shell, compact density & 500px layout.
+      expect(settingsCss).not.toContain('top: -0.5px;');
       const shell = document.querySelector<HTMLElement>('.settings-shell')!;
       expect(shell.dataset.hasTitlebar).toBe('false');
       const viewport = document.querySelector<HTMLElement>('.settings-content-viewport')!;
       expect(getComputedStyle(viewport).position).toBe('relative');
+      const tabbar = document.querySelector<HTMLElement>('.settings-tabbar')!;
+      expect(getComputedStyle(tabbar).paddingLeft).toBe('8px');
+      expect(getComputedStyle(tabbar).paddingRight).toBe('8px');
+      const tabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn')!;
+      expect(getComputedStyle(tabBtn).fontSize).toBe('10.5px');
       const content = document.querySelector<HTMLElement>('.settings-content')!;
       expect(getComputedStyle(content).scrollbarGutter).toBe('auto');
       expect(getComputedStyle(content).scrollbarWidth).toBe('none');
+      expect(getComputedStyle(content).paddingLeft).toBe('16px');
+      expect(getComputedStyle(content).paddingRight).toBe('16px');
+      expect(getComputedStyle(content).paddingBottom).toBe('18px');
+      const page = document.querySelector<HTMLElement>('.settings-page')!;
+      expect(getComputedStyle(page).maxWidth).toBe('468px');
+      const field = document.querySelector<HTMLElement>('.settings-field')!;
+      expect(getComputedStyle(field).minHeight).toBe('36px');
       const toastHost = document.querySelector<HTMLElement>('.settings-toast-host')!;
       expect(getComputedStyle(toastHost).top).toBe('10px');
 
@@ -407,15 +420,30 @@ describe('shared clipboard host and platform capabilities', () => {
 
       // E-03: switching tabs reports Windows-specific heights (deducting virtual titlebar).
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
-      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 522 }]));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 466 }]));
+      const ignoreScrollContent = document.querySelector<HTMLElement>('.settings-ignore-scroll-content')!;
+      expect(getComputedStyle(ignoreScrollContent).paddingTop).toBe('6px');
+      expect(getComputedStyle(ignoreScrollContent).paddingLeft).toBe('6px');
 
       // Windows Ignore tab hides Pasteboard Types and shows only Apps + Text Regex.
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
       expect(within(ignoreTabs).getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Apps', 'Text Regex']);
       expect(screen.queryByRole('tab', { name: /Pasteboard|Format/i })).toBeNull();
 
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 667 }]));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 691 }]));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 475 }]));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]));
+
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
-      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 462 }]));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]));
     } finally {
       style.remove();
     }
@@ -519,13 +547,13 @@ describe('shared clipboard host and platform capabilities', () => {
       try {
         // Non-overflowing page (including 1px fractional-DPI rounding slack) never mounts or shows scrollbar.
         const initialContent = document.querySelector<HTMLElement>('.settings-content')!;
-        setScrollGeometry(initialContent, 478, 479, 0);
+        setScrollGeometry(initialContent, 460, 461, 0);
         act(() => triggerResize(initialContent));
         fireEvent.wheel(initialContent, { deltaY: 80 });
         expect(screen.queryByRole('scrollbar')).toBeNull();
 
         // Dynamic overflow first discovered on wheel before ResizeObserver fires still mounts AND reveals immediately.
-        setScrollGeometry(initialContent, 478, 900, 0);
+        setScrollGeometry(initialContent, 460, 900, 0);
         fireEvent.wheel(initialContent, { deltaY: 40 });
         const dynamicBar = screen.getByRole('scrollbar', { name: 'Scroll General' });
         expect(dynamicBar.classList.contains('visible')).toBe(true);

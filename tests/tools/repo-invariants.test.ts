@@ -618,4 +618,38 @@ describe('repository invariants', () => {
     }
     expect(missing, `Tauri commands missing authorize(...) check: ${JSON.stringify(missing)}`).toEqual([]);
   });
+
+  it('Settings page heights stay aligned between TypeScript and Rust windows_common', () => {
+    const settingsTs = fs.readFileSync(path.join(ROOT, 'src/settings/Settings.tsx'), 'utf8');
+    const windowsCommonRs = fs.readFileSync(path.join(ROOT, 'src-tauri/src/windows_common.rs'), 'utf8');
+
+    const parseTsTable = (constName: string): Record<string, number> => {
+      const match = settingsTs.match(new RegExp(`export const ${constName}[^=]*=\\s*\\{([\\s\\S]*?)\\};`));
+      expect(match, `Missing ${constName} in src/settings/Settings.tsx`).toBeTruthy();
+      const entries: Record<string, number> = {};
+      for (const row of match![1].matchAll(/(\w+)\s*:\s*(\d+)/g)) {
+        entries[row[1]] = Number(row[2]);
+      }
+      return entries;
+    };
+
+    const parseRustBranch = (branchBlock: string): Record<string, number> => {
+      const entries: Record<string, number> = {};
+      for (const row of branchBlock.matchAll(/Some\("([^"]+)"(?:\s*\|\s*"[^"]+")*\)\s*=>\s*(\d+)\.0/g)) {
+        entries[row[1]] = Number(row[2]);
+      }
+      const fallback = branchBlock.match(/_\s*=>\s*(\d+)\.0/);
+      expect(fallback, 'Missing fallback height in windows_common.rs').toBeTruthy();
+      entries.general = Number(fallback![1]);
+      return entries;
+    };
+
+    const fnMatch = windowsCommonRs.match(
+      /fn settings_initial_height_for_page_on[\s\S]*?if is_windows \{([\s\S]*?)\n    \} else \{([\s\S]*?)\n    \}/,
+    );
+    expect(fnMatch, 'Missing settings_initial_height_for_page_on in windows_common.rs').toBeTruthy();
+
+    expect(parseRustBranch(fnMatch![1])).toEqual(parseTsTable('WINDOWS_SETTINGS_PAGE_HEIGHTS'));
+    expect(parseRustBranch(fnMatch![2])).toEqual(parseTsTable('SETTINGS_PAGE_HEIGHTS'));
+  });
 });

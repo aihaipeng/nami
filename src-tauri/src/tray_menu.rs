@@ -451,14 +451,8 @@ pub(crate) fn sync(app: &AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn icon_image(icon: nami::model::MenuBarIcon) -> tauri::image::Image<'static> {
-    match icon {
-        nami::model::MenuBarIcon::Shell => tauri::include_image!("icons/tray-icon-shell.png"),
-        nami::model::MenuBarIcon::Fin => tauri::include_image!("icons/tray-icon-fin.png"),
-        nami::model::MenuBarIcon::Default | nami::model::MenuBarIcon::Hidden => {
-            tauri::include_image!("icons/tray-icon.png")
-        }
-    }
+pub(crate) fn icon_image() -> tauri::image::Image<'static> {
+    tauri::include_image!("icons/tray-icon.png")
 }
 
 // Cross-platform: Windows native renders a DPI-exact boxed small icon sized to
@@ -523,7 +517,7 @@ pub(crate) fn apply_icon_mode(
         if visible {
             #[cfg(target_os = "macos")]
             {
-                tray.set_icon(Some(icon_image(icon)))
+                tray.set_icon(Some(icon_image()))
                     .map_err(|_| "tray_icon_failed".to_owned())?;
                 tray.set_icon_as_template(true)
                     .map_err(|_| "tray_icon_failed".to_owned())?;

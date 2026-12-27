@@ -2907,15 +2907,19 @@ window.clipboardSettingsProbe={done:false,stage:"shortcut"};
   if(!badType)throw Error('invalid pasteboard type was accepted');
   const addedTypes=await invoke('clipboard_ignored_type_add',{pasteboardType:'org.example.SecretType'});
   if(!addedTypes.includes('org.example.SecretType'))throw Error('custom pasteboard type was not saved');
-  const updatedTypes=await invoke('clipboard_ignored_type_update',{oldPasteboardType:'org.example.SecretType',newPasteboardType:'org.example.UpdatedType'});
-  if(!updatedTypes.includes('org.example.UpdatedType')||updatedTypes.includes('org.example.SecretType'))throw Error('custom pasteboard type was not updated');
-  const removedTypes=await invoke('clipboard_ignored_type_remove',{pasteboardType:'org.example.UpdatedType'});
-  if(removedTypes.includes('org.example.UpdatedType'))throw Error('custom pasteboard type was not removed');
+  let retiredTypeUpdate=false;
+  try {await invoke('clipboard_ignored_type_update',{oldPasteboardType:'org.example.SecretType',newPasteboardType:'org.example.UpdatedType'});} catch (_) {retiredTypeUpdate=true;}
+  if(!retiredTypeUpdate)throw Error('retired clipboard_ignored_type_update command is still callable');
+  const removedTypes=await invoke('clipboard_ignored_type_remove',{pasteboardType:'org.example.SecretType'});
+  if(removedTypes.includes('org.example.SecretType'))throw Error('custom pasteboard type was not removed');
   let badRegex=false;
   try {await invoke('clipboard_ignored_regex_add',{pattern:'[unclosed'});} catch (_) {badRegex=true;}
   if(!badRegex)throw Error('invalid regex was accepted');
   const addedRegex=await invoke('clipboard_ignored_regex_add',{pattern:'^sk-[0-9]{4}$'});
   if(!addedRegex.includes('^sk-[0-9]{4}$'))throw Error('ignored regex was not saved');
+  let retiredRegexUpdate=false;
+  try {await invoke('clipboard_ignored_regex_update',{oldPattern:'^sk-[0-9]{4}$',newPattern:'^sk-[0-9]{5}$'});} catch (_) {retiredRegexUpdate=true;}
+  if(!retiredRegexUpdate)throw Error('retired clipboard_ignored_regex_update command is still callable');
   const removedRegex=await invoke('clipboard_ignored_regex_remove',{pattern:'^sk-[0-9]{4}$'});
   if(removedRegex.includes('^sk-[0-9]{4}$'))throw Error('ignored regex was not removed');
   const loginOn=await invoke('launch_at_login_set',{enabled:true});

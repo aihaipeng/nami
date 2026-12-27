@@ -631,33 +631,26 @@ describe('Settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const menuBarSection = screen.getByRole('region', { name: 'Menu Bar' });
-    const menuBarGroup = within(menuBarSection).getByRole('radiogroup', { name: 'Show in Menu Bar' });
-    const menuBarRadios = within(menuBarGroup).getAllByRole('radio');
-    expect(menuBarRadios.map((el) => el.getAttribute('aria-label'))).toEqual(['Classic N', 'Shell', 'Mermaid Fin', 'Hidden']);
-    expect(menuBarRadios.map((el) => el.textContent)).toEqual(['', '', '', '']);
-    expect(within(menuBarGroup).getByRole('radio', { name: 'Hidden' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(menuBarSection).queryByRole('radiogroup', { name: 'Show in Menu Bar' })).toBeNull();
+    const menuBarToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show in Menu Bar' });
+    expect(menuBarToggle.checked).toBe(false);
     const recentCopyToggle = within(menuBarSection).getByRole<HTMLInputElement>('checkbox', { name: 'Show Recent Copy in Menu Bar' });
     expect(menuBarSection.querySelector('.settings-help-trigger')).toBeNull();
     expect(recentCopyToggle.checked).toBe(false);
     expect(recentCopyToggle.disabled).toBe(true);
 
-    const shellRadio = within(menuBarGroup).getByRole('radio', { name: 'Shell' });
-    fireEvent.click(shellRadio);
-    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'shell' }));
-    expect(shellRadio.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(menuBarToggle);
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'default' }));
+    expect(menuBarToggle.checked).toBe(true);
     expect(recentCopyToggle.disabled).toBe(false);
 
     fireEvent.click(recentCopyToggle);
     await waitFor(() => expect(recentCopyToggle.checked).toBe(true));
     expect(calls('show_recent_copy_in_menu_bar_set').at(-1)?.[1]).toEqual({ enabled: true });
 
-    fireEvent.keyDown(shellRadio, { key: 'ArrowRight' });
-    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'fin' }));
-    const finRadio = within(menuBarGroup).getByRole('radio', { name: 'Mermaid Fin' });
-    expect(finRadio.getAttribute('aria-checked')).toBe('true');
-
-    fireEvent.keyDown(finRadio, { key: 'ArrowRight' });
+    fireEvent.click(menuBarToggle);
     await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'hidden' }));
+    expect(menuBarToggle.checked).toBe(false);
     expect(recentCopyToggle.disabled).toBe(true);
     expect(recentCopyToggle.checked).toBe(true);
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -665,13 +658,12 @@ describe('Settings', () => {
 
     await emit('locale_changed', 'zh-CN');
     const zhMenuBarSection = screen.getByRole('region', { name: '菜单栏' });
-    const zhGroup = within(zhMenuBarSection).getByRole('radiogroup', { name: '在菜单栏显示' });
-    expect(within(zhGroup).getAllByRole('radio').map((el) => el.getAttribute('aria-label'))).toEqual(['经典 N', '贝壳', '美人鱼尾鳍', '不显示']);
+    const zhMenuBarToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示' });
     const zhRecentToggle = within(zhMenuBarSection).getByRole<HTMLInputElement>('checkbox', { name: '在菜单栏显示最近拷贝' });
     expect(zhMenuBarSection.querySelector('.settings-help-trigger')).toBeNull();
     expect(zhRecentToggle.disabled).toBe(true);
-    fireEvent.click(within(zhGroup).getByRole('radio', { name: '贝壳' }));
-    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'shell' }));
+    fireEvent.click(zhMenuBarToggle);
+    await waitFor(() => expect(calls('menu_bar_icon_set').at(-1)?.[1]).toEqual({ icon: 'default' }));
     expect(zhRecentToggle.disabled).toBe(false);
     await emit('locale_changed', 'en');
 
@@ -679,7 +671,7 @@ describe('Settings', () => {
     bridge.invoke.mockImplementation((name: string, args?: unknown) => (
       name === 'menu_bar_icon_set' ? Promise.reject(new Error('tray_icon_failed')) : baseInvoke(name, args)
     ));
-    fireEvent.click(within(menuBarGroup).getByRole('radio', { name: 'Hidden' }));
+    fireEvent.click(within(menuBarSection).getByRole('checkbox', { name: 'Show in Menu Bar' }));
     const menuBarAlert = await screen.findByRole('alert');
     expect(menuBarAlert.classList.contains('settings-toast')).toBe(true);
     expect(within(menuBarSection).queryByRole('alert')).toBeNull();
@@ -697,7 +689,7 @@ describe('Settings', () => {
     const viewUnsupported = await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const unsupportedMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
-    expect(within(unsupportedMenuBar).queryByRole('radiogroup', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(unsupportedMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
     expect(within(unsupportedMenuBar).getAllByText('Not available on this platform yet')).toHaveLength(2);
     viewUnsupported.unmount();
@@ -707,7 +699,7 @@ describe('Settings', () => {
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
     const storageErrMenuBar = screen.getByRole('region', { name: 'Menu Bar' });
-    expect(within(storageErrMenuBar).queryByRole('radiogroup', { name: 'Show in Menu Bar' })).toBeNull();
+    expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show in Menu Bar' })).toBeNull();
     expect(within(storageErrMenuBar).queryByRole('checkbox', { name: 'Show Recent Copy in Menu Bar' })).toBeNull();
     expect(within(storageErrMenuBar).getAllByText('Storage unavailable')).toHaveLength(2);
   });
@@ -803,14 +795,24 @@ describe('Settings', () => {
     document.head.appendChild(style);
     try {
       await mount('settings');
-      // Initial mount (General -> 571) skips fade-in animation so opening is instant.
+      // Initial mount (General -> 510) skips fade-in animation so opening is instant,
+      // and real CSS applies the tightened 36px field / 12px section cadence.
       expect(document.querySelector('.settings-page')?.getAttribute('data-entering')).toBeNull();
-      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 571 }]]));
+      const firstField = document.querySelector<HTMLElement>('.settings-field')!;
+      const sectionsEl = document.querySelector<HTMLElement>('.settings-sections')!;
+      const sectionHeading = document.querySelector<HTMLElement>('.settings-section-heading')!;
+      expect(getComputedStyle(firstField).minHeight).toBe('36px');
+      expect(getComputedStyle(firstField).paddingTop).toBe('5px');
+      expect(getComputedStyle(firstField).paddingBottom).toBe('5px');
+      expect(getComputedStyle(sectionsEl).gap).toBe('12px');
+      expect(getComputedStyle(sectionHeading).minHeight).toBe('18px');
+      expect(getComputedStyle(sectionHeading).marginBottom).toBe('5px');
+      await waitFor(() => expect(calls('settings_ready')).toEqual([['settings_ready', { height: 510 }]]));
       expect(calls('settings_resize_height')).toHaveLength(0);
 
-      // Switching to About uses its taller fixed height (500), fades in, hides scrollbar during resize, and vertically centers.
+      // Switching to About uses its fixed height (470), fades in, hides scrollbar during resize, and vertically centers.
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
-      await waitFor(() => expect(calls('settings_resize_height')).toEqual([['settings_resize_height', { height: 500 }]]));
+      await waitFor(() => expect(calls('settings_resize_height')).toEqual([['settings_resize_height', { height: 470 }]]));
       const aboutPage = document.querySelector<HTMLElement>('.settings-page')!;
       expect(aboutPage.dataset.page).toBe('about');
       expect(aboutPage.dataset.entering).toBe('true');
@@ -822,11 +824,11 @@ describe('Settings', () => {
       expect(getComputedStyle(aboutContent).overflow).toBe('hidden');
       await waitFor(() => expect(aboutContent.getAttribute('data-resizing')).toBeNull(), { timeout: 600 });
 
-      // Switching to Ignore sets fixed 560px; changing Ignore sub-tabs never resizes the window.
+      // Switching to Ignore sets fixed 504px; changing Ignore sub-tabs never resizes the window.
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
       await waitFor(() => expect(calls('settings_resize_height')).toEqual([
-        ['settings_resize_height', { height: 500 }],
-        ['settings_resize_height', { height: 560 }],
+        ['settings_resize_height', { height: 470 }],
+        ['settings_resize_height', { height: 504 }],
       ]));
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
       fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
@@ -837,19 +839,19 @@ describe('Settings', () => {
       // Remaining tabs report exact fixed heights with uniform bottom padding, and re-clicking the active tab deduplicates IPC.
       fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(3));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 832 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 741 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(4));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 818 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 729 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(5));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 570 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 513 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(6));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 487 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       await act(async () => { await flushFrames(); await flushFrames(); });
@@ -941,7 +943,7 @@ describe('Settings', () => {
       bridge.invoke.mockImplementation((name: string, args?: unknown) => {
         if (name === 'clipboard_options_get') {
           return Promise.resolve({
-            excludedApps: [],
+            excludedApps: [{ bundleId: 'com.apple.Stickies', name: 'Stickies' }],
             ignoredPasteboardTypes: ['com.agilebits.onepassword'],
             ignoredRegexps: [],
             pasteAsPlainText: false,
@@ -968,8 +970,13 @@ describe('Settings', () => {
       const tabbar = document.querySelector<HTMLElement>('.settings-tabbar')!;
       expect(getComputedStyle(tabbar).display).toBe('grid');
       expect(getComputedStyle(tabbar).paddingTop).toBe('4px');
-      expect(getComputedStyle(tabbar).paddingLeft).toBe('12px');
-      expect(getComputedStyle(tabbar).paddingRight).toBe('12px');
+      expect(getComputedStyle(tabbar).paddingLeft).toBe('8px');
+      expect(getComputedStyle(tabbar).paddingRight).toBe('8px');
+      const settingsContent = document.querySelector<HTMLElement>('.settings-content')!;
+      expect(getComputedStyle(settingsContent).paddingLeft).toBe('16px');
+      expect(getComputedStyle(settingsContent).paddingRight).toBe('16px');
+      const settingsPage = document.querySelector<HTMLElement>('.settings-page')!;
+      expect(getComputedStyle(settingsPage).maxWidth).toBe('468px');
       expect(tabbar.getAttribute('data-sliding')).toBe('true');
       expect(tabbar.style.getPropertyValue('--seg-count')).toBe('7');
       const tabThumb = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb')!;
@@ -979,6 +986,7 @@ describe('Settings', () => {
       const tabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn')!;
       expect(getComputedStyle(tabBtn).paddingLeft).toBe('2px');
       expect(getComputedStyle(tabBtn).paddingRight).toBe('2px');
+      expect(getComputedStyle(tabBtn).fontSize).toBe('10.5px');
       const activeTabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn[aria-current="page"]')!;
       expect(getComputedStyle(activeTabBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
       expect(getComputedStyle(activeTabBtn).transitionProperty).not.toMatch(/background/);
@@ -1038,7 +1046,7 @@ describe('Settings', () => {
       expect(removeWallpaperBtn.disabled).toBe(true);
       const lunarTitle = galleryGrid.querySelector<HTMLElement>('[data-theme-id="lunar"] .theme-card-art-title')!;
       expect(lunarTitle.textContent).toBe('Lunar');
-      expect(getComputedStyle(lunarTitle).fontSize).toBe('19px');
+      expect(getComputedStyle(lunarTitle).fontSize).toBe('18px');
       expect(getComputedStyle(lunarTitle).textAlign).toBe('center');
       const appearanceSegmented = document.getElementById('interface-appearance') as HTMLDivElement;
       expect(appearanceSegmented.closest('[data-setting-key="general.appearance"]')).not.toBeNull();
@@ -1053,16 +1061,10 @@ describe('Settings', () => {
       const checkedAppearanceBtn = appearanceSegmented.querySelector<HTMLButtonElement>('[aria-checked="true"]')!;
       expect(getComputedStyle(checkedAppearanceBtn).boxShadow).toBe('none');
       expect(getComputedStyle(checkedAppearanceBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
-      const menuBarSegmented = document.getElementById('show-in-menu-bar') as HTMLDivElement;
-      expect(getComputedStyle(menuBarSegmented).display).toBe('grid');
-      expect(getComputedStyle(menuBarSegmented).gridTemplateColumns).toBe('repeat(4, minmax(0px, 1fr))');
-      expect(menuBarSegmented.querySelector('.settings-segmented-thumb-body')).not.toBeNull();
-      const menuBarGlyph = menuBarSegmented.querySelector<SVGElement>('[data-menu-bar-icon="default"] svg.menu-bar-icon-glyph')!;
-      expect(getComputedStyle(menuBarGlyph).width).toBe('15px');
-      expect(getComputedStyle(menuBarGlyph).height).toBe('15px');
-      const menuBarHiddenGlyph = menuBarSegmented.querySelector<SVGElement>('[data-menu-bar-icon="hidden"] svg.menu-bar-icon-glyph-muted')!;
-      expect(getComputedStyle(menuBarHiddenGlyph).width).toBe('14px');
-      expect(getComputedStyle(menuBarHiddenGlyph).height).toBe('14px');
+      const menuBarCheckbox = document.getElementById('show-in-menu-bar') as HTMLInputElement;
+      expect(menuBarCheckbox.type).toBe('checkbox');
+      expect(getComputedStyle(menuBarCheckbox).width).toBe('34px');
+      expect(getComputedStyle(menuBarCheckbox).height).toBe('16px');
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(255 255 255 / 18%)');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(0 0 0 / 12%)');
@@ -1149,6 +1151,17 @@ describe('Settings', () => {
       expect(ignoreTabs.style.getPropertyValue('--seg-count')).toBe('3');
       expect(ignoreTabs.querySelector('.settings-segmented-thumb')).not.toBeNull();
       expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')).not.toBeNull();
+      const appsList = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('.settings-rule-list-apps');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      const appRowBtn = appsList.querySelector<HTMLElement>('.settings-rule-row-btn')!;
+      expect(getComputedStyle(appRowBtn).minHeight).toBe('30px');
+      expect(getComputedStyle(appRowBtn).borderRadius).toBe('6px');
+      const appIcon = appRowBtn.querySelector<HTMLElement>('.clipboard-excluded-icon')!;
+      expect(getComputedStyle(appIcon).width).toBe('20px');
+      expect(getComputedStyle(appIcon).height).toBe('20px');
       fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
       expect(ignoreTabs.style.getPropertyValue('--seg-index')).toBe('1');
       expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')?.classList.contains('is-gliding')).toBe(true);
@@ -1171,8 +1184,11 @@ describe('Settings', () => {
       const ignoreScroll = ignoreBox.querySelector<HTMLElement>('.settings-ignore-scroll')!;
       expect(getComputedStyle(ignoreScroll).overflowY).toBe('auto');
       expect(getComputedStyle(ignoreScroll).borderRadius).toBe('10px');
+      const ignoreScrollContent = ignoreBox.querySelector<HTMLElement>('.settings-ignore-scroll-content')!;
+      expect(getComputedStyle(ignoreScrollContent).paddingTop).toBe('6px');
+      expect(getComputedStyle(ignoreScrollContent).paddingLeft).toBe('6px');
       const ignoreContent = document.querySelector<HTMLElement>('.settings-content')!;
-      expect(getComputedStyle(ignoreContent).paddingBottom).toBe('20px');
+      expect(getComputedStyle(ignoreContent).paddingBottom).toBe('18px');
 
       const resetFooter = typesCard.querySelector<HTMLElement>('.settings-rule-footer')!;
       expect(resetFooter.closest('.settings-ignore-box')).toBeNull();
@@ -1221,13 +1237,20 @@ describe('Settings', () => {
       const ruleRowBtn = typesCard.querySelector<HTMLButtonElement>('.settings-rule-row-btn[data-rule-value="com.agilebits.onepassword"]')!;
       expect(getComputedStyle(ruleRowBtn).flexGrow).toBe('1');
       expect(getComputedStyle(ruleRowBtn).width).toBe('100%');
+      expect(getComputedStyle(ruleRowBtn).minHeight).toBe('28px');
+      expect(getComputedStyle(ruleRowBtn).borderRadius).toBe('6px');
+      const ruleCode = ruleRowBtn.querySelector<HTMLElement>('.settings-rule-code')!;
+      expect(getComputedStyle(ruleCode).fontSize).toBe('12.5px');
+      const unselectedRuleWeight = getComputedStyle(ruleCode).fontWeight;
+      expect(unselectedRuleWeight).toBe('400');
 
-      // 1st click selects and highlights the entire row (accent blue, resilient to hover cascade, neutral when unfocused).
+      // 1st click selects and highlights the entire row (accent blue, resilient to hover cascade, neutral when unfocused) without shifting font weight.
       fireEvent.click(ruleRowBtn);
       expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
       expect(ruleRowBtn.getAttribute('aria-pressed')).toBe('true');
       expect(toolbarButtons[1].disabled).toBe(false);
       expect(getComputedStyle(ruleRowBtn).backgroundColor).toBe('rgb(41, 136, 245)');
+      expect(getComputedStyle(ruleCode).fontWeight).toBe(unselectedRuleWeight);
       ruleRowBtn.dataset.hovered = 'true';
       expect(getComputedStyle(ruleRowBtn).backgroundColor).toBe('rgb(41, 136, 245)');
       delete ruleRowBtn.dataset.hovered;
@@ -1238,6 +1261,7 @@ describe('Settings', () => {
       const prevFocused = settingsShell.dataset.windowFocused;
       settingsShell.dataset.windowFocused = 'false';
       expect(getComputedStyle(ruleRowBtn).backgroundColor).not.toBe('rgb(41, 136, 245)');
+      expect(getComputedStyle(ruleCode).fontWeight).toBe(unselectedRuleWeight);
       if (prevFocused === undefined) delete settingsShell.dataset.windowFocused;
       else settingsShell.dataset.windowFocused = prevFocused;
 
@@ -1246,7 +1270,7 @@ describe('Settings', () => {
       expect(ruleRowBtn.getAttribute('data-selected')).toBeNull();
       expect(toolbarButtons[1].disabled).toBe(true);
 
-      // Clicking a row again deselects it; real browser double-click (detail=1 -> detail=2 -> dblclick) and F2 enter inline edit; clicking + scrolls to top.
+      // Clicking a row again deselects it; double-click and F2 never enter inline edit; clicking + scrolls to top.
       fireEvent.click(ruleRowBtn);
       expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
       expect(toolbarButtons[1].disabled).toBe(false);
@@ -1254,22 +1278,15 @@ describe('Settings', () => {
       expect(ruleRowBtn.getAttribute('data-selected')).toBeNull();
       expect(ruleRowBtn.getAttribute('aria-pressed')).toBe('false');
       expect(toolbarButtons[1].disabled).toBe(true);
-      expect(within(typesCard).queryByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeNull();
 
-      // Real browser double-click sequence: 2nd click (detail=2) does not toggle off before dblclick enters inline edit.
+      // Rapid clicks toggle selection normally and double-click / F2 do not spawn an inline editor.
       fireEvent.click(ruleRowBtn, { detail: 1 });
       expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
       fireEvent.click(ruleRowBtn, { detail: 2 });
-      expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
+      expect(ruleRowBtn.getAttribute('data-selected')).toBeNull();
       fireEvent.doubleClick(ruleRowBtn);
-      expect(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeTruthy();
-      fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' }), { key: 'Escape' });
-
-      // F2 keyboard shortcut enters inline edit cleanly on the remounted row button.
-      const remountedRowBtn = typesCard.querySelector<HTMLButtonElement>('.settings-rule-row-btn[data-rule-value="com.agilebits.onepassword"]')!;
-      fireEvent.keyDown(remountedRowBtn, { key: 'F2' });
-      expect(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeTruthy();
-      fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' }), { key: 'Escape' });
+      fireEvent.keyDown(ruleRowBtn, { key: 'F2' });
+      expect(within(typesCard).queryByRole('textbox')).toBeNull();
 
       // Opening the top composer via + resets scrollTop to 0 so the input is always visible.
       ignoreScroll.scrollTop = 120;
@@ -1279,7 +1296,7 @@ describe('Settings', () => {
 
       // Storage Disk Usage bar height (12px), pre-line help tooltip, and 3-column location rows.
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-content')!).paddingBottom).toBe('24px');
+      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-content')!).paddingBottom).toBe('18px');
       const usageBar = document.querySelector<HTMLElement>('.storage-usage-bar')!;
       expect(getComputedStyle(usageBar).height).toBe('12px');
       const usageTipBtn = within(screen.getByRole('region', { name: 'Disk Usage' })).getByRole('button', { name: /Text: plain\/rich text/ });
@@ -1400,9 +1417,9 @@ describe('Settings', () => {
       expect(getComputedStyle(control).display).toBe('flex');
       expect(getComputedStyle(control).alignItems).toBe('center');
       expect(getComputedStyle(control).columnGap || getComputedStyle(control).gap).toBe('10px');
-      expect(getComputedStyle(control).width).toBe('188px');
+      expect(getComputedStyle(control).width).toBe('180px');
       expect(getComputedStyle(control).justifySelf).toBe('center');
-      expect(getComputedStyle(slider).width).toBe('144px');
+      expect(getComputedStyle(slider).width).toBe('136px');
       expect(getComputedStyle(slider).height).toBe('16px');
       expect(getComputedStyle(valueLabel).width).toBe('34px');
       expect(getComputedStyle(valueLabel).textAlign).toBe('right');

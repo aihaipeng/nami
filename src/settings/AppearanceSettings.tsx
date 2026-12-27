@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Contrast, EyeOff, Minus, Moon, Plus, Sun } from 'lucide-react';
+import { Contrast, Minus, Moon, Plus, Sun } from 'lucide-react';
 import type { ViewProps } from '../App';
 import {
   DEFAULT_WALLPAPER_OPACITY,
@@ -30,55 +30,6 @@ import { ThemeCardArt, themeCardInkColor } from './ThemeCardArt';
 import { WallpaperImportDialog } from './WallpaperImportDialog';
 
 const IMAGE_HEIGHT_PRESETS = [32, 40, 50, 64, 80, 100, 120, 150, 200] as const;
-
-function MenuBarIconGlyph({ icon }: { icon: MenuBarIcon }) {
-  if (icon === 'hidden') {
-    return <EyeOff className="menu-bar-icon-glyph menu-bar-icon-glyph-muted" aria-hidden="true" />;
-  }
-  if (icon === 'shell') {
-    return (
-      <svg
-        className="menu-bar-icon-glyph"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path
-          strokeWidth={1.55}
-          d="M2.82 12.30 C2.15 11.20 1.94 10.09 2.71 9.24 C3.48 8.38 4.10 7.85 5.30 8.38 C5.16 7.07 5.66 6.19 6.71 5.72 C7.76 5.26 8.67 5.19 9.57 6.16 C9.99 4.91 10.85 4.40 12.00 4.40 C13.15 4.40 14.01 4.91 14.43 6.16 C15.33 5.19 16.24 5.26 17.29 5.72 C18.34 6.19 18.84 7.07 18.70 8.38 C19.90 7.85 20.52 8.38 21.29 9.24 C22.06 10.09 21.85 11.20 21.18 12.30 C20.2 14.3 17.5 16.4 15.1 17.3 C15.5 17.9 15.4 18.6 14.8 18.9 C13.9 19.3 13.0 19.7 12.0 19.7 C11.0 19.7 10.1 19.3 9.2 18.9 C8.6 18.6 8.5 17.9 8.9 17.3 C6.5 16.4 3.8 14.3 2.82 12.30 Z"
-        />
-        <path strokeWidth={0.92} d="M6.09 9.47 L10.62 15.70" />
-        <path strokeWidth={0.92} d="M9.85 7.48 L11.51 15.30" />
-        <path strokeWidth={0.92} d="M14.15 7.48 L12.49 15.30" />
-        <path strokeWidth={0.92} d="M17.91 9.47 L13.38 15.70" />
-      </svg>
-    );
-  }
-  if (icon === 'fin') {
-    return (
-      <svg
-        className="menu-bar-icon-glyph"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.85}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M14.1 2.4 C12.8 5.2 10.4 6.2 7.8 7.8 C4.8 9.6 3.2 13.0 2.8 17.8 C5.2 15.2 7.8 14.8 10.2 13.8 C11.7 13.2 12.5 12.0 13.1 10.6 C13.2 13.0 14.4 15.1 16.4 16.7 C17.8 17.8 18.7 19.3 19.1 21.4 C20.7 18.6 20.9 14.6 19.5 11.4 C18.5 9.1 16.6 7.5 16.1 5.4 C15.8 4.2 16.1 3.2 16.7 2.4" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="menu-bar-icon-glyph" viewBox="-8 2 118 96" fill="currentColor" aria-hidden="true">
-      <path d="M-2 92 C11 78 14 47 20 27 C26 7 49 1 56 23 L71 67 C78 46 74 16 104 8 C91 22 88 53 82 73 C76 93 53 99 46 77 L31 33 C24 54 28 84 -2 92 Z" />
-    </svg>
-  );
-}
 
 function useResolvedDark(appearance: AppearanceMode | undefined): boolean {
   const [systemDark, setSystemDark] = useState(() => (
@@ -148,7 +99,6 @@ export function AppearanceSettings({
   const [localOpacity, setLocalOpacity] = useState(savedOpacity);
   const opacityInputRef = useRef<HTMLInputElement>(null);
   const appearanceRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const menuBarRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const galleryRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const dirtyOpacityRef = useRef<number | null>(null);
   const previewRafRef = useRef(0);
@@ -241,17 +191,8 @@ export function AppearanceSettings({
     { mode: 'system' as const, label: t('appearanceSystem'), icon: <Contrast aria-hidden="true" /> },
   ]), [t]);
 
-  const menuBarIconItems = useMemo(() => ([
-    { icon: 'default' as const, label: t('menuBarIconDefault') },
-    { icon: 'shell' as const, label: t('menuBarIconShell') },
-    { icon: 'fin' as const, label: t('menuBarIconFin') },
-    { icon: 'hidden' as const, label: t('menuBarIconHidden') },
-  ]), [t]);
-
   const appearanceIndex = Math.max(0, appearanceOptions.findIndex((option) => option.mode === (snapshot.appearance ?? 'system')));
-  const menuBarIndex = Math.max(0, menuBarIconItems.findIndex((option) => option.icon === activeMenuBarIcon));
   const appearanceGlide = useSegmentedGlide(appearanceIndex);
-  const menuBarGlide = useSegmentedGlide(menuBarIndex);
 
   const isWindows = snapshot.capabilities.platform === 'windows';
   const showRecentCopyRow = snapshot.capabilities.menuBarRecentCopy ?? !isWindows;
@@ -298,60 +239,14 @@ export function AppearanceSettings({
     if (snapshot.storageError) {
       return <span className="settings-badge">{t('storageUnavailable')}</span>;
     }
-    if (isWindows) {
-      return <input
-        id="show-in-menu-bar"
-        type="checkbox"
-        className="settings-checkbox"
-        checked={snapshot.showInMenuBar}
-        aria-disabled={savingMenuBar || undefined}
-        onChange={(event) => void saveMenuBarIcon(event.target.checked ? 'default' : 'hidden')}
-      />;
-    }
-    return (
-      <div
-        id="show-in-menu-bar"
-        className="settings-segmented settings-menubar-segmented"
-        data-sliding="true"
-        role="radiogroup"
-        aria-label={showInMenuBarLabel}
-        style={{ '--seg-count': String(menuBarIconItems.length), '--seg-index': String(menuBarIndex) } as CSSProperties}
-      >
-        <span className="settings-segmented-thumb" aria-hidden="true">
-          <span
-            key={menuBarGlide}
-            className={menuBarGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
-          />
-        </span>
-        {menuBarIconItems.map((option, index) => {
-          const selected = activeMenuBarIcon === option.icon;
-          return (
-            <button
-              key={option.icon}
-              ref={(node) => { menuBarRefs.current[index] = node; }}
-              type="button"
-              role="radio"
-              className="settings-segmented-btn"
-              data-menu-bar-icon={option.icon}
-              aria-checked={selected}
-              aria-label={option.label}
-              tabIndex={selected ? 0 : -1}
-              disabled={savingMenuBar}
-              onClick={() => void saveMenuBarIcon(option.icon)}
-              onKeyDown={(event) => handleRadioArrows(
-                event,
-                index,
-                menuBarIconItems.length,
-                menuBarRefs.current,
-                (nextIndex) => { void saveMenuBarIcon(menuBarIconItems[nextIndex].icon); },
-              )}
-            >
-              <MenuBarIconGlyph icon={option.icon} />
-            </button>
-          );
-        })}
-      </div>
-    );
+    return <input
+      id="show-in-menu-bar"
+      type="checkbox"
+      className="settings-checkbox"
+      checked={snapshot.showInMenuBar}
+      aria-disabled={savingMenuBar || undefined}
+      onChange={(event) => void saveMenuBarIcon(event.target.checked ? 'default' : 'hidden')}
+    />;
   }
 
   function renderShowRecentCopyInMenuBarControl() {
@@ -674,7 +569,7 @@ export function AppearanceSettings({
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="appearance.showInMenuBar">
           <SettingsField
-            htmlFor={isWindows && showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
+            htmlFor={showInMenuBarInteractive ? 'show-in-menu-bar' : undefined}
             label={showInMenuBarLabel}
           >
             {renderShowInMenuBarControl()}

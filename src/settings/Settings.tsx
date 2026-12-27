@@ -72,26 +72,27 @@ export type SettingsPage =
   | 'about';
 
 export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
-  general: 571,
-  appearance: 832,
-  clipboard: 818,
-  ignore: 560,
-  translation: 570,
-  data: 487,
-  about: 500,
+  general: 510,
+  appearance: 741,
+  clipboard: 729,
+  ignore: 504,
+  translation: 513,
+  data: 460,
+  about: 470,
 };
 
 // Mirrors Rust `windows_common::settings_initial_height_for_page` on Windows:
 // deducts the 38px virtual titlebar (Windows uses the native OS caption bar),
-// macOS-only System Permissions on General (-55px), and Recent Copy on Appearance (-40px).
+// omits macOS-only System Permissions on General, omits Recent Copy on Appearance (-36px),
+// and clamps short tabs to the 460px minimum window height.
 export const WINDOWS_SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
-  general: 478,
-  appearance: 754,
-  clipboard: 780,
-  ignore: 522,
-  translation: 532,
-  data: 449,
-  about: 462,
+  general: 460,
+  appearance: 667,
+  clipboard: 691,
+  ignore: 466,
+  translation: 475,
+  data: 460,
+  about: 460,
 };
 
 function settingsHeightForPage(page: SettingsPage, platform: string): number {

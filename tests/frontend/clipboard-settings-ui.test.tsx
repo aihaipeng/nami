@@ -520,7 +520,12 @@ describe('clipboard privacy, retention and behavior', () => {
   it('separates Clipboard behavior/capture from Ignore segmented panels and Storage pages cleanly', async () => {
     await openSettings();
     expect(screen.queryByRole('tablist')).toBeNull();
-    for (const name of ['Window & Search', 'Paste & Actions', 'Preview Details', 'Capture Rules']) {
+    const sectionHeadings = Array.from(
+      document.querySelectorAll<HTMLElement>('.clipboard-settings > section .settings-section-heading h2'),
+      (el) => el.textContent,
+    );
+    expect(sectionHeadings).toEqual(['Window & Search', 'Capture Rules', 'Paste & Actions', 'Preview Details']);
+    for (const name of ['Window & Search', 'Capture Rules', 'Paste & Actions', 'Preview Details']) {
       expect(screen.getByRole('region', { name })).toBeTruthy();
     }
     expect(screen.queryByRole('region', { name: 'Ignore Rules' })).toBeNull();
@@ -955,17 +960,6 @@ describe('clipboard privacy, retention and behavior', () => {
         regexps.push(value);
         return [...regexps];
       }
-      if (name === 'clipboard_ignored_regex_update') {
-        const { oldPattern, newPattern } = args as { oldPattern: string; newPattern: string };
-        if (newPattern === '[invalid') throw 'clipboard_invalid_regex';
-        const index = regexps.indexOf(oldPattern);
-        if (index >= 0) {
-          const dupIndex = regexps.findIndex((existing, i) => i !== index && existing === newPattern);
-          if (dupIndex >= 0) regexps.splice(index, 1);
-          else regexps[index] = newPattern;
-        }
-        return [...regexps];
-      }
       if (name === 'clipboard_ignored_regex_remove') {
         const { pattern, patterns } = args as { pattern?: string; patterns?: string[] };
         const removeSet = new Set(patterns ?? (pattern ? [pattern] : []));
@@ -1029,26 +1023,15 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(addedRegexRow.getAttribute('data-selected')).toBe('true');
     expect(document.activeElement).toBe(addedRegexRow);
 
-    // Clicking the already-selected row toggles it off; double-clicking enters inline edit mode.
+    // Clicking the already-selected row toggles it off; double-clicking does not enter inline edit mode.
     fireEvent.click(addedRegexRow);
     expect(addedRegexRow.getAttribute('data-selected')).toBeNull();
     expect(removeRegex.disabled).toBe(true);
     fireEvent.doubleClick(addedRegexRow);
-    const editRegexInput = within(regexCard).getByRole<HTMLInputElement>('textbox', { name: 'Edit ^sk-[0-9]+$' });
-    fireEvent.change(editRegexInput, { target: { value: '[invalid' } });
-    fireEvent.submit(editRegexInput.closest('form')!);
-    await waitFor(() => expect(editRegexInput.getAttribute('aria-invalid')).toBe('true'));
-    expect(screen.getAllByRole('alert').at(-1)?.textContent).toBe('Enter a valid regular expression.');
-    fireEvent.change(editRegexInput, { target: { value: '^tok-[a-z]+$' } });
-    fireEvent.submit(editRegexInput.closest('form')!);
-    const updatedRegexRow = (await within(regexCard).findByText('^tok-[a-z]+$')).closest('button')!;
-    expect(calls('clipboard_ignored_regex_update').at(-1)?.[1]).toEqual({
-      oldPattern: '^sk-[0-9]+$',
-      newPattern: '^tok-[a-z]+$',
-    });
-    expect(updatedRegexRow.getAttribute('data-selected')).toBe('true');
+    expect(within(regexCard).queryByRole('textbox')).toBeNull();
+    expect(calls('clipboard_ignored_regex_update')).toHaveLength(0);
 
-    // Drag-region mousedown while editing/adding triggers blur-save.
+    // Drag-region mousedown while adding triggers blur-save.
     fireEvent.click(addRegex);
     const titlebarRegexInput = within(regexCard).getByRole<HTMLInputElement>('textbox', { name: 'Text Regex' });
     fireEvent.change(titlebarRegexInput, { target: { value: '^drag-[0-9]+$' } });
@@ -1058,26 +1041,26 @@ describe('clipboard privacy, retention and behavior', () => {
 
     // Escape clears multi-selection; ArrowDown/ArrowUp moves selection & focus; Backspace/Delete removes all selected items (even when focused on an unselected row); toolbar minus batch-deletes and restores focus.
     const dragRow = (await within(regexCard).findByText('^drag-[0-9]+$')).closest('button')!;
-    const tokRow = (await within(regexCard).findByText('^tok-[a-z]+$')).closest('button')!;
-    fireEvent.click(tokRow);
+    const skRow = (await within(regexCard).findByText('^sk-[0-9]+$')).closest('button')!;
+    fireEvent.click(skRow);
     fireEvent.click(dragRow);
-    expect(tokRow.getAttribute('data-selected')).toBe('true');
+    expect(skRow.getAttribute('data-selected')).toBe('true');
     expect(dragRow.getAttribute('data-selected')).toBe('true');
     // Escape clears multi-selection cleanly.
     fireEvent.keyDown(dragRow, { key: 'Escape' });
-    expect(tokRow.getAttribute('data-selected')).toBeNull();
+    expect(skRow.getAttribute('data-selected')).toBeNull();
     expect(dragRow.getAttribute('data-selected')).toBeNull();
     expect(removeRegex.disabled).toBe(true);
 
-    // Select tokRow, toggle dragRow on then off (focus remains on unselected dragRow), press Backspace -> deletes selected tokRow while focus stays on dragRow.
-    fireEvent.click(tokRow);
+    // Select skRow, toggle dragRow on then off (focus remains on unselected dragRow), press Backspace -> deletes selected skRow while focus stays on dragRow.
+    fireEvent.click(skRow);
     fireEvent.click(dragRow);
     fireEvent.click(dragRow);
     dragRow.focus();
-    expect(tokRow.getAttribute('data-selected')).toBe('true');
+    expect(skRow.getAttribute('data-selected')).toBe('true');
     expect(dragRow.getAttribute('data-selected')).toBeNull();
     fireEvent.keyDown(dragRow, { key: 'Backspace' });
-    await waitFor(() => expect(within(regexCard).queryByText('^tok-[a-z]+$')).toBeNull());
+    await waitFor(() => expect(within(regexCard).queryByText('^sk-[0-9]+$')).toBeNull());
     expect(within(regexCard).getByText('^drag-[0-9]+$')).toBeTruthy();
 
     // Add a second rule back, verify ArrowDown/ArrowUp, then multi-select both and batch-delete via toolbar minus (restoring focus to + even when focus was on a deleted row).
@@ -1167,7 +1150,7 @@ describe('clipboard privacy, retention and behavior', () => {
     });
   });
 
-  it('edits pre-populated pasteboard types inline and restores defaults including Universal Clipboard without Ignore Sensitive Credentials', async () => {
+  it('multi-selects, batch-removes, and restores pre-populated pasteboard types including Universal Clipboard without Ignore Sensitive Credentials', async () => {
     const invoke = bridge.invoke.getMockImplementation()!;
     const defaultTypes = [
       'Pasteboard generator type',
@@ -1181,11 +1164,6 @@ describe('clipboard privacy, retention and behavior', () => {
     bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
         return { excludedApps, ignoredPasteboardTypes: [...types], ignoredRegexps: [], pasteAsPlainText: false };
-      }
-      if (name === 'clipboard_ignored_type_update') {
-        const { oldPasteboardType, newPasteboardType } = args as { oldPasteboardType: string; newPasteboardType: string };
-        types = types.map((entry) => entry === oldPasteboardType ? newPasteboardType : entry);
-        return [...types];
       }
       if (name === 'clipboard_ignored_type_add') {
         const { pasteboardType } = args as { pasteboardType: string };
@@ -1217,12 +1195,11 @@ describe('clipboard privacy, retention and behavior', () => {
     const resetBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
     expect(resetBtn.disabled).toBe(true);
 
-    // 1st click selects; 2nd click deselects; consecutive clicks multi-select; double-click edits inline without a Save button.
+    // 1st click selects; 2nd click deselects; consecutive clicks multi-select; double-click does not open an inline editor.
     const onePasswordRow = screen.getByText('com.agilebits.onepassword').closest('button')!;
     const generatorRow = screen.getByText('Pasteboard generator type').closest('button')!;
     fireEvent.click(onePasswordRow);
     expect(onePasswordRow.getAttribute('data-selected')).toBe('true');
-    expect(screen.queryByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeNull();
     fireEvent.click(generatorRow);
     expect(onePasswordRow.getAttribute('data-selected')).toBe('true');
     expect(generatorRow.getAttribute('data-selected')).toBe('true');
@@ -1233,18 +1210,10 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(generatorRow.getAttribute('data-selected')).toBeNull();
 
     fireEvent.doubleClick(onePasswordRow);
-    const editInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
-    fireEvent.change(editInput, { target: { value: 'com.custom.vault' } });
-    fireEvent.submit(editInput.closest('form')!);
-    expect(await screen.findByText('com.custom.vault')).toBeTruthy();
-    expect(calls('clipboard_ignored_type_update').at(-1)?.[1]).toEqual({
-      oldPasteboardType: 'com.agilebits.onepassword',
-      newPasteboardType: 'com.custom.vault',
-    });
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(calls('clipboard_ignored_type_update')).toHaveLength(0);
 
     // Multi-selecting two pasteboard types and clicking toolbar minus removes both in one atomic IPC call; restoring defaults brings all 6 back.
-    fireEvent.click(screen.getByText('com.custom.vault').closest('button')!);
     fireEvent.click(screen.getByText('com.apple.is-remote-clipboard').closest('button')!);
     fireEvent.click(screen.getByText('net.antelle.keeweb').closest('button')!);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Selected Pasteboard Type' }));
@@ -1284,6 +1253,35 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Couldn’t restore defaults. Previous settings were kept.'));
     fireEvent.blur(openTypeInput);
     expect(await screen.findByText('org.example.KeepAfterFailedReset')).toBeTruthy();
+
+    // Pressing Escape while an Enter-triggered add is in flight does not dismiss early or leak focus to a later cancel.
+    let resolvePendingTypeAdd!: (next: string[]) => void;
+    const prevBeforePendingAdd = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_ignored_type_add') {
+        return new Promise<string[]>((resolve) => {
+          resolvePendingTypeAdd = resolve;
+        });
+      }
+      return prevBeforePendingAdd(name, args);
+    });
+    const addTypeButton = screen.getByRole('button', { name: 'Add Pasteboard Type' });
+    fireEvent.click(addTypeButton);
+    const pendingInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Pasteboard Types' });
+    fireEvent.change(pendingInput, { target: { value: 'org.example.InFlightType' } });
+    fireEvent.submit(pendingInput.closest('form')!);
+    fireEvent.keyDown(pendingInput, { key: 'Escape' });
+    // Composer stays mounted while the add IPC is still in flight.
+    expect(screen.getByRole('textbox', { name: 'Pasteboard Types' })).toBe(pendingInput);
+    resolvePendingTypeAdd(['org.example.InFlightType']);
+    const inFlightRow = (await screen.findByText('org.example.InFlightType')).closest('button')!;
+    await waitFor(() => expect(document.activeElement).toBe(inFlightRow));
+    // Reopening and immediately cancelling returns focus to the '+' button cleanly.
+    fireEvent.click(addTypeButton);
+    const nextInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Pasteboard Types' });
+    fireEvent.keyDown(nextInput, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Pasteboard Types' })).toBeNull());
+    expect(document.activeElement).toBe(addTypeButton);
 
     fireEvent.click(resetBtnAfterSwitch);
     await waitFor(() => expect(calls('clipboard_ignored_types_reset')).toHaveLength(2));
@@ -1563,16 +1561,16 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(calls('records_cleanup_apply')).toHaveLength(0);
     fireEvent.click(within(blockedDialog).getByRole('button', { name: 'Cancel' }));
 
-    // Ignore rule inline edit under Ignore -> Pasteboard Types.
+    // Ignore rule composer commit when clicking a sibling row under Ignore -> Pasteboard Types.
     let pasteboardTypes = ['com.agilebits.onepassword', 'com.typeit4me.clipping'];
     const clipPrevInvoke = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation((name: string, args?: unknown) => {
       if (name === 'clipboard_options_get') {
         return Promise.resolve({ excludedApps: [], ignoredPasteboardTypes: [...pasteboardTypes], ignoredRegexps: [], pasteAsPlainText: false });
       }
-      if (name === 'clipboard_ignored_type_update') {
-        const { oldPasteboardType, newPasteboardType } = args as { oldPasteboardType: string; newPasteboardType: string };
-        pasteboardTypes = pasteboardTypes.map((entry) => entry === oldPasteboardType ? newPasteboardType : entry);
+      if (name === 'clipboard_ignored_type_add') {
+        const { pasteboardType } = args as { pasteboardType: string };
+        if (!pasteboardTypes.includes(pasteboardType)) pasteboardTypes = [...pasteboardTypes, pasteboardType];
         return Promise.resolve([...pasteboardTypes]);
       }
       return clipPrevInvoke(name, args);
@@ -1580,35 +1578,21 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     const tabs = await screen.findByRole('tablist', { name: 'Ignore' });
     fireEvent.click(within(tabs).getByRole('tab', { name: 'Pasteboard Types' }));
-    const typeChip = (await screen.findByText('com.agilebits.onepassword')).closest('button')!;
-    fireEvent.doubleClick(typeChip);
-    const chipEditor = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
-    fireEvent.change(chipEditor, { target: { value: 'com.agilebits.onepassword7' } });
+    await screen.findByText('com.agilebits.onepassword');
     fireEvent.click(screen.getByRole('button', { name: 'Add Pasteboard Type' }));
     const typeComposerInput = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Pasteboard Types' });
-    fireEvent.blur(chipEditor, { relatedTarget: typeComposerInput });
-    await waitFor(() => expect(screen.getByText('com.agilebits.onepassword7')).toBeTruthy());
-    expect(document.activeElement).toBe(typeComposerInput);
-
-    // Double-click enters inline edit; clicking another row saves previous edit and toggles selection on the clicked row.
-    const row7 = screen.getByText('com.agilebits.onepassword7').closest('button')!;
-    fireEvent.doubleClick(row7);
-    const chipEditorA = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword7' });
-    fireEvent.change(chipEditorA, { target: { value: 'com.agilebits.onepassword9' } });
+    fireEvent.change(typeComposerInput, { target: { value: 'com.agilebits.onepassword7' } });
     const siblingRowB = screen.getByText('com.typeit4me.clipping').closest('button')!;
     const downB = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
     siblingRowB.dispatchEvent(downB);
     expect(downB.defaultPrevented).toBe(true);
-    // Clicking another row while editing saves previous edit and selects (does NOT immediately edit) the clicked row.
+    // Clicking a row while adding commits the composer and selects the clicked row.
     fireEvent.click(siblingRowB);
-    await waitFor(() => expect(screen.getByText('com.agilebits.onepassword9')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('com.agilebits.onepassword7')).toBeTruthy());
     expect(siblingRowB.getAttribute('data-selected')).toBe('true');
-    expect(screen.queryByRole('textbox', { name: 'Edit com.typeit4me.clipping' })).toBeNull();
-    // Clicking the now-selected row deselects it; double-clicking enters edit mode.
-    fireEvent.click(siblingRowB);
-    expect(siblingRowB.getAttribute('data-selected')).toBeNull();
+    // Double-clicking a rule row does not enter inline edit mode.
     fireEvent.doubleClick(siblingRowB);
-    expect(await screen.findByRole('textbox', { name: 'Edit com.typeit4me.clipping' })).toBeTruthy();
+    expect(screen.queryByRole('textbox')).toBeNull();
     bridge.invoke.mockImplementation(clipPrevInvoke);
   });
 

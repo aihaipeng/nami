@@ -1093,11 +1093,9 @@ fn main() {
             clipboard_preferences::clipboard_excluded_app_pick,
             clipboard_preferences::clipboard_excluded_app_remove,
             clipboard_preferences::clipboard_ignored_type_add,
-            clipboard_preferences::clipboard_ignored_type_update,
             clipboard_preferences::clipboard_ignored_type_remove,
             clipboard_preferences::clipboard_ignored_types_reset,
             clipboard_preferences::clipboard_ignored_regex_add,
-            clipboard_preferences::clipboard_ignored_regex_update,
             clipboard_preferences::clipboard_ignored_regex_remove,
             clipboard_preferences::clipboard_behavior_set,
             clipboard_preferences::clipboard_link_preview_set,
@@ -1563,9 +1561,7 @@ fn main() {
                 });
             let startup_icon = *nami::lock_or_recover(&app.state::<AppState>().menu_bar_icon);
             #[cfg(target_os = "macos")]
-            let tray = tray
-                .icon(tray_menu::icon_image(startup_icon))
-                .icon_as_template(true);
+            let tray = tray.icon(tray_menu::icon_image()).icon_as_template(true);
             // Cross-platform: Windows builds the tray with a DPI-exact boxed small icon
             // rather than letting Shell downscale the 32x32 `default_window_icon`.
             #[cfg(target_os = "windows")]
@@ -1792,10 +1788,22 @@ mod shortcut_tests {
         database.preference_set("show_in_menu_bar", "true").unwrap();
         drop(database);
 
-        let database = database::HistoryDatabase::open(&path).unwrap();
+        let mut database = database::HistoryDatabase::open(&path).unwrap();
         assert!(parse_show_in_menu_bar(
             database.preference("show_in_menu_bar").unwrap().as_deref()
         ));
+
+        for legacy in ["shell", "fin"] {
+            database.preference_set("show_in_menu_bar", legacy).unwrap();
+            drop(database);
+            database = database::HistoryDatabase::open(&path).unwrap();
+            assert_eq!(
+                model::MenuBarIcon::parse(
+                    database.preference("show_in_menu_bar").unwrap().as_deref()
+                ),
+                model::MenuBarIcon::Default
+            );
+        }
         drop(database);
         std::fs::remove_dir_all(directory).unwrap();
     }

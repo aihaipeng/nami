@@ -81,8 +81,6 @@ pub enum MenuBarIcon {
     #[default]
     Hidden,
     Default,
-    Shell,
-    Fin,
 }
 
 impl MenuBarIcon {
@@ -90,8 +88,6 @@ impl MenuBarIcon {
         match self {
             Self::Hidden => "hidden",
             Self::Default => "default",
-            Self::Shell => "shell",
-            Self::Fin => "fin",
         }
     }
 
@@ -101,9 +97,9 @@ impl MenuBarIcon {
 
     pub fn parse(value: Option<&str>) -> Self {
         match value {
-            Some("true" | "default") => Self::Default,
-            Some("shell") => Self::Shell,
-            Some("fin") => Self::Fin,
+            // Map retired icon variants (`shell`, `fin`) to `Default` so existing users keep
+            // the menu bar icon visible after upgrading.
+            Some("true" | "default" | "shell" | "fin") => Self::Default,
             _ => Self::Hidden,
         }
     }
@@ -1723,16 +1719,30 @@ mod tests {
         assert_eq!(MenuBarIcon::parse(Some("invalid")), MenuBarIcon::Hidden);
         assert_eq!(MenuBarIcon::parse(Some("false")), MenuBarIcon::Hidden);
         assert_eq!(MenuBarIcon::parse(Some("hidden")), MenuBarIcon::Hidden);
-        assert_eq!(MenuBarIcon::parse(Some("shell")), MenuBarIcon::Shell);
-        assert_eq!(MenuBarIcon::parse(Some("fin")), MenuBarIcon::Fin);
+        assert_eq!(MenuBarIcon::parse(Some("shell")), MenuBarIcon::Default);
+        assert_eq!(MenuBarIcon::parse(Some("fin")), MenuBarIcon::Default);
         assert_eq!(MenuBarIcon::Hidden.as_str(), "hidden");
         assert_eq!(MenuBarIcon::Default.as_str(), "default");
-        assert_eq!(MenuBarIcon::Shell.as_str(), "shell");
-        assert_eq!(MenuBarIcon::Fin.as_str(), "fin");
         assert!(!MenuBarIcon::Hidden.is_visible());
         assert!(MenuBarIcon::Default.is_visible());
-        assert!(MenuBarIcon::Shell.is_visible());
-        assert!(MenuBarIcon::Fin.is_visible());
+        assert_eq!(
+            serde_json::to_string(&MenuBarIcon::Hidden).unwrap(),
+            "\"hidden\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MenuBarIcon::Default).unwrap(),
+            "\"default\""
+        );
+        assert_eq!(
+            serde_json::from_str::<MenuBarIcon>("\"hidden\"").unwrap(),
+            MenuBarIcon::Hidden
+        );
+        assert_eq!(
+            serde_json::from_str::<MenuBarIcon>("\"default\"").unwrap(),
+            MenuBarIcon::Default
+        );
+        assert!(serde_json::from_str::<MenuBarIcon>("\"shell\"").is_err());
+        assert!(serde_json::from_str::<MenuBarIcon>("\"fin\"").is_err());
     }
 
     #[test]

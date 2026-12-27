@@ -232,7 +232,6 @@ function IgnoreRulePanel({
   resetDisabled,
   placeholder,
   items,
-  editLabel,
   open,
   onOpenChange,
   draft,
@@ -244,7 +243,6 @@ function IgnoreRulePanel({
   useOverlayScrollbar,
   scrollLabel,
   onSubmit,
-  onEdit,
   onRemove,
   onReset,
 }: {
@@ -258,7 +256,6 @@ function IgnoreRulePanel({
   resetDisabled?: boolean;
   placeholder: string;
   items: string[];
-  editLabel: (value: string) => string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   draft: string;
@@ -270,22 +267,18 @@ function IgnoreRulePanel({
   useOverlayScrollbar: boolean;
   scrollLabel: string;
   onSubmit: () => Promise<string | null>;
-  onEdit: (oldValue: string, nextValue: string) => Promise<string | null>;
   onRemove: (values: string[]) => Promise<boolean>;
   onReset?: () => Promise<boolean>;
 }) {
   const scrollId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const editInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollContentRef = useRef<HTMLDivElement>(null);
-  const restoreEditFocus = useRef<string | null>(null);
+  const restoreFocusTarget = useRef<string | null>(null);
   const inFlightAdd = useRef<Promise<boolean> | null>(null);
-  const inFlightEdit = useRef<Promise<boolean> | null>(null);
   const skipAddBlurRef = useRef(false);
-  const skipEditBlurRef = useRef(false);
   const {
     selected,
     clear: clearSelection,
@@ -293,14 +286,6 @@ function IgnoreRulePanel({
     selectOnly,
     pruneRemoved,
   } = useIgnoreMultiSelect(items);
-  const [editing, setEditing] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
-
-  function cancelEdit() {
-    onClearInvalid();
-    setEditing(null);
-    setEditDraft('');
-  }
 
   function focusRuleButton(targetValue: string | null) {
     const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('.settings-rule-row-btn');
@@ -316,43 +301,31 @@ function IgnoreRulePanel({
   useEffect(() => {
     if (open) {
       skipAddBlurRef.current = false;
+      restoreFocusTarget.current = null;
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
       inputRef.current?.focus({ preventScroll: true });
-    } else if (editing !== null) {
-      skipEditBlurRef.current = false;
-      editInputRef.current?.focus({ preventScroll: true });
-      editInputRef.current?.select();
-    } else if (restoreEditFocus.current) {
-      const targetValue = restoreEditFocus.current;
-      restoreEditFocus.current = null;
+    } else if (restoreFocusTarget.current) {
+      const targetValue = restoreFocusTarget.current;
+      restoreFocusTarget.current = null;
       focusRuleButton(targetValue);
     }
-  }, [open, editing]);
+  }, [open]);
 
   useEffect(() => {
-    if (editing !== null && !items.includes(editing)) {
-      setEditing(null);
-      setEditDraft('');
-    }
-  }, [items, editing]);
-
-  useEffect(() => {
-    if (!open && editing === null) return;
+    if (!open) return;
     const onMouseDownCapture = (event: MouseEvent) => {
       if (!isDragRegionEvent(event)) return;
-      if (open && document.activeElement === inputRef.current) {
+      if (document.activeElement === inputRef.current) {
         inputRef.current?.blur();
-      } else if (editing !== null && document.activeElement === editInputRef.current) {
-        editInputRef.current?.blur();
       }
     };
     document.addEventListener('mousedown', onMouseDownCapture, true);
     return () => {
       document.removeEventListener('mousedown', onMouseDownCapture, true);
     };
-  }, [open, editing]);
+  }, [open]);
 
   async function saveAdd(mode: 'close' | 'keep-open' | 'enter'): Promise<boolean> {
     if (inFlightAdd.current) return inFlightAdd.current;
@@ -375,7 +348,7 @@ function IgnoreRulePanel({
       }
       if (mode === 'enter') {
         selectOnly(savedValue);
-        restoreEditFocus.current = savedValue;
+        restoreFocusTarget.current = savedValue;
       }
       onOpenChange(false);
       return true;
@@ -388,53 +361,15 @@ function IgnoreRulePanel({
     }
   }
 
-  async function saveEdit(restoreFocus = true): Promise<boolean> {
-    if (inFlightEdit.current) return inFlightEdit.current;
-    const target = editing;
-    if (target === null) return false;
-    const shouldRestoreFocus = restoreFocus && document.activeElement === editInputRef.current;
-    if (!editDraft.trim() || editDraft === target) {
-      onClearInvalid();
-      if (shouldRestoreFocus) restoreEditFocus.current = target;
-      setEditing((current) => (current === target ? null : current));
-      setEditDraft('');
-      return true;
-    }
-    let task!: Promise<boolean>;
-    task = (async () => {
-      const savedValue = await onEdit(target, editDraft);
-      if (savedValue !== null) {
-        selectOnly(savedValue);
-        if (shouldRestoreFocus) restoreEditFocus.current = savedValue;
-        setEditing((current) => (current === target ? null : current));
-        setEditDraft('');
-        return true;
-      }
-      return false;
-    })();
-    inFlightEdit.current = task;
-    try {
-      return await task;
-    } finally {
-      if (inFlightEdit.current === task) inFlightEdit.current = null;
-    }
-  }
-
-  const hasDirtyEdit = editing !== null && Boolean(editDraft.trim()) && editDraft !== editing;
-
-  const editFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
-  editFlushRef.current = () => {
-    if (inFlightEdit.current) return inFlightEdit.current.then((ok) => (ok ? 'ok' : 'blocked'));
+  const addFlushRef = useRef<() => 'ok' | 'blocked' | Promise<'ok' | 'blocked'>>(() => 'ok');
+  addFlushRef.current = () => {
     if (inFlightAdd.current) return inFlightAdd.current.then((ok) => (ok ? 'ok' : 'blocked'));
-    if (hasDirtyEdit) {
-      return saveEdit(false).then((ok) => (ok ? 'ok' : 'blocked'));
-    }
     if (open && draft.trim()) {
       return saveAdd('close').then((ok) => (ok ? 'ok' : 'blocked'));
     }
     return 'ok';
   };
-  useEffect(() => registerSettingsFlush(() => editFlushRef.current()), []);
+  useEffect(() => registerSettingsFlush(() => addFlushRef.current()), []);
 
   function removeTargets(targets: string[], trigger?: HTMLButtonElement, cancelledInput?: HTMLElement | null) {
     if (targets.length === 0) return;
@@ -452,7 +387,7 @@ function IgnoreRulePanel({
     });
   }
 
-  function runAfterPendingInlineCommit(value: string, action: () => void) {
+  function runAfterPendingAddCommit(action: () => void) {
     if (busy) return;
     if (open) {
       if (draft.trim()) {
@@ -465,14 +400,6 @@ function IgnoreRulePanel({
       skipAddBlurRef.current = true;
       onOpenChange(false);
     }
-    if (editing !== null && editing !== value && editDraft.trim() && editDraft !== editing) {
-      void saveEdit(false).then((saved) => {
-        if (!saved) return;
-        action();
-      });
-      return;
-    }
-    if (editing !== null && editing !== value) cancelEdit();
     action();
   }
 
@@ -489,7 +416,7 @@ function IgnoreRulePanel({
         if (hadOpenComposer) skipAddBlurRef.current = true;
         void onReset().then((ok) => {
           if (ok) {
-            cancelEdit();
+            onClearInvalid();
             clearSelection();
           }
         }).finally(() => {
@@ -511,7 +438,7 @@ function IgnoreRulePanel({
     useOverlayScrollbar={useOverlayScrollbar}
     scrollLabel={scrollLabel}
     onBlankMouseDown={() => {
-      if (!open && editing === null) clearSelection();
+      if (!open) clearSelection();
     }}
     addButtonRef={addButton}
     addLabel={addLabel}
@@ -527,32 +454,19 @@ function IgnoreRulePanel({
         void saveAdd('keep-open');
         return;
       }
-      if (hasDirtyEdit) {
-        void saveEdit(false).then((saved) => {
-          if (!saved) return;
-          clearSelection();
-          onOpenChange(true);
-        });
-        return;
-      }
-      cancelEdit();
+      onClearInvalid();
       clearSelection();
       onOpenChange(true);
     }}
     onRemoveClick={(trigger) => {
       if (busy || selected.size === 0) return;
       const targets = items.filter((entry) => selected.has(entry));
-      const cancelledInput = editing !== null ? editInputRef.current : (open ? inputRef.current : null);
+      const cancelledInput = open ? inputRef.current : null;
       if (open) {
         skipAddBlurRef.current = true;
         onOpenChange(false);
       }
-      if (editing !== null) {
-        skipEditBlurRef.current = true;
-        cancelEdit();
-      } else {
-        onClearInvalid();
-      }
+      onClearInvalid();
       removeTargets(targets, trigger, cancelledInput);
     }}
     footerEnd={resetButton}
@@ -588,6 +502,7 @@ function IgnoreRulePanel({
               if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
+                if (busy || inFlightAdd.current) return;
                 skipAddBlurRef.current = true;
                 onOpenChange(false);
                 addButton.current?.focus({ preventScroll: true });
@@ -602,50 +517,6 @@ function IgnoreRulePanel({
       <ul ref={listRef} className="settings-rule-list" role="list" aria-labelledby={headingId}>
         {items.map((value, index) => {
           const isSelected = selected.has(value);
-          if (editing === value) {
-            return <li className="settings-rule-row settings-rule-row-editing" key={value}>
-              <form className="settings-rule-inline-editor" onSubmit={(event) => { event.preventDefault(); void saveEdit(true); }}>
-                <input
-                  ref={editInputRef}
-                  type="text"
-                  className="settings-text-input settings-rule-edit-input"
-                  value={editDraft}
-                  disabled={!ready}
-                  readOnly={busy}
-                  spellCheck={false}
-                  autoComplete="off"
-                  aria-label={editLabel(value)}
-                  aria-invalid={invalid || undefined}
-                  onChange={(event) => { setEditDraft(event.target.value); onClearInvalid(); }}
-                  onFocus={() => { skipEditBlurRef.current = false; }}
-                  onBlur={() => {
-                    if (skipEditBlurRef.current || busy || inFlightEdit.current) return;
-                    const trimmed = editDraft.trim();
-                    if (!trimmed || editDraft === editing) {
-                      cancelEdit();
-                    } else {
-                      void saveEdit(false);
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      skipEditBlurRef.current = true;
-                      restoreEditFocus.current = value;
-                      cancelEdit();
-                    }
-                  }}
-                />
-              </form>
-            </li>;
-          }
-          const startInlineEdit = () => {
-            onClearInvalid();
-            selectOnly(value);
-            setEditing(value);
-            setEditDraft(value);
-          };
           return <li className="settings-rule-row" data-selected={isSelected ? 'true' : undefined} key={value}>
             <button
               type="button"
@@ -655,16 +526,12 @@ function IgnoreRulePanel({
               className="settings-rule-row-btn"
               disabled={!ready}
               aria-disabled={busy || undefined}
-              onMouseDown={(event) => { if (editing !== null || open) event.preventDefault(); }}
-              onClick={(event) => {
-                if (event.detail >= 2) return;
-                runAfterPendingInlineCommit(value, () => {
+              onMouseDown={(event) => { if (open) event.preventDefault(); }}
+              onClick={() => {
+                runAfterPendingAddCommit(() => {
                   onClearInvalid();
                   toggleSelected(value);
                 });
-              }}
-              onDoubleClick={() => {
-                runAfterPendingInlineCommit(value, startInlineEdit);
               }}
               onKeyDown={(event) => {
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -674,11 +541,6 @@ function IgnoreRulePanel({
                   const nextValue = items[nextIndex];
                   selectOnly(nextValue);
                   focusRuleButton(nextValue);
-                  return;
-                }
-                if (event.key === 'F2' && !busy) {
-                  event.preventDefault();
-                  runAfterPendingInlineCommit(value, startInlineEdit);
                   return;
                 }
                 if (event.key === 'Escape' && selected.size > 0) {
@@ -1316,7 +1178,7 @@ function IgnoreAppsPanel({
       }}
     >
       {apps && apps.length > 0 ? (
-        <ul ref={listRef} className="settings-rule-list" role="list" aria-labelledby="clipboard-excluded-heading">
+        <ul ref={listRef} className="settings-rule-list settings-rule-list-apps" role="list" aria-labelledby="clipboard-excluded-heading">
           {apps.map(({ bundleId, name, iconDataUrl }, index) => {
             const duplicate = duplicateAppNames.has(name);
             const isSelected = selectedBundleIds.has(bundleId);
@@ -1359,7 +1221,7 @@ function IgnoreAppsPanel({
                   }
                 }}
               >
-                <ExcludedAppIcon url={iconDataUrl} />
+                <ExcludedAppIcon url={iconDataUrl} size={20} />
                 <span className="settings-rule-app-name">{name}</span>
                 {duplicate && <span className="settings-rule-app-bundle">{bundleId}</span>}
               </button>
@@ -1465,27 +1327,6 @@ export function IgnoreTabSettings({
     } finally { pending.current = false; setBusy(false); }
   }
 
-  async function updateType(oldPasteboardType: string, nextValue: string): Promise<string | null> {
-    if (pending.current || !state.options) return null;
-    const value = nextValue.trim();
-    if (!value) {
-      setTypeInvalid(true);
-      toast.error(t('clipboardInvalidPasteboardType'));
-      return null;
-    }
-    pending.current = true;
-    setBusy(true);
-    setTypeInvalid(false);
-    try {
-      const next = await invoke<string[]>('clipboard_ignored_type_update', { oldPasteboardType, newPasteboardType: value });
-      state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
-      return value;
-    } catch (err) {
-      handleRuleError(err, setTypeInvalid, 'clipboardInvalidPasteboardType');
-      return null;
-    } finally { pending.current = false; setBusy(false); }
-  }
-
   async function removeType(pasteboardTypes: string[]): Promise<boolean> {
     if (pending.current || pasteboardTypes.length === 0) return false;
     pending.current = true;
@@ -1536,26 +1377,6 @@ export function IgnoreTabSettings({
       return value;
     } catch (err) {
       handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex', value);
-      return null;
-    } finally { pending.current = false; setBusy(false); }
-  }
-
-  async function updateRegex(oldPattern: string, nextValue: string): Promise<string | null> {
-    if (pending.current || !state.options) return null;
-    if (!nextValue.trim()) {
-      setRegexInvalid(true);
-      toast.error(t('clipboardInvalidRegex'));
-      return null;
-    }
-    pending.current = true;
-    setBusy(true);
-    setRegexInvalid(false);
-    try {
-      const next = await invoke<string[]>('clipboard_ignored_regex_update', { oldPattern, newPattern: nextValue });
-      state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
-      return nextValue;
-    } catch (err) {
-      handleRuleError(err, setRegexInvalid, 'clipboardInvalidRegex', nextValue);
       return null;
     } finally { pending.current = false; setBusy(false); }
   }
@@ -1634,7 +1455,6 @@ export function IgnoreTabSettings({
       resetDisabled={isDefaultIgnoredTypes}
       placeholder={t('clipboardIgnoredTypesPlaceholder')}
       items={ignoredTypes}
-      editLabel={(value) => t('clipboardEditType').replace('{type}', value)}
       open={typeOpen}
       onOpenChange={(next) => { setTypeOpen(next); if (!next) { setTypeDraft(''); setTypeInvalid(false); } }}
       draft={typeDraft}
@@ -1646,7 +1466,6 @@ export function IgnoreTabSettings({
       useOverlayScrollbar={useOverlayScrollbar}
       scrollLabel={t('scrollNamedAria').replace('{label}', t('ignoreTabTypes'))}
       onSubmit={submitType}
-      onEdit={updateType}
       onRemove={removeType}
       onReset={resetTypes}
     />;
@@ -1661,7 +1480,6 @@ export function IgnoreTabSettings({
       removeLabel={t('clipboardRemoveSelectedRegex')}
       placeholder={t('clipboardIgnoredRegexPlaceholder')}
       items={ignoredRegexps}
-      editLabel={(value) => t('clipboardEditRegex').replace('{pattern}', value)}
       open={regexOpen}
       onOpenChange={(next) => { setRegexOpen(next); if (!next) { setRegexDraft(''); setRegexInvalid(false); } }}
       draft={regexDraft}
@@ -1673,7 +1491,6 @@ export function IgnoreTabSettings({
       useOverlayScrollbar={useOverlayScrollbar}
       scrollLabel={t('scrollNamedAria').replace('{label}', t('ignoreTabRegex'))}
       onSubmit={submitRegex}
-      onEdit={updateRegex}
       onRemove={removeRegex}
     />;
   }

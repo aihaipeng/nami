@@ -122,29 +122,70 @@ fn settings_title_for_locale(locale: &str) -> &'static str {
     }
 }
 
+pub(crate) const SETTINGS_DEFAULT_WIDTH: f64 = 500.0;
+pub(crate) const SETTINGS_DEFAULT_HEIGHT: f64 = 840.0;
+pub(crate) const SETTINGS_MIN_WIDTH: f64 = 460.0;
+pub(crate) const SETTINGS_MIN_HEIGHT: f64 = 460.0;
+pub(crate) const SETTINGS_SCREEN_MARGIN: f64 = 40.0;
+
+fn resolve_settings_default_dimension(visible: Option<f64>, min: f64, default: f64) -> f64 {
+    match visible {
+        Some(value) if value.is_finite() && value > 0.0 => {
+            (value - SETTINGS_SCREEN_MARGIN).clamp(min, default).floor()
+        }
+        _ => default,
+    }
+}
+
+pub(crate) fn resolve_settings_default_width(visible_width: Option<f64>) -> f64 {
+    resolve_settings_default_dimension(visible_width, SETTINGS_MIN_WIDTH, SETTINGS_DEFAULT_WIDTH)
+}
+
+pub(crate) fn resolve_settings_default_height(visible_height: Option<f64>) -> f64 {
+    resolve_settings_default_dimension(visible_height, SETTINGS_MIN_HEIGHT, SETTINGS_DEFAULT_HEIGHT)
+}
+
+pub(crate) fn resolve_settings_target_height(desired: f64, visible_height: Option<f64>) -> f64 {
+    if !desired.is_finite() || desired <= 0.0 {
+        return resolve_settings_default_height(visible_height);
+    }
+    let max_height = match visible_height {
+        Some(value) if value.is_finite() && value > 0.0 => (value - SETTINGS_SCREEN_MARGIN)
+            .max(SETTINGS_MIN_HEIGHT)
+            .floor(),
+        _ => SETTINGS_DEFAULT_HEIGHT,
+    };
+    desired.ceil().clamp(SETTINGS_MIN_HEIGHT, max_height)
+}
+
 pub(crate) fn settings_initial_height_for_page(page: Option<&str>) -> f64 {
-    if cfg!(target_os = "windows") {
+    settings_initial_height_for_page_on(page, cfg!(target_os = "windows"))
+}
+
+pub(crate) fn settings_initial_height_for_page_on(page: Option<&str>, is_windows: bool) -> f64 {
+    if is_windows {
         // Windows uses the native OS titlebar (no 38px virtual `.settings-titlebar`),
-        // omits macOS-only System Permissions (~55px on General), and omits Recent Copy
-        // in Menu Bar (~40px on Appearance). Mirrors `WINDOWS_SETTINGS_PAGE_HEIGHTS`.
+        // omits macOS-only System Permissions on General, omits Recent Copy in Menu Bar
+        // (-36px on Appearance), and clamps short tabs to the 460px minimum window height.
+        // Mirrors `WINDOWS_SETTINGS_PAGE_HEIGHTS`.
         match page {
-            Some("appearance" | "smartViews") => 754.0,
-            Some("clipboard" | "capture" | "interaction") => 780.0,
-            Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 522.0,
-            Some("translation" | "translationPage") => 532.0,
-            Some("data" | "storage") => 449.0,
-            Some("about") => 462.0,
-            _ => 478.0,
+            Some("appearance" | "smartViews") => 667.0,
+            Some("clipboard" | "capture" | "interaction") => 691.0,
+            Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 466.0,
+            Some("translation" | "translationPage") => 475.0,
+            Some("data" | "storage") => 460.0,
+            Some("about") => 460.0,
+            _ => 460.0,
         }
     } else {
         match page {
-            Some("appearance" | "smartViews") => 832.0,
-            Some("clipboard" | "capture" | "interaction") => 818.0,
-            Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 560.0,
-            Some("translation" | "translationPage") => 570.0,
-            Some("data" | "storage") => 487.0,
-            Some("about") => 500.0,
-            _ => 571.0,
+            Some("appearance" | "smartViews") => 741.0,
+            Some("clipboard" | "capture" | "interaction") => 729.0,
+            Some("ignore" | "privacy" | "ignoredTypes" | "ignoredRegex") => 504.0,
+            Some("translation" | "translationPage") => 513.0,
+            Some("data" | "storage") => 460.0,
+            Some("about") => 470.0,
+            _ => 510.0,
         }
     }
 }
@@ -154,7 +195,11 @@ mod tests {
     use super::{
         can_resume_deferred_detail_reveal, compute_clipboard_stage_bounds,
         consume_pending_detail_reveal, detail_ready_fallback_ms, next_detail_reveal_revision,
-        settings_title_for_locale, DETAIL_READY_COLD_FALLBACK_MS, DETAIL_READY_WARM_FALLBACK_MS,
+        resolve_settings_default_height, resolve_settings_default_width,
+        resolve_settings_target_height, settings_initial_height_for_page,
+        settings_initial_height_for_page_on, settings_title_for_locale,
+        DETAIL_READY_COLD_FALLBACK_MS, DETAIL_READY_WARM_FALLBACK_MS, SETTINGS_DEFAULT_HEIGHT,
+        SETTINGS_DEFAULT_WIDTH, SETTINGS_MIN_HEIGHT, SETTINGS_MIN_WIDTH,
     };
     use nami::model::{ClipboardDetailSide, WindowState};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -168,6 +213,94 @@ mod tests {
             assert_eq!(settings_title_for_locale("en"), "Nami · Settings");
             assert_eq!(settings_title_for_locale("zh-CN"), "Nami · 设置");
         }
+    }
+
+    #[test]
+    fn settings_initial_height_matches_platform_pages() {
+        for (page, expected) in [
+            (None, 460.0),
+            (Some("general"), 460.0),
+            (Some("unknown"), 460.0),
+            (Some("appearance"), 667.0),
+            (Some("smartViews"), 667.0),
+            (Some("clipboard"), 691.0),
+            (Some("capture"), 691.0),
+            (Some("interaction"), 691.0),
+            (Some("ignore"), 466.0),
+            (Some("privacy"), 466.0),
+            (Some("ignoredTypes"), 466.0),
+            (Some("ignoredRegex"), 466.0),
+            (Some("translation"), 475.0),
+            (Some("translationPage"), 475.0),
+            (Some("data"), 460.0),
+            (Some("storage"), 460.0),
+            (Some("about"), 460.0),
+        ] {
+            assert_eq!(settings_initial_height_for_page_on(page, true), expected);
+        }
+
+        for (page, expected) in [
+            (None, 510.0),
+            (Some("general"), 510.0),
+            (Some("unknown"), 510.0),
+            (Some("appearance"), 741.0),
+            (Some("smartViews"), 741.0),
+            (Some("clipboard"), 729.0),
+            (Some("capture"), 729.0),
+            (Some("interaction"), 729.0),
+            (Some("ignore"), 504.0),
+            (Some("privacy"), 504.0),
+            (Some("ignoredTypes"), 504.0),
+            (Some("ignoredRegex"), 504.0),
+            (Some("translation"), 513.0),
+            (Some("translationPage"), 513.0),
+            (Some("data"), 460.0),
+            (Some("storage"), 460.0),
+            (Some("about"), 470.0),
+        ] {
+            assert_eq!(settings_initial_height_for_page_on(page, false), expected);
+        }
+
+        assert_eq!(
+            settings_initial_height_for_page(Some("clipboard")),
+            settings_initial_height_for_page_on(Some("clipboard"), cfg!(target_os = "windows"))
+        );
+    }
+
+    #[test]
+    fn settings_dimension_resolvers_clamp_across_screen_sizes() {
+        assert_eq!(resolve_settings_default_width(None), SETTINGS_DEFAULT_WIDTH);
+        assert_eq!(resolve_settings_default_width(Some(1440.0)), 500.0);
+        assert_eq!(resolve_settings_default_width(Some(520.0)), 480.0);
+        assert_eq!(
+            resolve_settings_default_width(Some(460.0)),
+            SETTINGS_MIN_WIDTH
+        );
+        assert_eq!(
+            resolve_settings_default_width(Some(f64::NAN)),
+            SETTINGS_DEFAULT_WIDTH
+        );
+
+        assert_eq!(
+            resolve_settings_default_height(None),
+            SETTINGS_DEFAULT_HEIGHT
+        );
+        assert_eq!(resolve_settings_default_height(Some(720.0)), 680.0);
+        assert_eq!(
+            resolve_settings_default_height(Some(420.0)),
+            SETTINGS_MIN_HEIGHT
+        );
+
+        assert_eq!(
+            resolve_settings_target_height(180.0, Some(900.0)),
+            SETTINGS_MIN_HEIGHT
+        );
+        assert_eq!(resolve_settings_target_height(465.2, Some(900.0)), 466.0);
+        assert_eq!(resolve_settings_target_height(920.0, Some(760.0)), 720.0);
+        assert_eq!(
+            resolve_settings_target_height(f64::NAN, Some(900.0)),
+            SETTINGS_DEFAULT_HEIGHT
+        );
     }
 
     #[test]

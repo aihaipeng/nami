@@ -557,12 +557,12 @@ fn smoothstep_y_interpolates_monotonically_and_snaps_when_settled() {
 
 #[test]
 fn resolve_settings_default_dimensions_fit_and_clamp_to_screen() {
-    assert_eq!(resolve_settings_default_width(None), 580.0);
-    assert_eq!(resolve_settings_default_width(Some(1440.0)), 580.0);
-    assert_eq!(resolve_settings_default_width(Some(620.0)), 580.0);
-    assert_eq!(resolve_settings_default_width(Some(600.0)), 560.0);
-    assert_eq!(resolve_settings_default_width(Some(500.0)), 540.0);
-    assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 580.0);
+    assert_eq!(resolve_settings_default_width(None), 500.0);
+    assert_eq!(resolve_settings_default_width(Some(1440.0)), 500.0);
+    assert_eq!(resolve_settings_default_width(Some(540.0)), 500.0);
+    assert_eq!(resolve_settings_default_width(Some(520.0)), 480.0);
+    assert_eq!(resolve_settings_default_width(Some(460.0)), 460.0);
+    assert_eq!(resolve_settings_default_width(Some(f64::NAN)), 500.0);
 
     assert_eq!(resolve_settings_default_height(None), 840.0);
     assert_eq!(resolve_settings_default_height(Some(1200.0)), 840.0);
@@ -806,32 +806,32 @@ fn settings_window_dark_background_matches_css_page_bg_and_height_animation_conv
 
 #[test]
 fn settings_initial_height_matches_all_pages_and_aliases() {
-    assert_eq!(settings_initial_height_for_page(None), 571.0);
-    assert_eq!(settings_initial_height_for_page(Some("general")), 571.0);
-    assert_eq!(settings_initial_height_for_page(Some("unknown")), 571.0);
-    assert_eq!(settings_initial_height_for_page(Some("appearance")), 832.0);
-    assert_eq!(settings_initial_height_for_page(Some("smartViews")), 832.0);
-    assert_eq!(settings_initial_height_for_page(Some("clipboard")), 818.0);
-    assert_eq!(settings_initial_height_for_page(Some("capture")), 818.0);
-    assert_eq!(settings_initial_height_for_page(Some("interaction")), 818.0);
-    assert_eq!(settings_initial_height_for_page(Some("ignore")), 560.0);
-    assert_eq!(settings_initial_height_for_page(Some("privacy")), 560.0);
+    assert_eq!(settings_initial_height_for_page(None), 510.0);
+    assert_eq!(settings_initial_height_for_page(Some("general")), 510.0);
+    assert_eq!(settings_initial_height_for_page(Some("unknown")), 510.0);
+    assert_eq!(settings_initial_height_for_page(Some("appearance")), 741.0);
+    assert_eq!(settings_initial_height_for_page(Some("smartViews")), 741.0);
+    assert_eq!(settings_initial_height_for_page(Some("clipboard")), 729.0);
+    assert_eq!(settings_initial_height_for_page(Some("capture")), 729.0);
+    assert_eq!(settings_initial_height_for_page(Some("interaction")), 729.0);
+    assert_eq!(settings_initial_height_for_page(Some("ignore")), 504.0);
+    assert_eq!(settings_initial_height_for_page(Some("privacy")), 504.0);
     assert_eq!(
         settings_initial_height_for_page(Some("ignoredTypes")),
-        560.0
+        504.0
     );
     assert_eq!(
         settings_initial_height_for_page(Some("ignoredRegex")),
-        560.0
+        504.0
     );
-    assert_eq!(settings_initial_height_for_page(Some("translation")), 570.0);
+    assert_eq!(settings_initial_height_for_page(Some("translation")), 513.0);
     assert_eq!(
         settings_initial_height_for_page(Some("translationPage")),
-        570.0
+        513.0
     );
-    assert_eq!(settings_initial_height_for_page(Some("data")), 487.0);
-    assert_eq!(settings_initial_height_for_page(Some("storage")), 487.0);
-    assert_eq!(settings_initial_height_for_page(Some("about")), 500.0);
+    assert_eq!(settings_initial_height_for_page(Some("data")), 460.0);
+    assert_eq!(settings_initial_height_for_page(Some("storage")), 460.0);
+    assert_eq!(settings_initial_height_for_page(Some("about")), 470.0);
 }
 
 #[test]
