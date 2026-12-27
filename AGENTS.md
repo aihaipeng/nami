@@ -57,7 +57,7 @@ Nami/
 5. **真机与视觉验证边界**：
    - 样式优先级或浮层布局改动须基于真实 CSS 预览，并在 Vitest 中注入真实样式表校验 `getComputedStyle`。
    - 原生窗口交互、DPI 对齐、材质透明度、快捷键、剪贴板投递与系统权限必须在目标 OS 真机验收，不得以 jsdom、`portable-ui` 或纯几何测试替代。
-   - 离线检查或修改本地 `nami.sqlite3`（macOS `~/Library/Application Support/dev.local.nami/`、Windows `%APPDATA%\dev.local.nami\`）前必须退出运行中的应用，写入后通过 `PRAGMA quick_check` 校验完整性再重启。
+   - 离线检查或修改本地 `nami.sqlite3`（macOS `~/Library/Application Support/com.namipaste.nami/`、Windows `%APPDATA%\com.namipaste.nami\`）前必须退出运行中的应用，写入后通过 `PRAGMA quick_check` 校验完整性再重启。
 6. **量化指标实测对照**：涉及耗时、内存、CPU、磁盘 I/O、查询性能或包体大小等可量化指标的改动，须在同环境、同口径下采集改前基线与改后实测数据并给出真实对比（附测量命令与样本规模），优先复用项目既有基准工具（`npm run test:dfx:performance`、`tools/resource-benchmark.ts`、`tools/benchmark-disk.ts`）；禁止以理论估算替代实测，受限无法测量时如实说明。
 7. **经验沉淀闭环**：修复缺陷或完成性能优化后，优先补充自动化回归测试或 `tests/tools/repo-invariants.test.ts`；可复用且无法纯自动化拦截的规律按领域沉淀至对应规范（遵循 [通用工程经验库](.agents/skills/nami-lessons/SKILL.md) 收录与核验约束）。
 

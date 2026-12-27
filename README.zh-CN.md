@@ -1,10 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-assets/brand-logo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme-assets/brand-logo-light.svg" />
-  <img alt="Nami" src="docs/readme-assets/brand-logo-light.svg" width="260" height="119" />
-</picture>
+<img src="src-tauri/icons/icon.png" alt="Nami" width="128" height="128" />
+
+# [Nami](https://namipaste.com)
 
 轻量、本地优先的剪贴板管理与即时翻译工具。
 
@@ -14,29 +12,62 @@
 
 ## 总览
 
-- 基于 Tauri 2、Rust 与 React 构建，支持 macOS 13.0+ 与 Windows 10+。
-- 提供剪贴板历史、OCR 与即时翻译。
-- 所有数据保存在本地，无需账号登录，没有遥测。
+- 基于 Tauri 2、Rust 与 React 构建，支持 **macOS 13.0+** 与 **Windows 10+**。
+- 提供剪贴板历史、离线 OCR、18 种智能内容预览与即时翻译。
+- 本地优先，无需账号登录，没有任何遥测。
 
 <img src="docs/readme-assets/hero-zh.png" alt="Nami 剪贴板历史、彩色书签标签、Markdown 预览与 macOS 菜单栏" width="840" height="619" />
 
 ## 功能
 
 - **记录** —— 自动保存复制的文本、图片和文件，需要时可随时暂停。
-- **预览** —— 自动识别复制的内容，并以更清晰、直观的方式呈现。
-- **检索** —— 可搜索文本、文件名、备注，以及图片中的文字，并按内容类型或书签筛选。
-- **整理** —— 支持编辑文本内容、添加备注、置顶常用记录，通过彩色书签分组管理，并可拖拽调整置顶与书签项的顺序。
+- **预览** —— 自动识别 18 种内容类型（Markdown、JSON/XML、cURL、JWT、Cron、色值、二维码、链接、单文件等）并以清晰卡片呈现。
+- **检索** —— 可搜索文本、文件名、备注以及图片中的文字，并按内容类型或书签筛选。
+- **整理** —— 支持编辑文本内容、添加备注、置顶常用记录，通过最多 5 个彩色书签分组管理，并可拖拽调整置顶与书签项顺序。
 - **复用** —— 支持原样或纯文本粘贴，快速打开链接和文件，也可拖放到其他应用。
-- **翻译** —— 支持划词翻译、截图文字翻译，以及剪贴板记录翻译。
+- **翻译** —— 支持划词翻译、截图文字翻译以及剪贴板记录翻译，内置 Microsoft Edge、Google 与 macOS 15+ 离线 Apple Translate。
 - **忽略** —— 按来源应用、剪贴板类型或正则表达式设置规则，自动跳过敏感内容。
 
-## 安装与构建
+## 下载与安装
 
-需要 **Node.js**、**Rust** 工具链，以及 **macOS 13.0+**（Apple Translate 需要 **macOS 15+**）或 **Windows 10+**。
+前往 [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) 或 [namipaste.com](https://namipaste.com) 下载最新安装包。
+
+### macOS (13.0+)
+
+1. 下载对应架构的 `.dmg` 安装镜像（Apple Silicon 选 `aarch64`，Intel 选 `x86_64`），将 **Nami.app** 拖入 **应用程序（Applications）**。
+2. 打开 **Nami**，按首次引导按需授予权限即可使用：
+   - **辅助功能** —— 用于自动粘贴与获取选中文本。
+   - **屏幕录制** —— 仅用于截图翻译。
+   - **完全磁盘访问** *（可选）* —— 仅在需要预览受保护目录（如邮件/信息附件）中的文件时使用。
+
+<details>
+<summary>macOS 首次打开提示</summary>
+
+如果首次打开时系统弹出开发者验证提示，前往 **系统设置 → 隐私与安全性** 点击 **仍要打开**，或在终端执行：
+
+```bash
+xattr -cr /Applications/Nami.app
+```
+
+</details>
+
+### Windows (10+)
+
+1. 下载并运行 `Nami_*_x64-setup.exe` 安装程序（已内置离线 PP-OCRv5 模型并支持应用内更新）。
+2. 安装完成后从开始菜单或系统托盘打开即可使用。
+
+> **说明：** 受 Windows 系统 UIPI 安全机制限制，普通权限运行的 Nami 无法向管理员权限窗口自动粘贴。
+
+## 从源码构建
+
+需要 **Node.js 24+**、**Rust**（版本锁定在 `rust-toolchain.toml`），以及 **macOS 13.0+** 或 **Windows 10+**。
 
 ```bash
 # 安装前端依赖
 npm install
+
+#（仅 Windows）打包前下载并做 SHA-256 校验的离线 PP-OCRv5 模型
+npm run prepare:ocr-models
 
 # 开发模式运行
 npm run tauri -- dev
@@ -45,37 +76,11 @@ npm run tauri -- dev
 npm run tauri -- build
 ```
 
-在 macOS 上，若希望使用稳定的本地签名证书构建并安装到 `/Applications/Nami.app`（避免重新构建后系统权限失效）：
+在 macOS 上，若希望使用稳定的本地签名证书构建并安装到 `/Applications/Nami.app`（避免本地重编后系统权限失效）：
 
 ```bash
 npm run signing:setup        # 仅首次需要
 npm run build:app && npm run install:app
-```
-
-**macOS 权限说明：**
-
-- **辅助功能** —— 用于自动粘贴与获取选中文本。
-- **屏幕录制** —— 仅用于截图翻译。
-
-## 项目结构
-
-```text
-Nami/
-├── src/                        # React + TypeScript 前端界面
-│   ├── clipboard/              # 剪贴板历史、列表与智能预览卡片
-│   ├── translation/            # 即时翻译窗口
-│   ├── settings/               # 设置窗口（快捷键、忽略规则、主题）
-│   ├── shared/                 # 共享契约、国际化与工具函数
-│   └── themes/                 # 内置外观主题
-├── src-tauri/                  # Tauri 2 + Rust 后端
-│   └── src/
-│       ├── clipboard/          # 内容分类与目标打开
-│       ├── database/           # SQLite 存储、检索与保留
-│       ├── translation/        # 翻译引擎与配置管理
-│       ├── link_preview/       # 网页元数据抓取与缓存
-│       └── platform/           # 系统平台集成（剪贴板、OCR、划词）
-├── tools/                      # 本地签名、构建与性能基准脚本
-└── tests/                      # 前端、原生与工具链测试
 ```
 
 ## 快捷键
@@ -95,7 +100,13 @@ Nami/
 
 打开剪贴板、快速翻译与截图翻译快捷键可在设置中自定义。
 
+## 文档与政策
+
+- [隐私政策](./docs/PRIVACY.md)
+- [安全政策](./docs/SECURITY.md)
+- [更新日志](./docs/CHANGELOG.md)
+- [第三方开源许可声明](./docs/THIRD_PARTY_NOTICES.md)
+
 ## 许可证
 
 [MIT](./LICENSE)
-

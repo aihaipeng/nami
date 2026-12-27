@@ -19,6 +19,10 @@ coverage/
 !/README.md
 !/README.zh-CN.md
 !/AGENTS.md
+!/docs/PRIVACY.md
+!/docs/SECURITY.md
+!/docs/THIRD_PARTY_NOTICES.md
+!/docs/CHANGELOG.md
 /.agents/*
 !/.agents/skills/
 !/.agents/skills/**/*.md

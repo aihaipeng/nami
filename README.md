@@ -1,10 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme-assets/brand-logo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme-assets/brand-logo-light.svg" />
-  <img alt="Nami" src="docs/readme-assets/brand-logo-light.svg" width="260" height="119" />
-</picture>
+<img src="src-tauri/icons/icon.png" alt="Nami" width="128" height="128" />
+
+# [Nami](https://namipaste.com)
 
 A lightweight, local-first clipboard manager and instant translator.
 
@@ -14,29 +12,62 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Overview
 
-- Built with Tauri 2, Rust, and React. Supports macOS 13.0+ and Windows 10+.
-- Provides clipboard history, OCR, and instant translation.
-- All data stays local, with no account required and no telemetry.
+- Built with Tauri 2, Rust, and React. Supports **macOS 13.0+** and **Windows 10+**.
+- Provides clipboard history, offline OCR, 18 smart content previews, and instant translation.
+- Local-first with no account required and no telemetry.
 
 <img src="docs/readme-assets/hero-en.png" alt="Nami clipboard history with colored bookmark tags, Markdown preview, and macOS menu bar" width="840" height="619" />
 
 ## Features
 
 - **Capture** — Automatically saves copied text, images, and files, and can be paused anytime.
-- **Preview** — Automatically recognizes what you copy and presents it in a clearer, more intuitive view.
+- **Preview** — Automatically recognizes 18 content types (Markdown, JSON/XML, cURL, JWT, Cron, colors, QR codes, links, files, and more) in a clean detail view.
 - **Search** — Search copied text, file names, notes, and text recognized from images, with filters for content type and bookmarks.
-- **Organize** — Edit text entries, add notes, pin frequent items, group records with colored bookmarks, and drag to reorder pinned or bookmarked items.
+- **Organize** — Edit text entries, add notes, pin frequent items, group records with up to 5 colored bookmarks, and drag to reorder pinned or bookmarked items.
 - **Reuse** — Paste as-is or as plain text, open links and files quickly, or drag items into other apps.
-- **Translation** — Translate selected text, text from screenshots, or items in your clipboard history.
+- **Translation** — Translate selected text, text from screenshots, or items in your clipboard history with Microsoft Edge, Google, or on-device Apple Translate (macOS 15+).
 - **Ignore** — Skip sensitive copies automatically using rules by source app, clipboard type, or regular expression.
 
-## Build & Install
+## Download & Install
 
-Requires **Node.js**, **Rust**, and **macOS 13.0+** (Apple Translate requires **macOS 15+**) or **Windows 10+**.
+Download the latest installer from [GitHub Releases](https://github.com/aihaipeng/nami/releases/latest) or [namipaste.com](https://namipaste.com).
+
+### macOS (13.0+)
+
+1. Download the `.dmg` for your Mac (`aarch64` for Apple Silicon, `x86_64` for Intel) and drag **Nami.app** into **Applications**.
+2. Open **Nami** and follow the quick first-run setup to grant permissions as needed:
+   - **Accessibility** — Required for auto-paste and capturing selected text.
+   - **Screen Recording** — Required only for Screenshot Translate.
+   - **Full Disk Access** *(optional)* — Only needed to preview files inside protected folders (such as Mail or Messages attachments).
+
+<details>
+<summary>First-launch tip on macOS</summary>
+
+If macOS displays a developer verification prompt on first launch, open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
+
+```bash
+xattr -cr /Applications/Nami.app
+```
+
+</details>
+
+### Windows (10+)
+
+1. Download and run `Nami_*_x64-setup.exe` (includes offline PP-OCRv5 OCR models and in-app updates).
+2. Open **Nami** from the Start menu or system tray.
+
+> **Note:** Due to Windows UIPI isolation, non-elevated apps cannot auto-paste into Administrator windows.
+
+## Build from Source
+
+Requires **Node.js 24+**, **Rust** (pinned in `rust-toolchain.toml`), and **macOS 13.0+** or **Windows 10+**.
 
 ```bash
 # Install frontend dependencies
 npm install
+
+# (Windows only) Download and SHA-256 verify offline PP-OCRv5 models before packaging
+npm run prepare:ocr-models
 
 # Run in development mode
 npm run tauri -- dev
@@ -45,37 +76,11 @@ npm run tauri -- dev
 npm run tauri -- build
 ```
 
-On macOS, to build and install to `/Applications/Nami.app` with a stable local signing identity (so system permissions persist across rebuilds):
+On macOS, to build and install to `/Applications/Nami.app` with a stable local signing identity (so system permissions persist across local rebuilds):
 
 ```bash
 npm run signing:setup        # First time only
 npm run build:app && npm run install:app
-```
-
-**macOS Permissions:**
-
-- **Accessibility** — Required for auto-paste and capturing selected text.
-- **Screen Recording** — Required only for Screenshot Translate.
-
-## Project Structure
-
-```text
-Nami/
-├── src/                        # React + TypeScript UI
-│   ├── clipboard/              # Clipboard history, list, and preview cards
-│   ├── translation/            # Instant translation window
-│   ├── settings/               # Settings (shortcuts, ignore rules, themes)
-│   ├── shared/                 # Shared contracts, i18n, and utilities
-│   └── themes/                 # Built-in appearance themes
-├── src-tauri/                  # Tauri 2 + Rust backend
-│   └── src/
-│       ├── clipboard/          # Content classification and target opening
-│       ├── database/           # SQLite storage, search, and retention
-│       ├── translation/        # Translation engines and preferences
-│       ├── link_preview/       # Webpage metadata fetching and caching
-│       └── platform/           # OS integration (clipboard, OCR, selected text)
-├── tools/                      # Local signing, build, and benchmark scripts
-└── tests/                      # Frontend, native, and tooling tests
 ```
 
 ## Shortcuts
@@ -95,7 +100,13 @@ Nami/
 
 Open clipboard, Quick translate, and Screenshot translate shortcuts can be customized in Settings.
 
+## Documentation & Policies
+
+- [Privacy Policy](./docs/PRIVACY.md)
+- [Security Policy](./docs/SECURITY.md)
+- [Changelog](./docs/CHANGELOG.md)
+- [Third-Party Notices](./docs/THIRD_PARTY_NOTICES.md)
+
 ## License
 
 [MIT](./LICENSE)
-
