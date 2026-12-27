@@ -11,7 +11,7 @@ const MAX_RELEASE_METADATA_BYTES: usize = 256 * 1024;
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
 const UPDATER_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-const UPDATER_INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+const UPDATER_INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Optional minisign public key injected at build time (`NAMI_UPDATER_PUBKEY`) for Windows
 /// signed auto-updates. When absent, both platforms fall back cleanly to GitHub Releases checks.
@@ -137,6 +137,7 @@ async fn check_github_release(current_version: &str) -> Result<UpdateCheckResult
     let proxy = nami::net_proxy::current_system_proxy();
     let mut builder = reqwest::Client::builder()
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(5))
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(10))
         .user_agent(format!("Nami/{current_version}"))
@@ -216,6 +217,14 @@ fn build_windows_updater(
     {
         builder = builder.proxy(proxy_url);
     }
+    let app_for_exit = app.clone();
+    builder = builder.on_before_exit(move || {
+        // `on_before_exit` overrides tauri-plugin-updater's default hook and runs on a
+        // Tokio worker thread before NSIS exits the process; run thread-safe backend teardown
+        // first and still invoke Tauri's default `cleanup_before_exit`.
+        crate::shutdown_backend_for_exit(&app_for_exit);
+        app_for_exit.cleanup_before_exit();
+    });
     builder.build().map_err(|_| err_code.to_owned())
 }
 
@@ -255,10 +264,24 @@ pub(crate) async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResu
     if let Some(pubkey) = configured_updater_pubkey() {
         let updater =
             build_windows_updater(app, pubkey, UPDATER_CHECK_TIMEOUT, "update_check_failed")?;
-        let found = updater
-            .check()
-            .await
-            .map_err(|_| "update_check_failed".to_owned())?;
+        let found = match updater.check().await {
+            Ok(found) => found,
+            Err(tauri_plugin_updater::Error::ReleaseNotFound) => {
+                // Gracefully fall back to the GitHub Releases API when `latest.json` is not
+                // yet published (404), which returns `upToDate` when no release exists.
+                return check_github_release(&current_version).await;
+            }
+            Err(err) => {
+                if matches!(
+                    err,
+                    tauri_plugin_updater::Error::Reqwest(_)
+                        | tauri_plugin_updater::Error::Network(_)
+                ) {
+                    nami::net_proxy::invalidate_system_proxy_cache();
+                }
+                return Err("update_check_failed".to_owned());
+            }
+        };
         return match found {
             Some(update) => Ok(UpdateCheckResult {
                 status: "available",
@@ -297,20 +320,34 @@ pub(crate) async fn install_update(app: &AppHandle) -> Result<(), String> {
             UPDATER_INSTALL_TIMEOUT,
             "update_install_failed",
         )?;
-        let Some(update) = updater
-            .check()
-            .await
-            .map_err(|_| "update_install_failed".to_owned())?
+        let Some(update) = updater.check().await.map_err(|err| {
+            if matches!(
+                err,
+                tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_)
+            ) {
+                nami::net_proxy::invalidate_system_proxy_cache();
+            }
+            "update_install_failed".to_owned()
+        })?
         else {
             return Ok(());
         };
         update
             .download_and_install(|_, _| {}, || {})
             .await
-            .map_err(|_| "update_install_failed".to_owned())?;
-        // Trigger clean graceful exit + relaunch without blocking the Tokio worker thread;
-        // `RunEvent::Exit` flushes/closes SQLite and releases the single-instance mutex before relaunch.
-        app.request_restart();
+            .map_err(|err| {
+                if matches!(
+                    err,
+                    tauri_plugin_updater::Error::Reqwest(_)
+                        | tauri_plugin_updater::Error::Network(_)
+                ) {
+                    nami::net_proxy::invalidate_system_proxy_cache();
+                }
+                "update_install_failed".to_owned()
+            })?;
+        // On Windows NSIS, `download_and_install` launches the installer, executes our
+        // `on_before_exit` hook (flushing SQLite and releasing the single-instance mutex),
+        // and exits the process directly.
         return Ok(());
     }
 

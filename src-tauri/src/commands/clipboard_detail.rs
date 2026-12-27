@@ -1267,7 +1267,7 @@ pub async fn translation_screenshot_paste(
         target,
         version,
         written_at,
-        false,
+        true,
         operation,
         return_session,
     )

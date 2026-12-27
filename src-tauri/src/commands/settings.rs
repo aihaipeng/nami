@@ -1044,11 +1044,13 @@ pub(crate) fn backup_corrupt_database_files(
 ) -> Result<std::path::PathBuf, String> {
     let backup_root = dir.join("corrupt-backups");
     let backup_dir = create_unique_backup_dir(&backup_root, timestamp_secs)?;
+    // Move WAL/SHM/journal sidecars BEFORE the main database file so a locked sidecar
+    // cannot remain behind as an orphan and corrupt the freshly created database.
     for file_name in [
-        "nami.sqlite3",
         "nami.sqlite3-wal",
         "nami.sqlite3-shm",
         "nami.sqlite3-journal",
+        "nami.sqlite3",
     ] {
         let src = dir.join(file_name);
         if src.exists() {
@@ -1100,19 +1102,33 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
         *nami::lock_or_recover(&state.database) = Some(database);
         *nami::lock_or_recover(&state.read_database) = read_database;
         *nami::lock_or_recover(&state.storage_error) = None;
-        state
-            .clipboard_enabled
-            .store(capture_enabled, Ordering::SeqCst);
         state.onboarding_completed.store(true, Ordering::SeqCst);
+        state.verified_image_cache.clear();
+        crate::media::clear_runtime_media_caches();
+        crate::clipboard_text::clear_image_text_cache();
+        crate::clipboard_preferences::mark_storage_disk_changed();
         Ok(())
     })
     .await
     .map_err(|_| "storage_worker".to_owned())??;
-    crate::tray_menu::sync(&app);
-    emit_to_all_webviews(&app, "storage_error", Option::<String>::None);
-    emit_to_all_webviews(&app, "clipboard_capture_changed", capture_enabled);
-    emit_to_all_webviews(&app, "onboarding_completed_changed", true);
-    emit_to_all_webviews(&app, "clipboard_changed", ());
+    on_main(&app, move |app| {
+        let state = app.state::<AppState>();
+        state
+            .clipboard_version
+            .store(platform::clipboard_version(), Ordering::SeqCst);
+        state
+            .clipboard_enabled
+            .store(capture_enabled, Ordering::SeqCst);
+        if capture_enabled {
+            state.capture_suspend.request_poll();
+        }
+        crate::tray_menu::sync(&app);
+        emit_to_all_webviews(&app, "storage_error", Option::<String>::None);
+        emit_to_all_webviews(&app, "clipboard_capture_changed", capture_enabled);
+        emit_to_all_webviews(&app, "onboarding_completed_changed", true);
+        let _ = crate::clipboard_runtime::changed_immediate(&app);
+    })
+    .await?;
     Ok(())
 }
 

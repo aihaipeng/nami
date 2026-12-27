@@ -58,6 +58,7 @@ pub(super) async fn clipboard_payload_paste_inner(
     .await?;
     let state = app.state::<AppState>();
     let write = state.clipboard_writes.lock().await;
+    let image_paste = image_history_paste(&payload);
     let feedback_window = window.clone();
     let window_for_main = window.clone();
     let initial = on_main(app, move |app| {
@@ -174,7 +175,7 @@ pub(super) async fn clipboard_payload_paste_inner(
         target,
         version,
         written_at,
-        false,
+        image_paste,
         operation,
         return_session,
     )

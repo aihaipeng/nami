@@ -154,6 +154,35 @@ pub(crate) fn sync_bookmark_groups(
     Ok(())
 }
 
+fn enter_runtime_storage_corrupt(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let newly_entered = {
+        let mut guard = nami::lock_or_recover(&state.storage_error);
+        if guard.is_none() {
+            *guard = Some("storage_corrupt".to_owned());
+            true
+        } else {
+            false
+        }
+    };
+    if !newly_entered {
+        return;
+    }
+    state.clipboard_enabled.store(false, Ordering::SeqCst);
+    *nami::lock_or_recover(&state.read_database) = None;
+    *nami::lock_or_recover(&state.database) = None;
+    let main_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        crate::tray_menu::sync(&main_app);
+        for label in crate::ALL_WEBVIEWS {
+            if let Some(view) = main_app.get_webview(label) {
+                let _ = view.emit("storage_error", Some("storage_corrupt"));
+                let _ = view.emit("clipboard_capture_changed", false);
+            }
+        }
+    });
+}
+
 pub(crate) async fn database<T: Send + 'static>(
     app: &AppHandle,
     work: impl FnOnce(&mut HistoryDatabase) -> Result<T, String> + Send + 'static,
@@ -164,8 +193,19 @@ pub(crate) async fn database<T: Send + 'static>(
         if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
             return Err(error);
         }
-        let mut database = nami::lock_or_recover(&state.database);
-        work(database.as_mut().ok_or("storage_unavailable")?)
+        let (result, detected_corrupt) = {
+            let mut database = nami::lock_or_recover(&state.database);
+            let db = database.as_mut().ok_or("storage_unavailable")?;
+            let result = work(db);
+            let corrupt = result
+                .as_ref()
+                .is_err_and(|err| err == "storage_corrupt" && db.is_database_file_corrupt());
+            (result, corrupt)
+        };
+        if detected_corrupt {
+            enter_runtime_storage_corrupt(&app);
+        }
+        result
     })
     .await
     .map_err(|_| "storage_worker")?
@@ -183,13 +223,29 @@ pub(crate) async fn database_read<T: Send + 'static>(
         if let Some(error) = nami::lock_or_recover(&state.storage_error).clone() {
             return Err(error);
         }
-        let ro_guard = nami::lock_or_recover(&state.read_database);
-        if let Some(ro_db) = ro_guard.as_ref() {
-            return work(ro_db);
+        let (result, detected_corrupt) = {
+            let ro_guard = nami::lock_or_recover(&state.read_database);
+            if let Some(ro_db) = ro_guard.as_ref() {
+                let result = work(ro_db);
+                let corrupt = result
+                    .as_ref()
+                    .is_err_and(|err| err == "storage_corrupt" && ro_db.is_database_file_corrupt());
+                (result, corrupt)
+            } else {
+                drop(ro_guard);
+                let database = nami::lock_or_recover(&state.database);
+                let db = database.as_ref().ok_or("storage_unavailable")?;
+                let result = work(db);
+                let corrupt = result
+                    .as_ref()
+                    .is_err_and(|err| err == "storage_corrupt" && db.is_database_file_corrupt());
+                (result, corrupt)
+            }
+        };
+        if detected_corrupt {
+            enter_runtime_storage_corrupt(&app);
         }
-        drop(ro_guard);
-        let database = nami::lock_or_recover(&state.database);
-        work(database.as_ref().ok_or("storage_unavailable")?)
+        result
     })
     .await
     .map_err(|_| "storage_worker")?

@@ -1082,6 +1082,9 @@ fn is_open_permission_denied(path: &Path, metadata: &std::fs::Metadata) -> bool 
 }
 
 pub fn probe_local_path_availability(path: &Path) -> LocalPathAvailability {
+    if !open_target::is_safe_local_file_path(path) {
+        return LocalPathAvailability::Missing;
+    }
     match std::fs::metadata(path) {
         Ok(metadata) => {
             if is_open_permission_denied(path, &metadata) {
@@ -3402,6 +3405,14 @@ mod file_display_tests {
             assert_eq!(denied_only.unwrap_err(), "clipboard_file_denied");
             assert_eq!(mixed.unwrap(), (vec![ok_file], true));
         }
+        assert_eq!(
+            probe_local_path_availability(Path::new(r"\\attacker\share\sample.png")),
+            LocalPathAvailability::Missing
+        );
+        assert_eq!(
+            probe_local_path_availability(Path::new("relative/sample.png")),
+            LocalPathAvailability::Missing
+        );
         assert_eq!(
             probe_local_path_availability(&missing_file),
             LocalPathAvailability::Missing

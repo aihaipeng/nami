@@ -224,7 +224,7 @@ fn resolve_local_image_file_source(
     let Some(raw) = path.to_str() else {
         return skip_or("ocr_invalid_image");
     };
-    if raw.is_empty() || raw.contains('\0') || !path.is_absolute() {
+    if !nami::clipboard::open_target::is_safe_local_file_path(path) {
         return skip_or("ocr_invalid_image");
     }
     let meta = match std::fs::symlink_metadata(path) {
@@ -1069,8 +1069,16 @@ mod tests {
         assert!(!should_persist_image_index(true, "index", true));
     }
 
+    static IMAGE_TEXT_CACHE_TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+
+    fn image_text_cache_test_lock() -> &'static tokio::sync::Mutex<()> {
+        IMAGE_TEXT_CACHE_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     #[tokio::test]
     async fn cache_clear_and_text_lock_ordering_prevent_vision_clipboard_deadlock() {
+        let _cache_test_guard = image_text_cache_test_lock().lock().await;
         let state = std::sync::Arc::new(AppState::default());
 
         // 1. Clearing the image text cache must never acquire or block on vision_work or clipboard_writes.
@@ -1234,6 +1242,7 @@ mod tests {
 
     #[test]
     fn clear_image_text_cache_clears_both_ocr_and_qr_entries() {
+        let _cache_test_guard = image_text_cache_test_lock().blocking_lock();
         clear_image_text_cache();
         cache_insert_ocr("fp-test-ocr".into(), "detected text".into());
         cache_insert_qr("fp-test-qr".into(), vec!["https://example.com".into()]);
@@ -1253,6 +1262,7 @@ mod tests {
 
     #[test]
     fn clear_qr_cache_only_evicts_qr_entries_and_preserves_ocr() {
+        let _cache_test_guard = image_text_cache_test_lock().blocking_lock();
         clear_image_text_cache();
         cache_insert_ocr("fp-keep-ocr".into(), "ocr text".into());
         cache_insert_qr("fp-drop-qr".into(), vec!["https://example.org".into()]);
@@ -1347,6 +1357,17 @@ mod tests {
         assert_eq!(
             resolve_local_image_file_source(&missing, false).unwrap_err(),
             "clipboard_file_missing"
+        );
+
+        // UNC/SMB and relative paths are rejected before filesystem metadata probes.
+        let unc = std::path::Path::new(r"\\attacker\share\sample.png");
+        assert_eq!(
+            resolve_local_image_file_source(unc, true).unwrap_err(),
+            AUTO_OCR_SKIPPED
+        );
+        assert_eq!(
+            resolve_local_image_file_source(unc, false).unwrap_err(),
+            "ocr_invalid_image"
         );
 
         let _ = std::fs::remove_dir_all(&root);

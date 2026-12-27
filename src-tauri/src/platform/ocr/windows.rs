@@ -80,12 +80,28 @@ fn pp_ocr_threads() -> usize {
         .unwrap_or(2)
 }
 
+fn pp_ocr_cpu_supported() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        // Prebuilt ONNX Runtime CPU kernels use AVX2 on x86_64; fall back to WinRT OCR
+        // on older CPUs rather than crashing with STATUS_ILLEGAL_INSTRUCTION.
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        true
+    }
+}
+
 /// Initializes ONNX Runtime's process-wide environment exactly once.
 ///
 /// `ort` enforces at most one `Environment` per process (`CURRENT_ENV: OnceLock`), so keeping
 /// the environment handle alive allows dropping and reloading OCR sessions on idle without
 /// failing on subsequent loads.
 fn ort_env() -> Result<&'static ort::environment::Environment, String> {
+    if !pp_ocr_cpu_supported() {
+        return Err("pp_ocr_avx2_unsupported".into());
+    }
     let init = ORT_ENV.get_or_init(|| {
         let pool = ort::environment::GlobalThreadPoolOptions::default()
             .with_intra_threads(pp_ocr_threads())

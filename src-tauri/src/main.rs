@@ -796,25 +796,43 @@ fn perform_quit_cleanup(app: &tauri::AppHandle) {
         let storage_idle = state.storage_task_active.load(Ordering::SeqCst) == 0
             && nami::lock_or_recover(&state.storage_error).is_none();
         if storage_idle {
-            let _write_guard = state.clipboard_writes.try_lock().ok();
-            if let Ok(root) = clipboard_runtime::image_root(app) {
-                let thumb_dir = media::thumb_cache_dir(app);
-                match clipboard_preferences::run_quit_history_cleanup(
-                    &state.database,
-                    &root,
-                    thumb_dir.as_deref(),
-                ) {
-                    Ok(removed) if removed > 0 => {
-                        state
-                            .clipboard_version
-                            .store(platform::clipboard_version(), Ordering::SeqCst);
+            if let Ok(_write_guard) = state.clipboard_writes.try_lock() {
+                if let Ok(root) = clipboard_runtime::image_root(app) {
+                    let thumb_dir = media::thumb_cache_dir(app);
+                    match clipboard_preferences::run_quit_history_cleanup(
+                        &state.database,
+                        &root,
+                        thumb_dir.as_deref(),
+                    ) {
+                        Ok(removed) if removed > 0 => {
+                            state
+                                .clipboard_version
+                                .store(platform::clipboard_version(), Ordering::SeqCst);
+                        }
+                        Ok(_) => {}
+                        Err(error) => eprintln!("Nami quit cleanup: {error}"),
                     }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("Nami quit cleanup: {error}"),
                 }
             }
         }
     }
+}
+
+pub(crate) fn shutdown_backend_for_exit(app: &tauri::AppHandle) {
+    perform_quit_cleanup(app);
+    platform::shutdown_vision_worker();
+    let state = app.state::<AppState>();
+    *nami::lock_or_recover(&state.read_database) = None;
+    let database = nami::lock_or_recover(&state.database).take();
+    if let Some(db) = database {
+        db.checkpoint_truncate();
+        drop(db);
+    }
+    #[cfg(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ))]
+    platform::release_single_instance_lock();
 }
 
 fn main() {
@@ -1660,19 +1678,7 @@ fn main() {
                 platform::cancel_interactive_screenshot();
                 selection::clear_screenshot_session(app);
                 platform::close_enlarged_qr();
-                platform::shutdown_vision_worker();
-                let state = app.state::<AppState>();
-                *nami::lock_or_recover(&state.read_database) = None;
-                let database = nami::lock_or_recover(&state.database).take();
-                if let Some(db) = database {
-                    db.checkpoint_truncate();
-                    drop(db);
-                }
-                #[cfg(all(
-                    any(target_os = "macos", target_os = "windows"),
-                    not(feature = "portable-ui")
-                ))]
-                platform::release_single_instance_lock();
+                shutdown_backend_for_exit(app);
             }
             _ => {}
         });

@@ -953,6 +953,23 @@ impl HistoryDatabase {
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
+    /// Fast bounded integrity probe used when a runtime query returns `"storage_corrupt"`.
+    /// Returns `true` only when SQLite itself reports corruption (`PRAGMA quick_check(1)` returns
+    /// a non-"ok" diagnostic or fails with `SQLITE_CORRUPT`/`SQLITE_NOTADB`), avoiding false
+    /// positives from single-row payload decode errors or transient `SQLITE_BUSY` contention.
+    pub fn is_database_file_corrupt(&self) -> bool {
+        match self
+            .connection
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+        {
+            Ok(status) => !status.eq_ignore_ascii_case("ok"),
+            Err(error) => matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+            ),
+        }
+    }
+
     pub fn quick_check(&self) -> Result<(), String> {
         let mut stmt = self
             .connection
@@ -2659,5 +2676,46 @@ mod tests {
             .unwrap();
         assert_eq!(remaining_meta, 0);
         drop(db);
+    }
+
+    #[test]
+    fn runtime_corruption_probe_distinguishes_healthy_db_from_corrupt_btree_pages() {
+        let dir = std::env::temp_dir().join(format!(
+            "nami-runtime-corrupt-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("nami.sqlite3");
+
+        let mut db = HistoryDatabase::open(&db_path).unwrap();
+        for idx in 0..40 {
+            db.clipboard_insert_text_copy(format!("payload-{idx}-{}", "x".repeat(256)))
+                .unwrap();
+        }
+        assert!(!db.is_database_file_corrupt());
+        db.checkpoint_truncate();
+        drop(db);
+
+        // Corrupt the tail B-tree page of the database file while leaving the header readable
+        // so opening succeeds and runtime corruption is detected on read/quick_check.
+        let mut bytes = std::fs::read(&db_path).unwrap();
+        let len = bytes.len();
+        assert!(len > 8192);
+        for b in &mut bytes[len - 4096..] {
+            *b ^= 0xA5;
+        }
+        std::fs::write(&db_path, &bytes).unwrap();
+
+        let corrupt_db = HistoryDatabase::open_read_only(&db_path);
+        match corrupt_db {
+            Ok(db) => {
+                assert!(db.is_database_file_corrupt());
+                drop(db);
+            }
+            Err(err) => {
+                assert_eq!(err, "storage_corrupt");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
