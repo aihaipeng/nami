@@ -415,7 +415,10 @@ fn detect_wallpaper_format_from_bytes(
 }
 
 fn validate_wallpaper_file(path: &Path) -> Result<WallpaperFormat, String> {
-    if !path.is_absolute() || path.to_string_lossy().contains('\0') {
+    if !path.is_absolute()
+        || path.to_string_lossy().contains('\0')
+        || !nami::clipboard::open_target::is_safe_local_file_path(path)
+    {
         return Err("wallpaper_unsupported_format".into());
     }
     let meta = fs::metadata(path).map_err(|_| "wallpaper_read_failed")?;
@@ -1238,5 +1241,13 @@ mod tests {
         drop(unowned);
         assert!(external_file.exists());
         let _ = fs::remove_dir_all(&external_dir);
+    }
+
+    #[test]
+    fn validate_wallpaper_file_rejects_unc_paths() {
+        assert_eq!(
+            validate_wallpaper_file(Path::new(r"\\evil.example\share\wall.png")),
+            Err("wallpaper_unsupported_format".into())
+        );
     }
 }

@@ -823,6 +823,7 @@ impl HistoryDatabase {
         "show_in_menu_bar",
         "show_recent_copy_in_menu_bar",
         "launch_at_login_initialized",
+        "onboarding_completed",
         "clipboard_recording_types",
         "clipboard_auto_image_ocr",
         "clipboard_max_text_size_mb",

@@ -135,6 +135,7 @@ fn can_enter_deep_sleep(app: &AppHandle, state: &AppState) -> bool {
         && !state.clipboard_dragging.load(Ordering::SeqCst)
         && !state.selection_busy.load(Ordering::SeqCst)
         && !state.screenshot_busy.load(Ordering::SeqCst)
+        && nami::lock_or_recover(&state.selection).is_none()
         && state.storage_task_active.load(Ordering::SeqCst) == 0
         && !platform::enlarged_qr_visible()
 }

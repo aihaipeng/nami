@@ -33,16 +33,21 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "action",
     "appimage",
     "applescript",
+    "appref-ms",
+    "appx",
     "bash",
     "bat",
     "bin",
+    "chm",
     "cmd",
     "com",
     "command",
     "component",
+    "cpl",
     "csh",
     "deb",
     "desktop",
+    "diagcab",
     "dmg",
     "dylib",
     "exe",
@@ -53,9 +58,11 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "hta",
     "img",
     "inetloc",
+    "inf",
     "iso",
     "jar",
     "jnlp",
+    "js",
     "jse",
     "kext",
     "ksh",
@@ -63,7 +70,10 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "mailloc",
     "mobileconfig",
     "mpkg",
+    "msc",
     "msi",
+    "msix",
+    "msp",
     "osa",
     "osax",
     "pif",
@@ -76,6 +86,7 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "rpm",
     "run",
     "saver",
+    "scf",
     "scpt",
     "scptd",
     "scr",
@@ -88,7 +99,11 @@ const REVEAL_FALLBACK_EXTENSIONS: &[&str] = &[
     "terminal",
     "tool",
     "url",
+    "vb",
+    "vbe",
     "vbs",
+    "vhd",
+    "vhdx",
     "webloc",
     "workflow",
     "wsf",
@@ -936,6 +951,15 @@ mod tests {
         let webloc = root.join("evil.webloc");
         std::fs::write(&webloc, "placeholder").unwrap();
         assert!(should_fallback_to_reveal(&webloc));
+
+        for ext in ["js", "vbe", "msc", "msix", "vhdx", "chm", "cpl"] {
+            let risky = root.join(format!("payload.{ext}"));
+            std::fs::write(&risky, "placeholder").unwrap();
+            assert!(
+                should_fallback_to_reveal(&risky),
+                "expected .{ext} to fall back to reveal"
+            );
+        }
 
         #[cfg(unix)]
         {

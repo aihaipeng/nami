@@ -724,6 +724,7 @@ pub(super) fn validate_url_host(url: &Url, policy: &FetchPolicy) -> Result<(), &
 #[derive(Clone)]
 pub(super) struct SafeHttpClient {
     inner: Client,
+    proxy: nami::net_proxy::SystemProxyConfig,
     uses_proxy: bool,
 }
 
@@ -785,6 +786,7 @@ pub(super) fn http_client(
             guard.push(entry);
             return Ok(SafeHttpClient {
                 inner: client,
+                proxy: proxy.clone(),
                 uses_proxy,
             });
         }
@@ -832,6 +834,7 @@ pub(super) fn http_client(
     }
     Ok(SafeHttpClient {
         inner: client,
+        proxy: proxy.clone(),
         uses_proxy,
     })
 }
@@ -886,9 +889,27 @@ pub(super) async fn get_following_safe_redirects(
         let mut seen_https = false;
 
         for hop in 0..=opts.max_redirects {
-            if !policy_allow_loopback(policy) && client.uses_proxy {
+            let allow_loopback = policy_allow_loopback(policy);
+            // When a system proxy is configured, hosts bypassed via NO_PROXY (or unmatched
+            // schemes) would otherwise connect directly without SafePublicResolver. Route
+            // bypassed direct hops through a pinned direct client to eliminate DNS-rebinding TOCTOU.
+            let hop_via_proxy = !allow_loopback
+                && client.uses_proxy
+                && client.proxy.proxy_for_url(&current).is_some();
+            if hop_via_proxy {
                 verify_target_host_dns(&current, policy).await?;
             }
+            let direct_hop_client = if !allow_loopback && client.uses_proxy && !hop_via_proxy {
+                Some(http_client(
+                    &nami::net_proxy::SystemProxyConfig::default(),
+                    policy,
+                )?)
+            } else {
+                None
+            };
+            let request_client = direct_hop_client
+                .as_ref()
+                .map_or(&client.inner, |direct| &direct.inner);
             seen_https |= current.scheme() == "https";
             visited.insert(current.as_str().to_string());
 
@@ -897,8 +918,7 @@ pub(super) async fn get_following_safe_redirects(
                 return Err(FetchErrorKind::Transient("timeout"));
             }
 
-            let mut req = client
-                .inner
+            let mut req = request_client
                 .get(current.clone())
                 .timeout(remaining)
                 .header(header::USER_AGENT, opts.user_agent)

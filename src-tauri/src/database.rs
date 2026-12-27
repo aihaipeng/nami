@@ -947,6 +947,12 @@ impl HistoryDatabase {
         Ok(flags)
     }
 
+    pub fn checkpoint_truncate(&self) {
+        let _ = self
+            .connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
     pub fn quick_check(&self) -> Result<(), String> {
         let mut stmt = self
             .connection
@@ -1437,6 +1443,7 @@ mod tests {
             })
             .unwrap();
             db.quick_check().unwrap();
+            db.checkpoint_truncate();
             db.connection
                 .execute_batch(
                     "PRAGMA ignore_check_constraints = ON;

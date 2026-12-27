@@ -688,6 +688,16 @@ pub(super) struct ProcessIdentity {
     exe_path: PathBuf,
 }
 
+const OFFICE_TEXT_PREFERENCE_EXES: [&str; 7] = [
+    "excel.exe",
+    "winword.exe",
+    "powerpnt.exe",
+    "wps.exe",
+    "et.exe",
+    "wpp.exe",
+    "soffice.bin",
+];
+
 impl ProcessIdentity {
     fn from_exe_and_aumid(exe_path: PathBuf, aumid: Option<String>) -> Option<Self> {
         let exe_bundle_id = exe_bundle_id_from_path(&exe_path)?;
@@ -708,6 +718,12 @@ impl ProcessIdentity {
 
     fn is_clipboard_proxy(&self) -> bool {
         is_clipboard_proxy_bundle(&self.exe_bundle_id)
+    }
+
+    pub(super) fn prefers_text_over_image(&self) -> bool {
+        OFFICE_TEXT_PREFERENCE_EXES
+            .iter()
+            .any(|candidate| *candidate == self.exe_bundle_id)
     }
 
     fn matches_excluded(&self, excluded: &impl Fn(&str) -> bool) -> bool {

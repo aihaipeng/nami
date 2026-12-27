@@ -63,7 +63,7 @@ fn clipboard_focus_preserves_source_on_fast_switch_and_never_misattributes_self_
         true,
     );
     focus.observe_snapshot(
-        Some(snap(self_pid, "dev.local.nami", false)),
+        Some(snap(self_pid, nami::APP_BUNDLE_ID, false)),
         11,
         self_pid,
         true,
@@ -148,7 +148,7 @@ fn screenshot_accessory_overlay_attributes_underlying_regular_app_and_keeps_excl
 
     // User immediately opens Nami on the same version 21 right after PixPin closed back to Chrome.
     focus.observe_snapshot(
-        Some(snap(self_pid, "dev.local.nami", false)),
+        Some(snap(self_pid, nami::APP_BUNDLE_ID, false)),
         21,
         self_pid,
         true,
@@ -234,7 +234,7 @@ fn finder_icon_renders_valid_40px_png_and_populates_cache() {
         .1
         .as_deref()
         .is_some_and(|url| url.starts_with("data:image/png;base64,")));
-    assert!(super::application_icon_png("dev.local.nami").is_none());
+    assert!(super::application_icon_png(nami::APP_BUNDLE_ID).is_none());
 }
 
 #[test]
@@ -593,7 +593,7 @@ fn excluded_regular_foreground_blocks_accessory_fallback() {
     assert!(matches!(
         super::resolve_regular_foreground(
             1,
-            Some(make_app(1, "dev.local.nami", true)),
+            Some(make_app(1, nami::APP_BUNDLE_ID, true)),
             None,
             &excluded
         ),

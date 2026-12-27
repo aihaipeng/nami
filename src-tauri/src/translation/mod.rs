@@ -414,7 +414,7 @@ fn translation_client_for_proxy(
         }
     }
     let mut builder = Client::builder()
-        .user_agent("Nami/0.1")
+        .user_agent("Nami/1.0")
         .timeout(Duration::from_secs(8))
         .pool_max_idle_per_host(2)
         .pool_idle_timeout(Duration::from_secs(15))

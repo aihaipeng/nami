@@ -40,13 +40,13 @@ pub(crate) fn pick_wallpaper_open_path(
         }
         let (message, prompt) = if zh {
             (
-                ns_string!("选择 1 张静态图片作为背景（PNG、JPG、WebP、HEIC，≤ 20 MB）。"),
+                ns_string!("选择 1 张静态图片作为背景（PNG、JPG、WebP、HEIC、AVIF，≤ 20 MB）。"),
                 ns_string!("选择"),
             )
         } else {
             (
                 ns_string!(
-                    "Choose 1 static image as your background (PNG, JPG, WebP, HEIC, up to 20 MB)."
+                    "Choose 1 static image as your background (PNG, JPG, WebP, HEIC, AVIF, up to 20 MB)."
                 ),
                 ns_string!("Choose"),
             )

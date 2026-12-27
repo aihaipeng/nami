@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -217,11 +217,15 @@ fn write_format_bytes_open(fmt: u32, bytes: &[u8]) -> Result<(), &'static str> {
             GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|_| "clipboard_restore_failed")?;
         let ptr = GlobalLock(hglobal);
         if ptr.is_null() {
+            let _ = GlobalFree(Some(hglobal));
             return Err("clipboard_restore_failed");
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
         let _ = GlobalUnlock(hglobal);
-        SetClipboardData(fmt, Some(HANDLE(hglobal.0))).map_err(|_| "clipboard_restore_failed")?;
+        if SetClipboardData(fmt, Some(HANDLE(hglobal.0))).is_err() {
+            let _ = GlobalFree(Some(hglobal));
+            return Err("clipboard_restore_failed");
+        }
     }
     Ok(())
 }
@@ -379,7 +383,6 @@ fn extract_ranges_text(
     (!joined.is_empty()).then_some(joined)
 }
 
-#[allow(dead_code)]
 pub fn secure_input() -> bool {
     with_uia_focused(|focused| {
         Ok(unsafe { focused.CurrentIsPassword() }

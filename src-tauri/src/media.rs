@@ -301,7 +301,7 @@ pub(crate) fn rewrite_source_app_icon(id: i64, value: &mut serde_json::Value) {
         && object
             .get("bundleId")
             .and_then(|value| value.as_str())
-            .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != "dev.local.nami");
+            .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != nami::APP_BUNDLE_ID);
     if has_inline_png || has_bundle_id {
         object.insert(
             "iconDataUrl".into(),
@@ -1734,7 +1734,7 @@ pub(crate) async fn load_source_icon(
         .get("bundleId")
         .and_then(|value| value.as_str())
         .map(str::trim)
-        .filter(|id| !id.is_empty() && *id != "dev.local.nami")
+        .filter(|id| !id.is_empty() && *id != nami::APP_BUNDLE_ID)
         .map(str::to_owned)
         .ok_or("not_found")?;
     let _permit = non_image_media_semaphore()
@@ -1979,10 +1979,38 @@ fn authorize_media_request(webview_label: &str, route: &MediaRoute) -> bool {
     }
 }
 
+fn allowed_media_cors_origin(origin: Option<&tauri::http::HeaderValue>) -> Option<&'static str> {
+    let raw = origin?.to_str().ok()?;
+    match raw {
+        "tauri://localhost" => Some("tauri://localhost"),
+        "http://tauri.localhost" => Some("http://tauri.localhost"),
+        "https://tauri.localhost" => Some("https://tauri.localhost"),
+        "http://localhost:5173" if cfg!(debug_assertions) => Some("http://localhost:5173"),
+        "http://127.0.0.1:5173" if cfg!(debug_assertions) => Some("http://127.0.0.1:5173"),
+        _ => None,
+    }
+}
+
+fn attach_cors_origin(
+    mut response: tauri::http::Response<Vec<u8>>,
+    origin: Option<&'static str>,
+) -> tauri::http::Response<Vec<u8>> {
+    if let Some(origin) = origin {
+        if let Ok(value) = tauri::http::HeaderValue::from_str(origin) {
+            response
+                .headers_mut()
+                .insert("Access-Control-Allow-Origin", value);
+            response
+                .headers_mut()
+                .insert("Vary", tauri::http::HeaderValue::from_static("Origin"));
+        }
+    }
+    response
+}
+
 fn empty_response(status: u16) -> tauri::http::Response<Vec<u8>> {
     tauri::http::Response::builder()
         .status(status)
-        .header("Access-Control-Allow-Origin", "*")
         .header("X-Content-Type-Options", "nosniff")
         .body(Vec::new())
         .unwrap()
@@ -1997,7 +2025,6 @@ fn image_response(
         .status(200)
         .header("Content-Type", mime)
         .header("Cache-Control", cache_control)
-        .header("Access-Control-Allow-Origin", "*")
         .header("X-Content-Type-Options", "nosniff")
         .body(bytes)
         .unwrap()
@@ -2015,7 +2042,6 @@ fn preview_payload_response(
         .status(200)
         .header("Content-Type", payload.mime)
         .header("Cache-Control", cache_control)
-        .header("Access-Control-Allow-Origin", "*")
         .header("X-Content-Type-Options", "nosniff");
     if payload.is_svg {
         builder = builder.header("Content-Security-Policy", SVG_PREVIEW_CSP);
@@ -2028,24 +2054,25 @@ pub(crate) fn handle_uri_scheme_request(
     request: tauri::http::Request<Vec<u8>>,
     responder: UriSchemeResponder,
 ) {
+    let cors_origin = allowed_media_cors_origin(request.headers().get("origin"));
     let method = request.method();
     if method == tauri::http::Method::OPTIONS {
-        responder.respond(empty_response(204));
+        responder.respond(attach_cors_origin(empty_response(204), cors_origin));
         return;
     }
     if method != tauri::http::Method::GET {
-        responder.respond(empty_response(405));
+        responder.respond(attach_cors_origin(empty_response(405), cors_origin));
         return;
     }
     let route = match parse_media_route(request.uri()) {
         Ok(route) => route,
         Err(status) => {
-            responder.respond(empty_response(status));
+            responder.respond(attach_cors_origin(empty_response(status), cors_origin));
             return;
         }
     };
     if !authorize_media_request(ctx.webview_label(), &route) {
-        responder.respond(empty_response(403));
+        responder.respond(attach_cors_origin(empty_response(403), cors_origin));
         return;
     }
     let app = ctx.app_handle().clone();
@@ -2217,7 +2244,7 @@ pub(crate) fn handle_uri_scheme_request(
                 }
             }
         };
-        responder.respond(response);
+        responder.respond(attach_cors_origin(response, cors_origin));
     });
 }
 
@@ -2225,6 +2252,23 @@ pub(crate) fn handle_uri_scheme_request(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn media_cors_origin_allows_only_internal_app_origins() {
+        let allowed_tauri = tauri::http::HeaderValue::from_static("tauri://localhost");
+        let allowed_win = tauri::http::HeaderValue::from_static("http://tauri.localhost");
+        let rejected = tauri::http::HeaderValue::from_static("https://evil.example");
+        assert_eq!(
+            allowed_media_cors_origin(Some(&allowed_tauri)),
+            Some("tauri://localhost")
+        );
+        assert_eq!(
+            allowed_media_cors_origin(Some(&allowed_win)),
+            Some("http://tauri.localhost")
+        );
+        assert_eq!(allowed_media_cors_origin(Some(&rejected)), None);
+        assert_eq!(allowed_media_cors_origin(None), None);
+    }
 
     #[test]
     fn parses_media_routes_and_rejects_invalid_or_out_of_budget_requests() {

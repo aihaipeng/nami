@@ -489,7 +489,7 @@ fn reads_valid_explicit_pasteboard_source_bundle_and_rejects_self_or_invalid() {
         valid_source_bundle_id("com.apple.Safari"),
         Some("com.apple.Safari".into())
     );
-    assert_eq!(valid_source_bundle_id("dev.local.nami"), None);
+    assert_eq!(valid_source_bundle_id(nami::APP_BUNDLE_ID), None);
     assert_eq!(valid_source_bundle_id(""), None);
     assert_eq!(valid_source_bundle_id("no-dot"), None);
     assert_eq!(valid_source_bundle_id("com.bad/path"), None);
@@ -504,7 +504,12 @@ fn reads_valid_explicit_pasteboard_source_bundle_and_rejects_self_or_invalid() {
         let _: bool = msg_send![&*item, setString: ns_string!("hello"), forType: ns_string!("public.utf8-plain-text")];
         let _: bool = msg_send![&*item, setString: ns_string!("com.apple.finder"), forType: ns_string!("org.nspasteboard.source")];
         let invalid: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
-        set_bytes(&invalid, "org.nspasteboard.source", b"dev.local.nami").unwrap();
+        set_bytes(
+            &invalid,
+            "org.nspasteboard.source",
+            nami::APP_BUNDLE_ID.as_bytes(),
+        )
+        .unwrap();
         let unrelated: Retained<AnyObject> = msg_send![class!(NSPasteboardItem), new];
         set_bytes(&unrelated, "public.utf8-plain-text", b"no source here").unwrap();
         let entries = [
