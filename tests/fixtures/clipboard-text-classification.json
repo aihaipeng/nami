@@ -1,6 +1,6 @@
 {
   "cases": [
-    { "input": "https://github.com/aihaipeng/nami?tab=code#readme", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "github.com" },
+    { "input": "https://github.com/atheboron/nami?tab=code#readme", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "github.com" },
     { "input": "  http://example.com/path?a=1#hash  ", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "example.com" },
     { "input": "https://example.com\n", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "example.com" },
     { "input": "\uFEFF\u200Bhttps://example.com/docs\u200B\r\n", "subtype": "link", "openTarget": "link", "httpPreviewable": true, "canonicalHost": "example.com" },
@@ -123,7 +123,7 @@
     { "input": "a@example.com?subject=hi", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "mailto:a@example.test?bcc=x", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "mailto://a@example.com", "subtype": null, "openTarget": null, "httpPreviewable": false },
-    { "input": "git@github.com:aihaipeng/nami.git", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "git@github.com:atheboron/nami.git", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "#2026", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "#8080", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "/learn", "subtype": null, "openTarget": null, "httpPreviewable": false },
@@ -150,7 +150,7 @@
     { "input": "https://foo。bar.com", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "https://4.第一句。第二句", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "github.com", "subtype": null, "openTarget": null, "httpPreviewable": false },
-    { "input": "github.com/aihaipeng/nami", "subtype": null, "openTarget": null, "httpPreviewable": false },
+    { "input": "github.com/atheboron/nami", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "openai.com/api?ref=home", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "x.com/elonmusk", "subtype": null, "openTarget": null, "httpPreviewable": false },
     { "input": "claude.ai/chat", "subtype": null, "openTarget": null, "httpPreviewable": false },

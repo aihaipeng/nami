@@ -2853,12 +2853,12 @@ mod tests {
         }
 
         assert!(normalize_link_url("https://user:pass@example.com").is_none());
-        assert!(normalize_link_url("github.com/aihaipeng/nami#readme").is_none());
+        assert!(normalize_link_url("github.com/atheboron/nami#readme").is_none());
         assert_eq!(
-            normalize_link_url("https://github.com/aihaipeng/nami#readme")
+            normalize_link_url("https://github.com/atheboron/nami#readme")
                 .as_ref()
                 .map(Url::as_str),
-            Some("https://github.com/aihaipeng/nami")
+            Some("https://github.com/atheboron/nami")
         );
         assert!(normalize_link_url("ftp://ftp.example.com/pub").is_none());
         assert!(normalize_link_url("ftps://files.example.org/backup").is_none());
@@ -5035,7 +5035,7 @@ mod tests {
         };
         assert_eq!(host("https://example.com/post?token=private"), None);
         assert_eq!(
-            host("https://GitHub.COM/aihaipeng/nami?tab=readme"),
+            host("https://GitHub.COM/atheboron/nami?tab=readme"),
             Some("github.com".into())
         );
         assert_eq!(

@@ -3107,13 +3107,13 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
     id: 'first',
     kind: 'text',
     textSubtype: 'link',
-    text: 'https://github.com/aihaipeng/opencode-skills-tui',
+    text: 'https://github.com/atheboron/opencode-skills-tui',
     hasRichText: true,
     characterCount: 48,
     date: sampleDate,
   };
   const previewResponse = {
-    title: 'GitHub - aihaipeng/opencode-skills-tui',
+    title: 'GitHub - atheboron/opencode-skills-tui',
     imageUrl: 'nami-media://localhost/link-preview/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc?v=3',
   };
   const baseInvoke = bridge.invoke.getMockImplementation()!;
@@ -3138,7 +3138,7 @@ it('renders pure link, email, and color records cleanly with standalone Title ca
   expect(img.getAttribute('src')).toBe(previewResponse.imageUrl);
   expect(detail.querySelector('.clipboard-detail-rich')).toBeNull();
   expect(within(detail).queryByRole('group', { name: 'Preview Format' })).toBeNull();
-  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://github.com/aihaipeng/opencode-skills-tui');
+  expect(detail.querySelector('.clipboard-detail-text')?.textContent).toBe('https://github.com/atheboron/opencode-skills-tui');
   expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe(previewResponse.title);
   expect(detail.querySelector('.clipboard-detail-metadata [data-meta="type"] > span:last-child')?.textContent).toBe('Text · Link');
 
@@ -3249,13 +3249,13 @@ it('detail view skips network link preview for ftp:// and mailto:, previews bare
   await new Promise((resolve) => window.setTimeout(resolve, 260));
   expect(calls('clipboard_link_preview_get')).toHaveLength(0);
 
-  // 3. Bare domain github.com/aihaipeng/nami triggers link preview and renders webpage Title card.
+  // 3. Bare domain github.com/atheboron/nami triggers link preview and renders webpage Title card.
   records[1] = {
     ...first(),
     id: 'first',
     kind: 'text',
     textSubtype: 'link',
-    text: 'github.com/aihaipeng/nami',
+    text: 'github.com/atheboron/nami',
     characterCount: 25,
     date: sampleDate,
   };
@@ -3300,7 +3300,7 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
       return Promise.resolve({
         title: 'Nami Repository',
         imageUrl: null,
-        finalUrl: 'https://github.com/aihaipeng/nami',
+        finalUrl: 'https://github.com/atheboron/nami',
         imagePending: true,
       });
     }
@@ -3320,13 +3320,13 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Nami Repository'));
   const targetRow = detail.querySelector<HTMLElement>('.clipboard-smart-url [data-meta="final-url"]');
   expect(targetRow).toBeTruthy();
-  expect(targetRow?.querySelector('.clipboard-smart-value')?.textContent).toBe('https://github.com/aihaipeng/nami');
+  expect(targetRow?.querySelector('.clipboard-smart-value')?.textContent).toBe('https://github.com/atheboron/nami');
   expect(detail.querySelector('.clipboard-link-preview-stage')).toBeNull();
 
   // Target row supports one-click copy.
   fireEvent.click(within(targetRow!).getByRole('button', { name: 'Copy Target' }));
   await waitFor(() => expect(calls('clipboard_text_copy')).toHaveLength(1));
-  expect(calls('clipboard_text_copy')[0][1]).toEqual({ text: 'https://github.com/aihaipeng/nami' });
+  expect(calls('clipboard_text_copy')[0][1]).toEqual({ text: 'https://github.com/atheboron/nami' });
 
   // Stale Stage 2 update for another record must be strictly ignored.
   await emit('clipboard_link_preview_updated', {
@@ -3343,7 +3343,7 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
     recordId: 'first',
     title: 'Nami Repository',
     imageUrl: stage2ImageUrl,
-    finalUrl: 'https://github.com/aihaipeng/nami',
+    finalUrl: 'https://github.com/atheboron/nami',
   });
   const img = await waitFor(() => {
     const el = detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image');
@@ -3359,7 +3359,7 @@ it('renders Stage 1 title and cross-domain Target URL immediately, ignores stale
     recordId: 'first',
     title: 'Nami Repository (Updated)',
     imageUrl: refreshedImageUrl,
-    finalUrl: 'https://github.com/aihaipeng/nami',
+    finalUrl: 'https://github.com/atheboron/nami',
   });
   await waitFor(() => expect(detail.querySelector('.clipboard-smart-url [data-meta="title"] .clipboard-smart-value')?.textContent).toBe('Nami Repository (Updated)'));
   await waitFor(() => expect(detail.querySelector<HTMLImageElement>('.clipboard-link-preview-image')?.getAttribute('src')).toBe(refreshedImageUrl));
@@ -3877,7 +3877,7 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     id: 'first',
     kind: 'text',
     textSubtype: 'link',
-    text: 'https://github.com/aihaipeng/nami',
+    text: 'https://github.com/atheboron/nami',
     isFavorite: true,
     bookmarkId: 'bm-1',
     isPinned: false,

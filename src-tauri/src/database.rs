@@ -1360,8 +1360,8 @@ mod tests {
         {
             let mut db = HistoryDatabase::open(&fixture.0).unwrap();
             for (id, text, stale_subtype) in [
-                ("www-link", "www.github.com/aihaipeng/nami", ""),
-                ("bare-domain", "github.com/aihaipeng/nami", ""),
+                ("www-link", "www.github.com/atheboron/nami", ""),
+                ("bare-domain", "github.com/atheboron/nami", ""),
                 ("ftp-link", "ftp://ftp.example.com/pub", ""),
                 ("mailto-email", "mailto:team@example.com", ""),
                 ("false-email", "react@19.3.1", "email"),
@@ -1480,8 +1480,8 @@ mod tests {
             for (id, text) in [
                 ("plain-note", "Plain note"),
                 ("https-link", "https://example.test/docs?a=1"),
-                ("www-link", "www.github.com/aihaipeng/nami"),
-                ("bare-domain", "github.com/aihaipeng/nami"),
+                ("www-link", "www.github.com/atheboron/nami"),
+                ("bare-domain", "github.com/atheboron/nami"),
                 ("ftp-link", "ftp://ftp.example.com/pub"),
                 ("email-addr", "team@example.test"),
                 ("mailto-email", "mailto:team@example.com"),
@@ -1887,7 +1887,7 @@ mod tests {
                 ("https-link", "https://example.com/docs", "link"),
                 ("www-link", "www.example.com/docs", "link"),
                 ("cn-numbered", "4.现有解析器的高频边界补全", "link"),
-                ("bare-domain", "github.com/aihaipeng/nami", "link"),
+                ("bare-domain", "github.com/atheboron/nami", "link"),
                 ("product-name", "MacBook.Pro", "link"),
                 ("www-cn", "www.1.中文", "link"),
                 ("plain-note", "Hello", ""),

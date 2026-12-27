@@ -580,7 +580,7 @@ mod tests {
         for value in [
             "ftp://ftp.example.com/pub",
             "ftps://files.example.org/backup",
-            "github.com/aihaipeng/nami",
+            "github.com/atheboron/nami",
             "4.现有解析器的高频边界补全",
             "www.1.中文",
             "MacBook.Pro",

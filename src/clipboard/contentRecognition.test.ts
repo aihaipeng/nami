@@ -89,14 +89,14 @@ describe('clipboard L1 text content recognition', () => {
     });
     expect(wikiParts!.leading + wikiParts!.prefix + wikiParts!.host + wikiParts!.rest + wikiParts!.trailing).toBe(truncatedWiki);
 
-    const truncatedWww = `www.github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`;
+    const truncatedWww = `www.github.com/atheboron/nami/blob/${'c'.repeat(230)}(`;
     expect(extractTruncatedLinkDisplay(truncatedWww)).toMatchObject({
       prefix: '',
       host: 'www.github.com',
       canonicalHost: 'www.github.com',
       httpPreviewable: true,
     });
-    expect(extractTruncatedLinkDisplay(`github.com/aihaipeng/nami/blob/${'c'.repeat(230)}(`)).toBeNull();
+    expect(extractTruncatedLinkDisplay(`github.com/atheboron/nami/blob/${'c'.repeat(230)}(`)).toBeNull();
     expect(extractTruncatedLinkDisplay(`4.现有解析器的高频边界补全${'a'.repeat(240)}`)).toBeNull();
   });
 
@@ -148,8 +148,8 @@ describe('clipboard L1 text content recognition', () => {
       | { kind: 'email'; prefix: string; local: string; domain: string },
     ]> = [
       [
-        'https://github.com/aihaipeng/nami?tab=code#readme',
-        { kind: 'link', prefix: 'https://', host: 'github.com', rest: '/aihaipeng/nami?tab=code#readme', canonicalHost: 'github.com', httpPreviewable: true },
+        'https://github.com/atheboron/nami?tab=code#readme',
+        { kind: 'link', prefix: 'https://', host: 'github.com', rest: '/atheboron/nami?tab=code#readme', canonicalHost: 'github.com', httpPreviewable: true },
       ],
       [
         'http://localhost:5173/settings',
@@ -180,7 +180,7 @@ describe('clipboard L1 text content recognition', () => {
       '4.现有解析器的高频边界补全',
       'www.1.中文',
       'MacBook.Pro',
-      'github.com/aihaipeng/nami',
+      'github.com/atheboron/nami',
       'example.test',
       'README.md',
       'main.rs',
@@ -740,7 +740,7 @@ describe('clipboard L1 text content recognition', () => {
       'Hello world',
       'ftp://ftp.example.com/pub',
       'ftps://files.example.org/backup',
-      'github.com/aihaipeng/nami',
+      'github.com/atheboron/nami',
       '4.现有解析器的高频边界补全',
       'www.1.中文',
       'MacBook.Pro',

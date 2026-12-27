@@ -923,7 +923,7 @@ mod tests {
             "www.foo.xn--fiqs8s",
             "https://foo。bar.com",
             "github.com",
-            "github.com/aihaipeng/nami",
+            "github.com/atheboron/nami",
             "claude.ai/chat",
             "MacBook.Pro",
             "logo.ai",

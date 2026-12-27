@@ -5024,7 +5024,7 @@ describe('clipboard open target', () => {
   it('renders unified 22px left type icons and compact single-line text for colors, links, emails, json, terminal, sql, code, token, time, and plain text', async () => {
     records = [
       { id: 'color-alpha', kind: 'text', text: 'rgba(255, 128, 0, 0.5)', date: '2026-11-24T00:10:00Z', isFavorite: false, isPinned: false },
-      { id: 'link-row', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:09:00Z', isFavorite: false, isPinned: false },
+      { id: 'link-row', kind: 'text', text: 'https://github.com/atheboron/nami', date: '2026-11-24T00:09:00Z', isFavorite: false, isPinned: false },
       { id: 'email-row', kind: 'text', text: 'hello@example.test', date: '2026-11-24T00:08:00Z', isFavorite: false, isPinned: false },
       { id: 'json-row', kind: 'text', text: '{"name":"nami","v":1}', date: '2026-11-24T00:07:00Z', isFavorite: false, isPinned: false },
       { id: 'terminal-row', kind: 'text', text: 'git commit -m "Add icons"', date: '2026-11-24T00:06:00Z', isFavorite: false, isPinned: false },
@@ -5051,7 +5051,7 @@ describe('clipboard open target', () => {
     const linkEntry = row('link-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const linkPreview = row('link-row').querySelector<HTMLElement>('.history-text-preview')!;
     expect(linkPreview.dataset.contentKind).toBe('link');
-    expect(linkPreview.textContent).toBe('https://github.com/aihaipeng/nami');
+    expect(linkPreview.textContent).toBe('https://github.com/atheboron/nami');
     const linkIcon = linkEntry.querySelector<HTMLElement>('.clipboard-row-icon')!;
     expect(linkIcon.dataset.iconKind).toBe('link');
     expect(linkIcon.querySelector('.clipboard-link-svg')).toBeTruthy();
@@ -5059,7 +5059,7 @@ describe('clipboard open target', () => {
     expect(calls('clipboard_link_favicons_prefetch')[0][1]).toEqual({ hosts: ['github.com'] });
     expect(linkPreview.querySelector('.clipboard-link-muted')?.textContent).toBe('https://');
     expect(linkPreview.querySelector('.clipboard-link-host')?.textContent).toBe('github.com');
-    expect(linkPreview.querySelector('.clipboard-link-rest')?.textContent).toBe('/aihaipeng/nami');
+    expect(linkPreview.querySelector('.clipboard-link-rest')?.textContent).toBe('/atheboron/nami');
 
     const emailEntry = row('email-row').querySelector<HTMLElement>('.clipboard-row-entry')!;
     const emailPreview = row('email-row').querySelector<HTMLElement>('.history-text-preview')!;
@@ -5167,7 +5167,7 @@ describe('clipboard open target', () => {
     records = [
       { id: 'remote-a', kind: 'text', text: 'https://docs.rs/tauri/latest/tauri/', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
       { id: 'remote-b', kind: 'text', text: 'https://docs.rs/serde/latest/serde/', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
-      { id: 'brand-gh', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
+      { id: 'brand-gh', kind: 'text', text: 'https://github.com/atheboron/nami', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
       { id: 'local-url', kind: 'text', text: 'http://localhost:3000/admin', date: '2026-11-24T00:02:00Z', isFavorite: false, isPinned: false },
       { id: 'lan-url', kind: 'text', text: 'http://192.168.1.1/login', date: '2026-11-24T00:01:00Z', isFavorite: false, isPinned: false },
     ];
@@ -5210,7 +5210,7 @@ describe('clipboard open target', () => {
   it('shows default link icons for all URLs when link preview is disabled, keeps email icons, and fetches favicons once enabled', async () => {
     bridge.snapshot.clipboardControls.linkPreviewEnabled = false;
     records = [
-      { id: 'url-gh', kind: 'text', text: 'https://github.com/aihaipeng/nami', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
+      { id: 'url-gh', kind: 'text', text: 'https://github.com/atheboron/nami', date: '2026-11-24T00:05:00Z', isFavorite: false, isPinned: false },
       { id: 'url-bili', kind: 'text', text: 'https://b23.tv/BV1xx411c7mD', date: '2026-11-24T00:04:00Z', isFavorite: false, isPinned: false },
       { id: 'url-gmail', kind: 'text', text: 'https://mail.google.com/mail/u/0/#inbox', date: '2026-11-24T00:03:00Z', isFavorite: false, isPinned: false },
       { id: 'url-oauth-hash', kind: 'text', text: 'https://tenant.example.com/cb#access_token=secret123', date: '2026-11-24T00:02:30Z', isFavorite: false, isPinned: false },
@@ -6423,8 +6423,8 @@ describe('clipboard open target', () => {
       { id: 'padded-gap-plain', kind: 'text', text: paddedGapPlainSummary, date: '2026-12-02T10:04:30Z', isFavorite: false, isPinned: false },
       { id: 'truncated-link', kind: 'text', textSubtype: 'link', text: truncatedTrueLink, date: '2026-12-02T10:04:00Z', isFavorite: false, isPinned: false },
       { id: 'ftp-link', kind: 'text', text: 'ftp://ftp.example.com/pub/archive.tar.gz', date: '2026-12-02T10:03:00Z', isFavorite: false, isPinned: false },
-      { id: 'www-gh', kind: 'text', textSubtype: 'link', text: 'www.github.com/aihaipeng/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
-      { id: 'bare-gh', kind: 'text', text: 'github.com/aihaipeng/nami', date: '2026-12-02T10:01:30Z', isFavorite: false, isPinned: false },
+      { id: 'www-gh', kind: 'text', textSubtype: 'link', text: 'www.github.com/atheboron/nami', date: '2026-12-02T10:02:00Z', isFavorite: false, isPinned: false },
+      { id: 'bare-gh', kind: 'text', text: 'github.com/atheboron/nami', date: '2026-12-02T10:01:30Z', isFavorite: false, isPinned: false },
       { id: 'mailto-row', kind: 'text', textSubtype: 'email', text: 'mailto:team@example.com', date: '2026-12-02T10:01:00Z', isFavorite: false, isPinned: false },
       { id: 'fallback-color', kind: 'text', textSubtype: 'color', text: 'color(unparsed-fallback)', date: '2026-12-02T10:00:45Z', isFavorite: false, isPinned: false },
       { id: 'pkg-ver', kind: 'text', text: 'react@19.3.1', date: '2026-12-02T10:00:30Z', isFavorite: false, isPinned: false },
@@ -6665,7 +6665,7 @@ describe('clipboard open target', () => {
         id: 'fav-link',
         kind: 'text',
         textSubtype: 'link',
-        text: 'https://github.com/aihaipeng/nami/blob/main/docs/architecture/clipboard-design-guide',
+        text: 'https://github.com/atheboron/nami/blob/main/docs/architecture/clipboard-design-guide',
         date: '2026-12-02T12:00:00Z',
         isFavorite: true,
         bookmarkId: 'bm-1',
@@ -6910,7 +6910,7 @@ describe('clipboard open target', () => {
   it('swallows trailing click outside popovers even when mouseup drifts to a child or sibling inside the same row button', async () => {
     const user = userEvent.setup();
     records = [
-      { id: 'link-row', kind: 'text', textSubtype: 'link', text: 'https://github.com/aihaipeng/nami', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
+      { id: 'link-row', kind: 'text', textSubtype: 'link', text: 'https://github.com/atheboron/nami', date: '2026-12-02T12:01:00Z', isFavorite: false, isPinned: false },
       { id: 'other-row', kind: 'text', text: 'Second row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');

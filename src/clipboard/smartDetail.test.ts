@@ -166,7 +166,7 @@ describe('smartDetail', () => {
       'ftp://ftp.example.com/pub',
       'https://user@example.test',
       'http://12345',
-      'github.com/aihaipeng/nami',
+      'github.com/atheboron/nami',
       '4.现有解析器的高频边界补全',
       'www.1.中文',
       'README.md',
@@ -210,10 +210,10 @@ describe('smartDetail', () => {
     expect(analyzeSmartDetail('https://user:pass@example.test/?a=1&b=2')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/pub?x=1&utm_source=a')).toBeNull();
     expect(analyzeSmartDetail('ftp://ftp.example.com/%E4%B8%AD%E6%96%87')).toBeNull();
-    expect(analyzeSmartDetail('\u200Bwww.github.com/aihaipeng/nami?utm_source=x&tab=code\n')).toEqual({
+    expect(analyzeSmartDetail('\u200Bwww.github.com/atheboron/nami?utm_source=x&tab=code\n')).toEqual({
       kind: 'url',
     });
-    expect(analyzeSmartDetail('\u200Bgithub.com/aihaipeng/nami?utm_source=x&tab=code\n')).toBeNull();
+    expect(analyzeSmartDetail('\u200Bgithub.com/atheboron/nami?utm_source=x&tab=code\n')).toBeNull();
   });
 
   it('decodes URL query and SPA hash parameters on demand with single-pass decoding, duplicate keys, caps, and safe JSON export', () => {
