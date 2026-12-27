@@ -373,6 +373,7 @@ export const messages = {
   clipboardSettingsSaveFailed: ['无法保存更改，原设置已保留。', 'Couldn’t save the change. Your previous setting was kept.'],
   clipboardAddApp: ['添加应用', 'Add App'],
   clipboardRemoveSelectedApp: ['移除选中的应用', 'Remove Selected App'],
+  clipboardResetApps: ['恢复默认', 'Restore Default'],
   clipboardManageAppsFailed: ['无法更新忽略应用。', 'Couldn’t update ignored apps.'],
   clipboardExclusionsFull: ['忽略规则数量已达上限。', 'Ignore rule limit reached.'],
   clipboardIgnoredTypesPlaceholder: ['org.example.SecretType', 'org.example.SecretType'],

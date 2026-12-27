@@ -17,6 +17,7 @@ import {
 } from './appFuzzySearch';
 import {
   DEFAULT_IGNORED_PASTEBOARD_TYPES,
+  DEFAULT_MACOS_EXCLUDED_APP_BUNDLE_IDS,
   type ExcludedApp,
   type OptionsState,
   useClipboardOptions,
@@ -993,12 +994,14 @@ function ExcludedAppPickerDialog({
 function IgnoreAppsPanel({
   t,
   state,
+  defaultBundleIds,
   useCandidatesPicker,
   useOverlayScrollbar,
   activity,
 }: {
   t: ViewProps['t'];
   state: OptionsState;
+  defaultBundleIds: readonly string[];
   useCandidatesPicker: boolean;
   useOverlayScrollbar: boolean;
   activity?: ActivityTracker;
@@ -1144,7 +1147,46 @@ function IgnoreAppsPanel({
     if (ok) setPickerCandidates(null);
   }
 
+  const hasDefaultApps = defaultBundleIds.length > 0;
+  const isDefaultApps = Boolean(apps)
+    && apps!.length === defaultBundleIds.length
+    && defaultBundleIds.every((bundleId) => apps!.some((entry) => entry.bundleId === bundleId));
+
+  async function resetExcludedApps() {
+    if (pending.current || loadingCandidatesRef.current || !apps) return;
+    pending.current = true;
+    setBusy(true);
+    try {
+      const next = await invoke<ExcludedApp[]>('clipboard_excluded_apps_reset');
+      if (!mountedRef.current) return;
+      state.setOptions((previous) => previous && { ...previous, excludedApps: next });
+      clearSelectedApps();
+      toast.success(t('settingsResetDone'));
+    } catch {
+      if (!mountedRef.current) return;
+      toast.error(t('settingsResetFailed'));
+    } finally {
+      pending.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
   const actionsBusy = busy || loadingCandidates;
+  const resetButton = hasDefaultApps ? (
+    <button
+      type="button"
+      className="settings-action settings-rule-reset"
+      disabled={!apps || isDefaultApps}
+      aria-disabled={actionsBusy || undefined}
+      onMouseDown={(event) => { event.preventDefault(); }}
+      onClick={() => {
+        if (actionsBusy) return;
+        void resetExcludedApps();
+      }}
+    >
+      {t('clipboardResetApps')}
+    </button>
+  ) : undefined;
 
   return <>
     <IgnoreListFrame
@@ -1163,6 +1205,7 @@ function IgnoreAppsPanel({
       removeLabel={t('clipboardRemoveSelectedApp')}
       removeDisabled={!apps || selectedBundleIds.size === 0}
       actionsBusy={actionsBusy}
+      footerEnd={resetButton}
       onAddClick={() => {
         if (pending.current || loadingCandidatesRef.current || busy) return;
         if (useCandidatesPicker) void openCandidatesPicker();
@@ -1430,6 +1473,11 @@ export function IgnoreTabSettings({
   // Cross-platform: Windows WebView2 uses classic layout-taking scrollbars; pair hidden
   // native scrollbars inside the fixed Ignore list box with a zero-shift overlay scrollbar.
   const useOverlayScrollbar = snapshot.capabilities.platform === 'windows';
+  // Cross-platform: macOS ships default ignored password-manager apps (Passwords, Keychain Access);
+  // Windows defaults to an empty list, so omit Restore Default there.
+  const defaultExcludedAppBundleIds: readonly string[] = snapshot.capabilities.platform === 'macos'
+    ? DEFAULT_MACOS_EXCLUDED_APP_BUNDLE_IDS
+    : [];
 
   let body: ReactNode = null;
   if (!canCapture) {
@@ -1438,6 +1486,7 @@ export function IgnoreTabSettings({
     body = <IgnoreAppsPanel
       t={t}
       state={state}
+      defaultBundleIds={defaultExcludedAppBundleIds}
       useCandidatesPicker={useCandidatesPicker}
       useOverlayScrollbar={useOverlayScrollbar}
       activity={activity}

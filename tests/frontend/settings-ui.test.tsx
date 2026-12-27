@@ -607,7 +607,7 @@ describe('Settings', () => {
     expect(within(retentionErr).getAllByText('Storage unavailable').length).toBeGreaterThanOrEqual(1);
   });
 
-  it('omits Restore Defaults buttons across all settings pages except Opacity and Ignore Pasteboard Types', async () => {
+  it('omits Restore Defaults buttons across all settings pages except Opacity and Ignore Apps / Pasteboard Types', async () => {
     await mount('settings');
 
     const content = () => document.querySelector<HTMLElement>('.settings-content')!;
@@ -623,9 +623,15 @@ describe('Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
 
-    // Only Ignore -> Pasteboard Types keeps the bottom-right Restore Default text button (without title tooltip or icon).
+    // Ignore -> Apps and Pasteboard Types keep the bottom-right Restore Default text button (without title tooltip or icon); Text Regex omits it.
     fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
-    expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull();
+    const resetApps = await screen.findByRole('button', { name: 'Restore Default' });
+    expect(resetApps.getAttribute('title')).toBeNull();
+    expect(resetApps.classList.contains('settings-rule-reset')).toBe(true);
+    expect(resetApps.classList.contains('settings-icon-only')).toBe(false);
+    expect(resetApps.querySelector('svg')).toBeNull();
+    expect(resetApps.closest('.settings-rule-footer')).not.toBeNull();
+
     fireEvent.click(screen.getByRole('tab', { name: 'Pasteboard Types' }));
     const resetTypes = await screen.findByRole('button', { name: 'Restore Default' });
     expect(resetTypes.getAttribute('title')).toBeNull();
@@ -633,6 +639,9 @@ describe('Settings', () => {
     expect(resetTypes.classList.contains('settings-icon-only')).toBe(false);
     expect(resetTypes.querySelector('svg')).toBeNull();
     expect(resetTypes.closest('.settings-rule-footer')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Text Regex' }));
+    await waitFor(() => expect(within(content()).queryByRole('button', { name: /Restore Default/i })).toBeNull());
 
     fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
     expect(within(content()).queryByRole('button', { name: /Restore Default|Reset order/i })).toBeNull();

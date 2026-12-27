@@ -561,7 +561,10 @@ describe('clipboard privacy, retention and behavior', () => {
     const removeApp = within(appsCard).getByRole<HTMLButtonElement>('button', { name: 'Remove Selected App' });
     expect(addApp.getAttribute('title')).toBeNull();
     expect(removeApp.disabled).toBe(true);
-    expect(within(appsCard).queryByRole('button', { name: 'Restore Default' })).toBeNull();
+    const resetApps = within(appsCard).getByRole('button', { name: 'Restore Default' });
+    expect(resetApps.getAttribute('title')).toBeNull();
+    expect(resetApps.querySelector('svg')).toBeNull();
+    expect(resetApps.closest('.settings-rule-footer')).not.toBeNull();
 
     // Pasteboard Types sub-tab exposes +/− toolbar and bottom-right Restore Default text button.
     fireEvent.click(within(subTabList).getByRole('tab', { name: 'Pasteboard Types' }));
@@ -1291,6 +1294,70 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(screen.queryByText('org.example.KeepAfterFailedReset')).toBeNull();
     expect(resetBtnAfterSwitch.disabled).toBe(true);
     expect(screen.queryByRole('checkbox', { name: 'Ignore Sensitive Credentials' })).toBeNull();
+  });
+
+  it('restores default macOS ignored apps with bottom-right Restore Default button and handles reset failure', async () => {
+    const defaultApps = [
+      { bundleId: 'com.apple.Passwords', name: 'Passwords' },
+      { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' },
+    ];
+    let excludedApps = [...defaultApps];
+    let failResetOnce = true;
+
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return { excludedApps: [...excludedApps], ignoredPasteboardTypes: [], ignoredRegexps: [], pasteAsPlainText: false };
+      }
+      if (name === 'clipboard_excluded_app_remove') {
+        const { bundleId, bundleIds } = args as { bundleId?: string; bundleIds?: string[] };
+        const removeSet = new Set(bundleIds ?? (bundleId ? [bundleId] : []));
+        excludedApps = excludedApps.filter((entry) => !removeSet.has(entry.bundleId));
+        return [...excludedApps];
+      }
+      if (name === 'clipboard_excluded_apps_reset') {
+        if (failResetOnce) {
+          failResetOnce = false;
+          throw new Error('storage_record');
+        }
+        excludedApps = [...defaultApps];
+        return [...excludedApps];
+      }
+      return invoke(name, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+    await screen.findByText('Passwords');
+    await screen.findByText('Keychain Access');
+
+    const appsCard = document.querySelector<HTMLElement>('[data-setting-key="clipboard.excludedApps"]')!;
+    const resetBtn = within(appsCard).getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
+    expect(resetBtn.disabled).toBe(true);
+    expect(resetBtn.closest('.settings-rule-footer')).not.toBeNull();
+
+    // Removing one default app enables Restore Default.
+    fireEvent.click(screen.getByText('Passwords').closest('button')!);
+    fireEvent.click(within(appsCard).getByRole('button', { name: 'Remove Selected App' }));
+    await waitFor(() => expect(screen.queryByText('Passwords')).toBeNull());
+    expect(resetBtn.disabled).toBe(false);
+
+    // Select the remaining row, trigger a failed reset (toast error, selection preserved), then succeed.
+    const keychainRow = screen.getByText('Keychain Access').closest('button')!;
+    fireEvent.click(keychainRow);
+    expect(keychainRow.getAttribute('data-selected')).toBe('true');
+
+    fireEvent.click(resetBtn);
+    await screen.findByText('Couldn’t restore defaults. Previous settings were kept.');
+    expect(resetBtn.disabled).toBe(false);
+    expect(keychainRow.getAttribute('data-selected')).toBe('true');
+
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(calls('clipboard_excluded_apps_reset')).toHaveLength(2));
+    await screen.findByText('Passwords');
+    await screen.findByText('Defaults restored');
+    expect(resetBtn.disabled).toBe(true);
+    expect(screen.getByText('Keychain Access').closest('button')!.getAttribute('data-selected')).toBeNull();
   });
 
   it('selects Preview Delay via PopUp menu (200–3000 ms step 100, 1000 ms Default hint) and disables it when Auto Preview is off', async () => {

@@ -1094,6 +1094,7 @@ fn main() {
             clipboard_preferences::clipboard_excluded_app_add,
             clipboard_preferences::clipboard_excluded_app_pick,
             clipboard_preferences::clipboard_excluded_app_remove,
+            clipboard_preferences::clipboard_excluded_apps_reset,
             clipboard_preferences::clipboard_ignored_type_add,
             clipboard_preferences::clipboard_ignored_type_remove,
             clipboard_preferences::clipboard_ignored_types_reset,

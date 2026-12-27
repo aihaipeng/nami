@@ -597,6 +597,14 @@ beforeEach(() => {
       return bridge.snapshot.clipboardBinding;
     }
     if (name === 'translation_shortcut_capture') return;
+    if (name === 'clipboard_excluded_apps_reset') {
+      return bridge.snapshot.capabilities.platform === 'macos'
+        ? [
+          { bundleId: 'com.apple.Passwords', name: 'Passwords' },
+          { bundleId: 'com.apple.keychainaccess', name: 'Keychain Access' },
+        ]
+        : [];
+    }
     if (name === 'clipboard_ignored_types_reset') {
       return [
         'Pasteboard generator type',

@@ -93,6 +93,7 @@ fn main() {
             "clipboard_excluded_app_add",
             "clipboard_excluded_app_pick",
             "clipboard_excluded_app_remove",
+            "clipboard_excluded_apps_reset",
             "clipboard_ignored_type_add",
             "clipboard_ignored_type_remove",
             "clipboard_ignored_types_reset",

@@ -46,6 +46,11 @@ export type ClipboardOptionsData = {
   maxTextSizeMb?: number;
   maxImageSizeMb?: number;
 };
+export const DEFAULT_MACOS_EXCLUDED_APP_BUNDLE_IDS = [
+  'com.apple.Passwords',
+  'com.apple.keychainaccess',
+] as const;
+
 export const DEFAULT_IGNORED_PASTEBOARD_TYPES = [
   'Pasteboard generator type',
   'com.agilebits.onepassword',

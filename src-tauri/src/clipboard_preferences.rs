@@ -377,24 +377,28 @@ pub(crate) struct ClipboardOptions {
     pub record_shortcuts: nami::shortcuts::ClipboardRecordShortcuts,
 }
 
+fn default_excluded_apps() -> Vec<ExcludedApp> {
+    if cfg!(target_os = "macos") {
+        [
+            ("com.apple.Passwords", "Passwords"),
+            ("com.apple.keychainaccess", "Keychain Access"),
+        ]
+        .into_iter()
+        .map(|(bundle_id, name)| ExcludedApp {
+            bundle_id: bundle_id.into(),
+            name: name.into(),
+            icon_data_url: None,
+        })
+        .collect()
+    } else {
+        Vec::new()
+    }
+}
+
 impl Default for ClipboardOptions {
     fn default() -> Self {
         Self {
-            excluded_apps: if cfg!(target_os = "macos") {
-                [
-                    ("com.apple.Passwords", "Passwords"),
-                    ("com.apple.keychainaccess", "Keychain Access"),
-                ]
-                .into_iter()
-                .map(|(bundle_id, name)| ExcludedApp {
-                    bundle_id: bundle_id.into(),
-                    name: name.into(),
-                    icon_data_url: None,
-                })
-                .collect()
-            } else {
-                Vec::new()
-            },
+            excluded_apps: default_excluded_apps(),
             ignored_pasteboard_types: default_ignored_pasteboard_types(),
             ignored_regexps: Vec::new(),
             ignore_secrets: false,
@@ -1031,6 +1035,41 @@ pub async fn clipboard_excluded_app_remove(
     })
     .await?;
     Ok(with_app_presentation(apps).await)
+}
+
+#[tauri::command]
+pub async fn clipboard_excluded_apps_reset(
+    window: Webview,
+    app: AppHandle,
+) -> Result<Vec<ExcludedApp>, String> {
+    authorize(&window, &["settings"])?;
+    if !platform::capabilities().clipboard_write {
+        return Err("platform_unavailable".into());
+    }
+    let defaults = default_excluded_apps();
+    {
+        let state = app.state::<AppState>();
+        let _write = state.clipboard_writes.lock().await;
+        let unpin_ids: Vec<String> = nami::lock_or_recover(&state.clipboard_options)
+            .excluded_apps
+            .iter()
+            .map(|entry| entry.bundle_id.clone())
+            .filter(|id| !defaults.iter().any(|default| default.bundle_id == *id))
+            .collect();
+        let value = serde_json::to_string(&defaults).map_err(|_| "storage_record")?;
+        database(&app, move |db| {
+            db.preference_set("clipboard_excluded_apps", &value)
+        })
+        .await?;
+        nami::lock_or_recover(&state.clipboard_options).excluded_apps = defaults.clone();
+        if !unpin_ids.is_empty() {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                platform::set_excluded_apps_pinned(&unpin_ids, false, false);
+            })
+            .await;
+        }
+    }
+    Ok(with_app_presentation(defaults).await)
 }
 
 #[tauri::command]
@@ -3205,6 +3244,43 @@ mod tests {
                 .iter()
                 .any(|item| item == nami::clipboard::UNIVERSAL_CLIPBOARD_PASTEBOARD_TYPE));
         }
+    }
+
+    #[test]
+    fn default_excluded_apps_matches_platform_defaults_and_persists_empty_override() {
+        let defaults = super::default_excluded_apps();
+        let fresh = ClipboardOptions::default();
+        assert_eq!(fresh.excluded_apps.len(), defaults.len());
+        if cfg!(target_os = "macos") {
+            let ids: Vec<&str> = defaults.iter().map(|app| app.bundle_id.as_str()).collect();
+            assert_eq!(ids, vec!["com.apple.Passwords", "com.apple.keychainaccess"]);
+            assert!(fresh.excludes("com.apple.Passwords"));
+            assert!(fresh.excludes("com.apple.keychainaccess"));
+        } else {
+            assert!(defaults.is_empty());
+        }
+
+        let mut db =
+            crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        db.preference_set("clipboard_excluded_apps", "[]").unwrap();
+        let cleared = ClipboardOptions::load(&db).unwrap();
+        assert!(cleared.excluded_apps.is_empty());
+
+        let serialized = serde_json::to_string(&defaults).unwrap();
+        db.preference_set("clipboard_excluded_apps", &serialized)
+            .unwrap();
+        let restored = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            restored
+                .excluded_apps
+                .iter()
+                .map(|app| app.bundle_id.as_str())
+                .collect::<Vec<_>>(),
+            defaults
+                .iter()
+                .map(|app| app.bundle_id.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
