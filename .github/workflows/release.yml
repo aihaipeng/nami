@@ -16,17 +16,9 @@ permissions:
 
 jobs:
   build-macos:
-    name: macOS (${{ matrix.arch }})
+    name: macOS (aarch64)
     timeout-minutes: 45
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            target: aarch64-apple-darwin
-          - arch: x86_64
-            target: x86_64-apple-darwin
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -51,13 +43,13 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust-version.outputs.channel }}
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: release-macos-${{ matrix.arch }}
+          key: release-macos-aarch64
 
       - name: Build macOS DMG
         shell: bash
@@ -75,18 +67,18 @@ jobs:
               unset "$var"
             fi
           done
-          npm run tauri -- build --target ${{ matrix.target }} --bundles dmg
+          npm run tauri -- build --target aarch64-apple-darwin --bundles dmg
 
       - name: Collect macOS artifacts
         shell: bash
         run: |
           mkdir -p release-artifacts
-          cp src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg release-artifacts/
+          cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg release-artifacts/
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: nami-macos-${{ matrix.arch }}
+          name: nami-macos-aarch64
           path: release-artifacts/*
 
   build-windows:
