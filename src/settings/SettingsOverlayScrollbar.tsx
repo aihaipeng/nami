@@ -42,6 +42,16 @@ function isEventInsideOpenDialog(target: EventTarget | null): boolean {
   return Boolean(element?.closest('dialog[open]'));
 }
 
+function isEventInsideNestedOverlayScroll(target: EventTarget | null, container: HTMLElement): boolean {
+  const element = target instanceof Element
+    ? target
+    : target instanceof Node
+      ? target.parentElement
+      : null;
+  const closest = element?.closest('[data-overlay-scroll-container="true"]');
+  return Boolean(closest && closest !== container && container.contains(closest));
+}
+
 function computeThumbGeometry(metrics: ScrollMetrics) {
   const max = Math.max(0, metrics.content - metrics.height);
   const track = metrics.track > 0 ? metrics.track : Math.max(0, metrics.height - TRACK_VERTICAL_INSET_PX);
@@ -325,6 +335,9 @@ export const SettingsOverlayScrollbar = memo(function SettingsOverlayScrollbar({
     const content = scrollContentRef.current;
     if (!container) return;
 
+    const prevOverlayAttr = container.getAttribute('data-overlay-scroll-container');
+    container.setAttribute('data-overlay-scroll-container', 'true');
+
     actionsRef.current.measureNow();
 
     const onScroll = () => {
@@ -339,6 +352,7 @@ export const SettingsOverlayScrollbar = memo(function SettingsOverlayScrollbar({
       if (container.hasAttribute('data-resizing')) return;
       if (event.ctrlKey || event.defaultPrevented) return;
       if (isEventInsideOpenDialog(event.target)) return;
+      if (isEventInsideNestedOverlayScroll(event.target, container)) return;
       if (Math.abs(event.deltaY) < 0.5) return;
       actionsRef.current.revealOnUserScroll(false);
     };
@@ -346,6 +360,7 @@ export const SettingsOverlayScrollbar = memo(function SettingsOverlayScrollbar({
     const onTouchMove = (event: TouchEvent) => {
       if (container.hasAttribute('data-resizing')) return;
       if (isEventInsideOpenDialog(event.target)) return;
+      if (isEventInsideNestedOverlayScroll(event.target, container)) return;
       actionsRef.current.revealOnUserScroll(false);
     };
 
@@ -394,6 +409,11 @@ export const SettingsOverlayScrollbar = memo(function SettingsOverlayScrollbar({
     return () => {
       cancelScrollRaf();
       unsubscribeMove();
+      if (prevOverlayAttr === null) {
+        container.removeAttribute('data-overlay-scroll-container');
+      } else {
+        container.setAttribute('data-overlay-scroll-container', prevOverlayAttr);
+      }
       container.removeEventListener('scroll', onScroll);
       container.removeEventListener('wheel', onWheel);
       container.removeEventListener('touchmove', onTouchMove);

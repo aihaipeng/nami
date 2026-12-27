@@ -834,13 +834,48 @@ describe('shared clipboard host and platform capabilities', () => {
       expect(tablist.style.getPropertyValue('--seg-count')).toBe('2');
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
       expect(within(tablist).queryByRole('tab', { name: /Pasteboard|Format/i })).toBeNull();
-      expect(document.querySelector('[data-setting-key="clipboard.excludedApps"]')).not.toBeNull();
+      const appsPanel = document.querySelector<HTMLElement>('[data-setting-key="clipboard.excludedApps"]')!;
+      expect(appsPanel).not.toBeNull();
       expect(document.querySelector('[data-setting-key="clipboard.ignoredTypes"]')).toBeNull();
+      expect(appsPanel.querySelector('.clipboard-ignore-row')).toBeNull();
+      expect(appsPanel.querySelector('.settings-help-trigger')).toBeNull();
+      const appsBox = appsPanel.querySelector<HTMLElement>('.settings-ignore-box')!;
+      const appsScroll = appsBox.querySelector<HTMLElement>('.settings-ignore-scroll')!;
+      expect(getComputedStyle(appsBox).borderRadius).toBe('10px');
+      expect(getComputedStyle(appsScroll).scrollbarWidth).toBe('none');
+      const appsFooter = appsPanel.querySelector<HTMLElement>('.settings-rule-footer')!;
+      expect(appsFooter.closest('.settings-ignore-box')).toBeNull();
+      expect(within(appsFooter).getByRole('group', { name: 'Apps' })).toBe(appsFooter.firstElementChild);
+      expect(within(appsFooter).queryByRole('button', { name: /Restore Default/i })).toBeNull();
 
-      // Arrow key wraps cleanly across the 2 tabs.
+      // Overflowing Windows Ignore box mounts the zero-shift overlay scrollbar on scroll
+      // and isolates wheel events so the outer .settings-content scrollbar is not spuriously revealed.
+      const outerContent = document.querySelector<HTMLElement>('.settings-content')!;
+      Object.defineProperties(outerContent, {
+        clientHeight: { configurable: true, value: 400 },
+        scrollHeight: { configurable: true, value: 700 },
+      });
+      Object.defineProperties(appsScroll, {
+        clientHeight: { configurable: true, value: 350 },
+        scrollHeight: { configurable: true, value: 720 },
+      });
+      expect(appsScroll.getAttribute('data-overlay-scroll-container')).toBe('true');
+      fireEvent.wheel(appsScroll, { deltaY: 40 });
+      const innerScrollbar = await within(appsBox).findByRole('scrollbar', { name: 'Scroll Apps' });
+      expect(innerScrollbar.classList.contains('visible')).toBe(true);
+      const outerScrollbar = document.querySelector<HTMLElement>('.settings-content-viewport > .settings-overlay-scrollbar');
+      expect(outerScrollbar?.classList.contains('visible') ?? false).toBe(false);
+
+      // Arrow key wraps cleanly across the 2 tabs; Text Regex omits Restore Default and ? help tip on Windows too.
       fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('1');
-      expect(document.querySelector('[data-setting-key="clipboard.ignoredRegex"]')).not.toBeNull();
+      const regexPanel = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredRegex"]')!;
+      expect(regexPanel).not.toBeNull();
+      expect(regexPanel.querySelector('.settings-help-trigger')).toBeNull();
+      const regexFooter = regexPanel.querySelector<HTMLElement>('.settings-rule-footer')!;
+      expect(within(regexFooter).getByRole('group', { name: 'Text Regex' })).toBe(regexFooter.firstElementChild);
+      expect(within(regexFooter).queryByRole('button', { name: /Restore Default/i })).toBeNull();
+
       fireEvent.keyDown(tabs[1], { key: 'ArrowRight' });
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
       expect(document.querySelector('[data-setting-key="clipboard.excludedApps"]')).not.toBeNull();
@@ -899,6 +934,12 @@ describe('shared clipboard host and platform capabilities', () => {
         }
         if (name === 'clipboard_excluded_app_pick') {
           excludedApps = [...excludedApps, { bundleId: 'bitwarden.exe', name: 'Bitwarden' }];
+          return Promise.resolve([...excludedApps]);
+        }
+        if (name === 'clipboard_excluded_app_remove') {
+          const { bundleId, bundleIds } = args as { bundleId?: string; bundleIds?: string[] };
+          const removeSet = new Set((bundleIds ?? (bundleId ? [bundleId] : [])).map((id) => id.toLowerCase()));
+          excludedApps = excludedApps.filter((app) => !removeSet.has(app.bundleId.toLowerCase()));
           return Promise.resolve([...excludedApps]);
         }
         return fallbackInvoke(name, args);
@@ -1055,6 +1096,59 @@ describe('shared clipboard host and platform capabilities', () => {
       await waitFor(() => expect(calls('clipboard_excluded_app_pick')).toHaveLength(1));
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add Ignored App' })).toBeNull());
       expect(screen.getByText('Bitwarden')).toBeTruthy();
+
+      // Main ignored-apps list supports toggle click, blank-space/Escape clear, Arrow nav, and multi-select batch remove.
+      const removeAppBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Remove Selected App' });
+      const appsScrollEl = document.querySelector<HTMLElement>('[data-setting-key="clipboard.excludedApps"] .settings-ignore-scroll')!;
+      expect(removeAppBtn.disabled).toBe(true);
+      const onePassRow = screen.getByText('1Password').closest('button')!;
+      const vscodeRow = screen.getByText('Visual Studio Code').closest('button')!;
+      const bitwardenRow = screen.getByText('Bitwarden').closest('button')!;
+      fireEvent.click(onePassRow);
+      expect(onePassRow.getAttribute('data-selected')).toBe('true');
+      expect(removeAppBtn.disabled).toBe(false);
+      // Clicking an already-selected app deselects it.
+      fireEvent.click(onePassRow);
+      expect(onePassRow.getAttribute('data-selected')).toBeNull();
+      expect(removeAppBtn.disabled).toBe(true);
+
+      // Consecutive clicks multi-select; blank-space click clears selection.
+      fireEvent.click(onePassRow);
+      fireEvent.click(vscodeRow);
+      expect(onePassRow.getAttribute('data-selected')).toBe('true');
+      expect(vscodeRow.getAttribute('data-selected')).toBe('true');
+      fireEvent.mouseDown(appsScrollEl, { button: 0 });
+      expect(onePassRow.getAttribute('data-selected')).toBeNull();
+      expect(vscodeRow.getAttribute('data-selected')).toBeNull();
+      expect(removeAppBtn.disabled).toBe(true);
+
+      // ArrowDown/ArrowUp moves selection & focus; Escape clears multi-selection cleanly.
+      const chatgptMainRow = screen.getByText('ChatGPT').closest('button')!;
+      fireEvent.click(onePassRow);
+      fireEvent.keyDown(onePassRow, { key: 'ArrowDown' });
+      expect(chatgptMainRow.getAttribute('data-selected')).toBe('true');
+      expect(document.activeElement).toBe(chatgptMainRow);
+      fireEvent.click(bitwardenRow);
+      expect(chatgptMainRow.getAttribute('data-selected')).toBe('true');
+      expect(bitwardenRow.getAttribute('data-selected')).toBe('true');
+      fireEvent.keyDown(bitwardenRow, { key: 'Escape' });
+      expect(chatgptMainRow.getAttribute('data-selected')).toBeNull();
+      expect(bitwardenRow.getAttribute('data-selected')).toBeNull();
+      expect(removeAppBtn.disabled).toBe(true);
+
+      // Multi-select two apps and batch-delete via Backspace (even while focused on unselected 1Password).
+      fireEvent.click(vscodeRow);
+      fireEvent.click(bitwardenRow);
+      onePassRow.focus();
+      fireEvent.keyDown(onePassRow, { key: 'Backspace' });
+      await waitFor(() => expect(calls('clipboard_excluded_app_remove')).toHaveLength(1));
+      expect(calls('clipboard_excluded_app_remove')[0]?.[1]).toEqual({
+        bundleIds: ['code.exe', 'bitwarden.exe'],
+      });
+      await waitFor(() => expect(screen.queryByText('Bitwarden')).toBeNull());
+      expect(screen.queryByText('Visual Studio Code')).toBeNull();
+      expect(screen.getByText('1Password')).toBeTruthy();
+      expect(removeAppBtn.disabled).toBe(true);
     } finally {
       style.remove();
     }

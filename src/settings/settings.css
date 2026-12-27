@@ -758,11 +758,22 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
   margin-inline: auto;
 }
 
+.settings-content:has(> .settings-page[data-page="ignore"]) {
+  padding-bottom: 20px;
+}
+
 .settings-page[data-page="about"] {
   flex: 1;
   display: flex;
   flex-direction: column;
   justify-content: center;
+}
+
+.settings-page[data-page="ignore"] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .settings-about-page {
@@ -1216,6 +1227,17 @@ html:root[data-window="settings"] *:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+  html:root[data-window="settings"] :is(.settings-rule-row-btn, .settings-toolbar-action-btn):focus-visible {
+    outline-offset: -2px;
+  }
+  html:root[data-window="settings"] .settings-shell .settings-rule-row-btn[data-selected="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  html:root[data-window="settings"] .settings-shell .settings-rule-row-btn[data-selected="true"] :is(.settings-rule-code, .settings-rule-app-name, .settings-rule-app-bundle, .clipboard-icon-fallback) {
+    color: HighlightText;
+  }
 }
 
 :where(:root:not([data-focus-modality=pointer])) .settings-popover .language-options button:focus-visible {
@@ -1504,8 +1526,7 @@ html:root[data-window="settings"] *:focus-visible {
   gap: 8px;
 }
 
-.theme-gallery-actions,
-.settings-toolbar-actions {
+.theme-gallery-actions {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -1516,10 +1537,20 @@ html:root[data-window="settings"] *:focus-visible {
   flex: none;
 }
 
+.settings-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--s-control-bg);
+  border: var(--hairline) solid var(--s-control-border);
+  overflow: hidden;
+  flex: none;
+}
+
 .theme-gallery-action-btn,
 .settings-toolbar-action-btn {
   appearance: none;
-  width: 24px;
   height: 100%;
   padding: 0;
   border: 0;
@@ -1531,9 +1562,25 @@ html:root[data-window="settings"] *:focus-visible {
   cursor: pointer;
 }
 
-.theme-gallery-action-btn + .theme-gallery-action-btn,
-.settings-toolbar-action-btn + .settings-toolbar-action-btn {
+.theme-gallery-action-btn {
+  width: 24px;
+}
+
+.settings-toolbar-action-btn {
+  width: 28px;
+}
+
+.settings-toolbar-action-btn > svg {
+  width: 13px;
+  height: 13px;
+}
+
+.theme-gallery-action-btn + .theme-gallery-action-btn {
   border-left: 1px solid var(--s-control-border);
+}
+
+.settings-toolbar-action-btn + .settings-toolbar-action-btn {
+  border-left: var(--hairline) solid var(--s-control-border);
 }
 
 .theme-gallery-action-btn[data-hovered="true"]:not(:disabled, [aria-disabled="true"]),
@@ -2413,30 +2460,81 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   box-shadow: none;
 }
 
-.settings-ignore-card {
+.settings-ignore-sections {
+  flex: 1;
+  min-height: 0;
+  gap: 12px;
+}
+
+.settings-ignore-tabpanel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-ignore-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-group.settings-ignore-box {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
   padding: 0;
+  border: var(--hairline) solid var(--s-card-border);
 }
 
-.settings-ignore-card > .clipboard-ignore-row {
-  padding-inline: var(--settings-group-inset);
+.settings-ignore-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: inherit;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.settings-rule-row::before,
-.settings-rule-empty::before,
-.settings-rule-footer::before {
+/* Cross-platform: hide classic layout-taking WebView2 scrollbars inside the fixed
+   Ignore list box; paired with SettingsOverlayScrollbar for zero-shift scrolling. */
+html[data-platform=windows] .settings-ignore-scroll {
+  scrollbar-width: none;
+}
+
+html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.settings-ignore-scroll-content {
+  flex: 1 0 auto;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-rule-row + .settings-rule-row::before,
+.settings-rule-composer + .settings-rule-list > .settings-rule-row:first-child::before {
   content: '';
   position: absolute;
   top: 0;
   inset-inline: var(--settings-group-inset);
-  height: 1px;
+  height: var(--hairline);
   background: var(--s-divider);
   pointer-events: none;
   z-index: 1;
 }
 
 .settings-rule-row[data-selected="true"]::before,
-.settings-rule-row[data-selected="true"] + .settings-rule-row::before,
-.settings-rule-list:has(> .settings-rule-row:last-child[data-selected="true"]) + .settings-rule-footer::before {
+.settings-rule-row[data-selected="true"] + .settings-rule-row::before {
   opacity: 0;
 }
 
@@ -2577,7 +2675,10 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-rule-empty {
-  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 18px var(--settings-group-inset);
   text-align: center;
   font-size: 12px;
@@ -2585,16 +2686,38 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-rule-footer {
-  position: relative;
+  flex: none;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  min-height: 36px;
-  padding: 6px var(--settings-group-inset);
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  padding: 0;
 }
 
 .settings-shell .settings-rule-reset {
-  margin-inline-end: -8px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
+  margin-inline-end: 0;
+  border: var(--hairline) solid var(--s-control-border);
+  border-radius: 7px;
+  background: var(--s-control-bg);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.settings-shell .settings-rule-reset[data-hovered="true"]:not(:disabled, [aria-disabled=true]) {
+  background: var(--s-control-bg-hover);
+}
+
+.settings-shell .settings-rule-reset:not(:disabled, [aria-disabled=true]):active {
+  background: var(--s-control-bg-active);
+}
+
+.settings-shell .settings-rule-reset:is(:disabled, [aria-disabled=true]) {
+  opacity: 0.35;
 }
 
 .clipboard-picker {

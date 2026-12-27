@@ -1137,8 +1137,12 @@ describe('Settings', () => {
       expect(triggerSpanStyle.overflow).toBe('visible');
       expect(triggerSpanStyle.textOverflow).toBe('clip');
 
-      // Ignore segmented control, paired +/− toolbar, bottom-right text Reset button, and full-row highlight selection.
+      // Ignore segmented control, fixed scrollable list frame, bottom-left +/− toolbar, bottom-right Restore Default (macOS), and full-row highlight selection.
       fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
+      const ignorePage = document.querySelector<HTMLElement>('.settings-page[data-page="ignore"]')!;
+      expect(getComputedStyle(ignorePage).display).toBe('flex');
+      expect(getComputedStyle(ignorePage).flexDirection).toBe('column');
+      expect(getComputedStyle(ignorePage).flexGrow).toBe('1');
       const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
       expect(getComputedStyle(ignoreTabs).borderTopWidth).toBe('0px');
       expect(ignoreTabs.getAttribute('data-sliding')).toBe('true');
@@ -1150,27 +1154,67 @@ describe('Settings', () => {
       expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')?.classList.contains('is-gliding')).toBe(true);
 
       const typesCard = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredTypes"]')!;
-      const ignoreToolbar = typesCard.querySelector<HTMLElement>('.settings-toolbar-actions')!;
+      expect(typesCard.querySelector('.clipboard-ignore-row')).toBeNull();
+      expect(typesCard.querySelector('.settings-help-trigger')).toBeNull();
+
+      const ignoreBox = typesCard.querySelector<HTMLElement>('.settings-ignore-box')!;
+      expect(ignoreBox.classList.contains('settings-group')).toBe(true);
+      expect(getComputedStyle(ignoreBox).display).toBe('flex');
+      expect(getComputedStyle(ignoreBox).flexDirection).toBe('column');
+      expect(getComputedStyle(ignoreBox).flexGrow).toBe('1');
+      expect(getComputedStyle(ignoreBox).isolation).toBe('isolate');
+      expect(getComputedStyle(ignoreBox).minHeight).toBe('220px');
+      expect(getComputedStyle(ignoreBox).paddingLeft).toBe('0px');
+      expect(getComputedStyle(ignoreBox).paddingRight).toBe('0px');
+      expect(getComputedStyle(ignoreBox).borderRadius).toBe('10px');
+      expect(getComputedStyle(ignoreBox).overflow).toBe('hidden');
+      const ignoreScroll = ignoreBox.querySelector<HTMLElement>('.settings-ignore-scroll')!;
+      expect(getComputedStyle(ignoreScroll).overflowY).toBe('auto');
+      expect(getComputedStyle(ignoreScroll).borderRadius).toBe('10px');
+      const ignoreContent = document.querySelector<HTMLElement>('.settings-content')!;
+      expect(getComputedStyle(ignoreContent).paddingBottom).toBe('20px');
+
+      const resetFooter = typesCard.querySelector<HTMLElement>('.settings-rule-footer')!;
+      expect(resetFooter.closest('.settings-ignore-box')).toBeNull();
+      expect(getComputedStyle(resetFooter).display).toBe('flex');
+      expect(getComputedStyle(resetFooter).justifyContent).toBe('space-between');
+      expect(getComputedStyle(resetFooter).minHeight).toBe('26px');
+
+      const ignoreToolbar = within(resetFooter).getByRole('group', { name: 'Pasteboard Types' });
+      expect(ignoreToolbar.classList.contains('settings-toolbar-actions')).toBe(true);
+      expect(resetFooter.firstElementChild).toBe(ignoreToolbar);
       expect(getComputedStyle(ignoreToolbar).display).toBe('flex');
-      expect(getComputedStyle(ignoreToolbar).height).toBe('22px');
-      expect(getComputedStyle(ignoreToolbar).borderRadius).toBe('6px');
+      expect(getComputedStyle(ignoreToolbar).height).toBe('26px');
+      expect(getComputedStyle(ignoreToolbar).borderRadius).toBe('7px');
       const toolbarButtons = within(ignoreToolbar).getAllByRole<HTMLButtonElement>('button');
       expect(toolbarButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
         'Add Pasteboard Type',
         'Remove Selected Pasteboard Type',
       ]);
-      expect(getComputedStyle(toolbarButtons[0]).width).toBe('24px');
-      expect(getComputedStyle(toolbarButtons[1]).width).toBe('24px');
+      expect(getComputedStyle(toolbarButtons[0]).width).toBe('28px');
+      expect(getComputedStyle(toolbarButtons[1]).width).toBe('28px');
       expect(getComputedStyle(toolbarButtons[1]).borderLeftWidth).toBe('1px');
+      expect(getComputedStyle(toolbarButtons[0].querySelector('svg')!).width).toBe('13px');
+      expect(getComputedStyle(toolbarButtons[0].querySelector('svg')!).height).toBe('13px');
+      expect(getComputedStyle(toolbarButtons[1].querySelector('svg')!).width).toBe('13px');
+      expect(getComputedStyle(toolbarButtons[1].querySelector('svg')!).height).toBe('13px');
       expect(toolbarButtons[1].disabled).toBe(true);
       expect(getComputedStyle(toolbarButtons[1]).opacity).toBe('0.35');
 
-      const resetFooter = typesCard.querySelector<HTMLElement>('.settings-rule-footer')!;
-      expect(getComputedStyle(resetFooter).display).toBe('flex');
-      expect(getComputedStyle(resetFooter).justifyContent).toBe('flex-end');
-      expect(getComputedStyle(resetFooter).minHeight).toBe('36px');
       const resetFooterBtn = within(resetFooter).getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
-      expect(getComputedStyle(resetFooterBtn).marginInlineEnd).toBe('-8px');
+      expect(resetFooter.lastElementChild).toBe(resetFooterBtn);
+      expect(getComputedStyle(resetFooterBtn).height).toBe('26px');
+      expect(getComputedStyle(resetFooterBtn).borderRadius).toBe('7px');
+      expect(getComputedStyle(resetFooterBtn).borderTopWidth).toBe('1px');
+      expect(getComputedStyle(resetFooterBtn).marginInlineEnd).toBe('0px');
+      expect(resetFooterBtn.disabled).toBe(false);
+      const resetRestBg = getComputedStyle(resetFooterBtn).backgroundColor;
+      resetFooterBtn.dataset.hovered = 'true';
+      expect(getComputedStyle(resetFooterBtn).backgroundColor).not.toBe(resetRestBg);
+      delete resetFooterBtn.dataset.hovered;
+      resetFooterBtn.disabled = true;
+      expect(getComputedStyle(resetFooterBtn).opacity).toBe('0.35');
+      resetFooterBtn.disabled = false;
       expect(resetFooterBtn.querySelector('svg')).toBeNull();
 
       expect(typesCard.querySelectorAll('.settings-rule-remove')).toHaveLength(0);
@@ -1197,13 +1241,45 @@ describe('Settings', () => {
       if (prevFocused === undefined) delete settingsShell.dataset.windowFocused;
       else settingsShell.dataset.windowFocused = prevFocused;
 
-      // 2nd consecutive click enters inline edit mode.
+      // Clicking blank space inside the fixed list box clears selection and disables −.
+      fireEvent.mouseDown(ignoreScroll, { button: 0 });
+      expect(ruleRowBtn.getAttribute('data-selected')).toBeNull();
+      expect(toolbarButtons[1].disabled).toBe(true);
+
+      // Clicking a row again deselects it; real browser double-click (detail=1 -> detail=2 -> dblclick) and F2 enter inline edit; clicking + scrolls to top.
       fireEvent.click(ruleRowBtn);
+      expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
+      expect(toolbarButtons[1].disabled).toBe(false);
+      fireEvent.click(ruleRowBtn);
+      expect(ruleRowBtn.getAttribute('data-selected')).toBeNull();
+      expect(ruleRowBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(toolbarButtons[1].disabled).toBe(true);
+      expect(within(typesCard).queryByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeNull();
+
+      // Real browser double-click sequence: 2nd click (detail=2) does not toggle off before dblclick enters inline edit.
+      fireEvent.click(ruleRowBtn, { detail: 1 });
+      expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
+      fireEvent.click(ruleRowBtn, { detail: 2 });
+      expect(ruleRowBtn.getAttribute('data-selected')).toBe('true');
+      fireEvent.doubleClick(ruleRowBtn);
       expect(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeTruthy();
       fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' }), { key: 'Escape' });
 
+      // F2 keyboard shortcut enters inline edit cleanly on the remounted row button.
+      const remountedRowBtn = typesCard.querySelector<HTMLButtonElement>('.settings-rule-row-btn[data-rule-value="com.agilebits.onepassword"]')!;
+      fireEvent.keyDown(remountedRowBtn, { key: 'F2' });
+      expect(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeTruthy();
+      fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Edit com.agilebits.onepassword' }), { key: 'Escape' });
+
+      // Opening the top composer via + resets scrollTop to 0 so the input is always visible.
+      ignoreScroll.scrollTop = 120;
+      fireEvent.click(toolbarButtons[0]);
+      expect(ignoreScroll.scrollTop).toBe(0);
+      fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Pasteboard Types' }), { key: 'Escape' });
+
       // Storage Disk Usage bar height (12px), pre-line help tooltip, and 3-column location rows.
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
+      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-content')!).paddingBottom).toBe('24px');
       const usageBar = document.querySelector<HTMLElement>('.storage-usage-bar')!;
       expect(getComputedStyle(usageBar).height).toBe('12px');
       const usageTipBtn = within(screen.getByRole('region', { name: 'Disk Usage' })).getByRole('button', { name: /Text: plain\/rich text/ });

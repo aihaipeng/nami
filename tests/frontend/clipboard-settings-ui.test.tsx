@@ -580,10 +580,11 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(addType.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(addType);
 
-    // Text Regex sub-tab exposes +/− toolbar, ? help tip, and no Restore Default button.
+    // Text Regex sub-tab exposes bottom-left +/− toolbar, no ? help tip, and no Restore Default button.
     fireEvent.click(within(subTabList).getByRole('tab', { name: 'Text Regex' }));
     const regexCard = await waitFor(() => document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredRegex"]')!);
-    expect(within(regexCard).getByRole('button', { name: /first 256 KB/ })).toBeTruthy();
+    expect(regexCard.querySelector('.settings-help-trigger')).toBeNull();
+    expect(within(regexCard).queryByRole('button', { name: /first 256 KB/ })).toBeNull();
     expect(within(regexCard).queryByRole('button', { name: 'Restore Default' })).toBeNull();
     const addRegex = within(regexCard).getByRole('button', { name: 'Add Text Regex' });
     expect(within(regexCard).getByRole<HTMLButtonElement>('button', { name: 'Remove Selected Text Regex' }).disabled).toBe(true);
@@ -966,9 +967,11 @@ describe('clipboard privacy, retention and behavior', () => {
         return [...regexps];
       }
       if (name === 'clipboard_ignored_regex_remove') {
-        const value = (args as { pattern: string }).pattern;
-        const idx = regexps.indexOf(value);
-        if (idx >= 0) regexps.splice(idx, 1);
+        const { pattern, patterns } = args as { pattern?: string; patterns?: string[] };
+        const removeSet = new Set(patterns ?? (pattern ? [pattern] : []));
+        for (let i = regexps.length - 1; i >= 0; i -= 1) {
+          if (removeSet.has(regexps[i])) regexps.splice(i, 1);
+        }
         return [...regexps];
       }
       return invoke(name, args);
@@ -1026,8 +1029,11 @@ describe('clipboard privacy, retention and behavior', () => {
     expect(addedRegexRow.getAttribute('data-selected')).toBe('true');
     expect(document.activeElement).toBe(addedRegexRow);
 
-    // Clicking the already-selected row enters inline edit mode.
+    // Clicking the already-selected row toggles it off; double-clicking enters inline edit mode.
     fireEvent.click(addedRegexRow);
+    expect(addedRegexRow.getAttribute('data-selected')).toBeNull();
+    expect(removeRegex.disabled).toBe(true);
+    fireEvent.doubleClick(addedRegexRow);
     const editRegexInput = within(regexCard).getByRole<HTMLInputElement>('textbox', { name: 'Edit ^sk-[0-9]+$' });
     fireEvent.change(editRegexInput, { target: { value: '[invalid' } });
     fireEvent.submit(editRegexInput.closest('form')!);
@@ -1050,23 +1056,55 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.mouseDown(titlebar, { button: 0, detail: 1 });
     await within(regexCard).findByText('^drag-[0-9]+$');
 
-    // Backspace deletes the selected regex row; ArrowDown/ArrowUp moves selection & focus; toolbar minus removes selected row.
+    // Escape clears multi-selection; ArrowDown/ArrowUp moves selection & focus; Backspace/Delete removes all selected items (even when focused on an unselected row); toolbar minus batch-deletes and restores focus.
     const dragRow = (await within(regexCard).findByText('^drag-[0-9]+$')).closest('button')!;
-    fireEvent.click(dragRow);
     const tokRow = (await within(regexCard).findByText('^tok-[a-z]+$')).closest('button')!;
-    fireEvent.keyDown(dragRow, { key: 'ArrowUp' });
+    fireEvent.click(tokRow);
+    fireEvent.click(dragRow);
     expect(tokRow.getAttribute('data-selected')).toBe('true');
-    expect(document.activeElement).toBe(tokRow);
-    fireEvent.keyDown(tokRow, { key: 'ArrowDown' });
     expect(dragRow.getAttribute('data-selected')).toBe('true');
-    expect(document.activeElement).toBe(dragRow);
-    fireEvent.keyDown(dragRow, { key: 'Backspace' });
-    await waitFor(() => expect(within(regexCard).queryByText('^drag-[0-9]+$')).toBeNull());
+    // Escape clears multi-selection cleanly.
+    fireEvent.keyDown(dragRow, { key: 'Escape' });
+    expect(tokRow.getAttribute('data-selected')).toBeNull();
+    expect(dragRow.getAttribute('data-selected')).toBeNull();
+    expect(removeRegex.disabled).toBe(true);
 
-    fireEvent.click((await within(regexCard).findByText('^tok-[a-z]+$')).closest('button')!);
-    removeRegex.focus();
+    // Select tokRow, toggle dragRow on then off (focus remains on unselected dragRow), press Backspace -> deletes selected tokRow while focus stays on dragRow.
+    fireEvent.click(tokRow);
+    fireEvent.click(dragRow);
+    fireEvent.click(dragRow);
+    dragRow.focus();
+    expect(tokRow.getAttribute('data-selected')).toBe('true');
+    expect(dragRow.getAttribute('data-selected')).toBeNull();
+    fireEvent.keyDown(dragRow, { key: 'Backspace' });
+    await waitFor(() => expect(within(regexCard).queryByText('^tok-[a-z]+$')).toBeNull());
+    expect(within(regexCard).getByText('^drag-[0-9]+$')).toBeTruthy();
+
+    // Add a second rule back, verify ArrowDown/ArrowUp, then multi-select both and batch-delete via toolbar minus (restoring focus to + even when focus was on a deleted row).
+    fireEvent.click(addRegex);
+    const secondInput = within(regexCard).getByRole<HTMLInputElement>('textbox', { name: 'Text Regex' });
+    fireEvent.change(secondInput, { target: { value: '^tok-[a-z]+$' } });
+    fireEvent.submit(secondInput.closest('form')!);
+    const tokRow2 = (await within(regexCard).findByText('^tok-[a-z]+$')).closest('button')!;
+    const dragRow2 = (await within(regexCard).findByText('^drag-[0-9]+$')).closest('button')!;
+    fireEvent.keyDown(tokRow2, { key: 'ArrowUp' });
+    expect(dragRow2.getAttribute('data-selected')).toBe('true');
+    expect(document.activeElement).toBe(dragRow2);
+    fireEvent.keyDown(dragRow2, { key: 'ArrowDown' });
+    expect(tokRow2.getAttribute('data-selected')).toBe('true');
+    expect(document.activeElement).toBe(tokRow2);
+    fireEvent.click(dragRow2);
+    expect(dragRow2.getAttribute('data-selected')).toBe('true');
+    expect(tokRow2.getAttribute('data-selected')).toBe('true');
+    // Mouse click on − prevents focus transfer (focus stays on dragRow2); deleting restores focus to addRegex.
+    dragRow2.focus();
+    fireEvent.mouseDown(removeRegex);
     fireEvent.click(removeRegex);
     await waitFor(() => expect(within(regexCard).queryByText('^tok-[a-z]+$')).toBeNull());
+    expect(within(regexCard).queryByText('^drag-[0-9]+$')).toBeNull();
+    expect(calls('clipboard_ignored_regex_remove').at(-1)?.[1]).toEqual({
+      patterns: ['^drag-[0-9]+$', '^tok-[a-z]+$'],
+    });
     expect(document.activeElement).toBe(addRegex);
 
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
@@ -1155,8 +1193,9 @@ describe('clipboard privacy, retention and behavior', () => {
         return [...types];
       }
       if (name === 'clipboard_ignored_type_remove') {
-        const { pasteboardType } = args as { pasteboardType: string };
-        types = types.filter((entry) => entry !== pasteboardType);
+        const { pasteboardType, pasteboardTypes } = args as { pasteboardType?: string; pasteboardTypes?: string[] };
+        const removeSet = new Set(pasteboardTypes ?? (pasteboardType ? [pasteboardType] : []));
+        types = types.filter((entry) => !removeSet.has(entry));
         return [...types];
       }
       if (name === 'clipboard_ignored_types_reset') {
@@ -1178,12 +1217,22 @@ describe('clipboard privacy, retention and behavior', () => {
     const resetBtn = screen.getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
     expect(resetBtn.disabled).toBe(true);
 
-    // 1st click selects the row without opening editor; 2nd consecutive click edits inline without a Save button.
+    // 1st click selects; 2nd click deselects; consecutive clicks multi-select; double-click edits inline without a Save button.
     const onePasswordRow = screen.getByText('com.agilebits.onepassword').closest('button')!;
+    const generatorRow = screen.getByText('Pasteboard generator type').closest('button')!;
     fireEvent.click(onePasswordRow);
     expect(onePasswordRow.getAttribute('data-selected')).toBe('true');
     expect(screen.queryByRole('textbox', { name: 'Edit com.agilebits.onepassword' })).toBeNull();
+    fireEvent.click(generatorRow);
+    expect(onePasswordRow.getAttribute('data-selected')).toBe('true');
+    expect(generatorRow.getAttribute('data-selected')).toBe('true');
     fireEvent.click(onePasswordRow);
+    expect(onePasswordRow.getAttribute('data-selected')).toBeNull();
+    expect(generatorRow.getAttribute('data-selected')).toBe('true');
+    fireEvent.click(generatorRow);
+    expect(generatorRow.getAttribute('data-selected')).toBeNull();
+
+    fireEvent.doubleClick(onePasswordRow);
     const editInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
     fireEvent.change(editInput, { target: { value: 'com.custom.vault' } });
@@ -1194,19 +1243,55 @@ describe('clipboard privacy, retention and behavior', () => {
       newPasteboardType: 'com.custom.vault',
     });
 
-    // Selecting com.apple.is-remote-clipboard and clicking toolbar minus removes it; restoring defaults brings all 6 back.
+    // Multi-selecting two pasteboard types and clicking toolbar minus removes both in one atomic IPC call; restoring defaults brings all 6 back.
+    fireEvent.click(screen.getByText('com.custom.vault').closest('button')!);
     fireEvent.click(screen.getByText('com.apple.is-remote-clipboard').closest('button')!);
+    fireEvent.click(screen.getByText('net.antelle.keeweb').closest('button')!);
     fireEvent.click(screen.getByRole('button', { name: 'Remove Selected Pasteboard Type' }));
     await waitFor(() => expect(screen.queryByText('com.apple.is-remote-clipboard')).toBeNull());
-    expect(calls('clipboard_ignored_type_remove').at(-1)?.[1]).toEqual({ pasteboardType: 'com.apple.is-remote-clipboard' });
+    expect(screen.queryByText('net.antelle.keeweb')).toBeNull();
+    expect(calls('clipboard_ignored_type_remove').at(-1)?.[1]).toEqual({
+      pasteboardTypes: ['net.antelle.keeweb', 'com.apple.is-remote-clipboard'],
+    });
     expect(resetBtn.disabled).toBe(false);
 
-    fireEvent.click(resetBtn);
-    await waitFor(() => expect(calls('clipboard_ignored_types_reset')).toHaveLength(1));
+    // Switching between Pasteboard Types and Text Regex remounts cleanly (distinct keys reset scrollTop).
+    const typesScroll = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredTypes"] .settings-ignore-scroll')!;
+    typesScroll.scrollTop = 90;
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Text Regex' }));
+    const regexScroll = await waitFor(() => document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredRegex"] .settings-ignore-scroll')!);
+    expect(regexScroll.scrollTop).toBe(0);
+    fireEvent.click(within(tabs).getByRole('tab', { name: 'Pasteboard Types' }));
+    const typesScrollAgain = await waitFor(() => document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredTypes"] .settings-ignore-scroll')!);
+    expect(typesScrollAgain.scrollTop).toBe(0);
+
+    // Failed Restore Default while composer is open does not break subsequent blur-to-save.
+    let failResetOnce = true;
+    const prevWithReset = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_ignored_types_reset' && failResetOnce) {
+        failResetOnce = false;
+        throw 'settings_reset_failed';
+      }
+      return prevWithReset(name, args);
+    });
+    const resetBtnAfterSwitch = screen.getByRole<HTMLButtonElement>('button', { name: 'Restore Default' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Pasteboard Type' }));
+    const openTypeInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Pasteboard Types' });
+    fireEvent.change(openTypeInput, { target: { value: 'org.example.KeepAfterFailedReset' } });
+    fireEvent.mouseDown(resetBtnAfterSwitch);
+    fireEvent.click(resetBtnAfterSwitch);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Couldn’t restore defaults. Previous settings were kept.'));
+    fireEvent.blur(openTypeInput);
+    expect(await screen.findByText('org.example.KeepAfterFailedReset')).toBeTruthy();
+
+    fireEvent.click(resetBtnAfterSwitch);
+    await waitFor(() => expect(calls('clipboard_ignored_types_reset')).toHaveLength(2));
     await screen.findByText('com.agilebits.onepassword');
     await screen.findByText('com.apple.is-remote-clipboard');
     expect(screen.queryByText('com.custom.vault')).toBeNull();
-    expect(resetBtn.disabled).toBe(true);
+    expect(screen.queryByText('org.example.KeepAfterFailedReset')).toBeNull();
+    expect(resetBtnAfterSwitch.disabled).toBe(true);
     expect(screen.queryByRole('checkbox', { name: 'Ignore Sensitive Credentials' })).toBeNull();
   });
 
@@ -1320,8 +1405,11 @@ describe('clipboard privacy, retention and behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ignore' }));
     const ignoreTabs = await screen.findByRole('tablist', { name: 'Ignore' });
     expect(screen.queryByRole('checkbox', { name: 'Ignore Sensitive Credentials' })).toBeNull();
+    fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
+    expect(document.querySelector('[data-setting-key="clipboard.ignoredTypes"] .settings-help-trigger')).toBeNull();
     fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Text Regex' }));
-    expect(screen.getByRole('button', { name: /first 256 KB/ })).toBeTruthy();
+    expect(document.querySelector('[data-setting-key="clipboard.ignoredRegex"] .settings-help-trigger')).toBeNull();
+    expect(screen.queryByRole('button', { name: /first 256 KB/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
     await screen.findByText('4 KB');
@@ -1493,8 +1581,7 @@ describe('clipboard privacy, retention and behavior', () => {
     const tabs = await screen.findByRole('tablist', { name: 'Ignore' });
     fireEvent.click(within(tabs).getByRole('tab', { name: 'Pasteboard Types' }));
     const typeChip = (await screen.findByText('com.agilebits.onepassword')).closest('button')!;
-    fireEvent.click(typeChip);
-    fireEvent.click(typeChip);
+    fireEvent.doubleClick(typeChip);
     const chipEditor = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword' });
     fireEvent.change(chipEditor, { target: { value: 'com.agilebits.onepassword7' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add Pasteboard Type' }));
@@ -1503,10 +1590,9 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(screen.getByText('com.agilebits.onepassword7')).toBeTruthy());
     expect(document.activeElement).toBe(typeComposerInput);
 
-    // ArrowDown moves selection between rows cleanly.
+    // Double-click enters inline edit; clicking another row saves previous edit and toggles selection on the clicked row.
     const row7 = screen.getByText('com.agilebits.onepassword7').closest('button')!;
-    fireEvent.click(row7);
-    fireEvent.click(row7);
+    fireEvent.doubleClick(row7);
     const chipEditorA = screen.getByRole<HTMLInputElement>('textbox', { name: 'Edit com.agilebits.onepassword7' });
     fireEvent.change(chipEditorA, { target: { value: 'com.agilebits.onepassword9' } });
     const siblingRowB = screen.getByText('com.typeit4me.clipping').closest('button')!;
@@ -1518,8 +1604,10 @@ describe('clipboard privacy, retention and behavior', () => {
     await waitFor(() => expect(screen.getByText('com.agilebits.onepassword9')).toBeTruthy());
     expect(siblingRowB.getAttribute('data-selected')).toBe('true');
     expect(screen.queryByRole('textbox', { name: 'Edit com.typeit4me.clipping' })).toBeNull();
-    // Clicking the now-selected row enters edit mode.
+    // Clicking the now-selected row deselects it; double-clicking enters edit mode.
     fireEvent.click(siblingRowB);
+    expect(siblingRowB.getAttribute('data-selected')).toBeNull();
+    fireEvent.doubleClick(siblingRowB);
     expect(await screen.findByRole('textbox', { name: 'Edit com.typeit4me.clipping' })).toBeTruthy();
     bridge.invoke.mockImplementation(clipPrevInvoke);
   });

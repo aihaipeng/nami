@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AppWindow, Check, Minus, Plus, Search, X } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -23,7 +23,8 @@ import {
 } from './ClipboardOptions';
 import { flushSettingsBeforeClose, registerSettingsFlush } from './autoSave';
 import { SettingsDialog } from './SettingsDialog';
-import { SettingsHelpTip, SettingsWarningBanner } from './SettingsField';
+import { SettingsWarningBanner } from './SettingsField';
+import { SettingsOverlayScrollbar } from './SettingsOverlayScrollbar';
 import { useSettingsToast } from './SettingsToast';
 import { errorCode } from './ShortcutCapture';
 
@@ -42,11 +43,188 @@ function ExcludedAppIcon({ url, size = 14 }: { url?: string; size?: number }) {
     : <AppWindow className="clipboard-excluded-icon clipboard-icon-fallback" aria-hidden="true" />;
 }
 
+function useIgnoreMultiSelect(presentKeys: readonly string[]) {
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      const present = new Set(presentKeys);
+      let changed = false;
+      const next = new Set<string>();
+      for (const entry of prev) {
+        if (present.has(entry)) next.add(entry);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [presentKeys]);
+
+  const clear = useCallback(() => {
+    setSelected((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
+  const toggle = useCallback((key: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const selectOnly = useCallback((key: string) => {
+    setSelected(new Set([key]));
+  }, []);
+
+  const pruneRemoved = useCallback((removed: readonly string[]) => {
+    if (removed.length === 0) return;
+    const removedSet = new Set(removed);
+    setSelected((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const entry of prev) {
+        if (removedSet.has(entry)) changed = true;
+        else next.add(entry);
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  return { selected, clear, toggle, selectOnly, pruneRemoved };
+}
+
+function shouldRestoreFocusToAdd(
+  targets: readonly string[],
+  listEl: HTMLUListElement | null,
+  attr: 'ruleValue' | 'appBundle',
+  trigger?: HTMLButtonElement,
+  extraFocusedEl?: HTMLElement | null,
+): boolean {
+  const active = document.activeElement;
+  if (!active) return false;
+  if (trigger && active === trigger) return true;
+  if (extraFocusedEl && active === extraFocusedEl) return true;
+  if (listEl && active instanceof HTMLButtonElement && listEl.contains(active)) {
+    const key = active.dataset[attr];
+    if (key && targets.includes(key)) return true;
+  }
+  return false;
+}
+
+function IgnoreListFrame({
+  settingKey,
+  headingId,
+  heading,
+  scrollId,
+  scrollContainerRef,
+  scrollContentRef,
+  useOverlayScrollbar,
+  scrollLabel,
+  onBlankMouseDown,
+  addButtonRef,
+  addLabel,
+  addExpanded,
+  addDisabled,
+  removeLabel,
+  removeDisabled,
+  actionsBusy,
+  preventToolbarFocus,
+  onAddClick,
+  onRemoveClick,
+  footerEnd,
+  children,
+}: {
+  settingKey: string;
+  headingId: string;
+  heading: string;
+  scrollId: string;
+  scrollContainerRef: RefObject<HTMLDivElement | null>;
+  scrollContentRef: RefObject<HTMLDivElement | null>;
+  useOverlayScrollbar: boolean;
+  scrollLabel: string;
+  onBlankMouseDown: () => void;
+  addButtonRef: RefObject<HTMLButtonElement | null>;
+  addLabel: string;
+  addExpanded?: boolean;
+  addDisabled: boolean;
+  removeLabel: string;
+  removeDisabled: boolean;
+  actionsBusy: boolean;
+  preventToolbarFocus?: boolean;
+  onAddClick: () => void;
+  onRemoveClick: (trigger: HTMLButtonElement) => void;
+  footerEnd?: ReactNode;
+  children: ReactNode;
+}) {
+  return <div className="settings-ignore-panel settings-search-row" data-setting-key={settingKey}>
+    <span id={headingId} className="sr-only">{heading}</span>
+
+    <div className="settings-group settings-ignore-box">
+      <div
+        id={scrollId}
+        ref={scrollContainerRef}
+        className="settings-ignore-scroll"
+        onMouseDown={(event) => {
+          if (event.button !== 0) return;
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('.settings-rule-row')) return;
+          onBlankMouseDown();
+        }}
+      >
+        <div ref={scrollContentRef} className="settings-ignore-scroll-content">
+          {children}
+        </div>
+      </div>
+
+      {useOverlayScrollbar && (
+        <SettingsOverlayScrollbar
+          scrollContainerRef={scrollContainerRef}
+          scrollContentRef={scrollContentRef}
+          controlsId={scrollId}
+          resetKey={settingKey}
+          scrollLabel={scrollLabel}
+        />
+      )}
+    </div>
+
+    <div className="settings-rule-footer">
+      <div className="settings-toolbar-actions" role="group" aria-label={heading}>
+        <button
+          type="button"
+          ref={addButtonRef}
+          className="settings-toolbar-action-btn"
+          aria-label={addLabel}
+          aria-expanded={addExpanded}
+          disabled={addDisabled}
+          aria-disabled={actionsBusy || undefined}
+          onMouseDown={preventToolbarFocus ? (event) => { event.preventDefault(); } : undefined}
+          onClick={onAddClick}
+        >
+          <Plus size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="settings-toolbar-action-btn"
+          aria-label={removeLabel}
+          disabled={removeDisabled}
+          aria-disabled={actionsBusy || undefined}
+          onMouseDown={preventToolbarFocus ? (event) => { event.preventDefault(); } : undefined}
+          onClick={(event) => onRemoveClick(event.currentTarget)}
+        >
+          <Minus size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </div>
+      {footerEnd}
+    </div>
+  </div>;
+}
+
 function IgnoreRulePanel({
   settingKey,
   headingId,
   heading,
-  helpTip,
   emptyText,
   addLabel,
   removeLabel,
@@ -63,6 +241,8 @@ function IgnoreRulePanel({
   onClearInvalid,
   ready,
   busy,
+  useOverlayScrollbar,
+  scrollLabel,
   onSubmit,
   onEdit,
   onRemove,
@@ -71,7 +251,6 @@ function IgnoreRulePanel({
   settingKey: string;
   headingId: string;
   heading: string;
-  helpTip?: string;
   emptyText: string;
   addLabel: string;
   removeLabel: string;
@@ -88,21 +267,32 @@ function IgnoreRulePanel({
   onClearInvalid: () => void;
   ready: boolean;
   busy: boolean;
+  useOverlayScrollbar: boolean;
+  scrollLabel: string;
   onSubmit: () => Promise<string | null>;
   onEdit: (oldValue: string, nextValue: string) => Promise<string | null>;
-  onRemove: (value: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null) => Promise<boolean>;
-  onReset?: () => Promise<void>;
+  onRemove: (values: string[]) => Promise<boolean>;
+  onReset?: () => Promise<boolean>;
 }) {
+  const scrollId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const editInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollContentRef = useRef<HTMLDivElement>(null);
   const restoreEditFocus = useRef<string | null>(null);
   const inFlightAdd = useRef<Promise<boolean> | null>(null);
   const inFlightEdit = useRef<Promise<boolean> | null>(null);
   const skipAddBlurRef = useRef(false);
   const skipEditBlurRef = useRef(false);
-  const [selected, setSelected] = useState<string | null>(null);
+  const {
+    selected,
+    clear: clearSelection,
+    toggle: toggleSelected,
+    selectOnly,
+    pruneRemoved,
+  } = useIgnoreMultiSelect(items);
   const [editing, setEditing] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
 
@@ -117,12 +307,18 @@ function IgnoreRulePanel({
     const match = targetValue && buttons
       ? Array.from(buttons).find((btn) => btn.dataset.ruleValue === targetValue)
       : null;
+    if (match && typeof match.scrollIntoView === 'function') {
+      match.scrollIntoView({ block: 'nearest' });
+    }
     (match ?? addButton.current)?.focus({ preventScroll: true });
   }
 
   useEffect(() => {
     if (open) {
       skipAddBlurRef.current = false;
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
       inputRef.current?.focus({ preventScroll: true });
     } else if (editing !== null) {
       skipEditBlurRef.current = false;
@@ -140,10 +336,7 @@ function IgnoreRulePanel({
       setEditing(null);
       setEditDraft('');
     }
-    if (selected !== null && !items.includes(selected)) {
-      setSelected(null);
-    }
-  }, [items, editing, selected]);
+  }, [items, editing]);
 
   useEffect(() => {
     if (!open && editing === null) return;
@@ -181,7 +374,7 @@ function IgnoreRulePanel({
         return true;
       }
       if (mode === 'enter') {
-        setSelected(savedValue);
+        selectOnly(savedValue);
         restoreEditFocus.current = savedValue;
       }
       onOpenChange(false);
@@ -211,7 +404,7 @@ function IgnoreRulePanel({
     task = (async () => {
       const savedValue = await onEdit(target, editDraft);
       if (savedValue !== null) {
-        setSelected(savedValue);
+        selectOnly(savedValue);
         if (shouldRestoreFocus) restoreEditFocus.current = savedValue;
         setEditing((current) => (current === target ? null : current));
         setEditDraft('');
@@ -243,76 +436,127 @@ function IgnoreRulePanel({
   };
   useEffect(() => registerSettingsFlush(() => editFlushRef.current()), []);
 
-  return <div className="settings-group settings-ignore-card settings-search-row" data-setting-key={settingKey}>
-    <div className="settings-field clipboard-ignore-row">
-      <div className="settings-field-main">
-        <div className="settings-field-label-row">
-          <span id={headingId} className="settings-field-content">{heading}</span>
-          {helpTip && <SettingsHelpTip text={helpTip} />}
-        </div>
-      </div>
-      <div className="settings-toolbar-actions" role="group" aria-label={heading}>
-        <button
-          type="button"
-          ref={addButton}
-          className="settings-toolbar-action-btn"
-          aria-label={addLabel}
-          aria-expanded={open}
-          disabled={!ready}
-          aria-disabled={busy || undefined}
-          onMouseDown={(event) => { event.preventDefault(); }}
-          onClick={() => {
-            if (busy) return;
-            if (open) {
-              void saveAdd('keep-open');
-              return;
-            }
-            if (hasDirtyEdit) {
-              void saveEdit(false).then((saved) => {
-                if (!saved) return;
-                setSelected(null);
-                onOpenChange(true);
-              });
-              return;
-            }
-            cancelEdit();
-            setSelected(null);
-            onOpenChange(true);
-          }}
-        >
-          <Plus size={12} strokeWidth={2} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="settings-toolbar-action-btn"
-          aria-label={removeLabel}
-          disabled={!ready || !selected}
-          aria-disabled={busy || undefined}
-          onMouseDown={(event) => { event.preventDefault(); }}
-          onClick={(event) => {
-            if (busy || !selected) return;
-            const target = selected;
-            const trigger = event.currentTarget;
-            if (open) {
-              skipAddBlurRef.current = true;
-              onOpenChange(false);
-            }
-            if (editing !== null) {
-              skipEditBlurRef.current = true;
-              cancelEdit();
-            } else {
-              onClearInvalid();
-            }
-            void onRemove(target, trigger, addButton.current).then((removed) => {
-              if (removed) setSelected((current) => (current === target ? null : current));
-            });
-          }}
-        >
-          <Minus size={12} strokeWidth={2} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+  function removeTargets(targets: string[], trigger?: HTMLButtonElement, cancelledInput?: HTMLElement | null) {
+    if (targets.length === 0) return;
+    const shouldRestoreFocus = shouldRestoreFocusToAdd(
+      targets,
+      listRef.current,
+      'ruleValue',
+      trigger,
+      cancelledInput,
+    );
+    void onRemove(targets).then((removed) => {
+      if (!removed) return;
+      pruneRemoved(targets);
+      if (shouldRestoreFocus) addButton.current?.focus({ preventScroll: true });
+    });
+  }
 
+  function runAfterPendingInlineCommit(value: string, action: () => void) {
+    if (busy) return;
+    if (open) {
+      if (draft.trim()) {
+        void saveAdd('close').then((saved) => {
+          if (!saved) return;
+          action();
+        });
+        return;
+      }
+      skipAddBlurRef.current = true;
+      onOpenChange(false);
+    }
+    if (editing !== null && editing !== value && editDraft.trim() && editDraft !== editing) {
+      void saveEdit(false).then((saved) => {
+        if (!saved) return;
+        action();
+      });
+      return;
+    }
+    if (editing !== null && editing !== value) cancelEdit();
+    action();
+  }
+
+  const resetButton = onReset ? (
+    <button
+      type="button"
+      className="settings-action settings-rule-reset"
+      disabled={!ready || resetDisabled}
+      aria-disabled={busy || undefined}
+      onMouseDown={(event) => { event.preventDefault(); }}
+      onClick={() => {
+        if (busy) return;
+        const hadOpenComposer = open;
+        if (hadOpenComposer) skipAddBlurRef.current = true;
+        void onReset().then((ok) => {
+          if (ok) {
+            cancelEdit();
+            clearSelection();
+          }
+        }).finally(() => {
+          if (hadOpenComposer) skipAddBlurRef.current = false;
+        });
+      }}
+    >
+      {resetLabel}
+    </button>
+  ) : undefined;
+
+  return <IgnoreListFrame
+    settingKey={settingKey}
+    headingId={headingId}
+    heading={heading}
+    scrollId={scrollId}
+    scrollContainerRef={scrollContainerRef}
+    scrollContentRef={scrollContentRef}
+    useOverlayScrollbar={useOverlayScrollbar}
+    scrollLabel={scrollLabel}
+    onBlankMouseDown={() => {
+      if (!open && editing === null) clearSelection();
+    }}
+    addButtonRef={addButton}
+    addLabel={addLabel}
+    addExpanded={open}
+    addDisabled={!ready}
+    removeLabel={removeLabel}
+    removeDisabled={!ready || selected.size === 0}
+    actionsBusy={busy}
+    preventToolbarFocus
+    onAddClick={() => {
+      if (busy) return;
+      if (open) {
+        void saveAdd('keep-open');
+        return;
+      }
+      if (hasDirtyEdit) {
+        void saveEdit(false).then((saved) => {
+          if (!saved) return;
+          clearSelection();
+          onOpenChange(true);
+        });
+        return;
+      }
+      cancelEdit();
+      clearSelection();
+      onOpenChange(true);
+    }}
+    onRemoveClick={(trigger) => {
+      if (busy || selected.size === 0) return;
+      const targets = items.filter((entry) => selected.has(entry));
+      const cancelledInput = editing !== null ? editInputRef.current : (open ? inputRef.current : null);
+      if (open) {
+        skipAddBlurRef.current = true;
+        onOpenChange(false);
+      }
+      if (editing !== null) {
+        skipEditBlurRef.current = true;
+        cancelEdit();
+      } else {
+        onClearInvalid();
+      }
+      removeTargets(targets, trigger, cancelledInput);
+    }}
+    footerEnd={resetButton}
+  >
     {open && (
       <div className="settings-rule-row settings-rule-row-editing settings-rule-composer">
         <form
@@ -357,7 +601,7 @@ function IgnoreRulePanel({
     {items.length > 0 ? (
       <ul ref={listRef} className="settings-rule-list" role="list" aria-labelledby={headingId}>
         {items.map((value, index) => {
-          const isSelected = selected === value;
+          const isSelected = selected.has(value);
           if (editing === value) {
             return <li className="settings-rule-row settings-rule-row-editing" key={value}>
               <form className="settings-rule-inline-editor" onSubmit={(event) => { event.preventDefault(); void saveEdit(true); }}>
@@ -396,14 +640,11 @@ function IgnoreRulePanel({
               </form>
             </li>;
           }
-          const handleRowClick = () => {
+          const startInlineEdit = () => {
             onClearInvalid();
-            if (selected === value) {
-              setEditing(value);
-              setEditDraft(value);
-            } else {
-              setSelected(value);
-            }
+            selectOnly(value);
+            setEditing(value);
+            setEditDraft(value);
           };
           return <li className="settings-rule-row" data-selected={isSelected ? 'true' : undefined} key={value}>
             <button
@@ -415,28 +656,15 @@ function IgnoreRulePanel({
               disabled={!ready}
               aria-disabled={busy || undefined}
               onMouseDown={(event) => { if (editing !== null || open) event.preventDefault(); }}
-              onClick={() => {
-                if (busy) return;
-                if (open) {
-                  if (draft.trim()) {
-                    void saveAdd('close').then((saved) => {
-                      if (!saved) return;
-                      handleRowClick();
-                    });
-                    return;
-                  }
-                  skipAddBlurRef.current = true;
-                  onOpenChange(false);
-                }
-                if (editing !== null && editing !== value && editDraft.trim() && editDraft !== editing) {
-                  void saveEdit(false).then((saved) => {
-                    if (!saved) return;
-                    handleRowClick();
-                  });
-                  return;
-                }
-                if (editing !== null && editing !== value) cancelEdit();
-                handleRowClick();
+              onClick={(event) => {
+                if (event.detail >= 2) return;
+                runAfterPendingInlineCommit(value, () => {
+                  onClearInvalid();
+                  toggleSelected(value);
+                });
+              }}
+              onDoubleClick={() => {
+                runAfterPendingInlineCommit(value, startInlineEdit);
               }}
               onKeyDown={(event) => {
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -444,17 +672,27 @@ function IgnoreRulePanel({
                   const delta = event.key === 'ArrowDown' ? 1 : -1;
                   const nextIndex = Math.max(0, Math.min(items.length - 1, index + delta));
                   const nextValue = items[nextIndex];
-                  setSelected(nextValue);
+                  selectOnly(nextValue);
                   focusRuleButton(nextValue);
                   return;
                 }
-                if ((event.key === 'Backspace' || event.key === 'Delete') && selected === value && !busy) {
+                if (event.key === 'F2' && !busy) {
                   event.preventDefault();
-                  const trigger = event.currentTarget;
+                  runAfterPendingInlineCommit(value, startInlineEdit);
+                  return;
+                }
+                if (event.key === 'Escape' && selected.size > 0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearSelection();
+                  return;
+                }
+                if ((event.key === 'Backspace' || event.key === 'Delete') && selected.size > 0 && !busy) {
+                  event.preventDefault();
+                  const targets = items.filter((entry) => selected.has(entry));
+                  const trigger = selected.has(value) ? event.currentTarget : undefined;
                   onClearInvalid();
-                  void onRemove(value, trigger, addButton.current).then((removed) => {
-                    if (removed) setSelected((current) => (current === value ? null : current));
-                  });
+                  removeTargets(targets, trigger);
                 }
               }}
             >
@@ -466,28 +704,7 @@ function IgnoreRulePanel({
     ) : (
       !open && <div className="settings-rule-empty">{emptyText}</div>
     )}
-
-    {onReset && (
-      <div className="settings-rule-footer">
-        <button
-          type="button"
-          className="settings-action settings-rule-reset"
-          disabled={!ready || resetDisabled}
-          aria-disabled={busy || undefined}
-          onMouseDown={(event) => { event.preventDefault(); }}
-          onClick={() => {
-            if (busy) return;
-            if (open) skipAddBlurRef.current = true;
-            cancelEdit();
-            setSelected(null);
-            void onReset();
-          }}
-        >
-          {resetLabel}
-        </button>
-      </div>
-    )}
-  </div>;
+  </IgnoreListFrame>;
 }
 
 const ICON_HYDRATE_BATCH_SIZE = 24;
@@ -915,29 +1132,50 @@ function IgnoreAppsPanel({
   t,
   state,
   useCandidatesPicker,
+  useOverlayScrollbar,
   activity,
 }: {
   t: ViewProps['t'];
   state: OptionsState;
   useCandidatesPicker: boolean;
+  useOverlayScrollbar: boolean;
   activity?: ActivityTracker;
 }) {
   const toast = useSettingsToast();
+  const scrollId = useId();
   const [busy, setBusy] = useState(false);
   const [loadingCandidates, setLoadingCandidates] = useState(false);
   const [pickerCandidates, setPickerCandidates] = useState<ExcludedAppCandidate[] | null>(null);
-  const [selectedBundleId, setSelectedBundleId] = useState<string | null>(null);
   const pending = useRef(false);
   const loadingCandidatesRef = useRef(false);
   const scanTokenRef = useRef(0);
   const mountedRef = useRef(true);
   const add = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollContentRef = useRef<HTMLDivElement>(null);
   const apps = state.options?.excludedApps;
+  const appBundleIds = useMemo(() => (apps ?? []).map((app) => app.bundleId), [apps]);
   const excludedBundleIds = useMemo(
-    () => new Set((apps ?? []).map((app) => app.bundleId.toLowerCase())),
-    [apps],
+    () => new Set(appBundleIds.map((id) => id.toLowerCase())),
+    [appBundleIds],
   );
+  const duplicateAppNames = useMemo(() => {
+    const seen = new Set<string>();
+    const dupes = new Set<string>();
+    for (const app of apps ?? []) {
+      if (seen.has(app.name)) dupes.add(app.name);
+      else seen.add(app.name);
+    }
+    return dupes;
+  }, [apps]);
+  const {
+    selected: selectedBundleIds,
+    clear: clearSelectedApps,
+    toggle: toggleSelectedApp,
+    selectOnly: selectOnlyApp,
+    pruneRemoved: pruneRemovedApps,
+  } = useIgnoreMultiSelect(appBundleIds);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -947,17 +1185,14 @@ function IgnoreAppsPanel({
     };
   }, []);
 
-  useEffect(() => {
-    if (selectedBundleId !== null && (!apps || !apps.some((app) => app.bundleId === selectedBundleId))) {
-      setSelectedBundleId(null);
-    }
-  }, [apps, selectedBundleId]);
-
   function focusAppButton(bundleId: string) {
     const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>('.settings-rule-row-btn');
     const match = buttons
       ? Array.from(buttons).find((btn) => btn.dataset.appBundle === bundleId)
       : null;
+    if (match && typeof match.scrollIntoView === 'function') {
+      match.scrollIntoView({ block: 'nearest' });
+    }
     match?.focus({ preventScroll: true });
   }
 
@@ -1013,16 +1248,25 @@ function IgnoreAppsPanel({
     }
   }
 
-  async function changeApp(bundleId?: string, trigger?: HTMLButtonElement) {
+  async function pickExcludedApp() {
+    await runAppMutation(() => invoke<ExcludedApp[] | null>('clipboard_excluded_app_pick'));
+  }
+
+  async function removeExcludedApps(bundleIds: string[], trigger?: HTMLButtonElement) {
+    if (bundleIds.length === 0) return;
+    const shouldRestoreFocus = shouldRestoreFocusToAdd(
+      bundleIds,
+      listRef.current,
+      'appBundle',
+      trigger,
+    );
     await runAppMutation(
-      () => (bundleId
-        ? invoke<ExcludedApp[]>('clipboard_excluded_app_remove', { bundleId })
-        : invoke<ExcludedApp[] | null>('clipboard_excluded_app_pick')),
+      () => (bundleIds.length === 1
+        ? invoke<ExcludedApp[]>('clipboard_excluded_app_remove', { bundleId: bundleIds[0] })
+        : invoke<ExcludedApp[]>('clipboard_excluded_app_remove', { bundleIds })),
       () => {
-        if (trigger && trigger === document.activeElement) add.current?.focus({ preventScroll: true });
-        if (bundleId) {
-          setSelectedBundleId((current) => (current === bundleId ? null : current));
-        }
+        pruneRemovedApps(bundleIds);
+        if (shouldRestoreFocus) add.current?.focus({ preventScroll: true });
       },
     );
   }
@@ -1040,86 +1284,92 @@ function IgnoreAppsPanel({
 
   const actionsBusy = busy || loadingCandidates;
 
-  return <div className="settings-group settings-ignore-card settings-search-row" data-setting-key="clipboard.excludedApps">
-    <div className="settings-field clipboard-ignore-row">
-      <div className="settings-field-main">
-        <span id="clipboard-excluded-heading" className="settings-field-content">{t('ignoreTabApps')}</span>
-      </div>
-      <div className="settings-toolbar-actions" role="group" aria-label={t('ignoreTabApps')}>
-        <button
-          type="button"
-          ref={add}
-          className="settings-toolbar-action-btn"
-          disabled={!apps}
-          aria-disabled={actionsBusy || undefined}
-          aria-label={t('clipboardAddApp')}
-          onClick={() => {
-            if (pending.current || loadingCandidatesRef.current || busy) return;
-            if (useCandidatesPicker) void openCandidatesPicker();
-            else void changeApp();
-          }}
-        >
-          <Plus size={12} strokeWidth={2} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="settings-toolbar-action-btn"
-          disabled={!apps || !selectedBundleId}
-          aria-disabled={actionsBusy || undefined}
-          aria-label={t('clipboardRemoveSelectedApp')}
-          onClick={(event) => {
-            if (!selectedBundleId || loadingCandidatesRef.current) return;
-            void changeApp(selectedBundleId, event.currentTarget);
-          }}
-        >
-          <Minus size={12} strokeWidth={2} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
-
-    {apps && apps.length > 0 ? (
-      <ul ref={listRef} className="settings-rule-list" role="list" aria-labelledby="clipboard-excluded-heading">
-        {apps.map(({ bundleId, name, iconDataUrl }, index) => {
-          const duplicate = apps.some((app) => app.bundleId !== bundleId && app.name === name);
-          const isSelected = selectedBundleId === bundleId;
-          return <li className="settings-rule-row" data-selected={isSelected ? 'true' : undefined} key={bundleId}>
-            <button
-              type="button"
-              className="settings-rule-row-btn"
-              data-app-bundle={bundleId}
-              data-selected={isSelected ? 'true' : undefined}
-              aria-pressed={isSelected}
-              aria-disabled={actionsBusy || undefined}
-              onClick={() => {
-                if (actionsBusy) return;
-                setSelectedBundleId(bundleId);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                  event.preventDefault();
-                  const delta = event.key === 'ArrowDown' ? 1 : -1;
-                  const nextIndex = Math.max(0, Math.min(apps.length - 1, index + delta));
-                  const nextBundleId = apps[nextIndex].bundleId;
-                  setSelectedBundleId(nextBundleId);
-                  focusAppButton(nextBundleId);
-                  return;
-                }
-                if ((event.key === 'Backspace' || event.key === 'Delete') && selectedBundleId === bundleId && !actionsBusy) {
-                  event.preventDefault();
-                  void changeApp(bundleId, event.currentTarget);
-                }
-              }}
-            >
-              <ExcludedAppIcon url={iconDataUrl} />
-              <span className="settings-rule-app-name">{name}</span>
-              {duplicate && <span className="settings-rule-app-bundle">{bundleId}</span>}
-            </button>
-          </li>;
-        })}
-      </ul>
-    ) : (
-      <div className="settings-rule-empty">{t('ignoreAppsEmpty')}</div>
-    )}
+  return <>
+    <IgnoreListFrame
+      settingKey="clipboard.excludedApps"
+      headingId="clipboard-excluded-heading"
+      heading={t('ignoreTabApps')}
+      scrollId={scrollId}
+      scrollContainerRef={scrollContainerRef}
+      scrollContentRef={scrollContentRef}
+      useOverlayScrollbar={useOverlayScrollbar}
+      scrollLabel={t('scrollNamedAria').replace('{label}', t('ignoreTabApps'))}
+      onBlankMouseDown={clearSelectedApps}
+      addButtonRef={add}
+      addLabel={t('clipboardAddApp')}
+      addDisabled={!apps}
+      removeLabel={t('clipboardRemoveSelectedApp')}
+      removeDisabled={!apps || selectedBundleIds.size === 0}
+      actionsBusy={actionsBusy}
+      onAddClick={() => {
+        if (pending.current || loadingCandidatesRef.current || busy) return;
+        if (useCandidatesPicker) void openCandidatesPicker();
+        else void pickExcludedApp();
+      }}
+      onRemoveClick={(trigger) => {
+        if (!apps || selectedBundleIds.size === 0 || loadingCandidatesRef.current) return;
+        const targets = apps
+          .map((app) => app.bundleId)
+          .filter((id) => selectedBundleIds.has(id));
+        if (targets.length === 0) return;
+        void removeExcludedApps(targets, trigger);
+      }}
+    >
+      {apps && apps.length > 0 ? (
+        <ul ref={listRef} className="settings-rule-list" role="list" aria-labelledby="clipboard-excluded-heading">
+          {apps.map(({ bundleId, name, iconDataUrl }, index) => {
+            const duplicate = duplicateAppNames.has(name);
+            const isSelected = selectedBundleIds.has(bundleId);
+            return <li className="settings-rule-row" data-selected={isSelected ? 'true' : undefined} key={bundleId}>
+              <button
+                type="button"
+                className="settings-rule-row-btn"
+                data-app-bundle={bundleId}
+                data-selected={isSelected ? 'true' : undefined}
+                aria-pressed={isSelected}
+                aria-disabled={actionsBusy || undefined}
+                onClick={() => {
+                  if (actionsBusy) return;
+                  toggleSelectedApp(bundleId);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    const delta = event.key === 'ArrowDown' ? 1 : -1;
+                    const nextIndex = Math.max(0, Math.min(apps.length - 1, index + delta));
+                    const nextBundleId = apps[nextIndex].bundleId;
+                    selectOnlyApp(nextBundleId);
+                    focusAppButton(nextBundleId);
+                    return;
+                  }
+                  if (event.key === 'Escape' && selectedBundleIds.size > 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clearSelectedApps();
+                    return;
+                  }
+                  if ((event.key === 'Backspace' || event.key === 'Delete') && selectedBundleIds.size > 0 && !actionsBusy) {
+                    event.preventDefault();
+                    const targets = apps
+                      .map((app) => app.bundleId)
+                      .filter((id) => selectedBundleIds.has(id));
+                    if (targets.length === 0) return;
+                    const trigger = selectedBundleIds.has(bundleId) ? event.currentTarget : undefined;
+                    void removeExcludedApps(targets, trigger);
+                  }
+                }}
+              >
+                <ExcludedAppIcon url={iconDataUrl} />
+                <span className="settings-rule-app-name">{name}</span>
+                {duplicate && <span className="settings-rule-app-bundle">{bundleId}</span>}
+              </button>
+            </li>;
+          })}
+        </ul>
+      ) : (
+        <div className="settings-rule-empty">{t('ignoreAppsEmpty')}</div>
+      )}
+    </IgnoreListFrame>
 
     {pickerCandidates !== null && (
       <ExcludedAppPickerDialog
@@ -1131,12 +1381,12 @@ function IgnoreAppsPanel({
         onBrowse={() => {
           if (pending.current) return;
           setPickerCandidates(null);
-          void changeApp();
+          void pickExcludedApp();
         }}
         onClose={() => { if (!pending.current) setPickerCandidates(null); }}
       />
     )}
-  </div>;
+  </>;
 }
 
 export function IgnoreTabSettings({
@@ -1236,14 +1486,16 @@ export function IgnoreTabSettings({
     } finally { pending.current = false; setBusy(false); }
   }
 
-  async function removeType(pasteboardType: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null): Promise<boolean> {
-    if (pending.current) return false;
+  async function removeType(pasteboardTypes: string[]): Promise<boolean> {
+    if (pending.current || pasteboardTypes.length === 0) return false;
     pending.current = true;
     setBusy(true);
     setTypeInvalid(false);
     try {
-      const next = await invoke<string[]>('clipboard_ignored_type_remove', { pasteboardType });
-      if (trigger && trigger === document.activeElement) fallback?.focus({ preventScroll: true });
+      const payload = pasteboardTypes.length === 1
+        ? { pasteboardType: pasteboardTypes[0] }
+        : { pasteboardTypes };
+      const next = await invoke<string[]>('clipboard_ignored_type_remove', payload);
       state.setOptions((previous) => previous && { ...previous, ignoredPasteboardTypes: next });
       return true;
     } catch {
@@ -1252,8 +1504,8 @@ export function IgnoreTabSettings({
     } finally { pending.current = false; setBusy(false); }
   }
 
-  async function resetTypes() {
-    if (pending.current || !state.options) return;
+  async function resetTypes(): Promise<boolean> {
+    if (pending.current || !state.options) return false;
     pending.current = true;
     setBusy(true);
     setTypeInvalid(false);
@@ -1263,8 +1515,11 @@ export function IgnoreTabSettings({
       setTypeOpen(false);
       setTypeDraft('');
       toast.success(t('settingsResetDone'));
-    } catch { toast.error(t('settingsResetFailed')); }
-    finally { pending.current = false; setBusy(false); }
+      return true;
+    } catch {
+      toast.error(t('settingsResetFailed'));
+      return false;
+    } finally { pending.current = false; setBusy(false); }
   }
 
   async function submitRegex(): Promise<string | null> {
@@ -1305,14 +1560,16 @@ export function IgnoreTabSettings({
     } finally { pending.current = false; setBusy(false); }
   }
 
-  async function removeRegex(pattern: string, trigger?: HTMLButtonElement, fallback?: HTMLButtonElement | null): Promise<boolean> {
-    if (pending.current) return false;
+  async function removeRegex(patterns: string[]): Promise<boolean> {
+    if (pending.current || patterns.length === 0) return false;
     pending.current = true;
     setBusy(true);
     setRegexInvalid(false);
     try {
-      const next = await invoke<string[]>('clipboard_ignored_regex_remove', { pattern });
-      if (trigger && trigger === document.activeElement) fallback?.focus({ preventScroll: true });
+      const payload = patterns.length === 1
+        ? { pattern: patterns[0] }
+        : { patterns };
+      const next = await invoke<string[]>('clipboard_ignored_regex_remove', payload);
       state.setOptions((previous) => previous && { ...previous, ignoredRegexps: next });
       return true;
     } catch {
@@ -1349,17 +1606,27 @@ export function IgnoreTabSettings({
     void result.then((outcome) => { if (outcome === 'ok') commit(); });
   };
 
+  // Cross-platform: Windows WebView2 uses classic layout-taking scrollbars; pair hidden
+  // native scrollbars inside the fixed Ignore list box with a zero-shift overlay scrollbar.
+  const useOverlayScrollbar = snapshot.capabilities.platform === 'windows';
+
   let body: ReactNode = null;
   if (!canCapture) {
     body = <p className="settings-callout">{t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable')}</p>;
   } else if (effectiveSubTab === 'apps') {
-    body = <IgnoreAppsPanel t={t} state={state} useCandidatesPicker={useCandidatesPicker} activity={activity} />;
+    body = <IgnoreAppsPanel
+      t={t}
+      state={state}
+      useCandidatesPicker={useCandidatesPicker}
+      useOverlayScrollbar={useOverlayScrollbar}
+      activity={activity}
+    />;
   } else if (effectiveSubTab === 'types' && supportsIgnoredTypes) {
     body = <IgnoreRulePanel
+      key="types"
       settingKey="clipboard.ignoredTypes"
       headingId="clipboard-ignored-types-heading"
       heading={t('ignoreTabTypes')}
-      helpTip={t('clipboardIgnoredTypesNote')}
       emptyText={t('ignoreTypesEmpty')}
       addLabel={t('clipboardAddType')}
       removeLabel={t('clipboardRemoveSelectedType')}
@@ -1376,6 +1643,8 @@ export function IgnoreTabSettings({
       onClearInvalid={() => setTypeInvalid(false)}
       ready={Boolean(state.options)}
       busy={busy}
+      useOverlayScrollbar={useOverlayScrollbar}
+      scrollLabel={t('scrollNamedAria').replace('{label}', t('ignoreTabTypes'))}
       onSubmit={submitType}
       onEdit={updateType}
       onRemove={removeType}
@@ -1383,10 +1652,10 @@ export function IgnoreTabSettings({
     />;
   } else {
     body = <IgnoreRulePanel
+      key="regex"
       settingKey="clipboard.ignoredRegex"
       headingId="clipboard-ignored-regex-heading"
       heading={t('ignoreTabRegex')}
-      helpTip={t('clipboardIgnoredRegexNote')}
       emptyText={t('ignoreRegexEmpty')}
       addLabel={t('clipboardAddRegex')}
       removeLabel={t('clipboardRemoveSelectedRegex')}
@@ -1401,13 +1670,15 @@ export function IgnoreTabSettings({
       onClearInvalid={() => setRegexInvalid(false)}
       ready={Boolean(state.options)}
       busy={busy}
+      useOverlayScrollbar={useOverlayScrollbar}
+      scrollLabel={t('scrollNamedAria').replace('{label}', t('ignoreTabRegex'))}
       onSubmit={submitRegex}
       onEdit={updateRegex}
       onRemove={removeRegex}
     />;
   }
 
-  return <div className="settings-sections clipboard-settings">
+  return <div className="settings-sections clipboard-settings settings-ignore-sections">
     {state.loadError && <SettingsWarningBanner
       role="alert"
       standalone
@@ -1454,7 +1725,12 @@ export function IgnoreTabSettings({
         ))}
       </div>
 
-      <div id={`ignore-panel-${effectiveSubTab}`} role="tabpanel" aria-labelledby={`ignore-tab-${effectiveSubTab}`}>
+      <div
+        id={`ignore-panel-${effectiveSubTab}`}
+        className="settings-ignore-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`ignore-tab-${effectiveSubTab}`}
+      >
         {body}
       </div>
     </> : body}

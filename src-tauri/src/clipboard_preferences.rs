@@ -18,7 +18,7 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
 const MAX_EXCLUDED_APPS: usize = 256;
-const MAX_EXCLUDED_APP_ADD_BATCH: usize = 512;
+const MAX_EXCLUSION_BATCH: usize = 512;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -844,15 +844,80 @@ fn add_excluded_app_to_list(
     add_excluded_apps_to_list(apps, vec![selected])
 }
 
+fn resolve_remove_batch(
+    single: Option<String>,
+    batch: Option<Vec<String>>,
+    max_batch: usize,
+    ascii_case_insensitive: bool,
+) -> Result<Vec<String>, String> {
+    let items = match (single, batch) {
+        (Some(one), Some(mut many)) => {
+            many.push(one);
+            many
+        }
+        (Some(one), None) => vec![one],
+        (None, Some(many)) => many,
+        (None, None) => return Err("invalid_argument".into()),
+    };
+    if items.is_empty() || items.len() > max_batch {
+        return Err("invalid_argument".into());
+    }
+    let mut seen = std::collections::HashSet::with_capacity(items.len());
+    let mut deduped = Vec::with_capacity(items.len());
+    for item in items {
+        let key = if ascii_case_insensitive {
+            item.to_ascii_lowercase()
+        } else {
+            item.clone()
+        };
+        if seen.insert(key) {
+            deduped.push(item);
+        }
+    }
+    Ok(deduped)
+}
+
+fn remove_excluded_apps_from_list(
+    apps: &mut Vec<ExcludedApp>,
+    bundle_ids: &[String],
+) -> Result<(), String> {
+    if bundle_ids.is_empty() || bundle_ids.len() > MAX_EXCLUDED_APPS {
+        return Err("invalid_argument".into());
+    }
+    let mut targets = std::collections::HashSet::with_capacity(bundle_ids.len());
+    for bundle_id in bundle_ids {
+        if !valid_bundle_id(bundle_id) {
+            return Err("invalid_argument".into());
+        }
+        targets.insert(bundle_id.to_ascii_lowercase());
+    }
+    apps.retain(|app| !targets.contains(&app.bundle_id.to_ascii_lowercase()));
+    Ok(())
+}
+
+fn remove_ignored_types_from_list(types: &mut Vec<String>, targets: &[String]) {
+    let remove_set: std::collections::HashSet<&str> = targets.iter().map(String::as_str).collect();
+    types.retain(|existing| !remove_set.contains(existing.as_str()));
+}
+
+fn remove_ignored_regexes_from_list(
+    regexps: &mut Vec<String>,
+    targets: &[String],
+) -> Vec<regex::Regex> {
+    let remove_set: std::collections::HashSet<&str> = targets.iter().map(String::as_str).collect();
+    regexps.retain(|existing| !remove_set.contains(existing.as_str()));
+    regexps
+        .iter()
+        .filter_map(|entry| nami::clipboard::compile_ignored_regex(entry).ok())
+        .collect()
+}
+
+#[cfg(test)]
 fn remove_excluded_app_from_list(
     apps: &mut Vec<ExcludedApp>,
     bundle_id: &str,
 ) -> Result<(), String> {
-    if !valid_bundle_id(bundle_id) {
-        return Err("invalid_argument".into());
-    }
-    apps.retain(|app| !app.bundle_id.eq_ignore_ascii_case(bundle_id));
-    Ok(())
+    remove_excluded_apps_from_list(apps, &[bundle_id.to_owned()])
 }
 
 #[tauri::command]
@@ -929,7 +994,7 @@ pub async fn clipboard_excluded_app_add(
 ) -> Result<Vec<ExcludedApp>, String> {
     authorize(&window, &["settings"])?;
     require_excluded_app_candidates_capability(&platform::capabilities())?;
-    if apps.is_empty() || apps.len() > MAX_EXCLUDED_APP_ADD_BATCH {
+    if apps.is_empty() || apps.len() > MAX_EXCLUSION_BATCH {
         return Err("invalid_argument".into());
     }
     let normalized = apps
@@ -953,20 +1018,17 @@ pub async fn clipboard_excluded_app_add(
 pub async fn clipboard_excluded_app_remove(
     window: Webview,
     app: AppHandle,
-    bundle_id: String,
+    bundle_id: Option<String>,
+    bundle_ids: Option<Vec<String>>,
 ) -> Result<Vec<ExcludedApp>, String> {
     authorize(&window, &["settings"])?;
     if !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
-    if !valid_bundle_id(&bundle_id) {
-        return Err("invalid_argument".into());
-    }
-    let apps = change_exclusions_with_pin(
-        &app,
-        Some((vec![bundle_id.clone()], false, false)),
-        |apps| remove_excluded_app_from_list(apps, &bundle_id),
-    )
+    let targets = resolve_remove_batch(bundle_id, bundle_ids, MAX_EXCLUDED_APPS, true)?;
+    let apps = change_exclusions_with_pin(&app, Some((targets.clone(), false, false)), |apps| {
+        remove_excluded_apps_from_list(apps, &targets)
+    })
     .await?;
     Ok(with_app_presentation(apps).await)
 }
@@ -1092,16 +1154,23 @@ pub async fn clipboard_ignored_type_add(
 pub async fn clipboard_ignored_type_remove(
     window: Webview,
     app: AppHandle,
-    pasteboard_type: String,
+    pasteboard_type: Option<String>,
+    pasteboard_types: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
     require_ignored_pasteboard_types_capability(&platform::capabilities())?;
+    let targets = resolve_remove_batch(
+        pasteboard_type,
+        pasteboard_types,
+        nami::clipboard::MAX_IGNORED_PASTEBOARD_TYPES,
+        false,
+    )?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
     let mut types = nami::lock_or_recover(&state.clipboard_options)
         .ignored_pasteboard_types
         .clone();
-    types.retain(|existing| existing != &pasteboard_type);
+    remove_ignored_types_from_list(&mut types, &targets);
     let value = serde_json::to_string(&types).map_err(|_| "storage_record")?;
     database(&app, move |db| {
         db.preference_set("clipboard_ignored_pasteboard_types", &value)
@@ -1276,33 +1345,36 @@ pub async fn clipboard_ignored_regex_update(
 pub async fn clipboard_ignored_regex_remove(
     window: Webview,
     app: AppHandle,
-    pattern: String,
+    pattern: Option<String>,
+    patterns: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     authorize(&window, &["settings"])?;
     if !platform::capabilities().clipboard_write {
         return Err("platform_unavailable".into());
     }
+    let targets = resolve_remove_batch(
+        pattern,
+        patterns,
+        nami::clipboard::MAX_IGNORED_REGEXPS,
+        false,
+    )?;
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    let mut patterns = nami::lock_or_recover(&state.clipboard_options)
+    let mut regexps = nami::lock_or_recover(&state.clipboard_options)
         .ignored_regexps
         .clone();
-    patterns.retain(|existing| existing != &pattern);
-    let compiled = patterns
-        .iter()
-        .filter_map(|entry| nami::clipboard::compile_ignored_regex(entry).ok())
-        .collect::<Vec<_>>();
-    let value = serde_json::to_string(&patterns).map_err(|_| "storage_record")?;
+    let compiled = remove_ignored_regexes_from_list(&mut regexps, &targets);
+    let value = serde_json::to_string(&regexps).map_err(|_| "storage_record")?;
     database(&app, move |db| {
         db.preference_set("clipboard_ignored_regexps", &value)
     })
     .await?;
     {
         let mut options = nami::lock_or_recover(&state.clipboard_options);
-        options.ignored_regexps = patterns.clone();
+        options.ignored_regexps = regexps.clone();
         options.compiled_regexps = compiled;
     }
-    Ok(patterns)
+    Ok(regexps)
 }
 
 #[derive(Clone, Serialize)]
@@ -3373,6 +3445,132 @@ mod tests {
         super::remove_excluded_app_from_list(&mut apps, "CODE.EXE").unwrap();
         assert_eq!(apps.len(), super::MAX_EXCLUDED_APPS - 1);
         assert!(!apps.iter().any(|app| app.bundle_id == "code.exe"));
+
+        // Batch remove validates all IDs atomically before mutating, enforces per-command caps,
+        // and removes multiple entries cleanly across apps, pasteboard types, and regexes.
+        assert_eq!(
+            super::resolve_remove_batch(None, None, super::MAX_EXCLUDED_APPS, true),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(
+            super::resolve_remove_batch(None, Some(Vec::new()), super::MAX_EXCLUDED_APPS, true),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(
+            super::resolve_remove_batch(
+                Some("solo.exe".into()),
+                None,
+                super::MAX_EXCLUDED_APPS,
+                true,
+            )
+            .unwrap(),
+            vec!["solo.exe".to_owned()]
+        );
+        assert_eq!(
+            super::resolve_remove_batch(
+                Some("A.EXE".into()),
+                Some(vec!["a.exe".into(), "b.exe".into(), "a.exe".into()]),
+                super::MAX_EXCLUDED_APPS,
+                true,
+            )
+            .unwrap(),
+            vec!["a.exe".to_owned(), "b.exe".to_owned()]
+        );
+        let over_cap: Vec<String> = (0..=super::MAX_EXCLUDED_APPS)
+            .map(|i| format!("over-{i}.exe"))
+            .collect();
+        assert_eq!(
+            super::resolve_remove_batch(
+                None,
+                Some(over_cap.clone()),
+                super::MAX_EXCLUDED_APPS,
+                true,
+            ),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(
+            super::resolve_remove_batch(
+                Some("extra.exe".into()),
+                Some(over_cap[..super::MAX_EXCLUDED_APPS].to_vec()),
+                super::MAX_EXCLUDED_APPS,
+                true,
+            ),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(
+            super::remove_excluded_apps_from_list(&mut apps, &[]),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(
+            super::remove_excluded_apps_from_list(&mut apps, &over_cap),
+            Err("invalid_argument".to_owned())
+        );
+        let len_before_bad_batch = apps.len();
+        assert_eq!(
+            super::remove_excluded_apps_from_list(
+                &mut apps,
+                &["app-1.exe".into(), "../bad.exe".into()],
+            ),
+            Err("invalid_argument".to_owned())
+        );
+        assert_eq!(apps.len(), len_before_bad_batch);
+        assert!(apps.iter().any(|app| app.bundle_id == "app-1.exe"));
+
+        super::remove_excluded_apps_from_list(&mut apps, &["APP-1.EXE".into(), "app-2.exe".into()])
+            .unwrap();
+        assert_eq!(apps.len(), len_before_bad_batch - 2);
+        assert!(!apps.iter().any(|app| app.bundle_id == "app-1.exe"));
+        assert!(!apps.iter().any(|app| app.bundle_id == "app-2.exe"));
+        // Restore the two entries so subsequent capacity boundary checks keep the exact expected count.
+        super::add_excluded_apps_to_list(
+            &mut apps,
+            vec![
+                super::ExcludedApp {
+                    bundle_id: "app-1.exe".into(),
+                    name: "App 1".into(),
+                    icon_data_url: None,
+                },
+                super::ExcludedApp {
+                    bundle_id: "app-2.exe".into(),
+                    name: "App 2".into(),
+                    icon_data_url: None,
+                },
+            ],
+        )
+        .unwrap();
+
+        let mut pb_types = vec![
+            "com.agilebits.onepassword".to_owned(),
+            "com.typeit4me.clipping".to_owned(),
+            "com.apple.is-remote-clipboard".to_owned(),
+        ];
+        super::remove_ignored_types_from_list(
+            &mut pb_types,
+            &[
+                "com.agilebits.onepassword".to_owned(),
+                "com.apple.is-remote-clipboard".to_owned(),
+                "org.example.missing".to_owned(),
+            ],
+        );
+        assert_eq!(pb_types, vec!["com.typeit4me.clipping".to_owned()]);
+
+        let mut regex_list = vec![
+            "^sk-[0-9]+$".to_owned(),
+            "^tok-[a-z]+$".to_owned(),
+            "^secret-".to_owned(),
+        ];
+        let compiled = super::remove_ignored_regexes_from_list(
+            &mut regex_list,
+            &[
+                "^sk-[0-9]+$".to_owned(),
+                "^secret-".to_owned(),
+                "^not-present$".to_owned(),
+            ],
+        );
+        assert_eq!(regex_list, vec!["^tok-[a-z]+$".to_owned()]);
+        assert_eq!(compiled.len(), 1);
+        assert!(compiled[0].is_match("tok-abc"));
+        assert!(!compiled[0].is_match("sk-123"));
 
         // Batch add deduplicates case-insensitively within the batch and rejects overflow atomically
         // without mutating `apps` partially.
