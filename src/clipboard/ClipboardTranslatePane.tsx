@@ -14,7 +14,7 @@ import { createTargetSlot } from '../shared/translationCache';
 import { useActionDone } from '../shared/useActionDone';
 import { useMeasuredSlidingThumb } from '../shared/useSegmentedGlide';
 import { HistoryIcon } from '../translation/HistoryIcon';
-import { dispatchLocalClipboardFeedback, type ClipboardFeedbackKind } from './clipboardFeedback';
+import { dispatchLocalClipboardFeedback, resolvePasteFeedbackKind, type ClipboardFeedbackKind } from './clipboardFeedback';
 import { countUnicodeScalars } from './previewText';
 import { useClipboardTranslationSession, type ClipboardTranslationSession, type TranslationTab } from './translationSession';
 
@@ -298,20 +298,27 @@ export function ClipboardDetailTranslate({
     if (!canPaste) return false;
     const revision = copyPasteRevision.current;
     const text = displayedText;
-    const feedbackKind: ClipboardFeedbackKind = currentTab === 'source' ? 'pastedSource' : 'pastedTranslation';
+    const successFeedbackKind: ClipboardFeedbackKind = currentTab === 'source' ? 'pastedSource' : 'pastedTranslation';
     try {
       const result = await invoke<ClipboardResult>(
         'clipboard_text_paste',
         recordId ? { text, sourceRecordId: recordId } : { text },
       );
-      if (result.status === 'dispatched') {
-        if (snapshot.window.clipboardPinned) emitTranslateFeedback(feedbackKind);
-      } else if (result.code !== 'cancelled') {
-        emitTranslateFeedback('pasteFailed');
+      const feedbackKind = resolvePasteFeedbackKind(
+        result,
+        Boolean(snapshot.window.clipboardPinned),
+        successFeedbackKind,
+      );
+      if (feedbackKind && copyPasteRevision.current === revision) {
+        if (snapshot.capabilities.nativeHistory) {
+          if (result.status === 'dispatched') emitTranslateFeedback(feedbackKind);
+        } else {
+          dispatchLocalClipboardFeedback(feedbackKind);
+        }
       }
       return copyPasteRevision.current === revision && result.status === 'dispatched';
     } catch {
-      emitTranslateFeedback('pasteFailed');
+      if (copyPasteRevision.current === revision) emitTranslateFeedback('pasteFailed');
       return false;
     }
   }

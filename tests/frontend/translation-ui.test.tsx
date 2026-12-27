@@ -1821,9 +1821,7 @@ describe('language dropdown keyboard behavior and target swap', () => {
       fireEvent.keyDown(document.body, { key: 'f', code: 'KeyF', metaKey: true });
       expect(document.activeElement).toBe(inputEl);
 
-      // Typing before OCR arrives works, and when OCR returns later it overwrites (last-write-wins).
-      fireEvent.change(inputEl, { target: { value: 'Earlier manual text' } });
-      expect(inputEl.value).toBe('Earlier manual text');
+      // When OCR returns while input is untouched, it populates the input and translates automatically.
       await act(async () => {
         emit('translation_screenshot_ocr_ready', { id: 'shot-1', status: 'ready', text: 'Recognized OCR text' });
       });
@@ -2480,6 +2478,55 @@ describe('language dropdown keyboard behavior and target swap', () => {
       fireEvent.pointerDown(source(), { button: 0 });
       fireEvent.click(source());
       expect(screen.queryByRole('dialog', { name: 'Shortcuts' })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let late screenshot OCR events overwrite or clear text typed manually while OCR is pending', async () => {
+    await mount();
+    vi.useFakeTimers();
+    try {
+      const original = bridge.invoke.getMockImplementation()!;
+      let shotId = 'shot-manual-1';
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+        if (name === 'selection_take') {
+          return Promise.resolve({
+            text: '',
+            error: null,
+            screenshot: {
+              id: shotId,
+              mediaUrl: `nami-media://localhost/translation-screenshot/${shotId}`,
+              width: 800,
+              height: 600,
+              byteSize: 42_000,
+              ocrStatus: 'pending',
+              ocrError: null,
+            },
+          });
+        }
+        return original(name, args);
+      });
+
+      await act(async () => { emit('selection_ready', undefined); });
+      const inputEl = source();
+      fireEvent.change(inputEl, { target: { value: 'User manual draft' } });
+      expect(inputEl.value).toBe('User manual draft');
+
+      // Late OCR ready event for the same screenshot must not overwrite manual input.
+      await act(async () => {
+        emit('translation_screenshot_ocr_ready', { id: 'shot-manual-1', status: 'ready', text: 'Late OCR text' });
+      });
+      expect(inputEl.value).toBe('User manual draft');
+
+      // Start a second pending screenshot and ensure late empty OCR also preserves manual typing.
+      shotId = 'shot-manual-2';
+      await act(async () => { emit('selection_ready', undefined); });
+      fireEvent.change(inputEl, { target: { value: 'Keep my draft' } });
+      await act(async () => {
+        emit('translation_screenshot_ocr_ready', { id: 'shot-manual-2', status: 'empty' });
+      });
+      expect(inputEl.value).toBe('Keep my draft');
     } finally {
       vi.useRealTimers();
     }

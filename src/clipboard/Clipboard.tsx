@@ -2743,6 +2743,23 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
   }, []);
 
+  const showPausedBanner = !clipboard.loading
+    && !clipboard.error
+    && records.length > 0
+    && native
+    && !snapshot.storageError
+    && snapshot.capabilities.clipboardWrite
+    && !snapshot.clipboardCaptureEnabled;
+
+  function handleResumeCapture() {
+    if (resumingCapture) return;
+    const epoch = feedbackEpoch.current;
+    setResumingCapture(true);
+    void invoke('clipboard_capture_set', { enabled: true })
+      .catch(() => { showFeedback('actionFailed', epoch); })
+      .finally(() => { if (mounted.current) setResumingCapture(false); });
+  }
+
   return <div className="clipboard-panel-host">
     <ClipboardFeedbackToast
       notice={feedback}
@@ -2750,7 +2767,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       accessibilityPermission={snapshot.capabilities.accessibilityPermission}
       onExpired={handleFeedbackExpired}
     />
-    <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
+    <section ref={panel} data-focus-ready={clipboard.displayReady || undefined} data-capture-paused={showPausedBanner ? 'true' : undefined} inert={editorBlocked} onCompositionStartCapture={() => { composing.current = true; }} onCompositionEndCapture={() => { composing.current = false; }} className="history-panel clipboard-panel" style={panelStyle} aria-label={t('clipboard')}>
     <ActivityBeam label={t('working')} active={active && (clipboard.showActivity || processing !== null)} />
     <div className="drag-strip" data-tauri-drag-region />
     <RecordToolbar
@@ -2776,6 +2793,12 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     {clipboard.error && <p role="alert" className="history-error">{t(clipboardErrorMessageKey)}
       {showErrorRetry && <> <button type="button" onClick={() => void clipboard.refresh()}>{t('retry')}</button></>}
     </p>}
+    {showPausedBanner && <div className="history-paused-banner">
+      <span role="status">{t('clipboardRecordingPausedBanner')}</span>
+      <button type="button" disabled={resumingCapture} onClick={handleResumeCapture}>
+        {t('clipboardResumeRecording')}
+      </button>
+    </div>}
     <HistoryList
       onScrollOwnerChange={restoreScroll}
       active={active}
@@ -2795,12 +2818,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     >
       {!clipboard.loading && !clipboard.error && !records.length && <div className="history-empty clipboard-empty">
         <p role="status">{query ? t('clipboardNoMatches') : bookmarkId ? t('bookmarkGroupEmpty') : kindFilter ? t(kindFilter === 'text' ? 'clipboardTextEmpty' : kindFilter === 'image' ? 'clipboardImagesEmpty' : kindFilter === 'files' ? 'clipboardFilesEmpty' : kindFilter === 'link' ? 'clipboardLinksEmpty' : kindFilter === 'email' ? 'clipboardEmailsEmpty' : 'clipboardColorsEmpty') : !snapshot.capabilities.clipboardWrite ? t('platformUnavailable') : snapshot.clipboardCaptureEnabled ? (Object.values(snapshot.clipboardRecordingTypes).some(Boolean) ? t('clipboardEmpty') : t('clipboardNoTypes')) : t(snapshot.capabilities.platform === 'macos' ? 'clipboardRecordingPaused' : 'clipboardRecordingPausedTray')}</p>
-        {!query && !bookmarkId && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={() => {
-          if (resumingCapture) return;
-          const epoch = feedbackEpoch.current;
-          setResumingCapture(true);
-          void invoke('clipboard_capture_set', { enabled: true }).catch(() => { showFeedback('actionFailed', epoch); }).finally(() => { if (mounted.current) setResumingCapture(false); });
-        }}>{t('clipboardResumeRecording')}</button>}
+        {!query && !bookmarkId && !kindFilter && native && !snapshot.storageError && snapshot.capabilities.clipboardWrite && !snapshot.clipboardCaptureEnabled && <button type="button" disabled={resumingCapture} onClick={handleResumeCapture}>{t('clipboardResumeRecording')}</button>}
       </div>}
     </HistoryList>
     <HistoryFooter resetSignal={session} t={t} snapshot={snapshot} command={command} native={native} active={active && !menuOpen && !editorBlocked && !pendingDelete} search={search} favoritesOnly={Boolean(bookmarkId)} bookmarkGroup={activeBookmarkGroup} kind={kindFilter} total={clipboard.page.totalRecords} totalPending={clipboard.loading || !clipboard.displayReady} clipboard primaryModifier={primaryModifier} onClearHistory={handleClearHistory} clearHistoryDisabled={!canClearHistory} onShortcutsOpen={handleShortcutsOpen} onShortcutsOpenChange={handleShortcutsOpenChange} />

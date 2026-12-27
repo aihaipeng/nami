@@ -738,7 +738,9 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
       const sourcePage = !query && defaultPage.current?.revision === defaultRevision.current
         ? defaultPage.current.page
         : latest.current;
-      const filtered = sourcePage.records.filter((record) => (!bookmarkId || record.bookmarkId === bookmarkId) && matchesKindFilter(record, kind));
+      const filtered = sourcePage.records.filter(
+        (record) => (!bookmarkId || resolveRecordBookmarkIds(record).includes(bookmarkId)) && matchesKindFilter(record, kind),
+      );
       const preview = { ...emptyPage, records: filtered, totalRecords: filtered.length, cursor: null, hasMore: false };
       pruneInactiveFilterBuckets(pages.current, invalidPages.current, targetKey);
       latest.current = preview;

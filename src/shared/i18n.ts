@@ -574,7 +574,7 @@ export const messages = {
   settingsAboutNamiHeading: ['关于 Nami', 'About Nami'],
   settingsVersionLabel: ['版本', 'Version'],
   settingsGithub: ['GitHub', 'GitHub'],
-  settingsOpenAction: ['打开', 'Open'],
+  dismiss: ['关闭', 'Dismiss'],
   settingsOpenLinkFailed: ['无法打开链接，请稍后重试。', 'Couldn’t open the link. Try again.'],
   settingsPermissionUnavailable: ['此平台暂不支持系统权限管理。', 'System permissions aren’t available on this platform.'],
   selectionCopyDisabled: ['无法读取选中文本，请手动复制并粘贴到这里。', 'Could not read the selected text. Copy the text and paste it here.'],

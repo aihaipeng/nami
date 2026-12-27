@@ -2143,4 +2143,62 @@ describe('clipboard detail translate view', () => {
     await waitFor(() => expect(calls('translation_run').at(-1)?.[1]).toMatchObject({ text: 'Plain sentence', scope: 'clipboard' }));
     expect('table' in (calls('translation_run').at(-1)?.[1] as Record<string, unknown>)).toBe(false);
   });
+
+  it('preserves permission_required paste feedback on Windows and avoids overriding native failure feedback on macOS', async () => {
+    // 1. Portable / Windows: permission_required (UIPI) dispatches local pastePermissionRequired feedback.
+    bridge.snapshot.capabilities = {
+      ...bridge.snapshot.capabilities,
+      platform: 'windows',
+      nativeHistory: false,
+      nativeChrome: false,
+      nativeMaterial: false,
+    };
+    const baseInvoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((name: string, args?: unknown) => {
+      if (name === 'clipboard_text_paste') {
+        return Promise.resolve({ status: 'failed', copyStatus: 'not_written', code: 'permission_required' });
+      }
+      return baseInvoke(name, args);
+    });
+    const receivedKinds: string[] = [];
+    const onFeedback = (event: Event) => {
+      receivedKinds.push((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener('nami:clipboard-feedback', onFeedback);
+    try {
+      const winView = await mount('clipboard');
+      await waitFor(() => expect(listRow('first')).toBeTruthy());
+      clickRowMenu('first', 'Translate');
+      await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+      const pasteBtn = translateView().querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
+      fireEvent.click(pasteBtn);
+      await waitFor(() => expect(receivedKinds).toContain('pastePermissionRequired'));
+      expect(receivedKinds).not.toContain('pasteFailed');
+      winView.unmount();
+
+      // 2. macOS nativeHistory: backend emits native failure feedback, so frontend must not overwrite it with pasteFailed.
+      bridge.snapshot.capabilities = {
+        ...bridge.snapshot.capabilities,
+        platform: 'macos',
+        nativeHistory: true,
+        nativeChrome: true,
+        nativeMaterial: true,
+      };
+      pendingContext = { recordId: 'first', text: records[0].text, error: null };
+      bridge.snapshot.window.clipboardDetailVisible = true;
+      bridge.snapshot.window.clipboardDetailId = 'first';
+      bridge.snapshot.window.clipboardDetailTranslate = true;
+      const macView = await mount('clipboard-detail');
+      await waitFor(() => expect(within(translateView()).getByText('Synthetic translation 1')).toBeTruthy());
+      const feedbackBefore = calls('clipboard_feedback_emit').length;
+      const macPasteBtn = translateView().querySelector<HTMLButtonElement>('[data-action="paste"] button')!;
+      fireEvent.click(macPasteBtn);
+      await waitFor(() => expect(calls('clipboard_text_paste').length).toBeGreaterThanOrEqual(2));
+      await act(async () => {});
+      expect(calls('clipboard_feedback_emit').slice(feedbackBefore)).toHaveLength(0);
+      macView.unmount();
+    } finally {
+      window.removeEventListener('nami:clipboard-feedback', onFeedback);
+    }
+  });
 });

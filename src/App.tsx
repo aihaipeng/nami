@@ -641,7 +641,9 @@ export default function App() {
     </div>}
     {error && <div role="alert" className="global-error">
       <span>{t('nativeError')}</span>
-      {!connected && <button type="button" onClick={() => { setError(false); setConnectAttempt((value) => value + 1); }}>{t('retry')}</button>}
+      {connected
+        ? <button type="button" onClick={() => setError(false)}>{t('dismiss')}</button>
+        : <button type="button" onClick={() => { setError(false); setConnectAttempt((value) => value + 1); }}>{t('retry')}</button>}
     </div>}
     <main className={cn('app-surface', target)} data-connected={connected || undefined}>
       <ActivityBeam label={t('working')} active={((!connected && !error) || pending > 0) && beamSuppressed === 0} />

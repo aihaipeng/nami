@@ -150,7 +150,7 @@ function sameLinkPreview(a?: DetailLinkPreviewPayload | null, b?: DetailLinkPrev
     && Boolean(a.needsRefresh) === Boolean(b.needsRefresh);
 }
 
-function sameImagePalette(a?: string[] | null, b?: string[] | null) {
+function sameStringList(a?: readonly string[] | null, b?: readonly string[] | null) {
   if (!a && !b) return true;
   if (!a || !b) return false;
   if (a.length !== b.length) return false;
@@ -168,6 +168,7 @@ export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.date === b.date
     && a.isFavorite === b.isFavorite
     && a.bookmarkId === b.bookmarkId
+    && sameStringList(a.bookmarkIds, b.bookmarkIds)
     && a.isPinned === b.isPinned
     && a.ocrText === b.ocrText
     && a.imageIndexStatus === b.imageIndexStatus
@@ -176,7 +177,7 @@ export function sameDetail(a: ClipboardDetailData, b: ClipboardDetailData) {
     && a.size === b.size
     && a.width === b.width
     && a.height === b.height
-    && sameImagePalette(a.imagePalette, b.imagePalette)
+    && sameStringList(a.imagePalette, b.imagePalette)
     && a.sourceApp?.name === b.sourceApp?.name
     && a.sourceApp?.iconDataUrl === b.sourceApp?.iconDataUrl
     && a.filesTotalCount === b.filesTotalCount

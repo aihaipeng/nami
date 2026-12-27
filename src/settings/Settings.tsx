@@ -214,7 +214,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
   const [updateCheckFailed, setUpdateCheckFailed] = useState(false);
   const updateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => Boolean(snapshot.initialSettingsPage));
   const [storageRefreshSignal, setStorageRefreshSignal] = useState(0);
   const isOnboarding = snapshot.onboardingCompleted === false && !snapshot.storageError && !onboardingDismissed;
   const isOnboardingRef = useRef(isOnboarding);
@@ -446,6 +446,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   }, [native, snapshot.capabilities.platform]);
 
   useLayoutEffect(() => {
+    if (isOnboarding) return;
     toast.clear();
     if (contentRef.current) contentRef.current.scrollTop = 0;
     const targetKey = pendingRevealKey.current;
@@ -458,7 +459,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     if (!pendingHeadingFocus.current) return;
     pendingHeadingFocus.current = false;
     headingRef.current?.focus({ preventScroll: true });
-  }, [page, toast]);
+  }, [isOnboarding, page, toast]);
 
   useEffect(() => {
     setOpenLanguage(false);
@@ -474,6 +475,13 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       const target = resolveSettingsTarget(payload);
       if (target.ignoreSubTab) setIgnoreSubTab(target.ignoreSubTab);
       if (target.page === 'data') setStorageRefreshSignal((count) => count + 1);
+      if (isOnboardingRef.current) {
+        pendingRevealKey.current = target.revealKey ?? null;
+        pendingHeadingFocus.current = false;
+        setOnboardingDismissed(true);
+        setPage(target.page);
+        return;
+      }
       switchPageRef.current(target.page, false, target.revealKey ?? null);
     }).then((unlisten) => { if (disposed) unlisten(); else remove = unlisten; }).catch(() => {});
     void listen('settings_before_close', () => {

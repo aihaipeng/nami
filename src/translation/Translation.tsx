@@ -107,7 +107,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
   ]);
   const slotsRef = useRef<[TargetSlotState, TargetSlotState]>(slots);
   const [retryingSlots, setRetryingSlots] = useState<[boolean, boolean]>([false, false]);
-  const [debouncePending, setDebouncePending] = useState(false);
   const [notice, setNotice] = useState<'inputLimit' | null>(null);
   const [serviceError, setServiceError] = useState<string | null>(null);
   const [serviceErrorKind, setServiceErrorKind] = useState<'permission_required' | 'screen_recording_permission_required' | null>(null);
@@ -376,38 +375,6 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
 
   const actionResetKey = `${standaloneVisible}:${activeItem}:${draftRevision}:${screenshot?.id ?? ''}`;
   const toolbarAction = useActionDone(actionResetKey);
-  const actionLock = useRef<{
-    running: string | null;
-    locked: string | null;
-    generation: number;
-    lastReset: string;
-    timer: ReturnType<typeof setTimeout> | undefined;
-  }>({
-    running: null,
-    locked: null,
-    generation: 0,
-    lastReset: actionResetKey,
-    timer: undefined,
-  });
-
-  useEffect(() => {
-    const lock = actionLock.current;
-    if (lock.lastReset !== actionResetKey) {
-      lock.lastReset = actionResetKey;
-      ++lock.generation;
-      lock.running = null;
-      lock.locked = null;
-      clearTimeout(lock.timer);
-      lock.timer = undefined;
-    }
-  }, [actionResetKey]);
-
-  useEffect(() => () => {
-    const lock = actionLock.current;
-    ++lock.generation;
-    clearTimeout(lock.timer);
-    lock.timer = undefined;
-  }, []);
 
   const autoFallback = snapshot.translationPreferences.autoFallback ?? true;
   const primarySlot = slots[0];
@@ -441,20 +408,17 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       debounceTimer.current = null;
     }
     pendingAfterComposition.current = false;
-    setDebouncePending(false);
   }
 
   function scheduleAutoTranslate(nextDraft: string) {
     clearDebounce();
     if (!nextDraft.trim()) return;
-    setDebouncePending(true);
     if (composing.current) {
       pendingAfterComposition.current = true;
       return;
     }
     debounceTimer.current = window.setTimeout(() => {
       debounceTimer.current = null;
-      setDebouncePending(false);
       if (!standaloneVisibleRef.current || composing.current) return;
       const latest = draftRef.current;
       if (!latest.trim()) return;
@@ -2465,6 +2429,7 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
                 setNotice(null);
                 const currentShot = screenshotRef.current;
                 if (currentShot && currentShot.ocrStatus !== 'ready') {
+                  screenshotOcrSettledIdRef.current = currentShot.id;
                   const updatedShot: ScreenshotSession = { ...currentShot, ocrStatus: 'ready', ocrError: null };
                   screenshotRef.current = updatedShot;
                   setScreenshot(updatedShot);

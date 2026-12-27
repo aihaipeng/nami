@@ -7131,6 +7131,41 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('No content types selected. New copies won’t be recorded'));
   });
 
+  it('shows a non-overlapping paused-recording banner above non-empty history and resumes recording on click (real CSS)', async () => {
+    const style = document.createElement('style');
+    style.textContent = `${readFileSync('src/styles.css', 'utf8')}\n${readFileSync('src/clipboard/clipboard.css', 'utf8')}`;
+    document.head.appendChild(style);
+    try {
+      bridge.snapshot.clipboardCaptureEnabled = false;
+      const view = await mount('clipboard');
+      await waitFor(() => expect(listRows().length).toBeGreaterThan(0));
+
+      const banner = document.querySelector<HTMLElement>('.history-paused-banner');
+      expect(banner).toBeTruthy();
+      const statusText = within(banner!).getByRole('status');
+      expect(statusText.textContent).toBe('Clipboard recording is paused');
+      const bannerStyle = getComputedStyle(banner!);
+      expect(bannerStyle.display).toBe('flex');
+      expect(bannerStyle.alignItems).toBe('center');
+      expect(bannerStyle.gap).toBe('8px');
+      const viewport = document.querySelector<HTMLElement>('.clipboard-panel .history-viewport')!;
+      expect(getComputedStyle(viewport).top).toBe('82px');
+
+      const resumeBtn = within(banner!).getByRole('button', { name: 'Resume Recording' });
+      expect(resumeBtn.closest('[role="status"]')).toBeNull();
+      fireEvent.click(resumeBtn);
+      await waitFor(() => expect(calls('clipboard_capture_set').at(-1)?.[1]).toEqual({ enabled: true }));
+
+      bridge.snapshot.clipboardCaptureEnabled = true;
+      await act(async () => { emit('clipboard_capture_changed', true); });
+      await waitFor(() => expect(document.querySelector('.history-paused-banner')).toBeNull());
+      expect(getComputedStyle(viewport).top).toBe('48px');
+      view.unmount();
+    } finally {
+      style.remove();
+    }
+  });
+
   it('closes directly on Esc/backdrop/Cancel even when dirty, renders feedback toast outside inert section with 1.25s/2.5s timings, and keeps Resume Recording outside role="status"', async () => {
     records = [{ ...records[0], id: 'dirty-1', text: 'Original body' }];
     await mount('clipboard');

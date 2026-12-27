@@ -2032,4 +2032,35 @@ describe('Settings', () => {
     await emit('storage_error', null);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
+
+  it('bypasses unfinished onboarding on initialSettingsPage deep link and live settings_page_requested with revealKey', async () => {
+    // 1. Opening Settings via an explicit initialSettingsPage deep link skips onboarding directly.
+    bridge.snapshot.onboardingCompleted = false;
+    bridge.snapshot.initialSettingsPage = 'storage';
+    const directView = await mount('settings');
+    expect(screen.queryByRole('heading', { name: 'Welcome to Nami' })).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
+    directView.unmount();
+
+    // 2. Receiving settings_page_requested while onboarding is open switches out and invokes revealSettingKey on mounted DOM.
+    bridge.snapshot.onboardingCompleted = false;
+    bridge.snapshot.initialSettingsPage = undefined;
+    const scrolledKeys: string[] = [];
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.settingKey) scrolledKeys.push(this.dataset.settingKey);
+    });
+    try {
+      const liveView = await mount('settings');
+      expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
+
+      await emit('settings_page_requested', 'permissions');
+      await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy());
+      expect(screen.queryByRole('heading', { name: 'Welcome to Nami' })).toBeNull();
+      expect(scrolledKeys).toContain('system.accessibility');
+      liveView.unmount();
+    } finally {
+      scrollSpy.mockRestore();
+    }
+  });
 });
