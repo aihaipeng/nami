@@ -24,6 +24,9 @@
     "shortDescription": "Local-first clipboard manager and instant translator",
     "longDescription": "Nami is a lightweight, local-first clipboard history manager, OCR tool, and instant translator for macOS and Windows.",
     "licenseFile": "../LICENSE",
+    "resources": {
+      "../docs/THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
     "icon": ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
     "macOS": {
       "minimumSystemVersion": "13.0",

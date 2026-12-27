@@ -15,14 +15,58 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Validate Release Tag & Version
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate tag format and version parity
+        id: check
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag '$RELEASE_TAG'. Expected format: vX.Y.Z (e.g. v1.0.0)."
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+          node -e '
+            const fs = require("node:fs");
+            const expected = process.argv[1];
+            const pkgVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const tauriVersion = JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
+            const cargoToml = fs.readFileSync("src-tauri/Cargo.toml", "utf8");
+            const cargoMatch = cargoToml.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+            const cargoVersion = cargoMatch ? cargoMatch[1] : null;
+            const mismatches = [];
+            if (pkgVersion !== expected) mismatches.push(`package.json=${pkgVersion}`);
+            if (tauriVersion !== expected) mismatches.push(`src-tauri/tauri.conf.json=${tauriVersion}`);
+            if (cargoVersion !== expected) mismatches.push(`src-tauri/Cargo.toml=${cargoVersion}`);
+            if (mismatches.length > 0) {
+              console.error(`Version mismatch for tag v${expected}: ${mismatches.join(", ")}`);
+              process.exit(1);
+            }
+          ' "$version"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build-macos:
     name: macOS (aarch64)
+    needs: [validate]
     timeout-minutes: 45
     runs-on: macos-latest
     permissions:
       contents: read
       id-token: write
       attestations: write
+      artifact-metadata: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -71,13 +115,21 @@ jobs:
               unset "$var"
             fi
           done
-          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] && { [ -z "${APPLE_CERTIFICATE:-}" ] || [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; }; then
+          if { [ -n "${APPLE_CERTIFICATE:-}" ] && [ -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]; } || \
+             { [ -z "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; }; then
+            echo "::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must both be configured together."
+            exit 1
+          fi
+          if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
             # Without an Apple Developer certificate, explicitly ad-hoc sign the bundle so
-            # Apple Silicon Gatekeeper does not report it as damaged and SMAppService works.
+            # Apple Silicon code signature validation and SMAppService work once quarantine is cleared.
+            # Note: browser-downloaded ad-hoc DMGs still trigger Gatekeeper quarantine until cleared
+            # with `xattr -dr com.apple.quarantine /Applications/Nami.app`.
             export APPLE_SIGNING_IDENTITY="-"
           fi
           npm run tauri -- build --target aarch64-apple-darwin --bundles dmg
           codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Nami.app
+          test -s src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Nami.app/Contents/Resources/THIRD_PARTY_NOTICES.md
 
       - name: Collect macOS artifacts
         shell: bash
@@ -98,12 +150,16 @@ jobs:
 
   build-windows:
     name: Windows (x64 NSIS)
+    needs: [validate]
     timeout-minutes: 45
     runs-on: windows-latest
+    outputs:
+      updater_signed: ${{ steps.windows-build.outputs.updater_signed }}
     permissions:
       contents: read
       id-token: write
       attestations: write
+      artifact-metadata: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -139,6 +195,7 @@ jobs:
           key: release-windows-x64
 
       - name: Build Windows NSIS installer and optional updater bundle
+        id: windows-build
         shell: pwsh
         env:
           # Configure TAURI_SIGNING_PRIVATE_KEY (+ optional password) and NAMI_UPDATER_PUBKEY
@@ -151,10 +208,17 @@ jobs:
         run: |
           $hasKey = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
           $hasPub = -not [string]::IsNullOrWhiteSpace($env:NAMI_UPDATER_PUBKEY)
+          if ($hasKey -xor $hasPub) {
+            Write-Error "TAURI_SIGNING_PRIVATE_KEY and NAMI_UPDATER_PUBKEY must both be configured together."
+            exit 1
+          }
           $buildArgs = @("run", "tauri", "--", "build", "--config", "src-tauri/tauri.windows.conf.json", "--bundles", "nsis")
           $updaterConfigPath = $null
           try {
             if ($hasKey -and $hasPub) {
+              if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+                Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+              }
               $updaterConfigPath = Join-Path $env:RUNNER_TEMP "tauri.updater.conf.json"
               $updaterConfig = @{
                 bundle = @{ createUpdaterArtifacts = $true }
@@ -167,10 +231,12 @@ jobs:
               } | ConvertTo-Json -Depth 5
               Set-Content -Path $updaterConfigPath -Value $updaterConfig -Encoding utf8NoBOM
               $buildArgs += @("--config", $updaterConfigPath)
+              Add-Content -Path $env:GITHUB_OUTPUT -Value "updater_signed=true"
             } else {
               Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
               Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
               Remove-Item Env:NAMI_UPDATER_PUBKEY -ErrorAction SilentlyContinue
+              Add-Content -Path $env:GITHUB_OUTPUT -Value "updater_signed=false"
             }
             & npm @buildArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -180,12 +246,67 @@ jobs:
             }
           }
 
-      - name: Collect Windows artifacts
+      - name: Audit Windows PE DLL dependencies
         shell: pwsh
         run: |
+          $exePath = "src-tauri\target\release\nami.exe"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Expected release binary at $exePath"
+            exit 1
+          }
+          $sidecarDlls = Get-ChildItem "src-tauri\target\release\*.dll" -ErrorAction SilentlyContinue
+          Write-Host "Sidecar DLLs in target/release:"
+          if ($sidecarDlls) { $sidecarDlls | ForEach-Object { Write-Host "  $($_.Name)" } } else { Write-Host "  (none)" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = $null
+          if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vsPath) {
+              $dumpbin = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Filter "dumpbin.exe" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'Hostx64\\x64\\dumpbin\.exe$' } |
+                Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if (-not $dumpbin) {
+            Write-Warning "dumpbin.exe not found; skipping PE import table check."
+            exit 0
+          }
+          $output = & $dumpbin /dependents $exePath
+          $output | ForEach-Object { Write-Host $_ }
+          $imports = $output | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9._-]+\.dll$' }
+          $forbiddenUnbundled = $imports | Where-Object { $_ -match '^(onnxruntime|webgpu_dawn).*\.dll$' }
+          if ($forbiddenUnbundled) {
+            Write-Error "Unexpected unbundled native DLL dependency detected: $($forbiddenUnbundled -join ', ')"
+            exit 1
+          }
+          $vcRuntimeImports = $imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140).*\.dll$' }
+          $winConf = Get-Content "src-tauri\tauri.windows.conf.json" -Raw | ConvertFrom-Json
+          $bundlesVc = [bool]($winConf.bundle.windows.bundleVCRuntime)
+          if ($vcRuntimeImports -and -not $bundlesVc) {
+            Write-Error "Dynamic VC++ runtime imports detected ($($vcRuntimeImports -join ', ')) while bundle.windows.bundleVCRuntime is false. Enable bundleVCRuntime in src-tauri/tauri.windows.conf.json."
+            exit 1
+          }
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        env:
+          UPDATER_SIGNED: ${{ steps.windows-build.outputs.updater_signed }}
+        run: |
           New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $exeFiles = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe" -ErrorAction SilentlyContinue
+          if (-not $exeFiles) {
+            Write-Error "No NSIS .exe installer was produced."
+            exit 1
+          }
           Copy-Item "src-tauri\target\release\bundle\nsis\*.exe" "release-artifacts\"
-          if (Test-Path "src-tauri\target\release\bundle\nsis\*.exe.sig") {
+          $sigFiles = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe.sig" -ErrorAction SilentlyContinue
+          if ($env:UPDATER_SIGNED -eq "true") {
+            if (-not $sigFiles) {
+              Write-Error "Updater signing was enabled but no *.exe.sig file was produced."
+              exit 1
+            }
+            Copy-Item "src-tauri\target\release\bundle\nsis\*.exe.sig" "release-artifacts\"
+          } elseif ($sigFiles) {
             Copy-Item "src-tauri\target\release\bundle\nsis\*.exe.sig" "release-artifacts\"
           }
 
@@ -202,7 +323,7 @@ jobs:
 
   publish-draft-release:
     name: Create Draft GitHub Release
-    needs: [build-macos, build-windows]
+    needs: [validate, build-macos, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -219,12 +340,17 @@ jobs:
       - name: Generate latest.json (when updater signature is present) and SHA256SUMS.txt
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+          UPDATER_SIGNED: ${{ needs.build-windows.outputs.updater_signed }}
         run: |
           cd artifacts
           export VERSION="${RELEASE_TAG#v}"
           export SIG_FILE="$(ls *.exe.sig 2>/dev/null | head -n 1 || true)"
           export EXE_FILE="$(ls *.exe 2>/dev/null | head -n 1 || true)"
+          if [ "$UPDATER_SIGNED" = "true" ] && { [ -z "$SIG_FILE" ] || [ -z "$EXE_FILE" ]; }; then
+            echo "::error::Updater signing was enabled, expected both .exe and .exe.sig artifacts."
+            exit 1
+          fi
           if [ -n "$SIG_FILE" ] && [ -n "$EXE_FILE" ]; then
             export PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             node -e '
@@ -233,6 +359,9 @@ jobs:
               const tag = process.env.RELEASE_TAG;
               const exe = process.env.EXE_FILE;
               const sig = fs.readFileSync(process.env.SIG_FILE, "utf8").trim();
+              if (!sig) {
+                throw new Error("Updater signature file is empty.");
+              }
               const manifest = {
                 version,
                 notes: `Nami ${version} release. See docs/CHANGELOG.md for full details.`,
@@ -240,12 +369,16 @@ jobs:
                 platforms: {
                   "windows-x86_64": {
                     signature: sig,
-                    url: `https://github.com/aihaipeng/nami/releases/download/${tag}/${exe}`,
+                    url: `https://github.com/aihaipeng/nami/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(exe)}`,
                   },
                 },
               };
               fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
             '
+          fi
+          if [ "$UPDATER_SIGNED" = "true" ] && [ ! -s latest.json ]; then
+            echo "::error::Updater signing was enabled but latest.json was not generated."
+            exit 1
           fi
           sha256sum * > SHA256SUMS.txt
           ls -la
@@ -253,9 +386,19 @@ jobs:
       - name: Publish Draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" artifacts/* \
-            --draft \
-            --title "Nami $RELEASE_TAG" \
-            --generate-notes
+          if release_json="$(gh release view "$RELEASE_TAG" --json isDraft 2>/dev/null)"; then
+            is_draft="$(node -e 'console.log(JSON.parse(process.argv[1]).isDraft ? "true" : "false")' "$release_json")"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::Release $RELEASE_TAG already exists and is published; refusing to overwrite."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" artifacts/* --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/* \
+              --draft \
+              --target "${{ github.sha }}" \
+              --title "Nami $RELEASE_TAG" \
+              --generate-notes
+          fi

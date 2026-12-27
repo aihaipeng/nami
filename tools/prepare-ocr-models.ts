@@ -56,7 +56,7 @@ const REC_FP16_NAME = 'PP-OCRv5_server_rec_fp16.onnx';
 const REC_FP16_HASH_SIDECAR = '.rec-fp16.sha256';
 const MAX_MODEL_BUNDLE_BYTES = 50 * 1024 * 1024;
 const DOWNLOAD_ATTEMPTS_PER_URL = 2;
-const DOWNLOAD_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 180_000;
 
 type ProtoField =
   | { fieldNum: number; wireType: 0; value: bigint }
