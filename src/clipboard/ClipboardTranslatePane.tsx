@@ -328,6 +328,7 @@ export function ClipboardDetailTranslate({
     tablistRef,
     currentTab,
     `${t('translateTabPrimary')}|${t('translateTabSecondary')}|${t('translateTabSource')}`,
+    recordId ?? '',
   );
 
   return <>
@@ -350,12 +351,7 @@ export function ClipboardDetailTranslate({
             className="clipboard-detail-mode-thumb"
             aria-hidden="true"
             style={{ transform: `translate3d(${tabThumb.left}px, 0, 0)`, width: `${tabThumb.width}px` }}
-          >
-            <span
-              key={tabThumb.glide}
-              className={tabThumb.glide > 0 ? 'clipboard-detail-mode-thumb-body is-gliding' : 'clipboard-detail-mode-thumb-body'}
-            />
-          </span>
+          />
         )}
         <button key="primary" type="button" role="tab" data-tab="primary" aria-selected={currentTab === 'primary'} tabIndex={currentTab === 'primary' ? 0 : -1} aria-description={primaryLabel} onClick={() => selectTab('primary')}>{t('translateTabPrimary')}</button>
         <button key="secondary" type="button" role="tab" data-tab="secondary" aria-selected={currentTab === 'secondary'} tabIndex={currentTab === 'secondary' ? 0 : -1} aria-description={secondaryLabel} onClick={() => selectTab('secondary')}>{t('translateTabSecondary')}</button>

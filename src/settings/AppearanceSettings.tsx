@@ -19,7 +19,6 @@ import {
   normalizeClipboardImageHeight,
 } from '../shared/clipboardShortcuts';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { normalizeThemeId, THEME_PRESETS } from '../themes';
 import { registerSettingsFlush } from './autoSave';
 import { useClipboardOptions } from './ClipboardOptions';
@@ -192,7 +191,6 @@ export function AppearanceSettings({
   ]), [t]);
 
   const appearanceIndex = Math.max(0, appearanceOptions.findIndex((option) => option.mode === (snapshot.appearance ?? 'system')));
-  const appearanceGlide = useSegmentedGlide(appearanceIndex);
 
   const isWindows = snapshot.capabilities.platform === 'windows';
   const showRecentCopyRow = snapshot.capabilities.menuBarRecentCopy ?? !isWindows;
@@ -395,12 +393,7 @@ export function AppearanceSettings({
                 aria-label={t('appearance')}
                 style={{ '--seg-count': String(appearanceOptions.length), '--seg-index': String(appearanceIndex) } as CSSProperties}
               >
-                <span className="settings-segmented-thumb" aria-hidden="true">
-                  <span
-                    key={appearanceGlide}
-                    className={appearanceGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
-                  />
-                </span>
+                <span className="settings-segmented-thumb" aria-hidden="true" />
                 {appearanceOptions.map((option, index) => {
                   const selected = (snapshot.appearance ?? 'system') === option.mode;
                   return (

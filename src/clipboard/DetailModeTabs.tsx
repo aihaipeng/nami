@@ -61,12 +61,7 @@ export function DetailModeTabs<T extends string>({
           className="clipboard-detail-mode-thumb"
           aria-hidden="true"
           style={{ transform: `translate3d(${thumb.left}px, 0, 0)`, width: `${thumb.width}px` }}
-        >
-          <span
-            key={thumb.glide}
-            className={thumb.glide > 0 ? 'clipboard-detail-mode-thumb-body is-gliding' : 'clipboard-detail-mode-thumb-body'}
-          />
-        </span>
+        />
       )}
       {tabs.map((tabId) => {
         const selected = tabId === activeTab;

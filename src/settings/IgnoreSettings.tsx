@@ -8,7 +8,6 @@ import {
   hasIgnoredPasteboardTypes,
   type ExcludedAppCandidate,
 } from '../shared/contracts';
-import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { getLastPointerPosition, isDragRegionEvent, suppressHover } from '../shared/windowMoveGuard';
 import {
   filterAndRankAppCandidates,
@@ -1454,7 +1453,6 @@ export function IgnoreTabSettings({
     ];
   const segmentRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const subTabIndex = Math.max(0, segmentTabs.findIndex((tab) => tab.id === effectiveSubTab));
-  const subTabGlide = useSegmentedGlide(subTabIndex);
   const switchSubTab = (next: IgnoreSubTab, focusTab = false) => {
     if (next === effectiveSubTab) return;
     const result = flushSettingsBeforeClose('navigate');
@@ -1560,12 +1558,7 @@ export function IgnoreTabSettings({
         aria-label={t('ignorePage')}
         style={{ '--seg-count': String(segmentTabs.length), '--seg-index': String(subTabIndex) } as CSSProperties}
       >
-        <span className="settings-segmented-thumb" aria-hidden="true">
-          <span
-            key={subTabGlide}
-            className={subTabGlide > 0 ? 'settings-segmented-thumb-body is-gliding' : 'settings-segmented-thumb-body'}
-          />
-        </span>
+        <span className="settings-segmented-thumb" aria-hidden="true" />
         {segmentTabs.map((tab, index) => (
           <button
             key={tab.id}

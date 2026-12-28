@@ -20,7 +20,6 @@ import type { AppUpdateCheckResult, Locale } from '../shared/contracts';
 import { ActionTooltipHost } from '../shared/ActionTooltip';
 import { resolveLanguage, type MessageKey } from '../shared/i18n';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
-import { useSegmentedGlide } from '../shared/useSegmentedGlide';
 import { suppressHover } from '../shared/windowMoveGuard';
 import './settings.css';
 import { AboutBrandLogo } from './AboutBrandLogo';
@@ -640,7 +639,6 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   const pageTitle = t(settingsPageTitleKey(page));
   const activeTabIndex = Math.max(0, TABS.findIndex((tab) => tab.value === page));
-  const tabGlide = useSegmentedGlide(activeTabIndex);
   const shortcutWarningText = t(
     shortcutFailureMessageKey(false, snapshot.showInMenuBar, snapshot.capabilities.platform === 'macos'),
   );
@@ -687,12 +685,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       aria-label={t('settings')}
       style={{ '--seg-count': String(TABS.length), '--seg-index': String(activeTabIndex) } as CSSProperties}
     >
-      <span className="settings-tabbar-thumb" aria-hidden="true">
-        <span
-          key={tabGlide}
-          className={tabGlide > 0 ? 'settings-tabbar-thumb-body is-gliding' : 'settings-tabbar-thumb-body'}
-        />
-      </span>
+      <span className="settings-tabbar-thumb" aria-hidden="true" />
       {TABS.map(({ value, titleKey, icon: Icon }, index) => {
         const label = t(titleKey);
         const selected = page === value;

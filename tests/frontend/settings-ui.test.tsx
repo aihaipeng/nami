@@ -1025,9 +1025,11 @@ describe('Settings', () => {
       expect(tabbar.getAttribute('data-sliding')).toBe('true');
       expect(tabbar.style.getPropertyValue('--seg-count')).toBe('7');
       const tabThumb = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb')!;
-      const tabThumbBody = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb-body')!;
-      expect(getComputedStyle(tabThumb).transition).toContain('0.32s');
-      expect(getComputedStyle(tabThumbBody).backgroundColor).toBe('rgb(50, 50, 54)');
+      expect(tabThumb).not.toBeNull();
+      expect(getComputedStyle(tabThumb).transition).toContain('left');
+      expect(getComputedStyle(tabThumb).transition).toContain('0.2s');
+      expect(getComputedStyle(tabThumb).transition).not.toContain('transform');
+      expect(getComputedStyle(tabThumb).backgroundColor).toBe('rgb(50, 50, 54)');
       const tabBtn = tabbar.querySelector<HTMLElement>('.settings-tab-btn')!;
       expect(getComputedStyle(tabBtn).paddingLeft).toBe('2px');
       expect(getComputedStyle(tabBtn).paddingRight).toBe('2px');
@@ -1078,7 +1080,7 @@ describe('Settings', () => {
       // 4-column Theme gallery, paired +/- buttons, and Opacity row under Appearance.
       fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
       expect(tabbar.style.getPropertyValue('--seg-index')).toBe('1');
-      expect(tabbar.querySelector('.settings-tabbar-thumb-body')?.classList.contains('is-gliding')).toBe(true);
+      expect(tabbar.querySelector('.settings-tabbar-thumb')).toBe(tabThumb);
       const themeRow = document.querySelector<HTMLElement>('[data-setting-key="general.theme"]')!;
       const galleryGrid = themeRow.querySelector<HTMLElement>('.theme-gallery-grid')!;
       expect(getComputedStyle(galleryGrid).display).toBe('grid');
@@ -1099,10 +1101,11 @@ describe('Settings', () => {
       expect(getComputedStyle(appearanceSegmented).gridTemplateColumns).toBe('repeat(3, minmax(0px, 1fr))');
       expect(getComputedStyle(appearanceSegmented).backgroundColor).toBe('rgb(24, 24, 26)');
       const appearanceThumb = appearanceSegmented.querySelector<HTMLElement>('.settings-segmented-thumb')!;
-      const appearanceThumbBody = appearanceSegmented.querySelector<HTMLElement>('.settings-segmented-thumb-body')!;
       expect(appearanceThumb).not.toBeNull();
-      expect(getComputedStyle(appearanceThumb).transition).toContain('0.32s');
-      expect(getComputedStyle(appearanceThumbBody).boxShadow).toBe('none');
+      expect(getComputedStyle(appearanceThumb).transition).toContain('left');
+      expect(getComputedStyle(appearanceThumb).transition).toContain('0.2s');
+      expect(getComputedStyle(appearanceThumb).transition).not.toContain('transform');
+      expect(getComputedStyle(appearanceThumb).boxShadow).toBe('none');
       const checkedAppearanceBtn = appearanceSegmented.querySelector<HTMLButtonElement>('[aria-checked="true"]')!;
       expect(getComputedStyle(checkedAppearanceBtn).boxShadow).toBe('none');
       expect(getComputedStyle(checkedAppearanceBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
@@ -1114,12 +1117,11 @@ describe('Settings', () => {
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(document.documentElement).getPropertyValue('--s-swatch-border').trim()).toBe('rgb(0 0 0 / 12%)');
       expect(getComputedStyle(appearanceSegmented).backgroundColor).toBe('rgb(240, 241, 244)');
-      expect(getComputedStyle(appearanceThumbBody).boxShadow).toBe('none');
-      const liveTabThumbBody = tabbar.querySelector<HTMLElement>('.settings-tabbar-thumb-body')!;
-      expect(getComputedStyle(liveTabThumbBody).backgroundColor).toBe('rgb(255, 255, 255)');
-      expect(getComputedStyle(appearanceThumbBody).backgroundColor).toBe('rgb(255, 255, 255)');
+      expect(getComputedStyle(appearanceThumb).boxShadow).toBe('none');
+      expect(getComputedStyle(tabThumb).backgroundColor).toBe('rgb(255, 255, 255)');
+      expect(getComputedStyle(appearanceThumb).backgroundColor).toBe('rgb(255, 255, 255)');
       document.documentElement.dataset.appearance = 'dark';
-      expect(getComputedStyle(liveTabThumbBody).backgroundColor).toBe(getComputedStyle(appearanceThumbBody).backgroundColor);
+      expect(getComputedStyle(tabThumb).backgroundColor).toBe(getComputedStyle(appearanceThumb).backgroundColor);
 
       // Flat segmented active button has no 3D shadow in light mode either.
       document.documentElement.dataset.appearance = 'system';
@@ -1194,8 +1196,8 @@ describe('Settings', () => {
       expect(getComputedStyle(ignoreTabs).borderTopWidth).toBe('0px');
       expect(ignoreTabs.getAttribute('data-sliding')).toBe('true');
       expect(ignoreTabs.style.getPropertyValue('--seg-count')).toBe('3');
-      expect(ignoreTabs.querySelector('.settings-segmented-thumb')).not.toBeNull();
-      expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')).not.toBeNull();
+      const ignoreThumb = ignoreTabs.querySelector<HTMLElement>('.settings-segmented-thumb');
+      expect(ignoreThumb).not.toBeNull();
       const appsList = await waitFor(() => {
         const el = document.querySelector<HTMLElement>('.settings-rule-list-apps');
         expect(el).not.toBeNull();
@@ -1207,9 +1209,11 @@ describe('Settings', () => {
       const appIcon = appRowBtn.querySelector<HTMLElement>('.clipboard-excluded-icon')!;
       expect(getComputedStyle(appIcon).width).toBe('20px');
       expect(getComputedStyle(appIcon).height).toBe('20px');
-      fireEvent.click(within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' }));
+      const typesTabBtn = within(ignoreTabs).getByRole('tab', { name: 'Pasteboard Types' });
+      fireEvent.click(typesTabBtn);
+      expect(typesTabBtn.getAttribute('aria-selected')).toBe('true');
       expect(ignoreTabs.style.getPropertyValue('--seg-index')).toBe('1');
-      expect(ignoreTabs.querySelector('.settings-segmented-thumb-body')?.classList.contains('is-gliding')).toBe(true);
+      expect(ignoreTabs.querySelector('.settings-segmented-thumb')).toBe(ignoreThumb);
 
       const typesCard = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredTypes"]')!;
       expect(typesCard.querySelector('.clipboard-ignore-row')).toBeNull();

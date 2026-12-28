@@ -424,43 +424,35 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
 }
 
 .settings-tabbar {
+  --seg-pad: 8px;
+  --seg-gap: 2px;
   position: relative;
   isolation: isolate;
+  contain: layout style;
   flex: none;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 2px;
-  padding: 4px 8px 8px;
+  grid-template-columns: repeat(var(--seg-count, 7), minmax(0, 1fr));
+  gap: var(--seg-gap);
+  padding: 4px var(--seg-pad) 8px;
   background: var(--s-page-bg);
   user-select: none;
   -webkit-user-select: none;
 }
 
+/* Cross-platform: animate `left` against the container width instead of `translate3d(... 100%)`
+   so macOS WKWebView CoreAnimation cannot floor fractional thumb widths and snap right on end. */
 .settings-tabbar-thumb {
   position: absolute;
   top: 4px;
   bottom: 8px;
-  left: 8px;
-  width: calc((100% - 16px - (var(--seg-count, 7) - 1) * 2px) / var(--seg-count, 7));
-  pointer-events: none;
-  z-index: 0;
-  transform: translate3d(calc(var(--seg-index, 0) * (100% + 2px)), 0, 0);
-  transition: transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1);
-  will-change: transform;
-}
-
-.settings-tabbar-thumb-body {
-  display: block;
-  width: 100%;
-  height: 100%;
+  left: calc(var(--seg-pad) + var(--seg-index, 0) * (100% - var(--seg-pad) * 2 + var(--seg-gap)) / var(--seg-count, 7));
+  width: calc((100% - var(--seg-pad) * 2 - (var(--seg-count, 7) - 1) * var(--seg-gap)) / var(--seg-count, 7));
   border-radius: 10px;
   background: var(--s-tab-active-bg);
   box-shadow: none;
-  transform-origin: center;
-}
-
-.settings-tabbar-thumb-body.is-gliding {
-  animation: settings-segmented-viscous 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  z-index: 0;
+  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-tab-btn {
@@ -482,7 +474,7 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   letter-spacing: -0.015em;
   line-height: 1.2;
   cursor: pointer;
-  transition: color 180ms ease;
+  transition: color 160ms ease;
 }
 
 .settings-tab-btn[data-hovered="true"]:not([aria-current="page"]) {
@@ -2337,12 +2329,15 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
 }
 
 .settings-segmented {
+  --seg-pad: 3px;
+  --seg-gap: 2px;
   position: relative;
   isolation: isolate;
+  contain: layout style;
   display: grid;
   grid-template-columns: repeat(var(--seg-count, 3), minmax(0, 1fr));
-  gap: 2px;
-  padding: 3px;
+  gap: var(--seg-gap);
+  padding: var(--seg-pad);
   border-radius: 9px;
   background: var(--s-segmented-bg);
   border: 0;
@@ -2354,48 +2349,26 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   background: var(--s-recessed-bg);
 }
 
+/* Cross-platform: animate `left` against the container width instead of `translate3d(... 100%)`
+   so macOS WKWebView CoreAnimation cannot floor fractional thumb widths and snap right on end. */
 .settings-segmented-thumb {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
-  left: 3px;
-  width: calc((100% - 6px - (var(--seg-count, 3) - 1) * 2px) / var(--seg-count, 3));
-  pointer-events: none;
-  z-index: 0;
-  transform: translate3d(calc(var(--seg-index, 0) * (100% + 2px)), 0, 0);
-  transition: transform 320ms cubic-bezier(0.22, 1.18, 0.36, 1);
-  will-change: transform;
-}
-
-.settings-segmented-thumb-body {
-  display: block;
-  width: 100%;
-  height: 100%;
+  top: var(--seg-pad);
+  bottom: var(--seg-pad);
+  left: calc(var(--seg-pad) + var(--seg-index, 0) * (100% - var(--seg-pad) * 2 + var(--seg-gap)) / var(--seg-count, 3));
+  width: calc((100% - var(--seg-pad) * 2 - (var(--seg-count, 3) - 1) * var(--seg-gap)) / var(--seg-count, 3));
   border-radius: 6.5px;
   background: var(--s-segmented-active-bg);
   box-shadow: none;
-  transform-origin: center;
-}
-
-.settings-segmented-thumb-body.is-gliding {
-  animation: settings-segmented-viscous 320ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes settings-segmented-viscous {
-  0% { transform: scaleX(1) scaleY(1); }
-  32% { transform: scaleX(1.09) scaleY(0.93); }
-  72% { transform: scaleX(0.975) scaleY(1.015); }
-  100% { transform: scaleX(1) scaleY(1); }
+  pointer-events: none;
+  z-index: 0;
+  transition: left 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .settings-tabbar-thumb,
   .settings-segmented-thumb {
     transition: none;
-  }
-  .settings-tabbar-thumb-body.is-gliding,
-  .settings-segmented-thumb-body.is-gliding {
-    animation: none;
   }
 }
 
@@ -2419,7 +2392,7 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color 180ms ease;
+  transition: color 160ms ease;
 }
 
 .settings-segmented-btn > svg {

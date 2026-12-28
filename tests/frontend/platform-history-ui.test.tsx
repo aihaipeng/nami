@@ -861,6 +861,7 @@ describe('shared clipboard host and platform capabilities', () => {
       expect(tabs.map((tab) => tab.textContent)).toEqual(['Apps', 'Text Regex']);
       expect(tablist.style.getPropertyValue('--seg-count')).toBe('2');
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
+      expect(tabs[0].getAttribute('aria-selected')).toBe('true');
       expect(within(tablist).queryByRole('tab', { name: /Pasteboard|Format/i })).toBeNull();
       const appsPanel = document.querySelector<HTMLElement>('[data-setting-key="clipboard.excludedApps"]')!;
       expect(appsPanel).not.toBeNull();
@@ -897,6 +898,7 @@ describe('shared clipboard host and platform capabilities', () => {
       // Arrow key wraps cleanly across the 2 tabs; Text Regex omits Restore Default and ? help tip on Windows too.
       fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('1');
+      expect(tabs[1].getAttribute('aria-selected')).toBe('true');
       const regexPanel = document.querySelector<HTMLElement>('[data-setting-key="clipboard.ignoredRegex"]')!;
       expect(regexPanel).not.toBeNull();
       expect(regexPanel.querySelector('.settings-help-trigger')).toBeNull();
@@ -906,6 +908,7 @@ describe('shared clipboard host and platform capabilities', () => {
 
       fireEvent.keyDown(tabs[1], { key: 'ArrowRight' });
       expect(tablist.style.getPropertyValue('--seg-index')).toBe('0');
+      expect(tabs[0].getAttribute('aria-selected')).toBe('true');
       expect(document.querySelector('[data-setting-key="clipboard.excludedApps"]')).not.toBeNull();
     } finally {
       style.remove();

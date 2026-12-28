@@ -2,26 +2,29 @@
 import { useRef } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useMeasuredSlidingThumb, useSegmentedGlide } from './useSegmentedGlide';
+import { useMeasuredSlidingThumb } from './useSegmentedGlide';
 
 afterEach(cleanup);
 
-function GlideProbe({ index }: { index: number }) {
-  const epoch = useSegmentedGlide(index);
-  return <span data-testid="epoch">{epoch}</span>;
-}
-
-function MeasuredProbe({ activeTab, labels }: { activeTab: string; labels: Record<string, string> }) {
+function MeasuredProbe({
+  activeTab,
+  labels,
+  resetKey = '',
+}: {
+  activeTab: string;
+  labels: Record<string, string>;
+  resetKey?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const measureKey = Object.entries(labels).map(([id, label]) => `${id}:${label}`).join('|');
-  const thumb = useMeasuredSlidingThumb(ref, activeTab, measureKey);
+  const thumb = useMeasuredSlidingThumb(ref, activeTab, measureKey, resetKey);
   return (
     <div
+      key={resetKey}
       ref={ref}
       role="tablist"
       data-ready={String(thumb.ready)}
       data-animate={String(thumb.animate)}
-      data-glide={String(thumb.glide)}
       data-left={String(thumb.left)}
       data-width={String(thumb.width)}
     >
@@ -39,25 +42,6 @@ function setLayoutMetrics(el: HTMLElement, left: number, width: number) {
   Object.defineProperty(el, 'offsetWidth', { configurable: true, value: width });
 }
 
-describe('useSegmentedGlide', () => {
-  it('starts at 0 and increments only when index changes', () => {
-    const { getByTestId, rerender } = render(<GlideProbe index={0} />);
-    expect(getByTestId('epoch').textContent).toBe('0');
-
-    rerender(<GlideProbe index={0} />);
-    expect(getByTestId('epoch').textContent).toBe('0');
-
-    rerender(<GlideProbe index={2} />);
-    expect(getByTestId('epoch').textContent).toBe('1');
-
-    rerender(<GlideProbe index={2} />);
-    expect(getByTestId('epoch').textContent).toBe('1');
-
-    rerender(<GlideProbe index={1} />);
-    expect(getByTestId('epoch').textContent).toBe('2');
-  });
-});
-
 describe('useMeasuredSlidingThumb', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -70,13 +54,14 @@ describe('useMeasuredSlidingThumb', () => {
     const tablist = getByRole('tablist');
     expect(tablist.dataset.ready).toBe('false');
     expect(tablist.dataset.animate).toBe('false');
-    expect(tablist.dataset.glide).toBe('0');
   });
 
-  it('measures initial position without animating, animates on activeKey change, and repositions without animating on measureKey change', () => {
+  it('measures initial position without animating, preserves animate=true across unchanged ResizeObserver callbacks, and repositions without animating on measureKey or resetKey changes', () => {
     let resizeCallback: (() => void) | null = null;
+    let observerCount = 0;
     class MockResizeObserver {
       constructor(cb: () => void) {
+        observerCount += 1;
         resizeCallback = cb;
       }
       observe() {}
@@ -85,7 +70,7 @@ describe('useMeasuredSlidingThumb', () => {
     vi.stubGlobal('ResizeObserver', MockResizeObserver);
 
     const { getByRole, rerender } = render(
-      <MeasuredProbe activeTab="a" labels={{ a: 'Alpha', b: 'Beta' }} />,
+      <MeasuredProbe activeTab="a" labels={{ a: 'Alpha', b: 'Beta' }} resetKey="rec-1" />,
     );
     const tablist = getByRole('tablist');
     const tabA = tablist.querySelector<HTMLButtonElement>('[data-tab="a"]')!;
@@ -96,29 +81,49 @@ describe('useMeasuredSlidingThumb', () => {
     act(() => {
       resizeCallback?.();
     });
-    // Initial non-zero measurement via ResizeObserver has ready=true, animate=false, glide=0
-    rerender(<MeasuredProbe activeTab="a" labels={{ a: 'Alpha', b: 'Beta' }} />);
+    // Initial non-zero measurement via ResizeObserver has ready=true, animate=false
+    rerender(<MeasuredProbe activeTab="a" labels={{ a: 'Alpha', b: 'Beta' }} resetKey="rec-1" />);
     expect(tablist.dataset.ready).toBe('true');
     expect(tablist.dataset.animate).toBe('false');
-    expect(tablist.dataset.glide).toBe('0');
     expect(tablist.dataset.left).toBe('2');
     expect(tablist.dataset.width).toBe('48');
+    const countBeforeSwitch = observerCount;
 
-    // Switching activeKey sets animate=true and increments glide
-    rerender(<MeasuredProbe activeTab="b" labels={{ a: 'Alpha', b: 'Beta' }} />);
+    // Switching activeKey sets animate=true without rebuilding ResizeObserver
+    rerender(<MeasuredProbe activeTab="b" labels={{ a: 'Alpha', b: 'Beta' }} resetKey="rec-1" />);
+    expect(observerCount).toBe(countBeforeSwitch);
     expect(tablist.dataset.ready).toBe('true');
     expect(tablist.dataset.animate).toBe('true');
-    expect(tablist.dataset.glide).toBe('1');
     expect(tablist.dataset.left).toBe('52');
     expect(tablist.dataset.width).toBe('60');
 
-    // Changing measureKey without changing activeKey updates geometry with animate=false and same glide
+    // A ResizeObserver tick with unchanged geometry must NOT cancel animate=true
+    act(() => {
+      resizeCallback?.();
+    });
+    expect(tablist.dataset.animate).toBe('true');
+
+    // Changing measureKey without changing activeKey updates geometry with animate=false
     setLayoutMetrics(tabB, 64, 72);
-    rerender(<MeasuredProbe activeTab="b" labels={{ a: 'Alpha Long', b: 'Beta Long' }} />);
+    rerender(<MeasuredProbe activeTab="b" labels={{ a: 'Alpha Long', b: 'Beta Long' }} resetKey="rec-1" />);
     expect(tablist.dataset.ready).toBe('true');
     expect(tablist.dataset.animate).toBe('false');
-    expect(tablist.dataset.glide).toBe('1');
     expect(tablist.dataset.left).toBe('64');
     expect(tablist.dataset.width).toBe('72');
+
+    // Changing resetKey remounts the tablist, rebinds ResizeObserver, and snaps without cross-record slide animation
+    const countBeforeReset = observerCount;
+    rerender(<MeasuredProbe activeTab="a" labels={{ a: 'Alpha Long', b: 'Beta Long' }} resetKey="rec-2" />);
+    expect(observerCount).toBe(countBeforeReset + 1);
+    const nextTablist = getByRole('tablist');
+    const nextTabA = nextTablist.querySelector<HTMLButtonElement>('[data-tab="a"]')!;
+    setLayoutMetrics(nextTabA, 2, 54);
+    act(() => {
+      resizeCallback?.();
+    });
+    expect(nextTablist.dataset.ready).toBe('true');
+    expect(nextTablist.dataset.animate).toBe('false');
+    expect(nextTablist.dataset.left).toBe('2');
+    expect(nextTablist.dataset.width).toBe('54');
   });
 });
