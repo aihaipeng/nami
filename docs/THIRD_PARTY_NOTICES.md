@@ -15,7 +15,7 @@ Nami is licensed under the [MIT License](../LICENSE). Binary distributions of Na
 - **Tokio** — MIT — https://tokio.rs
 - **Reqwest / Hyper / Rustls** — Apache-2.0 / MIT — https://github.com/seanmonstar/reqwest
 - **ring** — Apache-2.0 AND ISC — https://github.com/briansmith/ring
-- **aws-lc-rs / aws-lc-sys** *(Windows)* — ISC AND (Apache-2.0 OR ISC) — https://github.com/aws/aws-lc-rs
+- **aws-lc-rs / aws-lc-sys** *(Windows build-time)* — `aws-lc-rs`: ISC AND (Apache-2.0 OR ISC); `aws-lc-sys`: ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) — https://github.com/aws/aws-lc-rs
 - **webpki-roots / webpki-root-certs** — CDLA-Permissive-2.0 — https://github.com/rustls/webpki-roots
 - **brotli** — BSD-3-Clause AND MIT — https://github.com/dropbox/rust-brotli
 - **Serde & Serde JSON** — Apache-2.0 OR MIT — https://serde.rs
@@ -25,16 +25,16 @@ Nami is licensed under the [MIT License](../LICENSE). Binary distributions of Na
 
 ### Mozilla Public License 2.0 (MPL-2.0) Components
 
-The following runtime crates are licensed under the **Mozilla Public License 2.0 (MPL-2.0)** and are included unmodified from crates.io. Source code for these crates is publicly available from their upstream repositories (and via crates.io / `Cargo.lock` in this repository) in accordance with MPL-2.0 §3.2(a):
+The following crates are licensed under the **Mozilla Public License 2.0 (MPL-2.0)** and are used unmodified from crates.io (`option-ext` in macOS and Windows runtimes; `cssparser`, `cssparser-macros`, `dtoa-short`, and `selectors` as compile-time/proc-macro dependencies). Source code for these crates is publicly available from their upstream repositories (and via crates.io / `Cargo.lock` in this repository) in accordance with MPL-2.0 §3.2(a):
 
-- **cssparser** & **cssparser-macros** — MPL-2.0 — https://github.com/servo/rust-cssparser
-- **dtoa-short** — MPL-2.0 — https://github.com/dtolnay/dtoa-short
-- **selectors** — MPL-2.0 — https://github.com/servo/stylo
-- **option-ext** *(Windows)* — MPL-2.0 — https://github.com/soc/option-ext
+- **option-ext** *(runtime)* — MPL-2.0 — https://github.com/soc/option-ext
+- **cssparser** & **cssparser-macros** *(build/proc-macro)* — MPL-2.0 — https://github.com/servo/rust-cssparser
+- **dtoa-short** *(build/proc-macro)* — MPL-2.0 — https://github.com/upsuper/dtoa-short
+- **selectors** *(build/proc-macro)* — MPL-2.0 — https://github.com/servo/stylo
 
 ## Platform & Offline OCR Components
 
-- **objc2** (`objc2`, `objc2-app-kit`, `objc2-foundation`, `objc2-vision`, `objc2-web-kit`, `block2`) — MIT; (`objc2-core-foundation`, `objc2-image-io`) — Zlib OR Apache-2.0 OR MIT — https://github.com/madsmtm/objc2
+- **objc2** (`objc2`, `objc2-foundation`, `block2`) — MIT; (`objc2-app-kit`, `objc2-core-foundation`, `objc2-image-io`, `objc2-vision`, `objc2-web-kit`) — Zlib OR Apache-2.0 OR MIT — https://github.com/madsmtm/objc2
 - **windows-rs** (`windows`, `windows-core`) — Apache-2.0 OR MIT — https://github.com/microsoft/windows-rs
 - **webview2-com-sys** *(Windows)* — MIT — https://github.com/wravery/webview2-rs
 - **rxing** *(Windows QR/barcode decoding)* — Apache-2.0 — https://github.com/rxing-core/rxing

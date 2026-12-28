@@ -2,6 +2,7 @@
 name = "nami"
 version = "1.0.0"
 description = "Nami desktop translation and clipboard app"
+homepage = "https://namipaste.com"
 repository = "https://github.com/atheboron/nami.git"
 license = "MIT"
 edition = "2021"

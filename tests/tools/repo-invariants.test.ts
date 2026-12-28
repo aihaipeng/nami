@@ -652,4 +652,46 @@ describe('repository invariants', () => {
     expect(parseRustBranch(fnMatch![1])).toEqual(parseTsTable('WINDOWS_SETTINGS_PAGE_HEIGHTS'));
     expect(parseRustBranch(fnMatch![2])).toEqual(parseTsTable('SETTINGS_PAGE_HEIGHTS'));
   });
+
+  it('release packaging metadata and workflow security gates stay aligned', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    const tauriConf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8')) as {
+      version: string;
+      bundle?: { homepage?: string; resources?: unknown };
+    };
+    const winConf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.windows.conf.json'), 'utf8')) as {
+      bundle?: { resources?: unknown };
+    };
+    const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.toml'), 'utf8');
+    const packageSection = cargoToml.match(/(?:^|\r?\n)\[package\]\r?\n([\s\S]*?)(?=\r?\n\[|$)/)?.[1] ?? '';
+    const cargoVersion = packageSection.match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+    const cargoHomepage = packageSection.match(/^homepage\s*=\s*"([^"]+)"/m)?.[1];
+    expect(tauriConf.version).toBe(pkg.version);
+    expect(cargoVersion).toBe(pkg.version);
+    expect(tauriConf.bundle?.homepage).toBe('https://namipaste.com');
+    expect(cargoHomepage).toBe('https://namipaste.com');
+
+    // Both configs must use object resource maps so RFC 7396 merge keeps THIRD_PARTY_NOTICES.md + models/ocr/.
+    expect(Array.isArray(tauriConf.bundle?.resources)).toBe(false);
+    expect(Array.isArray(winConf.bundle?.resources)).toBe(false);
+    expect((tauriConf.bundle?.resources as Record<string, string>)['../docs/THIRD_PARTY_NOTICES.md']).toBe('THIRD_PARTY_NOTICES.md');
+    expect((winConf.bundle?.resources as Record<string, string>)['resources/ocr-models/*']).toBe('models/ocr/');
+    expect(fs.existsSync(path.join(ROOT, 'docs/THIRD_PARTY_NOTICES.md'))).toBe(true);
+
+    const infoPlist = fs.readFileSync(path.join(ROOT, 'src-tauri/Info.plist'), 'utf8');
+    const locBlock = infoPlist.match(/<key>CFBundleLocalizations<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] ?? '';
+    const locs = [...locBlock.matchAll(/<string>([^<]+)<\/string>/g)].map((m) => m[1]);
+    expect(locs).toEqual(['en', 'zh-Hans']);
+
+    const releaseYml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+    expect(releaseYml).toMatch(/^\s+requireSignedVersion\s*=\s*\$true$/m);
+    expect(releaseYml).toMatch(/\$forbiddenSidecars\b[^\n]*DirectML/);
+    expect(releaseYml).toMatch(/\$forbiddenUnbundled\b[^\n]*DirectML/);
+    expect(releaseYml).toMatch(/\$output\s*=\s*&\s*\$dumpbin\s+\/dependents\s+\$exePath[\s\S]*?if\s*\(\$LASTEXITCODE\s*-ne\s*0\)/);
+    expect(releaseYml).toMatch(/trusted comment:/);
+    expect(releaseYml).toContain('gh release delete-asset "$RELEASE_TAG"');
+    expect(releaseYml).toMatch(/gh release edit "\$RELEASE_TAG"[\s\S]*?--target/);
+  });
 });

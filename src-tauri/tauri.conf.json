@@ -20,6 +20,7 @@
     "targets": ["app", "dmg"],
     "category": "Productivity",
     "publisher": "Nami",
+    "homepage": "https://namipaste.com",
     "copyright": "Copyright © 2026 Nami",
     "shortDescription": "Local-first clipboard manager and instant translator",
     "longDescription": "Nami is a lightweight, local-first clipboard history manager, OCR tool, and instant translator for macOS and Windows.",

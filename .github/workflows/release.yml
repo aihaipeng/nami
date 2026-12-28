@@ -176,6 +176,31 @@ jobs:
       - name: Download and SHA-256 verify offline PP-OCRv5 models
         run: npm run prepare:ocr-models -- --release
 
+      - name: Verify bundled Windows resources before packaging
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "docs\THIRD_PARTY_NOTICES.md") -or (Get-Item "docs\THIRD_PARTY_NOTICES.md").Length -le 0) {
+            Write-Error "Required release resource is missing or empty: docs\THIRD_PARTY_NOTICES.md"
+            exit 1
+          }
+          $expectedModels = @(
+            "PP-OCRv5_mobile_det.onnx",
+            "PP-OCRv5_server_rec_fp16.keys.txt",
+            "PP-OCRv5_server_rec_fp16.onnx"
+          )
+          $actualEntries = @(Get-ChildItem -Force "src-tauri\resources\ocr-models" -ErrorAction Stop | Sort-Object Name)
+          $actualNames = @($actualEntries | Select-Object -ExpandProperty Name)
+          if (($actualNames -join ",") -ne ($expectedModels -join ",")) {
+            Write-Error "src-tauri\resources\ocr-models must contain exactly [$($expectedModels -join ', ')], found [$($actualNames -join ', ')]."
+            exit 1
+          }
+          foreach ($entry in $actualEntries) {
+            if ($entry.PSIsContainer -or $entry.Length -le 0) {
+              Write-Error "Expected non-empty OCR model file: $($entry.FullName)"
+              exit 1
+            }
+          }
+
       - name: Read pinned Rust toolchain
         id: rust-version
         shell: bash
@@ -226,6 +251,7 @@ jobs:
                   updater = @{
                     pubkey = $env:NAMI_UPDATER_PUBKEY.Trim()
                     endpoints = @("https://github.com/atheboron/nami/releases/latest/download/latest.json")
+                    requireSignedVersion = $true
                   }
                 }
               } | ConvertTo-Json -Depth 5
@@ -257,6 +283,11 @@ jobs:
           $sidecarDlls = Get-ChildItem "src-tauri\target\release\*.dll" -ErrorAction SilentlyContinue
           Write-Host "Sidecar DLLs in target/release:"
           if ($sidecarDlls) { $sidecarDlls | ForEach-Object { Write-Host "  $($_.Name)" } } else { Write-Host "  (none)" }
+          $forbiddenSidecars = $sidecarDlls | Where-Object { $_.Name -match '^(onnxruntime|webgpu_dawn|DirectML|MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' }
+          if ($forbiddenSidecars) {
+            Write-Error "Unexpected unbundled sidecar DLLs found in target/release: $(($forbiddenSidecars | Select-Object -ExpandProperty Name) -join ', ')"
+            exit 1
+          }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = $null
           if (Test-Path $vswhere) {
@@ -268,18 +299,32 @@ jobs:
             }
           }
           if (-not $dumpbin) {
-            Write-Warning "dumpbin.exe not found; skipping PE import table check."
-            exit 0
+            Write-Error "dumpbin.exe not found; refusing to skip Windows PE import table audit."
+            exit 1
           }
           $output = & $dumpbin /dependents $exePath
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "dumpbin.exe failed with exit code $LASTEXITCODE."
+            exit 1
+          }
           $output | ForEach-Object { Write-Host $_ }
-          $imports = $output | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9._-]+\.dll$' }
-          $forbiddenUnbundled = $imports | Where-Object { $_ -match '^(onnxruntime|webgpu_dawn).*\.dll$' }
+          $imports = @($output | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9._-]+\.dll$' })
+          if ($imports.Count -eq 0) {
+            Write-Error "dumpbin.exe returned no DLL imports for $exePath."
+            exit 1
+          }
+          $sidecarNames = @($sidecarDlls | Select-Object -ExpandProperty Name)
+          $importedSidecars = @($imports | Where-Object { $sidecarNames -contains $_ })
+          if ($importedSidecars.Count -gt 0) {
+            Write-Error "Binary imports unbundled sidecar DLLs present in target/release: $($importedSidecars -join ', ')"
+            exit 1
+          }
+          $forbiddenUnbundled = $imports | Where-Object { $_ -match '^(onnxruntime|webgpu_dawn|DirectML).*\.dll$' }
           if ($forbiddenUnbundled) {
             Write-Error "Unexpected unbundled native DLL dependency detected: $($forbiddenUnbundled -join ', ')"
             exit 1
           }
-          $vcRuntimeImports = $imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140).*\.dll$' }
+          $vcRuntimeImports = $imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' }
           $winConf = Get-Content "src-tauri\tauri.windows.conf.json" -Raw | ConvertFrom-Json
           $bundlesVc = [bool]($winConf.bundle.windows.bundleVCRuntime)
           if ($vcRuntimeImports -and -not $bundlesVc) {
@@ -362,6 +407,17 @@ jobs:
               if (!sig) {
                 throw new Error("Updater signature file is empty.");
               }
+              if (process.env.SIG_FILE !== `${exe}.sig`) {
+                throw new Error(`Updater signature filename mismatch: expected ${exe}.sig, got ${process.env.SIG_FILE}`);
+              }
+              const decodedSig = Buffer.from(sig, "base64").toString("utf8");
+              const trustedLine = decodedSig.split(/\r?\n/).find((line) => line.startsWith("trusted comment:"));
+              const signedVersion = trustedLine
+                ? trustedLine.slice("trusted comment:".length).trim().split("\t").find((field) => field.startsWith("version:"))?.slice("version:".length)
+                : null;
+              if (!signedVersion || signedVersion.replace(/^v/, "") !== version) {
+                throw new Error(`Updater signature trusted comment missing matching version:${version} (got ${signedVersion ?? "none"}).`);
+              }
               const manifest = {
                 version,
                 notes: `Nami ${version} release. See docs/CHANGELOG.md for full details.`,
@@ -388,17 +444,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.validate.outputs.tag }}
         run: |
-          if release_json="$(gh release view "$RELEASE_TAG" --json isDraft 2>/dev/null)"; then
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+          if release_json="$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>"$err_file")"; then
             is_draft="$(node -e 'console.log(JSON.parse(process.argv[1]).isDraft ? "true" : "false")' "$release_json")"
             if [ "$is_draft" != "true" ]; then
               echo "::error::Release $RELEASE_TAG already exists and is published; refusing to overwrite."
               exit 1
             fi
+            stale_assets="$(node -e '
+              const fs = require("node:fs");
+              const assets = JSON.parse(process.argv[1]).assets || [];
+              const current = new Set(fs.readdirSync("artifacts"));
+              for (const asset of assets) {
+                if (asset?.name && !current.has(asset.name)) {
+                  console.log(asset.name);
+                }
+              }
+            ' "$release_json")"
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              gh release delete-asset "$RELEASE_TAG" "$asset" --yes
+            done <<< "$stale_assets"
+            gh release edit "$RELEASE_TAG" \
+              --target "${{ github.sha }}" \
+              --title "Nami $RELEASE_TAG"
             gh release upload "$RELEASE_TAG" artifacts/* --clobber
-          else
+          elif grep -qi "release not found" "$err_file"; then
             gh release create "$RELEASE_TAG" artifacts/* \
               --draft \
               --target "${{ github.sha }}" \
               --title "Nami $RELEASE_TAG" \
               --generate-notes
+          else
+            cat "$err_file" >&2
+            echo "::error::Failed to query existing release $RELEASE_TAG."
+            exit 1
           fi
