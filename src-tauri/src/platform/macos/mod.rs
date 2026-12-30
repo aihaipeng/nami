@@ -499,6 +499,8 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFBooleanTrue: *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
     fn CFDictionaryCreate(
         allocator: *const c_void,
         keys: *const *const c_void,
@@ -1300,6 +1302,9 @@ pub fn target_focused(target: Target) -> bool {
 }
 
 pub fn accessibility() -> bool {
+    if let Some(trusted) = pickers_and_paste::accessibility_all_apps_trusted() {
+        return trusted;
+    }
     unsafe { AXIsProcessTrusted() }
 }
 

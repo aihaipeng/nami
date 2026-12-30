@@ -162,9 +162,36 @@ pub fn show(app: &AppHandle, target: &str) -> Result<(), String> {
     show_entry(app, target, true)
 }
 
+#[cfg(not(feature = "ui-tests"))]
+static SETTINGS_REGULAR_POLICY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn sync_settings_activation_policy(app: &AppHandle, regular: bool) {
+    #[cfg(not(feature = "ui-tests"))]
+    if SETTINGS_REGULAR_POLICY.load(Ordering::SeqCst) != regular {
+        let policy = if regular {
+            tauri::ActivationPolicy::Regular
+        } else {
+            tauri::ActivationPolicy::Accessory
+        };
+        if app.set_activation_policy(policy).is_ok() {
+            SETTINGS_REGULAR_POLICY.store(regular, Ordering::SeqCst);
+        }
+    }
+    #[cfg(feature = "ui-tests")]
+    let _ = (app, regular);
+}
+
 fn present_settings_window(app: &AppHandle, window: &Window) -> Result<(), String> {
     let _ = blur_unpinned_windows(app);
-    window.show().map_err(|_| "window_show")?;
+    // Switch to Regular activation policy while Settings is open (matching EcoPaste / native
+    // macOS menu-bar apps) so closing System Settings or TCC alerts hands focus directly back
+    // to Nami's Settings window without flashing behind unrelated apps.
+    sync_settings_activation_policy(app, true);
+    if window.show().is_err() {
+        sync_settings_activation_policy(app, false);
+        return Err("window_show".into());
+    }
     window.set_focus().map_err(|_| "window_focus")?;
     activate_application();
     if let Some(view) = app.get_webview("settings") {
@@ -1160,6 +1187,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                 if !hide_and_destroy_window(&window, &state.settings_destroying) {
                     return Err("window_hide".into());
                 }
+                sync_settings_activation_policy(app, false);
                 if !other_window_alive {
                     platform::clear_url_cache();
                     platform::release_allocator_memory();
@@ -1169,6 +1197,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             } else {
                 state.settings_destroying.store(false, Ordering::SeqCst);
                 state.settings_reopen_pending.store(false, Ordering::SeqCst);
+                sync_settings_activation_policy(app, false);
             }
             Ok(())
         }

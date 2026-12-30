@@ -1512,6 +1512,7 @@ fn create_on_main(
                     let _ = resume_navigation(&target_app, "settings");
                 });
             } else {
+                sync_settings_activation_policy(&handle, false);
                 maybe_reclaim_when_all_hidden(&handle);
             }
         }

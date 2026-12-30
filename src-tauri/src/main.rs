@@ -786,6 +786,79 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     *nami::lock_or_recover(&state.registered_shortcuts) = desired;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionsSnapshot {
+    accessibility: bool,
+    screen_recording: bool,
+    full_disk_access: bool,
+}
+
+fn read_permissions_snapshot() -> PermissionsSnapshot {
+    PermissionsSnapshot {
+        accessibility: platform::accessibility(),
+        screen_recording: platform::screen_recording(),
+        full_disk_access: platform::full_disk_access(),
+    }
+}
+
+fn start_permission_observer(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    if cfg!(feature = "ui-tests") || cfg!(feature = "portable-ui") {
+        return;
+    }
+    let handle = app.clone();
+    let pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    platform::install_permission_observer(move || {
+        if handle.get_webview("settings").is_none() {
+            return;
+        }
+        if pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let app = handle.clone();
+        let pending = pending.clone();
+        let generation = generation.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            let current_gen = generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            pending.store(false, std::sync::atomic::Ordering::SeqCst);
+            if app.get_webview("settings").is_none() {
+                return;
+            }
+            let Ok(first) = tauri::async_runtime::spawn_blocking(read_permissions_snapshot).await
+            else {
+                return;
+            };
+            if generation.load(std::sync::atomic::Ordering::SeqCst) != current_gen {
+                return;
+            }
+            if let Some(settings) = app.get_webview("settings") {
+                let _ = settings.emit("permissions_changed", first);
+            }
+            // One short follow-up read catches macOS AX trust cache lag without polling.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            if generation.load(std::sync::atomic::Ordering::SeqCst) != current_gen
+                || app.get_webview("settings").is_none()
+            {
+                return;
+            }
+            if let Ok(second) =
+                tauri::async_runtime::spawn_blocking(read_permissions_snapshot).await
+            {
+                if generation.load(std::sync::atomic::Ordering::SeqCst) == current_gen
+                    && second != first
+                {
+                    if let Some(settings) = app.get_webview("settings") {
+                        let _ = settings.emit("permissions_changed", second);
+                    }
+                }
+            }
+        });
+    });
+}
+
 fn perform_quit_cleanup(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     if state.quit_cleanup_done.swap(true, Ordering::SeqCst) {
@@ -1622,6 +1695,7 @@ fn main() {
             }
             sync_global_shortcuts(app.handle());
             clipboard_runtime::start(app.handle());
+            start_permission_observer(app.handle());
             #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
             windows::install_windows_startup(app.handle());
             if should_show_onboarding

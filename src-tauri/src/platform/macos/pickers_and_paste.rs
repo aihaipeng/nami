@@ -575,66 +575,675 @@ pub fn secure_input() -> bool {
     unsafe { IsSecureEventInputEnabled() }
 }
 
-pub fn request_accessibility() -> bool {
-    let trusted = unsafe {
-        let key = kAXTrustedCheckOptionPrompt;
-        let value = kCFBooleanTrue;
-        let options = CFDictionaryCreate(
-            std::ptr::null(),
-            &key,
-            &value,
-            1,
-            std::ptr::null(),
-            std::ptr::null(),
+const RTLD_LAZY: std::ffi::c_int = 0x1;
+const RTLD_DEFAULT: *mut c_void = (-2isize) as *mut c_void;
+const TCC_ACCESS_PREFLIGHT_UNKNOWN: std::ffi::c_int = 2;
+#[cfg(not(feature = "ui-tests"))]
+const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
+#[cfg(not(feature = "ui-tests"))]
+const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+#[cfg(not(feature = "ui-tests"))]
+const K_CG_NULL_WINDOW_ID: u32 = 0;
+#[cfg(not(feature = "ui-tests"))]
+const NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+
+#[cfg(not(feature = "ui-tests"))]
+const SYSTEM_SETTINGS_BUNDLE_ID: &str = "com.apple.systempreferences";
+#[cfg(not(feature = "ui-tests"))]
+const AUTH_WARN_BUNDLE_ID: &str = "com.apple.accessibility.universalAccessAuthWarn";
+#[cfg(not(feature = "ui-tests"))]
+const USER_NOTIFICATION_CENTER_BUNDLE_ID: &str = "com.apple.UserNotificationCenter";
+#[cfg(not(feature = "ui-tests"))]
+const CORE_SERVICES_UI_AGENT_BUNDLE_ID: &str = "com.apple.CoreServicesUIAgent";
+#[cfg(any(test, not(feature = "ui-tests")))]
+const PRIVACY_ROOT_URL: &str =
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+const PRIVACY_ACCESSIBILITY_ANCHOR: &str = "Privacy_Accessibility";
+const PRIVACY_SCREEN_CAPTURE_ANCHOR: &str = "Privacy_ScreenCapture";
+const PRIVACY_FULL_DISK_ACCESS_ANCHOR: &str = "Privacy_AllFiles";
+#[cfg(not(feature = "ui-tests"))]
+const PERMISSION_PROMPT_FALLBACK_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+#[cfg(not(feature = "ui-tests"))]
+const PRIVACY_PANE_SWITCH_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+static ACCESSIBILITY_PROMPTED_ONCE: AtomicBool = AtomicBool::new(false);
+static SCREEN_RECORDING_PROMPTED_ONCE: AtomicBool = AtomicBool::new(false);
+static TCC_CHANGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static PROMPT_FALLBACK_GENERATION: AtomicU64 = AtomicU64::new(0);
+static OPEN_SETTINGS_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(feature = "ui-tests"))]
+static LAST_OPENED_SETTINGS_ANCHOR: Mutex<Option<&'static str>> = Mutex::new(None);
+
+#[cfg(not(feature = "ui-tests"))]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+}
+
+unsafe extern "C" {
+    fn dlopen(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+    fn notify_register_dispatch(
+        name: *const std::ffi::c_char,
+        out_token: *mut std::ffi::c_int,
+        queue: *mut c_void,
+        handler: *const c_void,
+    ) -> u32;
+    fn sysctlbyname(
+        name: *const std::ffi::c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *const c_void,
+        newlen: usize,
+    ) -> std::ffi::c_int;
+}
+
+/// Subscribes once to macOS `tccd`'s `com.apple.tcc.access.changed` Darwin notification
+/// so permission toggles in System Settings reflect immediately even while Nami is unfocused.
+pub(crate) fn install_permission_observer(on_change: impl Fn() + Send + Sync + 'static) {
+    const QOS_CLASS_UTILITY: isize = 0x11;
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| {
+        let queue = unsafe { dispatch_get_global_queue(QOS_CLASS_UTILITY, 0) };
+        if queue.is_null() {
+            return;
+        }
+        let block = RcBlock::new(move |_token: std::ffi::c_int| {
+            TCC_CHANGE_EPOCH.fetch_add(1, Ordering::SeqCst);
+            on_change();
+        });
+        let mut token: std::ffi::c_int = 0;
+        let status = unsafe {
+            notify_register_dispatch(
+                c"com.apple.tcc.access.changed".as_ptr(),
+                &mut token,
+                queue,
+                (&*block as *const block2::Block<dyn Fn(std::ffi::c_int)>).cast::<c_void>(),
+            )
+        };
+        if status != 0 {
+            eprintln!(
+                "macos permission observer: notify_register_dispatch failed with status {status}"
+            );
+        }
+    });
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn current_frontmost_bundle_id() -> Option<String> {
+    unsafe {
+        let app = frontmost()?;
+        let bundle_id: Option<Retained<NSString>> = msg_send![&*app, bundleIdentifier];
+        bundle_id.map(|id| id.to_string())
+    }
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn running_app_pids(bundle_id: &str) -> Vec<i32> {
+    unsafe {
+        let id = NSString::from_str(bundle_id);
+        let apps: Retained<AnyObject> = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationsWithBundleIdentifier: &*id
+        ];
+        let count: usize = msg_send![&*apps, count];
+        let mut pids = Vec::with_capacity(count);
+        for index in 0..count {
+            let app: *mut AnyObject = msg_send![&*apps, objectAtIndex: index];
+            if app.is_null() {
+                continue;
+            }
+            let terminated: bool = msg_send![app, isTerminated];
+            if terminated {
+                continue;
+            }
+            let pid: i32 = msg_send![app, processIdentifier];
+            if pid > 0 {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn app_has_visible_window(bundle_id: &str) -> bool {
+    let pids = running_app_pids(bundle_id);
+    if pids.is_empty() {
+        return false;
+    }
+    unsafe {
+        let raw_list = CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+            K_CG_NULL_WINDOW_ID,
         );
+        if raw_list.is_null() {
+            return false;
+        }
+        let array = raw_list.cast::<AnyObject>();
+        let count: usize = msg_send![array, count];
+        let mut found = false;
+        for index in 0..count {
+            let dict: *mut AnyObject = msg_send![array, objectAtIndex: index];
+            if dict.is_null() {
+                continue;
+            }
+            let pid_num: *mut AnyObject =
+                msg_send![dict, objectForKey: ns_string!("kCGWindowOwnerPID")];
+            if pid_num.is_null() {
+                continue;
+            }
+            let owner_pid: i32 = msg_send![pid_num, intValue];
+            if !pids.contains(&owner_pid) {
+                continue;
+            }
+            let layer_num: *mut AnyObject =
+                msg_send![dict, objectForKey: ns_string!("kCGWindowLayer")];
+            let layer: i32 = if layer_num.is_null() {
+                0
+            } else {
+                msg_send![layer_num, intValue]
+            };
+            // Native TCC alerts live on normal (0) or floating/modal (> 0) window layers.
+            if layer >= 0 {
+                found = true;
+                break;
+            }
+        }
+        CFRelease(raw_list);
+        found
+    }
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn is_permission_ui_visible() -> bool {
+    matches!(
+        current_frontmost_bundle_id().as_deref(),
+        Some(AUTH_WARN_BUNDLE_ID)
+            | Some(SYSTEM_SETTINGS_BUNDLE_ID)
+            | Some(USER_NOTIFICATION_CENTER_BUNDLE_ID)
+            | Some(CORE_SERVICES_UI_AGENT_BUNDLE_ID)
+    ) || app_has_visible_window(AUTH_WARN_BUNDLE_ID)
+        || app_has_visible_window(USER_NOTIFICATION_CENTER_BUNDLE_ID)
+        || app_has_visible_window(CORE_SERVICES_UI_AGENT_BUNDLE_ID)
+}
+
+type TccAccessPreflightFn = unsafe extern "C" fn(*const c_void, *const c_void) -> std::ffi::c_int;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PermissionPromptAction {
+    PromptSystem,
+    OpenSettings,
+    None,
+}
+
+pub(super) fn decide_permission_request_action(
+    already_granted: bool,
+    tcc_has_no_entry: Option<bool>,
+    already_prompted_in_process: bool,
+    open_settings_if_denied: bool,
+) -> PermissionPromptAction {
+    if already_granted {
+        return PermissionPromptAction::None;
+    }
+    // Always cap native prompting at once per process: on macOS 27+, `TCCAccessPreflight`
+    // for ScreenCapture still returns 2/unknown even after a denied entry exists, so repeat
+    // clicks must fall straight through to System Settings.
+    let can_show_system_prompt = !already_prompted_in_process && tcc_has_no_entry.unwrap_or(true);
+    if can_show_system_prompt {
+        PermissionPromptAction::PromptSystem
+    } else if open_settings_if_denied {
+        PermissionPromptAction::OpenSettings
+    } else {
+        PermissionPromptAction::None
+    }
+}
+
+#[cfg(any(test, not(feature = "ui-tests")))]
+pub(super) fn privacy_settings_urls(anchor: &str) -> (String, String) {
+    (
+        format!("{PRIVACY_ROOT_URL}?{anchor}"),
+        format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"),
+    )
+}
+
+unsafe fn create_cf_single_entry_dict(key: *const c_void, value: *const c_void) -> *const c_void {
+    CFDictionaryCreate(
+        std::ptr::null(),
+        &key,
+        &value,
+        1,
+        &raw const kCFTypeDictionaryKeyCallBacks,
+        &raw const kCFTypeDictionaryValueCallBacks,
+    )
+}
+
+#[derive(Clone, Copy)]
+struct SendConstPtr(*const c_void);
+unsafe impl Send for SendConstPtr {}
+unsafe impl Sync for SendConstPtr {}
+
+pub(super) fn parse_macos_version(product_version: &str) -> Option<(u32, u32)> {
+    let mut parts = product_version.trim().split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    let minor: u32 = match parts.next() {
+        Some(part) if !part.is_empty() => part.parse().ok()?,
+        _ => 0,
+    };
+    Some((major, minor))
+}
+
+pub(super) fn macos_version_at_least(
+    version: Option<(u32, u32)>,
+    min_major: u32,
+    min_minor: u32,
+) -> bool {
+    version.is_some_and(|v| v >= (min_major, min_minor))
+}
+
+fn macos_version() -> Option<(u32, u32)> {
+    static VERSION: OnceLock<Option<(u32, u32)>> = OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let mut size: usize = 0;
+        let query = unsafe {
+            sysctlbyname(
+                c"kern.osproductversion".as_ptr(),
+                std::ptr::null_mut(),
+                &mut size,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if query != 0 || size == 0 || size > 64 {
+            return None;
+        }
+        let mut buffer = vec![0u8; size];
+        let read = unsafe {
+            sysctlbyname(
+                c"kern.osproductversion".as_ptr(),
+                buffer.as_mut_ptr().cast::<c_void>(),
+                &mut size,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if read != 0 {
+            return None;
+        }
+        let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+        let version = std::str::from_utf8(&buffer[..end]).ok()?;
+        parse_macos_version(version)
+    })
+}
+
+/// On macOS 27.3+, Apple allows per-app scoped Accessibility grants where plain
+/// `AXIsProcessTrusted()` returns `true` even when system-wide control is denied.
+/// Resolve the public 27.3 HIServices constants dynamically to verify all-apps trust.
+pub(super) fn accessibility_all_apps_trusted() -> Option<bool> {
+    if !macos_version_at_least(macos_version(), 27, 3) {
+        return None;
+    }
+    static ALL_APPS_CONSTANTS: OnceLock<Option<(SendConstPtr, SendConstPtr)>> = OnceLock::new();
+    let (key, value) = (*ALL_APPS_CONSTANTS.get_or_init(|| unsafe {
+        let key_sym = dlsym(
+            RTLD_DEFAULT,
+            c"kAXTrustedCheckOptionTargetBundleIdentifier".as_ptr(),
+        );
+        let value_sym = dlsym(
+            RTLD_DEFAULT,
+            c"kAXTrustedCheckTargetAllApplications".as_ptr(),
+        );
+        if key_sym.is_null() || value_sym.is_null() {
+            return None;
+        }
+        let key_ref = *(key_sym.cast::<*const c_void>());
+        let value_ref = *(value_sym.cast::<*const c_void>());
+        if key_ref.is_null() || value_ref.is_null() {
+            return None;
+        }
+        Some((SendConstPtr(key_ref), SendConstPtr(value_ref)))
+    }))?;
+    unsafe {
+        let options = create_cf_single_entry_dict(key.0, value.0);
+        if options.is_null() {
+            return None;
+        }
+        let trusted = AXIsProcessTrustedWithOptions(options);
+        CFRelease(options);
+        Some(trusted)
+    }
+}
+
+pub(super) fn decide_accessibility_request_action(
+    already_granted: bool,
+    os_version: Option<(u32, u32)>,
+    tcc_has_no_entry: Option<bool>,
+    already_prompted_in_process: bool,
+) -> PermissionPromptAction {
+    if already_granted {
+        return PermissionPromptAction::None;
+    }
+    // Starting in macOS 27.3 ("System & App Protection Override"), the legacy prompt
+    // no longer pre-populates the main list and can offer per-app access; open the
+    // settings pane directly after querying all-apps trust (which registers Nami under
+    // the '+' -> Recently Requested menu).
+    if macos_version_at_least(os_version, 27, 3) {
+        return PermissionPromptAction::OpenSettings;
+    }
+    decide_permission_request_action(false, tcc_has_no_entry, already_prompted_in_process, true)
+}
+
+fn tcc_access_preflight() -> Option<TccAccessPreflightFn> {
+    static PREFLIGHT: OnceLock<Option<TccAccessPreflightFn>> = OnceLock::new();
+    *PREFLIGHT.get_or_init(|| unsafe {
+        let handle = dlopen(
+            c"/System/Library/PrivateFrameworks/TCC.framework/TCC".as_ptr(),
+            RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        let sym = dlsym(handle, c"TCCAccessPreflight".as_ptr());
+        if sym.is_null() {
+            return None;
+        }
+        Some(std::mem::transmute::<*mut c_void, TccAccessPreflightFn>(
+            sym,
+        ))
+    })
+}
+
+/// Returns `Some(true)` when macOS has no TCC entry yet for `service` (so a native
+/// prompt will be presented), `Some(false)` when an entry already exists (so a prompt
+/// call is a silent no-op and we should open System Settings directly), or `None` if
+/// TCC preflight is unavailable.
+fn tcc_has_no_entry(service: &NSString) -> Option<bool> {
+    let preflight = tcc_access_preflight()?;
+    let status = unsafe {
+        preflight(
+            (service as *const NSString).cast::<c_void>(),
+            std::ptr::null(),
+        )
+    };
+    Some(status == TCC_ACCESS_PREFLIGHT_UNKNOWN)
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn open_workspace_url(raw_url: &str) -> bool {
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let ns_url = NSString::from_str(raw_url);
+        if let Some(url) = NSURL::URLWithString(&ns_url) {
+            msg_send![workspace, openURL: &*url]
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn activate_system_settings() {
+    unsafe {
+        let id = NSString::from_str(SYSTEM_SETTINGS_BUNDLE_ID);
+        let apps: Retained<AnyObject> = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationsWithBundleIdentifier: &*id
+        ];
+        let count: usize = msg_send![&*apps, count];
+        for index in 0..count {
+            let app: *mut AnyObject = msg_send![&*apps, objectAtIndex: index];
+            if app.is_null() {
+                continue;
+            }
+            let terminated: bool = msg_send![app, isTerminated];
+            if !terminated {
+                let _: bool = msg_send![
+                    app,
+                    activateWithOptions: NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS
+                ];
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(not(feature = "ui-tests"))]
+fn open_privacy_target_now(anchor: &str) {
+    let (modern_url, legacy_url) = privacy_settings_urls(anchor);
+    if !open_workspace_url(&modern_url) {
+        let _ = open_workspace_url(&legacy_url);
+    }
+    activate_system_settings();
+}
+
+fn open_privacy_settings(anchor: &'static str) {
+    PROMPT_FALLBACK_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let generation = OPEN_SETTINGS_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(not(feature = "ui-tests"))]
+    {
+        let already_running = !running_app_pids(SYSTEM_SETTINGS_BUNDLE_ID).is_empty();
+        let previous = {
+            let mut last = nami::lock_or_recover(&LAST_OPENED_SETTINGS_ANCHOR);
+            let prev = *last;
+            *last = Some(anchor);
+            prev
+        };
+        // On macOS 27.3+, `Privacy_AllFiles` lands on the Privacy & Security root page directly,
+        // so skip the redundant root-pop hop for Full Disk Access.
+        let skip_root_hop = anchor == PRIVACY_FULL_DISK_ACCESS_ANCHOR
+            && macos_version_at_least(macos_version(), 27, 3);
+        if already_running && previous != Some(anchor) && !skip_root_hop {
+            // macOS System Settings often ignores direct anchor-to-anchor swaps inside the
+            // Privacy & Security extension; popping to the extension root first makes
+            // switching between Accessibility, Screen Recording, and Full Disk Access reliable.
+            let _ = open_workspace_url(PRIVACY_ROOT_URL);
+            activate_system_settings();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(PRIVACY_PANE_SWITCH_DELAY).await;
+                defer_on_main(move || {
+                    if OPEN_SETTINGS_GENERATION.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    open_privacy_target_now(anchor);
+                });
+            });
+        } else {
+            open_privacy_target_now(anchor);
+        }
+    }
+    #[cfg(feature = "ui-tests")]
+    {
+        let _ = (anchor, generation);
+    }
+}
+
+fn schedule_prompt_fallback_to_settings(
+    anchor: &'static str,
+    epoch_before: u64,
+    is_granted: fn() -> bool,
+) {
+    #[cfg(not(feature = "ui-tests"))]
+    {
+        let generation = PROMPT_FALLBACK_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(PERMISSION_PROMPT_FALLBACK_DELAY).await;
+            defer_on_main(move || {
+                if PROMPT_FALLBACK_GENERATION.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if is_granted()
+                    || TCC_CHANGE_EPOCH.load(Ordering::SeqCst) != epoch_before
+                    || is_permission_ui_visible()
+                {
+                    return;
+                }
+                open_privacy_settings(anchor);
+            });
+        });
+    }
+    #[cfg(feature = "ui-tests")]
+    let _ = (anchor, epoch_before, is_granted);
+}
+
+fn trigger_accessibility_prompt() -> bool {
+    unsafe {
+        let options = create_cf_single_entry_dict(kAXTrustedCheckOptionPrompt, kCFBooleanTrue);
         if options.is_null() {
             return false;
         }
         let trusted = AXIsProcessTrustedWithOptions(options);
         CFRelease(options);
         trusted
-    };
-    #[cfg(not(feature = "ui-tests"))]
-    if !trusted {
-        unsafe {
-            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-            if let Some(url) = NSURL::URLWithString(ns_string!(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            )) {
-                let _: bool = msg_send![workspace, openURL: &*url];
-            }
-        }
     }
-    trusted
+}
+
+fn trigger_screen_capture_kit_prompt(
+    fallback_anchor: Option<&'static str>,
+    epoch_before: u64,
+) -> bool {
+    static SC_CLASS: OnceLock<Option<&'static objc2::runtime::AnyClass>> = OnceLock::new();
+    let cls = *SC_CLASS.get_or_init(|| unsafe {
+        let handle = dlopen(
+            c"/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit".as_ptr(),
+            RTLD_LAZY,
+        );
+        if handle.is_null() {
+            return None;
+        }
+        objc2::runtime::AnyClass::get(c"SCShareableContent")
+    });
+    let Some(cls) = cls else {
+        return false;
+    };
+    let generation = PROMPT_FALLBACK_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let started_at = std::time::Instant::now();
+    // Wrap Objective-C invocation in an autoreleasepool because callers like `selection.rs`
+    // invoke `request_screen_recording(false)` from a Tokio `spawn_blocking` worker thread.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let handler = RcBlock::new(move |content: *mut AnyObject, error: *mut AnyObject| {
+            #[cfg(not(feature = "ui-tests"))]
+            if let Some(anchor) = fallback_anchor {
+                // When macOS presents the native Screen Recording consent alert, the completion
+                // handler stays pending until the user responds; an immediate error while no
+                // TCC change or permission UI occurred indicates macOS silently suppressed the
+                // prompt (e.g., an existing denied record), so fall back to System Settings.
+                if content.is_null()
+                    && !error.is_null()
+                    && started_at.elapsed() < PERMISSION_PROMPT_FALLBACK_DELAY
+                {
+                    defer_on_main(move || {
+                        if PROMPT_FALLBACK_GENERATION.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
+                        if screen_recording()
+                            || TCC_CHANGE_EPOCH.load(Ordering::SeqCst) != epoch_before
+                            || is_permission_ui_visible()
+                        {
+                            return;
+                        }
+                        open_privacy_settings(anchor);
+                    });
+                }
+            }
+            #[cfg(feature = "ui-tests")]
+            let _ = (
+                content,
+                error,
+                fallback_anchor,
+                epoch_before,
+                generation,
+                started_at,
+            );
+        });
+        let _: () = msg_send![cls, getShareableContentWithCompletionHandler: &*handler];
+    });
+    true
+}
+
+pub fn request_accessibility() -> bool {
+    if accessibility() {
+        return true;
+    }
+    match decide_accessibility_request_action(
+        false,
+        macos_version(),
+        tcc_has_no_entry(ns_string!("kTCCServiceAccessibility")),
+        ACCESSIBILITY_PROMPTED_ONCE.load(Ordering::SeqCst),
+    ) {
+        PermissionPromptAction::PromptSystem => {
+            if ACCESSIBILITY_PROMPTED_ONCE.swap(true, Ordering::SeqCst) {
+                open_privacy_settings(PRIVACY_ACCESSIBILITY_ANCHOR);
+                return false;
+            }
+            let epoch_before = TCC_CHANGE_EPOCH.load(Ordering::SeqCst);
+            let trusted = trigger_accessibility_prompt();
+            if !trusted {
+                schedule_prompt_fallback_to_settings(
+                    PRIVACY_ACCESSIBILITY_ANCHOR,
+                    epoch_before,
+                    accessibility,
+                );
+            }
+            trusted
+        }
+        PermissionPromptAction::OpenSettings => {
+            open_privacy_settings(PRIVACY_ACCESSIBILITY_ANCHOR);
+            false
+        }
+        PermissionPromptAction::None => false,
+    }
 }
 
 pub fn request_screen_recording(open_settings_if_denied: bool) -> bool {
-    let granted = unsafe { CGRequestScreenCaptureAccess() };
-    if !granted && open_settings_if_denied {
-        unsafe {
-            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-            if let Some(url) = NSURL::URLWithString(ns_string!(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            )) {
-                let _: bool = msg_send![workspace, openURL: &*url];
-            }
-        }
+    if screen_recording() {
+        return true;
     }
-    granted
+    match decide_permission_request_action(
+        false,
+        tcc_has_no_entry(ns_string!("kTCCServiceScreenCapture")),
+        SCREEN_RECORDING_PROMPTED_ONCE.load(Ordering::SeqCst),
+        open_settings_if_denied,
+    ) {
+        PermissionPromptAction::PromptSystem => {
+            if SCREEN_RECORDING_PROMPTED_ONCE.swap(true, Ordering::SeqCst) {
+                if open_settings_if_denied {
+                    open_privacy_settings(PRIVACY_SCREEN_CAPTURE_ANCHOR);
+                }
+                return false;
+            }
+            let epoch_before = TCC_CHANGE_EPOCH.load(Ordering::SeqCst);
+            let fallback_anchor = open_settings_if_denied.then_some(PRIVACY_SCREEN_CAPTURE_ANCHOR);
+            // On macOS 15+, `CGRequestScreenCaptureAccess()` frequently fails to present the
+            // system consent alert or register the app in Screen Recording; requesting
+            // `SCShareableContent` triggers the native prompt, populates the TCC list, and
+            // reports silent suppression through its completion handler without racing a live alert.
+            if macos_version_at_least(macos_version(), 15, 0)
+                && trigger_screen_capture_kit_prompt(fallback_anchor, epoch_before)
+            {
+                return screen_recording();
+            }
+            let granted = unsafe { CGRequestScreenCaptureAccess() };
+            if !granted && open_settings_if_denied {
+                schedule_prompt_fallback_to_settings(
+                    PRIVACY_SCREEN_CAPTURE_ANCHOR,
+                    epoch_before,
+                    screen_recording,
+                );
+            }
+            granted
+        }
+        PermissionPromptAction::OpenSettings => {
+            open_privacy_settings(PRIVACY_SCREEN_CAPTURE_ANCHOR);
+            false
+        }
+        PermissionPromptAction::None => false,
+    }
 }
 
 pub fn request_full_disk_access() -> bool {
     let granted = full_disk_access();
-    #[cfg(not(feature = "ui-tests"))]
     if !granted {
-        unsafe {
-            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-            if let Some(url) = NSURL::URLWithString(ns_string!(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-            )) {
-                let _: bool = msg_send![workspace, openURL: &*url];
-            }
-        }
+        open_privacy_settings(PRIVACY_FULL_DISK_ACCESS_ANCHOR);
     }
     granted
 }

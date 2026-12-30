@@ -312,6 +312,15 @@ pub fn can_deliver_to_target(target: Target) -> Result<(), &'static str> {
     Ok(())
 }
 
+// Cross-platform: macOS subscribes to `com.apple.tcc.access.changed` so Settings reflects
+// System Settings toggles immediately even while unfocused; other platforms have no TCC daemon.
+pub fn install_permission_observer(on_change: impl Fn() + Send + Sync + 'static) {
+    #[cfg(all(target_os = "macos", not(feature = "portable-ui")))]
+    macos::install_permission_observer(on_change);
+    #[cfg(not(all(target_os = "macos", not(feature = "portable-ui"))))]
+    let _ = on_change;
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capabilities {

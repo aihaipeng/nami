@@ -642,3 +642,105 @@ fn probe_full_disk_access_paths_handles_readable_missing_and_denied_candidates()
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn permission_request_action_keeps_system_prompt_and_settings_mutually_exclusive() {
+    use super::PermissionPromptAction;
+
+    // Already granted never prompts or opens System Settings.
+    assert_eq!(
+        super::decide_permission_request_action(true, Some(true), false, true),
+        PermissionPromptAction::None
+    );
+
+    // No TCC entry yet and not yet prompted in this process -> trigger only the native prompt.
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(true), false, true),
+        PermissionPromptAction::PromptSystem
+    );
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(true), false, false),
+        PermissionPromptAction::PromptSystem
+    );
+
+    // Repeat clicks in the same process always fall through to System Settings even if
+    // TCCAccessPreflight still reports unknown (e.g. denied ScreenCapture on macOS 27).
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(true), true, true),
+        PermissionPromptAction::OpenSettings
+    );
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(true), true, false),
+        PermissionPromptAction::None
+    );
+
+    // Existing TCC entry -> native prompt would be a silent no-op, so open Settings if allowed.
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(false), false, true),
+        PermissionPromptAction::OpenSettings
+    );
+    assert_eq!(
+        super::decide_permission_request_action(false, Some(false), false, false),
+        PermissionPromptAction::None
+    );
+
+    // Fallback when TCCAccessPreflight is unavailable: prompt once per process, then open Settings.
+    assert_eq!(
+        super::decide_permission_request_action(false, None, false, true),
+        PermissionPromptAction::PromptSystem
+    );
+    assert_eq!(
+        super::decide_permission_request_action(false, None, true, true),
+        PermissionPromptAction::OpenSettings
+    );
+    assert_eq!(
+        super::decide_permission_request_action(false, None, true, false),
+        PermissionPromptAction::None
+    );
+}
+
+#[test]
+fn privacy_settings_urls_prefer_modern_extension_with_legacy_fallback() {
+    let (modern, legacy) = super::privacy_settings_urls("Privacy_ScreenCapture");
+    assert_eq!(
+        modern,
+        "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture"
+    );
+    assert_eq!(
+        legacy,
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    );
+}
+
+#[test]
+fn parse_macos_version_and_27_3_accessibility_branch_handle_all_versions() {
+    use super::PermissionPromptAction;
+
+    assert_eq!(super::parse_macos_version("13.6.9"), Some((13, 6)));
+    assert_eq!(super::parse_macos_version("15.0\n"), Some((15, 0)));
+    assert_eq!(super::parse_macos_version("27"), Some((27, 0)));
+    assert_eq!(super::parse_macos_version("27.2.1"), Some((27, 2)));
+    assert_eq!(super::parse_macos_version("27.3.1"), Some((27, 3)));
+    assert_eq!(super::parse_macos_version(""), None);
+    assert_eq!(super::parse_macos_version("invalid"), None);
+
+    assert!(!super::macos_version_at_least(Some((27, 2)), 27, 3));
+    assert!(super::macos_version_at_least(Some((27, 3)), 27, 3));
+    assert!(super::macos_version_at_least(Some((28, 0)), 27, 3));
+    assert!(!super::macos_version_at_least(None, 27, 3));
+
+    // macOS 27.2 and earlier still trigger the native consent prompt when no TCC entry exists.
+    assert_eq!(
+        super::decide_accessibility_request_action(false, Some((27, 2)), Some(true), false),
+        PermissionPromptAction::PromptSystem
+    );
+    // macOS 27.3+ always skips the legacy prompt and navigates directly to System Settings.
+    assert_eq!(
+        super::decide_accessibility_request_action(false, Some((27, 3)), Some(true), false),
+        PermissionPromptAction::OpenSettings
+    );
+    assert_eq!(
+        super::decide_accessibility_request_action(true, Some((27, 3)), Some(true), false),
+        PermissionPromptAction::None
+    );
+}

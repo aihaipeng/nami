@@ -142,6 +142,7 @@ export default function App() {
   const [pending, setPending] = useState(0);
   const [beamSuppressed, setBeamSuppressed] = useState(0);
   const previewThemeOpacitiesRef = useRef<Record<string, number>>({});
+  const permissionsEpochRef = useRef(0);
   const t = translator(snapshot.locale);
 
   useEffect(listenForModifierTaps, []);
@@ -170,6 +171,7 @@ export default function App() {
     let latestShowRecentCopyInMenuBar: boolean | undefined;
     let latestShortcutsDisabled: boolean | undefined;
     let latestOnboardingCompleted: boolean | undefined;
+    let latestPermissions: Pick<AppSnapshot, 'accessibility' | 'screenRecording' | 'fullDiskAccess'> | undefined;
     async function connect() {
       const viewChunk = preloadTarget(currentTarget());
       viewChunk.catch(() => undefined);
@@ -229,14 +231,34 @@ export default function App() {
           latestOnboardingCompleted = payload;
           if (!disposed) setSnapshot((current) => ({ ...current, onboardingCompleted: payload }));
         }),
+        () => listen<Pick<AppSnapshot, 'accessibility' | 'screenRecording' | 'fullDiskAccess'>>('permissions_changed', ({ payload }) => {
+          latestPermissions = payload;
+          permissionsEpochRef.current += 1;
+          if (!disposed) {
+            setSnapshot((current) => (
+              current.accessibility === payload.accessibility
+              && current.screenRecording === payload.screenRecording
+              && current.fullDiskAccess === payload.fullDiskAccess
+                ? current
+                : { ...current, ...payload }
+            ));
+          }
+        }),
         () => listen<string | null>('storage_error', ({ payload }) => {
           if (!disposed) {
             setSnapshot((current) => ({ ...current, storageError: payload ?? null }));
             if (payload === null) {
               setConfirmStorageReset(false);
               setStorageActionError(null);
+              const startPermEpoch = permissionsEpochRef.current;
               void invoke<AppSnapshot>('app_snapshot').then((fresh) => {
-                if (!disposed) setSnapshot((current) => (sameRefreshedSnapshot(current, fresh) ? current : fresh));
+                if (disposed) return;
+                setSnapshot((current) => {
+                  const merged = permissionsEpochRef.current !== startPermEpoch
+                    ? { ...fresh, accessibility: current.accessibility, screenRecording: current.screenRecording, fullDiskAccess: current.fullDiskAccess }
+                    : fresh;
+                  return sameRefreshedSnapshot(current, merged) ? current : merged;
+                });
               }).catch(() => {});
             }
           }
@@ -324,7 +346,7 @@ export default function App() {
             hasNativeWindowBackdrop(data.capabilities),
           );
           const resolvedMenuBarIcon = latestMenuBarIcon ?? data.menuBarIcon ?? (data.showInMenuBar ? 'default' : 'hidden');
-          setSnapshot({ ...data, launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, onboardingCompleted: latestOnboardingCompleted ?? data.onboardingCompleted, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          setSnapshot({ ...data, ...(latestPermissions ?? {}), launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, onboardingCompleted: latestOnboardingCompleted ?? data.onboardingCompleted, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -513,11 +535,25 @@ export default function App() {
     const refreshesSnapshot = name === 'permission_request' || name === 'app_snapshot';
     if (refreshesSnapshot && !silent) setPending((count) => count + 1);
     try {
-      const refreshed = name === 'app_snapshot'
-        ? await invoke<AppSnapshot>('app_snapshot')
-        : (await invoke(name, args), refreshesSnapshot ? await invoke<AppSnapshot>('app_snapshot') : null);
+      let startPermEpoch = permissionsEpochRef.current;
+      let refreshed: AppSnapshot | null = null;
+      if (name === 'app_snapshot') {
+        refreshed = await invoke<AppSnapshot>('app_snapshot');
+      } else {
+        await invoke(name, args);
+        if (refreshesSnapshot) {
+          startPermEpoch = permissionsEpochRef.current;
+          refreshed = await invoke<AppSnapshot>('app_snapshot');
+        }
+      }
       if (refreshed) {
-        setSnapshot((current) => (sameRefreshedSnapshot(current, refreshed) ? current : { ...current, capabilities: refreshed.capabilities, launchAtLogin: refreshed.launchAtLogin, showInMenuBar: refreshed.showInMenuBar, menuBarIcon: refreshed.menuBarIcon ?? (refreshed.showInMenuBar ? 'default' : 'hidden'), showRecentCopyInMenuBar: refreshed.showRecentCopyInMenuBar, onboardingCompleted: refreshed.onboardingCompleted, shortcutsDisabled: refreshed.shortcutsDisabled, appearance: refreshed.appearance, theme: refreshed.theme, wallpapers: refreshed.wallpapers ?? [], activeWallpaperId: refreshed.activeWallpaperId ?? null, windowOpacity: normalizeWindowOpacity(refreshed.windowOpacity), windowPositionMode: refreshed.windowPositionMode, accessibility: refreshed.accessibility, screenRecording: refreshed.screenRecording, fullDiskAccess: refreshed.fullDiskAccess, shortcutErrors: refreshed.shortcutErrors, locale: refreshed.locale, translationEngine: refreshed.translationEngine, translationPreferences: refreshed.translationPreferences, storageError: refreshed.storageError, clipboardCaptureEnabled: refreshed.clipboardCaptureEnabled }));
+        setSnapshot((current) => {
+          const keepPermissions = permissionsEpochRef.current !== startPermEpoch;
+          const next = keepPermissions
+            ? { ...refreshed, accessibility: current.accessibility, screenRecording: current.screenRecording, fullDiskAccess: current.fullDiskAccess }
+            : refreshed;
+          return sameRefreshedSnapshot(current, next) ? current : { ...current, capabilities: next.capabilities, launchAtLogin: next.launchAtLogin, showInMenuBar: next.showInMenuBar, menuBarIcon: next.menuBarIcon ?? (next.showInMenuBar ? 'default' : 'hidden'), showRecentCopyInMenuBar: next.showRecentCopyInMenuBar, onboardingCompleted: next.onboardingCompleted, shortcutsDisabled: next.shortcutsDisabled, appearance: next.appearance, theme: next.theme, wallpapers: next.wallpapers ?? [], activeWallpaperId: next.activeWallpaperId ?? null, windowOpacity: normalizeWindowOpacity(next.windowOpacity), windowPositionMode: next.windowPositionMode, accessibility: next.accessibility, screenRecording: next.screenRecording, fullDiskAccess: next.fullDiskAccess, shortcutErrors: next.shortcutErrors, locale: next.locale, translationEngine: next.translationEngine, translationPreferences: next.translationPreferences, storageError: next.storageError, clipboardCaptureEnabled: next.clipboardCaptureEnabled };
+        });
       }
     } catch (err) {
       if (targetRef.current === 'settings') throw err;
