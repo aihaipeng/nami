@@ -328,9 +328,6 @@
   .translation-empty-content { display: flex; flex-direction: column; align-items: center; gap: 12px; pointer-events: none; user-select: none; -webkit-user-select: none; }
   .translation-empty-art { width: 78px; height: 60px; flex-shrink: 0; display: block; }
   .translation-empty-label { font-size: 13px; font-weight: 500; line-height: 18px; letter-spacing: -.01em; color: hsl(var(--muted-foreground)); }
-  .translation-empty-status { align-items: center; text-align: center; max-width: 420px; padding: 0; }
-  .translation-empty-status [role=alert] { color: hsl(var(--destructive-text)); }
-  .translation-empty-status .translation-error-actions { justify-content: center; }
   @keyframes translation-body-in {
     from { opacity: 0; }
     to { opacity: 1; }
@@ -446,6 +443,9 @@
   :where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .translation-status button[data-hovered=true]:not(:disabled) { background: hsl(var(--foreground) / .14); }
   .result-error button:active:not(:disabled), .translation-status button:active:not(:disabled) { background: hsl(var(--foreground) / .2); }
   .translation-status { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 6px 0; color: hsl(var(--muted-foreground)); font-size: 13px; line-height: 1.5; }
+  .translation-status.translation-empty-status { align-items: center; text-align: center; max-width: 420px; padding: 0; }
+  .translation-status.translation-empty-status [role=alert] { color: hsl(var(--destructive-text)); }
+  .translation-status.translation-empty-status .translation-error-actions { justify-content: center; }
   .translation-status.with-results { padding: 10px 0 0; }
   .translation-detail .result-error,
   .translation-detail .translation-status:not(.with-results) { flex: 1 1 auto; width: 100%; align-items: center; justify-content: center; text-align: center; padding: 16px 24px; }

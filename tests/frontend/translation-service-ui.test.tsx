@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// @ts-expect-error Node built-in used by Vitest without @types/node in browser tsconfig.
+import { readFileSync } from 'node:fs';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -383,9 +385,7 @@ describe('translation engine settings', () => {
     expect(rows.map((row) => row.dataset.settingKey)).toEqual([
       'translation.quickTranslateEnabled',
       'translation.autofillSelectedText',
-      'translation.accessibility',
       'translation.screenshotTranslateEnabled',
-      'translation.screenRecording',
       'translation.windowPosition',
     ]);
     const windowPositionPicker = within(quickRegion).getByRole<HTMLButtonElement>('button', { name: /^Window Position:/i });
@@ -410,12 +410,34 @@ describe('translation engine settings', () => {
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ windowPositionMode: 'mouse' });
     await waitFor(() => expect(within(quickRegion).getByRole('button', { name: /^Window Position:/i }).textContent).toContain('Follow Mouse'));
 
-    // Both Accessibility and Screen Recording prompts show when enabled and ungranted.
-    const accessibilityRow = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.accessibility"]')!;
-    const screenRecordingRow = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.screenRecording"]')!;
-    await user.click(within(accessibilityRow).getByRole('button', { name: 'Request Permission' }));
+    // Setting rows stay clean while amber-bordered permission hint rows sit directly beneath them without a divider.
+    expect(quickRegion.querySelector('.settings-warning-banner')).toBeNull();
+    const accessibilityHint = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.accessibility"]')!;
+    const screenRecordingHint = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.screenRecording"]')!;
+    expect(accessibilityHint.className).toContain('settings-perm-hint');
+    expect(screenRecordingHint.className).toContain('settings-perm-hint');
+    expect(accessibilityHint.textContent).toContain('Requires Accessibility permission');
+    expect(screenRecordingHint.textContent).toContain('Requires Screen Recording permission');
+    const autofillRow = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.autofillSelectedText"]')!;
+    const screenshotRow = quickRegion.querySelector<HTMLElement>('[data-setting-key="translation.screenshotTranslateEnabled"]')!;
+    expect(autofillRow.contains(accessibilityHint)).toBe(true);
+    expect(screenshotRow.contains(screenRecordingHint)).toBe(true);
+
+    const settingsStyle = document.createElement('style');
+    settingsStyle.textContent = readFileSync('src/settings/settings.css', 'utf8');
+    document.head.appendChild(settingsStyle);
+    try {
+      const autofillField = autofillRow.querySelector<HTMLElement>('.settings-field')!;
+      expect(window.getComputedStyle(autofillField).borderBottomStyle).toBe('none');
+      expect(window.getComputedStyle(accessibilityHint).borderTopStyle).toBe('solid');
+      expect(window.getComputedStyle(accessibilityHint).borderRadius).toBe('9px');
+    } finally {
+      settingsStyle.remove();
+    }
+
+    await user.click(within(accessibilityHint).getByRole('button', { name: 'Authorize' }));
     expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'accessibility' });
-    await user.click(within(screenRecordingRow).getByRole('button', { name: 'Request Permission' }));
+    await user.click(within(screenRecordingHint).getByRole('button', { name: 'Authorize' }));
     expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' });
 
     // Refocusing Settings while on Translation page refreshes permissions automatically.
@@ -674,6 +696,39 @@ describe('translation engine settings', () => {
     expect(summaryPills('secondary').textContent).toBe('英语');
     fireEvent.click(resultRow('source'));
     expect(screen.getByRole('button', { name: '源语言: 自动检测 · 简体中文' }).getAttribute('aria-description')).toBe('已检测: 简体中文');
+  });
+
+  it('centers empty-state permission error text and Open Settings action under real CSS cascade', async () => {
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/styles.css', 'utf8');
+    document.head.appendChild(style);
+    try {
+      const invoke = bridge.invoke.getMockImplementation()!;
+      await mount('translation');
+      bridge.invoke.mockImplementation((name: string, args?: unknown) => (
+        name === 'selection_take'
+          ? Promise.resolve({ text: '', error: 'screen_recording_permission_required', screenshot: null })
+          : invoke(name, args)
+      ));
+      await emit('selection_ready', null);
+
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toContain('Screen Recording');
+      const status = alert.closest<HTMLElement>('.translation-empty-status')!;
+      const actions = status.querySelector<HTMLElement>('.translation-error-actions')!;
+      const openSettingsBtn = within(actions).getByRole('button', { name: 'Open Settings' });
+      expect(openSettingsBtn).toBeTruthy();
+
+      const statusStyle = window.getComputedStyle(status);
+      const actionsStyle = window.getComputedStyle(actions);
+      expect(statusStyle.display).toBe('flex');
+      expect(statusStyle.alignItems).toBe('center');
+      expect(statusStyle.textAlign).toBe('center');
+      expect(statusStyle.paddingTop).toBe('0px');
+      expect(actionsStyle.justifyContent).toBe('center');
+    } finally {
+      style.remove();
+    }
   });
 
   it('syncs runtime provider languages split from the heavy static catalog', async () => {

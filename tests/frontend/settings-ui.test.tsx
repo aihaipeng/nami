@@ -106,21 +106,53 @@ describe('Settings', () => {
       ]);
 
       expect(within(rows[0]).getByText('Accessibility')).toBeTruthy();
-      expect(within(rows[0]).getByRole('button', { name: 'Allow the app to paste automatically, read selected text, and locate the text cursor' })).toBeTruthy();
+      expect(within(rows[0]).getByRole('button', { name: 'Allow Nami to paste automatically, read selected text, and locate the text cursor' })).toBeTruthy();
       const accessibilityBadge = within(rows[0]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')!;
       expect(accessibilityBadge.dataset.state).toBe('granted');
-      expect(within(rows[0]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
+      expect(within(rows[0]).queryByRole('button', { name: 'Authorize' })).toBeNull();
 
       expect(within(rows[1]).getByText('Screen Recording')).toBeTruthy();
-      expect(within(rows[1]).getByRole('button', { name: 'Allow the app to capture screen regions for Screenshot Translate' })).toBeTruthy();
+      expect(within(rows[1]).getByRole('button', { name: 'Allow Nami to capture screen regions for Screenshot Translate' })).toBeTruthy();
       expect(within(rows[1]).queryByText('Not Granted')).toBeNull();
 
       expect(within(rows[2]).getByText('Full Disk Access')).toBeTruthy();
-      expect(within(rows[2]).getByRole('button', { name: 'Allow the app to access files and folders protected by macOS' })).toBeTruthy();
+      expect(within(rows[2]).getByRole('button', { name: 'Allow Nami to access files and folders protected by macOS' })).toBeTruthy();
 
-      fireEvent.click(within(rows[1]).getByRole('button', { name: 'Request Permission' }));
+      // Authorize buttons share the pill geometry with the Granted badge, styled in red with a leading access icon.
+      const screenAuthorizeBtn = within(rows[1]).getByRole('button', { name: 'Authorize' });
+      const fdaAuthorizeBtn = within(rows[2]).getByRole('button', { name: 'Authorize' });
+      expect(screenAuthorizeBtn.className).toContain('settings-perm-pill');
+      expect(screenAuthorizeBtn.className).toContain('settings-perm-action');
+      expect(screenAuthorizeBtn.querySelector('svg')).toBeTruthy();
+      expect(fdaAuthorizeBtn.querySelector('svg')).toBeTruthy();
+      expect(screenAuthorizeBtn.getAttribute('aria-describedby')).toBe('settings-perm-label-screenRecording');
+      expect(fdaAuthorizeBtn.getAttribute('aria-describedby')).toBe('settings-perm-label-fullDiskAccess');
+
+      const style = document.createElement('style');
+      style.textContent = SETTINGS_CSS;
+      document.head.appendChild(style);
+      try {
+        const grantedStyle = window.getComputedStyle(accessibilityBadge);
+        const actionStyle = window.getComputedStyle(screenAuthorizeBtn);
+        const grantedIconStyle = window.getComputedStyle(accessibilityBadge.querySelector('svg')!);
+        const actionIconStyle = window.getComputedStyle(screenAuthorizeBtn.querySelector('svg')!);
+        expect(actionStyle.borderRadius).toBe(grantedStyle.borderRadius);
+        expect(actionStyle.height).toBe(grantedStyle.height);
+        expect(actionStyle.color).toBe('rgb(220, 38, 38)');
+        expect(Number.parseFloat(actionIconStyle.width)).toBeGreaterThan(Number.parseFloat(grantedIconStyle.width));
+        expect(actionIconStyle.width).toBe('17px');
+        expect(actionIconStyle.height).toBe('17px');
+        expect(SETTINGS_CSS).toContain('.settings-perm-action {\n  background: var(--s-red-bg);\n  color: var(--s-red);');
+        // Keyboard focus on red Authorize pills must stay in the red palette instead of falling back to neutral grey.
+        expect(SETTINGS_CSS).not.toMatch(/:is\([^)]*\.settings-perm-action[^)]*\)[^{]*:focus-visible/);
+        expect(SETTINGS_CSS).toContain('.settings-shell .settings-perm-action:not(:disabled):not([aria-disabled=true]):focus-visible {\n  background: var(--s-red-bg-hover);');
+      } finally {
+        style.remove();
+      }
+
+      fireEvent.click(screenAuthorizeBtn);
       await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
-      fireEvent.click(within(rows[2]).getByRole('button', { name: 'Open System Settings' }));
+      fireEvent.click(fdaAuthorizeBtn);
       await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'fullDiskAccess' }));
 
       // Polls silently every 2s while an ungranted permission exists, then stops polling once all are granted.
@@ -129,9 +161,9 @@ describe('Settings', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       await waitFor(() => {
         expect(within(rows[1]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
-        expect(within(rows[1]).queryByRole('button', { name: 'Request Permission' })).toBeNull();
+        expect(within(rows[1]).queryByRole('button', { name: 'Authorize' })).toBeNull();
         expect(within(rows[2]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
-        expect(within(rows[2]).queryByRole('button', { name: 'Open System Settings' })).toBeNull();
+        expect(within(rows[2]).queryByRole('button', { name: 'Authorize' })).toBeNull();
       });
 
       const snapshotsAfterAllGranted = calls('app_snapshot').length;
@@ -141,6 +173,61 @@ describe('Settings', () => {
       // Window focus still triggers an immediate silent refresh.
       fireEvent(window, new FocusEvent('focus'));
       await waitFor(() => expect(calls('app_snapshot')).toHaveLength(snapshotsAfterAllGranted + 1));
+
+      // Backend TCC push updates permission badges immediately even while Settings is unfocused.
+      fireEvent(window, new FocusEvent('blur'));
+      await emit('permissions_changed', {
+        accessibility: false,
+        screenRecording: false,
+        fullDiskAccess: false,
+      });
+      await waitFor(() => {
+        expect(within(rows[0]).getByRole('button', { name: 'Authorize' })).toBeTruthy();
+        expect(within(rows[1]).getByRole('button', { name: 'Authorize' })).toBeTruthy();
+        expect(within(rows[2]).getByRole('button', { name: 'Authorize' })).toBeTruthy();
+      });
+      await emit('permissions_changed', {
+        accessibility: true,
+        screenRecording: true,
+        fullDiskAccess: true,
+      });
+      await waitFor(() => {
+        expect(within(rows[0]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
+        expect(within(rows[1]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
+        expect(within(rows[2]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
+      });
+
+      // An in-flight app_snapshot returning stale permission booleans must not overwrite a newer permissions_changed push.
+      let resolveStaleSnapshot: ((snap: typeof bridge.snapshot) => void) | null = null;
+      const baseImpl = bridge.invoke.getMockImplementation()!;
+      bridge.invoke.mockImplementation((cmd: string, args?: unknown) => {
+        if (cmd === 'app_snapshot' && !resolveStaleSnapshot) {
+          return new Promise((resolve) => { resolveStaleSnapshot = resolve; });
+        }
+        return baseImpl(cmd, args);
+      });
+      fireEvent(window, new FocusEvent('focus'));
+      await waitFor(() => expect(resolveStaleSnapshot).not.toBeNull());
+      await emit('permissions_changed', {
+        accessibility: false,
+        screenRecording: true,
+        fullDiskAccess: true,
+      });
+      await waitFor(() => expect(within(rows[0]).getByRole('button', { name: 'Authorize' })).toBeTruthy());
+      const staleSnap = structuredClone(bridge.snapshot);
+      staleSnap.accessibility = true;
+      await act(async () => {
+        resolveStaleSnapshot!(staleSnap);
+        await Promise.resolve();
+      });
+      bridge.invoke.mockImplementation(baseImpl);
+      expect(within(rows[0]).getByRole('button', { name: 'Authorize' })).toBeTruthy();
+      await emit('permissions_changed', {
+        accessibility: true,
+        screenRecording: true,
+        fullDiskAccess: true,
+      });
+      await waitFor(() => expect(within(rows[0]).getByText('Granted')).toBeTruthy());
 
       // Legacy routes map seamlessly to the new 7-tab structure.
       await emit('settings_page_requested', 'privacy');
@@ -529,7 +616,7 @@ describe('Settings', () => {
     expect(within(aboutSection).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Privacy Policy' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Source Licenses' })).toBeNull();
-    expect(within(aboutSection).getByText('Copyright © 2026 Nami')).toBeTruthy();
+    expect(within(aboutSection).getByText('Copyright © 2026 aihaipeng')).toBeTruthy();
 
     const defaultInvoke = bridge.invoke.getMockImplementation();
     vi.useFakeTimers();
@@ -594,9 +681,9 @@ describe('Settings', () => {
     expect(within(zhAbout).queryByRole('button', { name: '开源许可' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
     const zhPerms = screen.getByRole('region', { name: '系统权限' });
-    expect(within(zhPerms).getByRole('button', { name: '允许应用执行自动粘贴、读取选中文本及定位输入光标' })).toBeTruthy();
-    expect(within(zhPerms).getByRole('button', { name: '允许应用捕获屏幕区域以进行截图翻译' })).toBeTruthy();
-    expect(within(zhPerms).getByRole('button', { name: '允许应用读取受 macOS 保护的文件和文件夹' })).toBeTruthy();
+    expect(within(zhPerms).getByRole('button', { name: '允许 Nami 执行自动粘贴、读取选中文本及定位输入光标' })).toBeTruthy();
+    expect(within(zhPerms).getByRole('button', { name: '允许 Nami 捕获屏幕区域以进行截图翻译' })).toBeTruthy();
+    expect(within(zhPerms).getByRole('button', { name: '允许 Nami 读取受 macOS 保护的文件和文件夹' })).toBeTruthy();
     await emit('locale_changed', 'en');
     view.unmount();
 
@@ -961,7 +1048,7 @@ describe('Settings', () => {
     expect(document.querySelector('.global-error')).toBeNull();
 
     // Help tip opens on hover and closes on Escape.
-    const accessibilityTipBtn = screen.getByRole('button', { name: 'Allow the app to paste automatically, read selected text, and locate the text cursor' });
+    const accessibilityTipBtn = screen.getByRole('button', { name: 'Allow Nami to paste automatically, read selected text, and locate the text cursor' });
     fireEvent.mouseEnter(accessibilityTipBtn);
     const tip = await screen.findByRole('tooltip');
     expect(tip.textContent).toContain('paste automatically');
@@ -1877,7 +1964,7 @@ describe('Settings', () => {
       expect(getComputedStyle(descEl.parentElement!).whiteSpace).toBe('normal');
 
       // Exercise accessibility permission request, launch-at-login toggle, and locale toggle.
-      fireEvent.click(screen.getByRole('button', { name: 'Request Permission' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Authorize' }));
       await waitFor(() => expect(calls('permission_request')).toHaveLength(1));
       fireEvent.click(launchToggle);
       await waitFor(() => expect(calls('launch_at_login_set')).toHaveLength(1));

@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, HelpCircle } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, HelpCircle } from 'lucide-react';
 import type { WindowPositionMode } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
 
@@ -96,6 +96,40 @@ export function SettingsHelpTip({ text }: { text: string }) {
       document.body,
     )}
   </>;
+}
+
+/** Divider-free inline permission hint row placed directly beneath a setting row inside its .settings-search-row. */
+export function SettingsPermissionHint({
+  message,
+  actionLabel,
+  disabled,
+  onAuthorize,
+  settingKey,
+}: {
+  message: string;
+  actionLabel: string;
+  disabled?: boolean;
+  onAuthorize: () => void;
+  settingKey?: string;
+}) {
+  const messageId = useId();
+  return <div className="settings-perm-hint" data-setting-key={settingKey}>
+    <span className="settings-perm-hint-lead">
+      <AlertTriangle className="settings-perm-hint-icon" aria-hidden="true" />
+      <span id={messageId} className="settings-perm-hint-text">{message}</span>
+    </span>
+    <button
+      type="button"
+      className="settings-perm-pill settings-perm-action"
+      data-state="action"
+      aria-describedby={messageId}
+      disabled={disabled}
+      onClick={onAuthorize}
+    >
+      <ArrowUpRight aria-hidden="true" />
+      <span>{actionLabel}</span>
+    </button>
+  </div>;
 }
 
 /** Shared row layout enforcing uniform alignment, optional '?' help tips, and dimmed states across settings pages. */

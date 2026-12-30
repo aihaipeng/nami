@@ -16,6 +16,8 @@ html:root[data-window="settings"][data-theme] {
   --s-accent-border: rgb(0 122 255 / 38%);
   --s-red: #dc2626;
   --s-red-bg: rgb(220 38 38 / 10%);
+  --s-red-bg-hover: rgb(220 38 38 / 16%);
+  --s-red-bg-active: rgb(220 38 38 / 22%);
   --s-orange: #c75d07;
   --s-yellow: #d97706;
   --s-green: #15803d;
@@ -147,6 +149,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
   --s-accent-border: rgb(76 162 255 / 38%);
   --s-red: #f87171;
   --s-red-bg: rgb(239 68 68 / 14%);
+  --s-red-bg-hover: rgb(239 68 68 / 21%);
+  --s-red-bg-active: rgb(239 68 68 / 28%);
   --s-orange: #ff9217;
   --s-yellow: #fbbf24;
   --s-green: #4ade80;
@@ -278,6 +282,8 @@ html:root[data-window="settings"][data-theme][data-appearance="dark"] {
     --s-accent-border: rgb(76 162 255 / 38%);
     --s-red: #f87171;
     --s-red-bg: rgb(239 68 68 / 14%);
+    --s-red-bg-hover: rgb(239 68 68 / 21%);
+    --s-red-bg-active: rgb(239 68 68 / 28%);
     --s-orange: #ff9217;
     --s-yellow: #fbbf24;
     --s-green: #4ade80;
@@ -944,6 +950,40 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
   height: 13px;
 }
 
+.settings-perm-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 0 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--s-warning-border);
+  border-radius: 9px;
+  background: var(--s-warning-bg);
+}
+
+.settings-perm-hint-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--s-warning-text);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.settings-perm-hint-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
+  color: var(--s-warning-icon);
+}
+
+.settings-perm-hint-text {
+  min-width: 0;
+}
+
 .settings-help-tooltip {
   position: fixed;
   z-index: 95;
@@ -1085,18 +1125,27 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
 }
 
 .settings-perm-action {
-  background: transparent;
-  color: var(--s-text-primary);
+  background: var(--s-red-bg);
+  color: var(--s-red);
   cursor: pointer;
 }
 
-.settings-perm-action[data-hovered="true"]:not(:disabled) {
-  background: var(--s-popup-hover-bg);
-  color: var(--s-text-primary);
+.settings-perm-pill.settings-perm-action > svg {
+  width: 17px;
+  height: 17px;
+  margin-inline: -2.5px;
+  stroke-width: 2;
 }
 
-.settings-perm-action:not(:disabled):active {
-  background: var(--s-popup-active-bg);
+:where(:root:not([data-window-moving=true], [data-hover-inactive=true])) .settings-perm-action[data-hovered="true"]:not(:disabled) {
+  background: var(--s-red-bg-hover);
+  color: var(--s-red);
+}
+
+.settings-perm-action:not(:disabled):active,
+.settings-shell .settings-perm-action:not(:disabled):active {
+  background: var(--s-red-bg-active);
+  color: var(--s-red);
 }
 
 .settings-perm-action:disabled {
@@ -1252,9 +1301,19 @@ html:root[data-window="settings"] *:focus-visible {
   color: var(--s-text-tertiary);
 }
 
-:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-perm-action, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-toolbar-action-btn, .storage-usage-delete, .onboarding-locale-btn, .onboarding-secondary-btn):not(:disabled):not([aria-disabled=true]):focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-toolbar-action-btn, .storage-usage-delete, .onboarding-locale-btn, .onboarding-secondary-btn):not(:disabled):not([aria-disabled=true]):focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .settings-dialog .settings-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: var(--s-control-bg-active);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-perm-action:not(:disabled):not([aria-disabled=true]):focus-visible {
+  background: var(--s-red-bg-hover);
+  color: var(--s-red);
+  box-shadow: inset 0 0 0 1.5px var(--s-red);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-perm-action:not(:disabled):not([aria-disabled=true]):focus-visible:active {
+  background: var(--s-red-bg-active);
 }
 
 :where(:root:not([data-focus-modality=pointer])) .settings-shell .onboarding-primary-btn:not(:disabled):focus-visible {
@@ -3610,16 +3669,6 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
 .onboarding-shortcut-empty {
   color: var(--s-text-secondary);
   font-size: 12px;
-}
-
-.onboarding-granted-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--s-green);
-  flex-shrink: 0;
 }
 
 .onboarding-privacy {

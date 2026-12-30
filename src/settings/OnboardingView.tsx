@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Globe, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Check, Globe, ShieldCheck } from 'lucide-react';
 import type { AppSnapshot, Locale } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
 import { keycapLabels, type KeyBinding } from '../shared/shortcuts';
@@ -134,18 +134,20 @@ export function OnboardingView({
                   <span className="onboarding-field-desc">{t('onboardingAccessibilityDesc')}</span>
                 </div>
                 {snapshot.accessibility ? (
-                  <span className="onboarding-granted-badge">
-                    <CheckCircle2 size={14} strokeWidth={2} aria-hidden="true" />
+                  <span className="settings-perm-pill" data-state="granted">
+                    <Check aria-hidden="true" />
                     <span>{t('granted')}</span>
                   </span>
                 ) : (
                   <button
                     type="button"
-                    className="settings-action"
+                    className="settings-perm-pill settings-perm-action"
+                    data-state="action"
                     disabled={!native || requestingAccess}
                     onClick={() => void requestAccessibility()}
                   >
-                    {t('requestPermission')}
+                    <ArrowUpRight aria-hidden="true" />
+                    <span>{t('requestPermission')}</span>
                   </button>
                 )}
               </div>

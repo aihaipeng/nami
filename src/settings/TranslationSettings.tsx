@@ -5,7 +5,7 @@ import { autoDetectOption, languageName, providerLanguages, supportsLanguage, su
 import { availableTranslationServices, translationFallbackChain, translationServices } from '../shared/translationServices';
 import { SearchableDropdown } from '../shared/SearchableDropdown';
 import { type Translate } from '../shared/i18n';
-import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
+import { SettingsField, SettingsPermissionHint, SettingsWarningBanner, windowPositionItems } from './SettingsField';
 
 export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewProps, 'activity'>) {
   const preferences = snapshot.translationPreferences;
@@ -40,8 +40,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
     && canCheckAccessibility;
   const needsCursorAccessibility = (quickTranslateEnabled || screenshotTranslateEnabled)
     && quickTranslateWindowPosition === 'cursor'
-    && canCheckAccessibility
-    && !needsSelectionAccessibility;
+    && canCheckAccessibility;
   const needsScreenRecordingPermission = screenshotAvailable
     && screenshotTranslateEnabled
     && snapshot.capabilities.screenRecordingPermission
@@ -206,15 +205,14 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
               />
             )}
           </SettingsField>
+          {needsSelectionAccessibility && <SettingsPermissionHint
+            settingKey="translation.accessibility"
+            message={t('permissionRequiredAccessibility')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
+          />}
         </div>
-        {needsSelectionAccessibility && <SettingsWarningBanner
-          settingKey="translation.accessibility"
-          title={t('accessibility')}
-          message={t('quickTranslatePermissionNote')}
-          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
-            {t('requestPermission')}
-          </button>}
-        />}
         <div className="settings-search-row" data-setting-key="translation.screenshotTranslateEnabled">
           <SettingsField
             htmlFor={storageUnavailable || !screenshotAvailable ? undefined : 'translation-screenshot-enabled'}
@@ -234,15 +232,14 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
               />
             )}
           </SettingsField>
+          {needsScreenRecordingPermission && <SettingsPermissionHint
+            settingKey="translation.screenRecording"
+            message={t('permissionRequiredScreenRecording')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'screenRecording' })}
+          />}
         </div>
-        {needsScreenRecordingPermission && <SettingsWarningBanner
-          settingKey="translation.screenRecording"
-          title={t('screenRecording')}
-          message={t('screenshotTranslatePermissionNote')}
-          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'screenRecording' })}>
-            {t('requestPermission')}
-          </button>}
-        />}
         <div className="settings-search-row" data-setting-key="translation.windowPosition">
           <SettingsField
             label={t('windowPosition')}
@@ -268,14 +265,13 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
               />
             )}
           </SettingsField>
+          {needsCursorAccessibility && <SettingsPermissionHint
+            message={t('permissionRequiredAccessibility')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
+          />}
         </div>
-        {needsCursorAccessibility && <SettingsWarningBanner
-          title={t('accessibility')}
-          message={t('windowPositionCursorPermissionNote')}
-          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
-            {t('requestPermission')}
-          </button>}
-        />}
       </div>
     </section>
   </div>;

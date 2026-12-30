@@ -2536,4 +2536,71 @@ describe('clipboard privacy, retention and behavior', () => {
     await emit('locale_changed', 'zh-CN');
     expect(within(svRegion).getByText('提供多进制数值与 Unix 文件权限换算')).toBeTruthy();
   });
+
+  it('shows inline Accessibility permission hints only after clipboard options load and hides them on storage errors', async () => {
+    bridge.snapshot.capabilities.accessibilityPermission = true;
+    bridge.snapshot.accessibility = false;
+    bridge.snapshot.windowPositionMode = 'cursor';
+    let resolveOptions: ((value: unknown) => void) | null = null;
+    const baseImpl = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === 'clipboard_options_get' && !resolveOptions) {
+        return new Promise((resolve) => { resolveOptions = resolve; });
+      }
+      return baseImpl(cmd, args);
+    });
+
+    await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
+    await waitFor(() => expect(resolveOptions).not.toBeNull());
+
+    // While options are still loading, Left Click must not prematurely flash an Accessibility hint.
+    const leftClickRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.leftClickAction"]')!;
+    const middleClickRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.middleClickAction"]')!;
+    const windowPosRow = document.querySelector<HTMLElement>('[data-setting-key="clipboard.windowPosition"]')!;
+    expect(leftClickRow.querySelector('.settings-perm-hint')).toBeNull();
+    expect(middleClickRow.querySelector('.settings-perm-hint')).toBeNull();
+    expect(windowPosRow.querySelector('.settings-perm-hint')).toBeTruthy();
+
+    await act(async () => {
+      resolveOptions!({
+        maxTextBytes: 16 * 1024 * 1024,
+        maxImageBytes: 64 * 1024 * 1024,
+        clearOnQuit: false,
+        pasteAsPlainText: false,
+        leftClickAction: 'clickPaste',
+        middleClickAction: 'paste',
+        hoverPreviewEnabled: true,
+        hoverPreviewDelayMs: 1000,
+        linkPreviewEnabled: true,
+        autoImageOcr: true,
+        promoteOnPaste: true,
+        deleteConfirmPolicy: 'marked',
+        keepSearchOnHide: true,
+        keepFilterOnHide: true,
+        showInvisibleCharacters: false,
+        excludedApps: [],
+        excludedTypes: [],
+      });
+    });
+
+    await waitFor(() => {
+      expect(leftClickRow.querySelector('.settings-perm-hint')).toBeTruthy();
+      expect(middleClickRow.querySelector('.settings-perm-hint')).toBeTruthy();
+      expect(windowPosRow.querySelector('.settings-perm-hint')).toBeTruthy();
+    });
+
+    const authorizeBtn = within(leftClickRow).getByRole('button', { name: 'Authorize' });
+    expect(authorizeBtn.getAttribute('aria-describedby')).toBeTruthy();
+    fireEvent.click(authorizeBtn);
+    await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'accessibility' }));
+
+    // Storage unavailable hides all three hints cleanly.
+    await emit('storage_error', 'storage_unavailable');
+    await waitFor(() => {
+      expect(leftClickRow.querySelector('.settings-perm-hint')).toBeNull();
+      expect(middleClickRow.querySelector('.settings-perm-hint')).toBeNull();
+      expect(windowPosRow.querySelector('.settings-perm-hint')).toBeNull();
+    });
+  });
 });

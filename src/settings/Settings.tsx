@@ -902,7 +902,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               )}
             </div>
 
-            <p className="settings-about-copyright">Copyright © 2026 Nami</p>
+            <p className="settings-about-copyright">Copyright © 2026 aihaipeng</p>
           </section>
         </div>}
       </div>

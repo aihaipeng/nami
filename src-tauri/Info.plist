@@ -10,7 +10,7 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSHumanReadableCopyright</key>
-  <string>Copyright © 2026 Nami. MIT License.</string>
+  <string>Copyright © 2026 aihaipeng. MIT License.</string>
   <key>NSScreenCaptureUsageDescription</key>
   <string>Nami uses Screen Recording only when you trigger Screenshot Translate to capture the selected screen region.</string>
 </dict>

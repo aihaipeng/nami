@@ -23,7 +23,7 @@ const TEXT_CAPTURE_MB_PRESETS = [1, 2, 4, 8, 16] as const;
 const IMAGE_CAPTURE_MB_PRESETS = [1, 2, 4, 8, 16, 32, 64] as const;
 const HOVER_PREVIEW_DELAY_PRESETS = [200, 300, 500, 700, 1000, 1500, 2000, 3000] as const;
 import type { Translate } from '../shared/i18n';
-import { SettingsField, SettingsWarningBanner, windowPositionItems } from './SettingsField';
+import { SettingsField, SettingsPermissionHint, windowPositionItems } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
 export type ExcludedApp = { bundleId: string; name: string; iconDataUrl?: string };
@@ -449,9 +449,15 @@ export function InteractionBehaviorSettings({
     if (!next || !behaviorPending.current) setOpenMenu(next ? menu : null);
   };
 
-  const needsMousePasteAccessibility = needsAccessibilityPermission
-    && (leftClickAction === 'clickPaste' || leftClickAction === 'doubleClickPaste' || middleClickAction === 'paste');
-  const needsCursorAccessibility = needsAccessibilityPermission && windowPositionMode === 'cursor';
+  const needsLeftClickAccessibility = needsAccessibilityPermission
+    && Boolean(canConfigurePreview && options)
+    && (leftClickAction === 'clickPaste' || leftClickAction === 'doubleClickPaste');
+  const needsMiddleClickAccessibility = needsAccessibilityPermission
+    && Boolean(canConfigurePreview && options)
+    && middleClickAction === 'paste';
+  const needsCursorAccessibility = needsAccessibilityPermission
+    && !storageUnavailable
+    && windowPositionMode === 'cursor';
 
   return <>
     <section aria-labelledby="clipboard-window-search-heading">
@@ -477,14 +483,13 @@ export function InteractionBehaviorSettings({
                 settings
               />}
           </SettingsField>
+          {needsCursorAccessibility && <SettingsPermissionHint
+            message={t('permissionRequiredAccessibility')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
+          />}
         </div>
-        {needsCursorAccessibility && <SettingsWarningBanner
-          title={t('accessibility')}
-          message={t('windowPositionCursorPermissionNote')}
-          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
-            {t('requestPermission')}
-          </button>}
-        />}
 
         <div className="settings-search-row" data-setting-key="clipboard.openFocus">
           <SettingsField label={t('recordsOpenFocus')}>
@@ -582,6 +587,12 @@ export function InteractionBehaviorSettings({
               />
             </div> : previewUnavailable}
           </SettingsField>
+          {needsLeftClickAccessibility && <SettingsPermissionHint
+            message={t('permissionRequiredAccessibility')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
+          />}
         </div>
 
         <div className="settings-search-row" data-setting-key="clipboard.middleClickAction">
@@ -604,15 +615,13 @@ export function InteractionBehaviorSettings({
               />
             </div> : previewUnavailable}
           </SettingsField>
+          {needsMiddleClickAccessibility && <SettingsPermissionHint
+            message={t('permissionRequiredAccessibility')}
+            actionLabel={t('requestPermission')}
+            disabled={!native}
+            onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
+          />}
         </div>
-
-        {needsMousePasteAccessibility && <SettingsWarningBanner
-          title={t('accessibility')}
-          message={t('clipboardAutoPastePermissionNote')}
-          action={<button type="button" className="settings-action" disabled={!native} onClick={() => void command('permission_request', { permission: 'accessibility' })}>
-            {t('requestPermission')}
-          </button>}
-        />}
 
         <div className="settings-search-row" data-setting-key="clipboard.deleteConfirmPolicy">
           <SettingsField label={t('clipboardDeleteConfirmPolicy')} className="clipboard-option-row">

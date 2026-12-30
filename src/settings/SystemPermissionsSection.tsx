@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react';
+import { ArrowUpRight, Check } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { SettingsField } from './SettingsField';
 
@@ -36,7 +36,7 @@ export function SystemPermissionsSection({
       settingKey: 'system.fullDiskAccess',
       label: t('fullDiskAccess'),
       help: t('fullDiskAccessPermissionSubtitle'),
-      actionLabel: t('openSystemSettings'),
+      actionLabel: t('requestPermission'),
     },
   ].filter((row) => row.available);
 
@@ -53,25 +53,31 @@ export function SystemPermissionsSection({
       <h2 id="settings-permission">{t('systemPermission')}</h2>
     </div>
     {rows.length > 0 ? <div className="settings-group">
-      {rows.map((row) => <div key={row.id} className="settings-search-row" data-setting-key={row.settingKey}>
-        <SettingsField label={row.label} help={row.help}>
-          {row.granted ? (
-            <span className="settings-perm-pill" data-state="granted">
-              <Check aria-hidden="true" />
-              <span>{t('granted')}</span>
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="settings-perm-pill settings-perm-action"
-              disabled={!native}
-              onClick={() => request(row.id)}
-            >
-              {row.actionLabel}
-            </button>
-          )}
-        </SettingsField>
-      </div>)}
+      {rows.map((row) => {
+        const labelId = `settings-perm-label-${row.id}`;
+        return <div key={row.id} className="settings-search-row" data-setting-key={row.settingKey}>
+          <SettingsField label={row.label} labelId={labelId} help={row.help}>
+            {row.granted ? (
+              <span className="settings-perm-pill" data-state="granted">
+                <Check aria-hidden="true" />
+                <span>{t('granted')}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="settings-perm-pill settings-perm-action"
+                data-state="action"
+                aria-describedby={labelId}
+                disabled={!native}
+                onClick={() => request(row.id)}
+              >
+                <ArrowUpRight aria-hidden="true" />
+                <span>{row.actionLabel}</span>
+              </button>
+            )}
+          </SettingsField>
+        </div>;
+      })}
     </div> : <p className="settings-callout" data-setting-key="system.accessibility">{t('settingsPermissionUnavailable')}</p>}
   </section>;
 }
