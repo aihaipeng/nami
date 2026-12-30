@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { ArrowLeftRight, CircleCheck, ClipboardPaste, Globe, Undo2 } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { ActivityBeam } from '../shared/ActivityBeam';
-import { CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
+import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT } from '../shared/clipboardRightKeys';
+import { isDetailPageScrollBound } from '../shared/clipboardShortcuts';
 import { HistoryList } from '../shared/HistoryList';
 import { handleTablistKeyDown } from '../shared/tablist';
 import { SearchableDropdown, ServiceMark } from '../shared/SearchableDropdown';
@@ -436,6 +437,7 @@ export function ClipboardDetailTranslate({
     </header>
     <HistoryList
       scrollOnly
+      shouldIgnorePageKey={(event) => Boolean(snapshot.window.recordsEditorOpen) || Boolean(document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) || isDetailPageScrollBound(event, snapshot)}
       active={renderTranslate}
       contentKey={`${recordId ?? ''}:${currentTab}:${activeEngine}:${activeResult.length}:${draft.length}:${activeSlotError ?? ''}:${sourceContextError ?? ''}:${activeSlotUnsupported ?? ''}:${taskStatus ?? ''}:${activeColumnPending}`}
       scrollLabel={currentTab === 'source' ? t('scrollSourceAria') : t('scrollTranslationAria')}

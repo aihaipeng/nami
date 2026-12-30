@@ -4601,13 +4601,13 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   expect(scroller.scrollTop).toBe(102);
 
   act(() => detail.focus());
-  fireEvent.keyDown(detail, { key: 'PageDown', code: 'PageDown' });
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
   expect(scroller.scrollTop).toBe(204);
   const detailEnd = new KeyboardEvent('keydown', { key: 'End', code: 'End', bubbles: true, cancelable: true });
   detail.dispatchEvent(detailEnd);
   expect(detailEnd.defaultPrevented).toBe(true);
   expect(scroller.scrollTop).toBe(204);
-  fireEvent.keyDown(detail, { key: 'PageUp', code: 'PageUp' });
+  fireEvent.keyDown(detail, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
   expect(scroller.scrollTop).toBe(102);
   const detailHome = new KeyboardEvent('keydown', { key: 'Home', code: 'Home', bubbles: true, cancelable: true });
   detail.dispatchEvent(detailHome);
@@ -4620,7 +4620,7 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   expect(scroller.scrollTop).toBe(102);
   fireEvent.keyDown(detailScrollbar, { key: 'Home', code: 'Home' });
   expect(scroller.scrollTop).toBe(102);
-  fireEvent.keyDown(detailScrollbar, { key: 'PageUp', code: 'PageUp' });
+  fireEvent.keyDown(detailScrollbar, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
   expect(scroller.scrollTop).toBe(0);
   fireEvent.keyDown(detailScrollbar, { key: 'PageDown', code: 'PageDown' });
   expect(scroller.scrollTop).toBe(102);
@@ -4630,6 +4630,39 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   expect(scroller.scrollTop).toBe(204);
   await emit('clipboard_detail_action', 'pageUp');
   expect(scroller.scrollTop).toBe(102);
+
+  // Child inside detail HistoryList scrolls exactly once (no double scroll between HistoryList and ClipboardDetail section).
+  const detailTextNode = detail.querySelector<HTMLElement>('.clipboard-detail-text')!;
+  fireEvent.keyDown(detailTextNode, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
+  expect(scroller.scrollTop).toBe(204);
+
+  // Extra modifiers (AltGr / Ctrl+Alt, Shift+Alt, Meta+Alt, Alt+PageDown, Shift+PageDown) and IME composing are ignored.
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, ctrlKey: true });
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, shiftKey: true });
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, metaKey: true });
+  fireEvent.keyDown(detail, { key: 'PageDown', code: 'PageDown', altKey: true });
+  fireEvent.keyDown(detail, { key: 'PageDown', code: 'PageDown', shiftKey: true });
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, isComposing: true });
+  fireEvent.keyDown(detail, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, keyCode: 229 });
+  expect(scroller.scrollTop).toBe(204);
+
+  // Native dual-webview window body focus handles Alt+ArrowUp/Down via handleNativeDetailWindowKey.
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  fireEvent.keyDown(document.body, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
+  expect(scroller.scrollTop).toBe(102);
+  fireEvent.keyDown(document.body, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
+  expect(scroller.scrollTop).toBe(204);
+
+  // Opening delete confirm (role="alertdialog" portal) blocks Alt+Arrow / PageDown from scrolling detail behind the dialog.
+  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, deleteConfirmPolicy: 'always' });
+  fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
+  const confirmDialog = await screen.findByRole('alertdialog');
+  const cancelBtn = within(confirmDialog).getByRole('button', { name: 'Cancel' });
+  act(() => cancelBtn.focus());
+  fireEvent.keyDown(cancelBtn, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
+  fireEvent.keyDown(cancelBtn, { key: 'PageUp', code: 'PageUp' });
+  expect(scroller.scrollTop).toBe(204);
+  fireEvent.click(cancelBtn);
 });
 
 it('preserves unrelated cached detail entries across external captures while invalidating on unscoped immediate mutations', async () => {

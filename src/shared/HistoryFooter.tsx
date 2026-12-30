@@ -512,6 +512,8 @@ export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command,
 
   const resolvedPrimaryModifier = primaryModifier ?? capabilities.primaryModifier ?? 'meta';
   const primaryModSymbol = resolvedPrimaryModifier === 'meta' ? '⌘' : 'Ctrl';
+  // Cross-platform: macOS displays ⌥ while Windows displays Alt for Option/Alt+Arrow detail paging.
+  const altModSymbol = capabilities.platform === 'macos' ? '⌥' : 'Alt';
   const showShortcutsAria = !snapshot.shortcutsDisabled && translationShortcutEnabled(preferences, 'showShortcuts')
     ? ariaKeyShortcuts(preferences.shortcuts.showShortcuts, resolvedPrimaryModifier)
     : undefined;
@@ -565,6 +567,7 @@ export const HistoryFooter = memo(function HistoryFooter({ t, snapshot, command,
           ...(clipboard ? [
             { key: 'open-group-menu', label: t('openFilterMenu'), chords: [keyLabels({ code: 'Tab', modifiers: ['shift'] })] },
             { key: 'switch-detail-view', label: t('switchDetailView'), chords: [['Tab']] },
+            { key: 'scroll-detail-page', label: t('scrollDetailPage'), chords: [[altModSymbol, '↑', '↓']] },
             { key: 'switch-category', label: t('switchCategory'), chords: [['←', '→']] },
           ] : []),
           ...localShortcuts

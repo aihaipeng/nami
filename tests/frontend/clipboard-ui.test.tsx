@@ -251,10 +251,11 @@ describe('clipboard type filters', () => {
     expect(within(screen.getByRole('dialog', { name: 'Shortcuts' })).getByText('Shortcuts')).toBeTruthy();
     const entries = (name = 'Shortcuts') => Object.fromEntries(Array.from(screen.getByRole('dialog', { name }).querySelectorAll('div'),
       (row) => [row.firstElementChild?.textContent, row.lastElementChild?.textContent]));
-    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Record': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Preview View': 'Tab', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Records': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌥ C', 'Paste as Plain Text / Path': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
+    expect(entries()).toMatchObject({ Paste: '↵', Copy: '⌘ C', 'Switch Record': '↑ ↓', 'Open Filter Menu': '⇧ Tab', 'Switch Preview View': 'Tab', 'Scroll Preview': '⌥ ↑ ↓', 'Switch Type or Tag': '← →', 'Quick Paste Top 9 Records': '⌘ 1-9', Preview: 'Space', 'Open Clipboard History': '⌥ C', 'Paste as Plain Text / Path': '⌘ ↵', Translate: '⌘ T', 'Clear History': '⌥ ⌘ ⌫', 'Pin / Unpin Window': '⌥ ⌘ P', 'Hide Window': 'Esc' });
     expect(entries()).not.toHaveProperty('Show Shortcuts');
     expect(entries()).not.toHaveProperty('Extract Text');
     const dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
+    expect(dialog.textContent).not.toMatch(/PgUp|PgDn|PageUp|PageDown/);
     expect(dialog.querySelector('.history-shortcuts-header strong')?.textContent).toBe('Shortcuts');
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-header .history-shortcut-keycap'), (node) => node.textContent)).toEqual(['⌘', 'K']);
     expect(dialog.querySelectorAll('.history-shortcuts-group-title')).toHaveLength(0);
@@ -263,7 +264,7 @@ describe('clipboard type filters', () => {
     expect(Array.from(dialog.querySelectorAll('.history-shortcuts-group'), (group) =>
       Array.from(group.querySelectorAll('.history-shortcut-label'), (node) => node.textContent))).toEqual([
       [
-        'Paste', 'Copy', 'Quick Paste Top 9 Records', 'Preview', 'Open Filter Menu', 'Switch Preview View', 'Switch Type or Tag',
+        'Paste', 'Copy', 'Quick Paste Top 9 Records', 'Preview', 'Open Filter Menu', 'Switch Preview View', 'Scroll Preview', 'Switch Type or Tag',
         'Paste as Plain Text / Path', 'Translate', 'Open Link, Email, or File', 'Pin / Unpin', 'Add / Remove Tag', 'Add / Edit Note', 'Delete', 'Clear History',
       ],
       ['Edit Tag in Filter Menu', 'Delete Tag in Filter Menu'],
@@ -280,7 +281,7 @@ describe('clipboard type filters', () => {
     const navKeys = within(dialog).getByText('Switch Record').nextElementSibling!;
     expect(Array.from(navKeys.querySelectorAll<HTMLElement>('.history-shortcut-keycap'), (node) => [node.textContent, node.dataset.single])).toEqual([['↑', 'true'], ['↓', 'true']]);
     view.rerender(<HistoryFooter {...props} t={translator('zh-CN')} clipboard />);
-    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换记录': '↑ ↓', '打开筛选菜单': '⇧ Tab', '切换预览视图': 'Tab', '切换类型或标签': '← →', '快速粘贴前 9 条记录': '⌘ 1-9', '打开链接、邮件或文件': '⌘ O', '隐藏窗口': 'Esc' });
+    expect(entries('快捷键')).toMatchObject({ '粘贴': '↵', '复制': '⌘ C', '切换记录': '↑ ↓', '打开筛选菜单': '⇧ Tab', '切换预览视图': 'Tab', '预览翻页': '⌥ ↑ ↓', '切换类型或标签': '← →', '快速粘贴前 9 条记录': '⌘ 1-9', '打开链接、邮件或文件': '⌘ O', '隐藏窗口': 'Esc' });
     expect(entries('快捷键')).not.toHaveProperty('显示快捷键');
     expect(Array.from(screen.getByRole('dialog', { name: '快捷键' }).querySelectorAll('.history-shortcuts-group'), (node) => node.getAttribute('aria-label'))).toEqual(['剪贴板', '标签', '窗口与全局']);
     view.rerender(<HistoryFooter {...props} clipboard />);
@@ -8529,20 +8530,27 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search clipboard' });
     const firstRowBtn = row('long-1').querySelector<HTMLButtonElement>('.history-row-select')!;
 
-    // Detail closed: PageDown/PageUp from row or search input are prevented and do not scroll list or forward.
+    // Detail closed: PageDown/PageUp from row or search input are prevented and do not scroll list or forward; Alt+ArrowDown does not scroll list or forward.
     firstRowBtn.focus();
     const closedRowDown = new KeyboardEvent('keydown', { key: 'PageDown', code: 'PageDown', bubbles: true, cancelable: true });
     firstRowBtn.dispatchEvent(closedRowDown);
     expect(closedRowDown.defaultPrevented).toBe(true);
     expect(listScroller.scrollTop).toBe(0);
+    fireEvent.keyDown(firstRowBtn, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
+    expect(listScroller.scrollTop).toBe(0);
     searchInput.focus();
+    fireEvent.change(searchInput, { target: { value: 'long' } });
+    const closedSearchAltDown = new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', altKey: true, bubbles: true, cancelable: true });
+    searchInput.dispatchEvent(closedSearchAltDown);
+    expect(closedSearchAltDown.defaultPrevented).toBe(false);
+    fireEvent.change(searchInput, { target: { value: '' } });
     const closedSearchDown = new KeyboardEvent('keydown', { key: 'PageDown', code: 'PageDown', bubbles: true, cancelable: true });
     searchInput.dispatchEvent(closedSearchDown);
     expect(closedSearchDown.defaultPrevented).toBe(true);
     expect(listScroller.scrollTop).toBe(0);
     expect(calls('clipboard_detail_action_trigger')).toHaveLength(0);
 
-    // Portable / embedded detail open: PageDown/PageUp from list row and search input scroll detail by 85% (including repeat), never list.
+    // Portable / embedded detail open: PageDown/PageUp and Alt+ArrowDown/ArrowUp from list row and search input scroll detail by 85% (including repeat), never list.
     fireEvent.click(screen.getByRole('button', { name: 'Expand preview' }));
     const detailPane = await screen.findByRole('region', { name: 'Clipboard preview' });
     await waitFor(() => expect(detailPane.querySelector('.clipboard-detail-text')?.textContent).toContain('Line of long detail text'));
@@ -8554,7 +8562,8 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     expect(listScroller.scrollTop).toBe(0);
     expect(detailScroller.scrollTop).toBe(102);
 
-    fireEvent.keyDown(firstRowBtn, { key: 'PageDown', code: 'PageDown', repeat: true });
+    fireEvent.keyDown(firstRowBtn, { key: 'ArrowDown', code: 'ArrowDown', altKey: true, repeat: true });
+    expect(listScroller.scrollTop).toBe(0);
     expect(detailScroller.scrollTop).toBe(204);
 
     searchInput.focus();
@@ -8562,17 +8571,21 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     expect(listScroller.scrollTop).toBe(0);
     expect(detailScroller.scrollTop).toBe(102);
 
-    // Embedded translate view inside detail pane also scrolls on PageDown forwarded from list.
+    fireEvent.keyDown(searchInput, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
+    expect(listScroller.scrollTop).toBe(0);
+    expect(detailScroller.scrollTop).toBe(0);
+
+    // Embedded translate view inside detail pane also scrolls on Alt+ArrowDown forwarded from list.
     await windowState({ clipboardDetailTranslate: true });
     await waitFor(() => expect(detailPane.querySelector('.clipboard-translate-result')).toBeTruthy(), { timeout: 3000 });
     const translateScroller = detailPane.querySelector<HTMLElement>('.history-list')!;
     Object.defineProperties(translateScroller, { clientHeight: { value: 100, configurable: true }, scrollHeight: { value: 500, configurable: true } });
     firstRowBtn.focus();
-    fireEvent.keyDown(firstRowBtn, { key: 'PageDown', code: 'PageDown' });
+    fireEvent.keyDown(firstRowBtn, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
     expect(translateScroller.scrollTop).toBe(85);
     expect(listScroller.scrollTop).toBe(0);
 
-    // macOS dual-webview mode (nativeHistory = true): PageDown/PageUp invoke clipboard_detail_action_trigger.
+    // macOS dual-webview mode (nativeHistory = true): PageDown/PageUp and Alt+ArrowDown/ArrowUp invoke clipboard_detail_action_trigger.
     const nativeBtn = row('long-1').querySelector<HTMLButtonElement>('.history-row-select')!;
     expect(nativeBtn).toBeTruthy();
     const { cleanup } = await import('@testing-library/react');
@@ -8585,7 +8598,11 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
     listRowNative.focus();
     fireEvent.keyDown(listRowNative, { key: 'PageDown', code: 'PageDown' });
     fireEvent.keyDown(listRowNative, { key: 'PageUp', code: 'PageUp' });
-    expect(calls('clipboard_detail_action_trigger').slice(-2).map((entry) => entry[1])).toEqual([
+    fireEvent.keyDown(listRowNative, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
+    fireEvent.keyDown(listRowNative, { key: 'ArrowUp', code: 'ArrowUp', altKey: true });
+    expect(calls('clipboard_detail_action_trigger').slice(-4).map((entry) => entry[1])).toEqual([
+      { action: 'pageDown' },
+      { action: 'pageUp' },
       { action: 'pageDown' },
       { action: 'pageUp' },
     ]);

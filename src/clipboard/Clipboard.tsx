@@ -23,7 +23,7 @@ import { useClipboardReorder } from './useClipboardReorder';
 import { HistoryList, type HistoryListHandle, type RowAnchor } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_CLEAR_COMMAND_HINTS_EVENT, dispatchClipboardDetailAction, dispatchForwardedClipboardKey, type ForwardedClipboardKey } from '../shared/clipboardRightKeys';
 import { useClipboardEscape } from '../shared/clipboardEscape';
-import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, eventTargetElement, hasActiveTextSelection, isClipboardClearHistoryKey, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, isQuickPasteModifier, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
+import { clipboardCategoryArrowDirection, clipboardGlobalBindings, clipboardKeyAction, clipboardPanelShortcuts, clipboardShortcutAvailable, DEFAULT_CLIPBOARD_IMAGE_HEIGHT, DEFAULT_HOVER_PREVIEW_DELAY_MS, detailPageScrollDirection, eventTargetElement, hasActiveTextSelection, isClipboardClearHistoryKey, isClipboardCopyBindingTaken, isClipboardCopyKey, isNonNamiClipboardBrowserKey, isQuickPasteDigitTaken, isQuickPasteModifier, normalizeClipboardImageHeight, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, QUICK_PASTE_DIGITS, quickPasteDigitSlot, shouldConfirmRecordDelete, type ClipboardMiddleClickAction } from '../shared/clipboardShortcuts';
 import { createBlurRepeatGuard, matchesBinding } from '../shared/shortcuts';
 import { HistoryFooter } from '../shared/HistoryFooter';
 import { HistoryIcon } from '../translation/HistoryIcon';
@@ -1952,17 +1952,22 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    if (!action && (key.key === 'PageDown' || key.key === 'PageUp')) {
-      key.preventDefault();
-      if (plain && snapshot.window.clipboardDetailVisible) {
-        const detailAction = key.key === 'PageDown' ? 'pageDown' : 'pageUp';
+    const detailPageDir = !action ? detailPageScrollDirection(key) : null;
+    const isPageKey = key.key === 'PageDown' || key.key === 'PageUp' || key.code === 'PageDown' || key.code === 'PageUp';
+    if (!action && (isPageKey || detailPageDir !== null)) {
+      if (isPageKey || snapshot.window.clipboardDetailVisible) {
+        key.preventDefault();
+      }
+      if (detailPageDir && snapshot.window.clipboardDetailVisible) {
         if (native && snapshot.capabilities.nativeHistory) {
-          void invoke('clipboard_detail_action_trigger', { action: detailAction }).catch(() => {});
+          void invoke('clipboard_detail_action_trigger', { action: detailPageDir }).catch(() => {});
         } else {
-          dispatchClipboardDetailAction(detailAction);
+          dispatchClipboardDetailAction(detailPageDir);
         }
       }
-      return;
+      if (isPageKey || snapshot.window.clipboardDetailVisible) {
+        return;
+      }
     }
 
     if (!snapshot.shortcutsDisabled && !action && isClipboardClearHistoryKey(key, snapshot.capabilities.primaryModifier)) {

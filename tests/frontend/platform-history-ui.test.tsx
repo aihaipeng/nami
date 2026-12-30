@@ -102,17 +102,17 @@ describe('shared clipboard host and platform capabilities', () => {
 
   it('shows platform capability information instead of macOS permission actions', async () => {
     portable('linux'); await mount('settings');
-    expect(screen.queryByRole('button', { name: 'Request Permission' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull();
     expect(screen.getByText(/System permissions aren’t available/)).toBeTruthy();
     expect(calls('permission_request')).toHaveLength(0);
   });
 
   it('updates material and permission UI when a refreshed capability snapshot changes', async () => {
     await mount('settings');
-    expect(screen.getAllByRole('button', { name: 'Request Permission' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Authorize' })).toHaveLength(3);
     portable();
     fireEvent(window, new FocusEvent('focus'));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Request Permission' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull());
     expect(document.documentElement.dataset.nativeMaterial).toBe('false');
     expect(document.documentElement.dataset.nativeHistory).toBe('false');
   });
@@ -174,6 +174,7 @@ describe('shared clipboard host and platform capabilities', () => {
     fireEvent.click(btn);
     let dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     expect(within(dialog).getByText('Quick Paste Top 9 Records').nextElementSibling?.textContent).toBe('⌘ 1-9');
+    expect(within(dialog).getByText('Scroll Preview').nextElementSibling?.textContent).toBe('⌥ ↑ ↓');
 
     const ctrlSnapshot = structuredClone(macSnapshot);
     ctrlSnapshot.capabilities = { ...ctrlSnapshot.capabilities, primaryModifier: 'control' };
@@ -194,6 +195,25 @@ describe('shared clipboard host and platform capabilities', () => {
     dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
     expect(within(dialog).getByText('Quick Paste Top 9 Records').nextElementSibling?.textContent).toBe('Ctrl 1-9');
     expect(dialog.textContent).not.toContain('⌘');
+
+    const winSnapshot = structuredClone(bridge.snapshot);
+    winSnapshot.capabilities = { ...winSnapshot.capabilities, platform: 'windows', autoPaste: true, primaryModifier: 'control' };
+    view.rerender(
+      <HistoryFooter
+        t={t}
+        snapshot={winSnapshot}
+        command={vi.fn()}
+        native
+        active
+        search={search}
+        total={3}
+        clipboard
+        primaryModifier="control"
+      />,
+    );
+    dialog = screen.getByRole('dialog', { name: 'Shortcuts' });
+    expect(within(dialog).getByText('Scroll Preview').nextElementSibling?.textContent).toBe('Alt ↑ ↓');
+    expect(dialog.textContent).not.toMatch(/PgUp|PgDn|PageUp|PageDown/);
     view.unmount();
   });
 

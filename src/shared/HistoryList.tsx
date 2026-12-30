@@ -1,4 +1,5 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type UIEvent } from 'react';
+import { detailPageScrollDirection } from './clipboardShortcuts';
 import {
   buildOffsets,
   computeGlobalScrollbarMetrics,
@@ -80,6 +81,7 @@ export function HistoryList<T = never>({
   onVirtualWindowSync,
   active = true,
   scrollOnly = false,
+  shouldIgnorePageKey,
   contentKey,
   scrollLabel = 'Scroll records',
   pinnedLabel = 'Pinned records',
@@ -99,6 +101,7 @@ export function HistoryList<T = never>({
   onVirtualWindowSync?: () => void;
   active?: boolean;
   scrollOnly?: boolean;
+  shouldIgnorePageKey?: (event: KeyboardEvent) => boolean;
   contentKey?: string | number | boolean;
   scrollLabel?: string;
   pinnedLabel?: string;
@@ -747,8 +750,11 @@ export function HistoryList<T = never>({
       list.current.scrollTop += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? list.current.clientHeight : 1);
     }
   }} onTouchMove={() => { if (!dragging.current) dragOverrideRef.current = null; showScrollbar(); }} onKeyDownCapture={(event) => {
-    const keys = scrollOnly ? ['PageDown', 'PageUp'] : ['ArrowDown', 'ArrowUp'];
-    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.nativeEvent.isComposing && keys.includes(event.key)) {
+    if (event.nativeEvent.isComposing) return;
+    const matchesScrollKey = scrollOnly
+      ? detailPageScrollDirection(event) !== null && !shouldIgnorePageKey?.(event.nativeEvent)
+      : !event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp');
+    if (matchesScrollKey) {
       if (!dragging.current) dragOverrideRef.current = null;
       showScrollbar();
     }
@@ -758,12 +764,13 @@ export function HistoryList<T = never>({
       event.preventDefault();
       return;
     }
-    if (!scrollOnly || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+    if (!scrollOnly || event.defaultPrevented) return;
+    const direction = detailPageScrollDirection(event);
+    if (!direction || shouldIgnorePageKey?.(event.nativeEvent)) return;
     const target = event.target;
-    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
     event.preventDefault();
-    if (scrollViewportPage(list.current, event.key === 'PageDown' ? 'pageDown' : 'pageUp', scrollRef.current)) {
+    if (scrollViewportPage(list.current, direction, scrollRef.current)) {
       showScrollbar();
     }
   }}>
@@ -784,16 +791,18 @@ export function HistoryList<T = never>({
     </div>
     {layout.hasScrollbar && <div ref={scrollbarRef} className={`history-scrollbar${scrollbarVisible ? ' visible' : ''}`} style={layout.trackTop > 0 ? { top: layout.trackTop } : undefined} onPointerMove={() => { if (!scrollOnly || scrollbarVisible) showScrollbar(); }} onFocus={() => { focused.current = true; showScrollbar(); }} onBlur={() => { focused.current = false; if (!scrollOnly || scrollbarVisible) showScrollbar(); }} role="scrollbar" aria-label={scrollLabel} aria-controls={listId} aria-orientation="vertical" aria-valuemin={0} aria-valuemax={maximum} aria-valuenow={scrollbarMetrics.now} tabIndex={virtualItems ? -1 : 0}
       onKeyDown={(event) => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === 'Home' || event.key === 'End') {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+        if (plain && (event.key === 'Home' || event.key === 'End')) {
           event.preventDefault();
           event.stopPropagation();
           return;
         }
         const live = scrollRef.current;
         if (scrollOnly) {
-          if (event.key !== 'PageDown' && event.key !== 'PageUp') {
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          const direction = detailPageScrollDirection(event);
+          if (!direction || shouldIgnorePageKey?.(event.nativeEvent)) {
+            if (plain && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
               event.preventDefault();
               event.stopPropagation();
             }
@@ -803,9 +812,10 @@ export function HistoryList<T = never>({
           showScrollbar();
           event.preventDefault();
           event.stopPropagation();
-          move(live.top + (event.key === 'PageDown' ? pageStep : -pageStep));
+          move(live.top + (direction === 'pageDown' ? pageStep : -pageStep));
           return;
         }
+        if (!plain) return;
         if (event.key === 'PageDown' || event.key === 'PageUp') {
           event.preventDefault();
           event.stopPropagation();

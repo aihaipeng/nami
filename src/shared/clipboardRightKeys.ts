@@ -7,6 +7,7 @@ import {
   clipboardKeyAction,
   clipboardPanelShortcuts,
   clipboardShortcutAvailable,
+  detailPageScrollDirection,
   eventTargetElement,
   hasActiveTextSelection,
   isClipboardClearHistoryKey,
@@ -85,7 +86,7 @@ export function classifyClipboardRightKey(
   const target = event.target;
   const inTranslateView = Boolean(snapshot.window.clipboardDetailTranslate);
   if (target instanceof Element) {
-    if (target.closest('[role=scrollbar]') && (event.key === 'PageUp' || event.key === 'PageDown')) return null;
+    if (target.closest('[role=scrollbar]') && detailPageScrollDirection(event) !== null) return null;
   }
 
   const plain = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;

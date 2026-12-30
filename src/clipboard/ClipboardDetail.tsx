@@ -9,6 +9,7 @@ import { RecordHeading } from '../shared/RecordHeading';
 import { ActivityBeam } from '../shared/ActivityBeam';
 import { HistoryList, scrollViewportPage } from '../shared/HistoryList';
 import { CLIPBOARD_BLOCKING_OVERLAY_SELECTOR, CLIPBOARD_DETAIL_ACTION_EVENT, dispatchClearClipboardCommandHints, dispatchClipboardDetailAction, type ClipboardDetailAction } from '../shared/clipboardRightKeys';
+import { detailPageScrollDirection, isDetailPageScrollBound } from '../shared/clipboardShortcuts';
 import { useClipboardEscape } from '../shared/clipboardEscape';
 import { suppressHover } from '../shared/windowMoveGuard';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
@@ -1310,8 +1311,9 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }, [active, native]);
   const handleNativeDetailWindowKey = useEffectEvent((event: KeyboardEvent) => {
     if (!active || !snapshot.capabilities.nativeHistory || event.defaultPrevented) return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || event.keyCode === 229) return;
-    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
+    if (event.isComposing || event.keyCode === 229) return;
+    const direction = detailPageScrollDirection(event);
+    if (!direction || isDetailPageScrollBound(event, snapshot)) return;
     if (detailActionBlocked) return;
     if (document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
     const target = event.target;
@@ -1319,7 +1321,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     if (!fromPage) return;
     if (!translateActive && (!current || loading)) return;
     event.preventDefault();
-    scrollDetail(event.key === 'PageDown' ? 'pageDown' : 'pageUp');
+    scrollDetail(direction);
   });
   useEffect(() => {
     if (!active || !snapshot.capabilities.nativeHistory) return;
@@ -2072,18 +2074,23 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       event.preventDefault();
       return;
     }
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented) return;
     const target = event.target;
-    if ((event.key === ' ' || event.code === 'Space')
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && (event.key === ' ' || event.code === 'Space')
       && target instanceof Element
       && target.closest('.clipboard-image-trigger, .clipboard-smart-image-trigger, [role="tab"]')) {
       event.stopPropagation();
       return;
     }
-    if (event.key !== 'PageDown' && event.key !== 'PageUp') return;
-    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
+    const direction = detailPageScrollDirection(event);
+    if (!direction) return;
+    if (detailActionBlocked || document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) return;
+    if (!translateActive && (!current || loading)) return;
+    if (isDetailPageScrollBound(event.nativeEvent, snapshot)) return;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="scrollbar"]')) return;
     event.preventDefault();
-    scrollDetail(event.key === 'PageDown' ? 'pageDown' : 'pageUp');
+    scrollDetail(direction);
   }}>
     {translateMountedRef.current && <Suspense fallback={null}><LazyClipboardDetailTranslate
       t={t}
@@ -2114,6 +2121,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       </header>
       <HistoryList
         scrollOnly
+        shouldIgnorePageKey={(event) => detailActionBlocked || Boolean(document.querySelector(CLIPBOARD_BLOCKING_OVERLAY_SELECTOR)) || isDetailPageScrollBound(event, snapshot)}
         active={visuallyOpen}
         contentKey={`${current?.id ?? ''}:${current?.kind ?? ''}:${current?.text.length ?? 0}:${ocrText.length}:${displayedFiles.length}:${totalFilesCount}:${loading}:${failed ?? ''}:${showingImageDataPreview}:${inImageTextMode}:${activeImageOcr?.status ?? ''}:${showingFileTextPreview}:${activeFileTextPreview?.key ?? ''}:${structuredFormatKind ?? ''}:${activeJsonMode}:${activeMarkdownMode}:${activeTableMode}:${activeCurlMode}:${activeUrlMode}:${linkPreviewEnabled}:${linkPreviewKey ?? ''}:${activeLinkPreviewImage ?? ''}:${activeLinkPreviewTitle ?? ''}:${activeLinkPreviewFinalUrl ?? ''}:${imagePalette.length}:${qrCodes.length}:${localImageFailed}:${singleImage}:${showInvisibleCharacters}`}
         scrollLabel={t('scrollClipboardDetailsAria')}

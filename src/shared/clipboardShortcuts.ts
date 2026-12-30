@@ -214,6 +214,42 @@ export function clipboardClearHistoryBinding(primaryModifier: 'meta' | 'control'
   return { code: 'Backspace', modifiers: [primaryModifier, 'alt'] };
 }
 
+export type DetailPageScrollDirection = 'pageUp' | 'pageDown';
+
+export function detailPageScrollDirection(event: {
+  key: string;
+  code?: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}): DetailPageScrollDirection | null {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return null;
+  if (!event.altKey) {
+    if (event.key === 'PageDown' || event.code === 'PageDown') return 'pageDown';
+    if (event.key === 'PageUp' || event.code === 'PageUp') return 'pageUp';
+    return null;
+  }
+  if (event.key === 'ArrowDown' || event.code === 'ArrowDown') return 'pageDown';
+  if (event.key === 'ArrowUp' || event.code === 'ArrowUp') return 'pageUp';
+  return null;
+}
+
+export function isDetailPageScrollBound(event: KeyboardEvent, snapshot: AppSnapshot): boolean {
+  if (snapshot.shortcutsDisabled) return false;
+  const pressed = bindingFromEvent(event);
+  if (!pressed) return false;
+  if (clipboardGlobalBindings(snapshot).some((binding) => Boolean(binding && sameBinding(binding, pressed)))) {
+    return true;
+  }
+  const shortcuts = clipboardPanelShortcuts(snapshot);
+  if (clipboardKeyAction(shortcuts, event)) return true;
+  return recordWindowActions.some((action) => {
+    const binding = snapshot.translationPreferences.shortcuts[action];
+    return Boolean(binding && translationShortcutEnabled(snapshot.translationPreferences, action) && sameBinding(binding, pressed));
+  });
+}
+
 export function isClipboardClearHistoryKey(event: KeyboardEvent, primaryModifier: 'meta' | 'control') {
   const primary = primaryModifier === 'meta' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return primary && event.altKey && !event.shiftKey
