@@ -172,6 +172,18 @@ function parseShortcutErrorToken(raw: string): KeyBinding | null {
   return normalizeBinding({ code, modifiers });
 }
 
+export function isBindingInShortcutErrors(
+  binding: KeyBinding | null | undefined,
+  errors: readonly string[],
+): boolean {
+  const normalized = binding && normalizeBinding(binding);
+  if (!normalized || errors.length === 0) return false;
+  return errors.some((entry) => {
+    const parsed = parseShortcutErrorToken(entry.trim());
+    return Boolean(parsed && sameBinding(parsed, normalized));
+  });
+}
+
 export function formatShortcutErrorList(errors: readonly string[], macos: boolean, t: Translate): string {
   return errors
     .map((entry) => entry.trim())

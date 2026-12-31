@@ -160,6 +160,8 @@ pub(crate) fn format_recent_copy_title_for_payload(
 
 #[derive(Clone)]
 pub(crate) struct TrayMenu {
+    has_shortcut_errors: bool,
+    shortcut_conflict: Option<MenuItem<tauri::Wry>>,
     clipboard: MenuItem<tauri::Wry>,
     quick_translate: MenuItem<tauri::Wry>,
     screenshot_translate: Option<MenuItem<tauri::Wry>>,
@@ -167,6 +169,22 @@ pub(crate) struct TrayMenu {
     shortcuts: MenuItem<tauri::Wry>,
     recording: Option<MenuItem<tauri::Wry>>,
     quit: MenuItem<tauri::Wry>,
+}
+
+pub(crate) fn shortcut_conflict_label(is_zh: bool) -> &'static str {
+    if is_zh {
+        "⚠ 快捷键冲突（点击修复）"
+    } else {
+        "⚠ Shortcut Conflict — Fix in Settings"
+    }
+}
+
+pub(crate) fn tray_tooltip(has_shortcut_errors: bool, is_zh: bool) -> &'static str {
+    match (has_shortcut_errors, is_zh) {
+        (true, true) => "Nami — 快捷键冲突（点击修复）",
+        (true, false) => "Nami — Shortcut conflict (click to fix)",
+        (false, _) => "Nami",
+    }
 }
 
 pub(crate) fn is_zh_locale(locale: &str) -> bool {
@@ -239,6 +257,7 @@ fn quit_accelerator() -> Option<&'static str> {
 struct TraySnapshot {
     is_zh: bool,
     shortcuts_disabled: bool,
+    has_shortcut_errors: bool,
     clipboard_acc: Option<String>,
     quick_translate_acc: Option<String>,
     quick_translate_enabled: bool,
@@ -295,9 +314,12 @@ fn snapshot(state: &AppState) -> TraySnapshot {
     };
     let recording_enabled = state.clipboard_enabled.load(Ordering::SeqCst);
     let storage_available = nami::lock_or_recover(&state.storage_error).is_none();
+    let has_shortcut_errors =
+        !shortcuts_disabled && !nami::lock_or_recover(&state.shortcut_errors).is_empty();
     TraySnapshot {
         is_zh,
         shortcuts_disabled,
+        has_shortcut_errors,
         clipboard_acc,
         quick_translate_acc,
         quick_translate_enabled,
@@ -325,6 +347,22 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             )
         };
 
+    let shortcut_conflict = if snap.has_shortcut_errors {
+        Some(MenuItem::with_id(
+            app,
+            "shortcut_conflict",
+            shortcut_conflict_label(snap.is_zh),
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+    let sep_conflict = if snap.has_shortcut_errors {
+        Some(PredefinedMenuItem::separator(app)?)
+    } else {
+        None
+    };
     let clipboard = MenuItem::with_id(
         app,
         "clipboard",
@@ -381,7 +419,14 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let sep_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", quit_text, true, quit_accelerator())?;
 
-    let menu = Menu::with_items(app, &[&clipboard, &quick_translate])?;
+    let menu = Menu::new(app)?;
+    if let Some(conflict_item) = &shortcut_conflict {
+        menu.append(conflict_item)?;
+    }
+    if let Some(conflict_sep) = &sep_conflict {
+        menu.append(conflict_sep)?;
+    }
+    menu.append_items(&[&clipboard, &quick_translate])?;
     if let Some(screenshot_item) = &screenshot_translate {
         menu.append(screenshot_item)?;
     }
@@ -392,6 +437,8 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     menu.append_items(&[&sep_quit, &quit])?;
 
     *nami::lock_or_recover(&state.tray_menu) = Some(TrayMenu {
+        has_shortcut_errors: snap.has_shortcut_errors,
+        shortcut_conflict,
         clipboard,
         quick_translate,
         screenshot_translate,
@@ -400,6 +447,9 @@ pub(crate) fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         recording,
         quit,
     });
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tray_tooltip(snap.has_shortcut_errors, snap.is_zh)));
+    }
     Ok(menu)
 }
 
@@ -409,6 +459,20 @@ pub(crate) fn sync(app: &AppHandle) {
         return;
     };
     let snap = snapshot(&state);
+    if menu.has_shortcut_errors != snap.has_shortcut_errors {
+        if let Ok(rebuilt) = build(app) {
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                let _ = tray.set_menu(Some(rebuilt));
+            }
+        }
+        return;
+    }
+    if let Some(conflict_item) = &menu.shortcut_conflict {
+        let _ = conflict_item.set_text(shortcut_conflict_label(snap.is_zh));
+    }
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_tooltip(Some(tray_tooltip(snap.has_shortcut_errors, snap.is_zh)));
+    }
     let (clipboard_text, quick_translate_text, screenshot_translate_text, settings_text, quit_text) =
         if snap.is_zh {
             ("剪贴板历史", "快速翻译", "截图翻译", "设置", "退出 Nami")
@@ -842,6 +906,22 @@ mod tests {
                 extension: "png".into(),
             }),
             None
+        );
+    }
+
+    #[test]
+    fn shortcut_conflict_tray_labels_and_tooltips_reflect_error_and_locale() {
+        assert_eq!(shortcut_conflict_label(true), "⚠ 快捷键冲突（点击修复）");
+        assert_eq!(
+            shortcut_conflict_label(false),
+            "⚠ Shortcut Conflict — Fix in Settings"
+        );
+        assert_eq!(tray_tooltip(false, true), "Nami");
+        assert_eq!(tray_tooltip(false, false), "Nami");
+        assert_eq!(tray_tooltip(true, true), "Nami — 快捷键冲突（点击修复）");
+        assert_eq!(
+            tray_tooltip(true, false),
+            "Nami — Shortcut conflict (click to fix)"
         );
     }
 }

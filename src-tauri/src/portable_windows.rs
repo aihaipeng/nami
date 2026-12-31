@@ -938,11 +938,10 @@ pub fn install_windows_startup(app: &AppHandle) {
         });
     });
     let start_hidden = std::env::args().any(|arg| arg == "--background");
-    let onboarding_completed = app
-        .state::<AppState>()
-        .onboarding_completed
-        .load(Ordering::SeqCst);
-    if !start_hidden && onboarding_completed {
+    let state = app.state::<AppState>();
+    let onboarding_completed = state.onboarding_completed.load(Ordering::SeqCst);
+    let has_shortcut_errors = !nami::lock_or_recover(&state.shortcut_errors).is_empty();
+    if !start_hidden && onboarding_completed && !has_shortcut_errors {
         let startup_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let main_app = startup_app.clone();

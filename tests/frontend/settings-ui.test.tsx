@@ -1964,10 +1964,12 @@ describe('Settings', () => {
     }
   });
 
-  it('shows first-run onboarding with styled controls, handles interactions, and transitions cleanly across platforms', async () => {
+  it('shows 3-step first-run onboarding with live shortcut conflict setup, permissions, and Windows tray guidance', async () => {
     bridge.snapshot.onboardingCompleted = false;
     bridge.snapshot.accessibility = false;
+    bridge.snapshot.screenRecording = false;
     bridge.snapshot.launchAtLogin = false;
+    bridge.snapshot.shortcutErrors = ['Alt+KeyA'];
     const style = document.createElement('style');
     style.textContent = SETTINGS_CSS;
     document.head.appendChild(style);
@@ -1979,27 +1981,61 @@ describe('Settings', () => {
         return fallback ? fallback(name, args) : Promise.resolve(undefined);
       });
 
+      // Step 1: Welcome & core feature overview + conflict dot on Shortcuts step pill.
       expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
-      expect(screen.getByText('Core Shortcuts')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Get Started' })).toBeTruthy();
+      expect(screen.getByText('18 Smart Previews')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy();
       expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
+      expect(document.querySelector('.onboarding-step-dot')).not.toBeNull();
       await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 560 }));
-
-      // Real CSS checks: wrapper has settings-page class, switch uses settings-checkbox, desc wraps cleanly.
       expect(document.querySelector('.settings-content > .settings-page .onboarding-view')).toBeTruthy();
+
+      // Language toggle works on Step 1.
+      fireEvent.click(screen.getByRole('button', { name: 'Language' }));
+      await waitFor(() => expect(calls('locale_set')).toHaveLength(1));
+      await emit('locale_changed', 'en');
+
+      // Step 2: Live editable shortcuts + per-row conflict indicator.
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByRole('heading', { name: 'Set Up Core Shortcuts' })).toBeTruthy();
+      expect(screen.getByRole('alert')).toBeTruthy();
+      const screenshotRow = document.querySelector<HTMLElement>('[data-setting-key="onboarding.shortcuts.screenshotTranslation"]')!;
+      expect(screenshotRow.querySelector('.settings-recorder-wrap')?.getAttribute('data-conflict')).toBe('true');
+      expect(within(screenshotRow).getByText(/Registration failed/i)).toBeTruthy();
+
+      // Re-record conflicting shortcut right inside Onboarding -> conflict clears and green ready bar appears.
+      fireEvent.click(within(screenshotRow).getByRole('button', { name: /^Screenshot Translate shortcut:/i }));
+      fireEvent.keyDown(window, { code: 'KeyS', key: 's', altKey: true, shiftKey: true });
+      await waitFor(() => expect(calls('translation_shortcut_set')).toHaveLength(1));
+      await emit('clipboard_binding_changed', {
+        binding: bridge.snapshot.clipboardBinding,
+        enabled: true,
+        shortcutErrors: [],
+      });
+      await waitFor(() => expect(screen.getByText('All global shortcuts are registered and ready')).toBeTruthy());
+      expect(document.querySelector('.onboarding-step-dot')).toBeNull();
+
+      // Step 3: macOS Accessibility + Screen Recording permissions + Launch at Login.
+      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+      expect(screen.getByRole('heading', { name: 'System & Startup' })).toBeTruthy();
       const launchToggle = screen.getByRole<HTMLInputElement>('switch', { name: /Launch at Login/i });
       expect(launchToggle.className).toBe('settings-checkbox');
       const descEl = screen.getByText('Required for auto-paste and capturing selected text');
       expect(getComputedStyle(descEl.parentElement!).whiteSpace).toBe('normal');
 
-      // Exercise accessibility permission request, launch-at-login toggle, and locale toggle.
-      fireEvent.click(screen.getByRole('button', { name: 'Authorize' }));
-      await waitFor(() => expect(calls('permission_request')).toHaveLength(1));
+      const authButtons = screen.getAllByRole('button', { name: 'Authorize' });
+      expect(authButtons).toHaveLength(2);
+      const accessDescId = authButtons[0].getAttribute('aria-describedby');
+      const screenDescId = authButtons[1].getAttribute('aria-describedby');
+      expect(document.getElementById(accessDescId!)?.textContent).toBe('Accessibility');
+      expect(document.getElementById(screenDescId!)?.textContent).toBe('Screen Recording');
+
+      fireEvent.click(authButtons[0]);
+      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'accessibility' }));
+      fireEvent.click(authButtons[1]);
+      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
       fireEvent.click(launchToggle);
       await waitFor(() => expect(calls('launch_at_login_set')).toHaveLength(1));
-      fireEvent.click(screen.getByRole('button', { name: 'Language' }));
-      await waitFor(() => expect(calls('locale_set')).toHaveLength(1));
-      await emit('locale_changed', 'en');
 
       // Complete onboarding via Open Settings -> reveals Settings tabbar.
       fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
@@ -2008,17 +2044,18 @@ describe('Settings', () => {
       await waitFor(() => expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy());
       view.unmount();
 
-      // Windows onboarding hides macOS Accessibility row, sizes to 480px, and renders overlay scrollbar.
+      // Windows onboarding hides macOS permissions, shows System Tray guidance on Step 3, sizes to 480px, and renders overlay scrollbar.
       bridge.snapshot.onboardingCompleted = false;
+      bridge.snapshot.shortcutErrors = [];
       bridge.snapshot.capabilities = {
         ...bridge.snapshot.capabilities,
         platform: 'windows',
         nativeChrome: false,
         nativeMaterial: false,
         accessibilityPermission: false,
+        screenRecordingPermission: false,
       };
       const winView = await mount('settings');
-      expect(screen.queryByText('Accessibility')).toBeNull();
       await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 480 }));
       const onboardingContent = document.querySelector<HTMLElement>('.settings-content')!;
       Object.defineProperties(onboardingContent, {
@@ -2027,6 +2064,11 @@ describe('Settings', () => {
       });
       fireEvent.wheel(onboardingContent, { deltaY: 40 });
       expect(await screen.findByRole('scrollbar', { name: 'Scroll Welcome to Nami' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /Setup/i }));
+      expect(screen.queryByText('Accessibility')).toBeNull();
+      expect(screen.queryByText('Screen Recording')).toBeNull();
+      expect(screen.getByText('System Tray Access')).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Get Started' }));
       await waitFor(() => expect(calls('onboarding_complete')).toHaveLength(2));
       winView.unmount();
@@ -2192,11 +2234,6 @@ describe('Settings', () => {
     try {
       const liveView = await mount('settings');
       expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
-      // Onboarding Authorize button binds aria-describedby to the Accessibility row title.
-      const onboardingAuthBtn = screen.getByRole('button', { name: 'Authorize' });
-      const describedById = onboardingAuthBtn.getAttribute('aria-describedby');
-      expect(describedById).toBeTruthy();
-      expect(document.getElementById(describedById!)?.textContent).toBe('Accessibility');
 
       await emit('settings_page_requested', 'permissions');
       await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy());

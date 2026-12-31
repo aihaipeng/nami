@@ -731,8 +731,8 @@ fn same_shortcut(left: &Shortcut, right: &Shortcut) -> bool {
 }
 
 pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
-    tray_menu::sync(app);
     if !platform::capabilities().global_shortcuts {
+        tray_menu::sync(app);
         return;
     }
     let state = app.state::<AppState>();
@@ -784,6 +784,7 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
     }
     *nami::lock_or_recover(&state.shortcut_errors) = failures;
     *nami::lock_or_recover(&state.registered_shortcuts) = desired;
+    tray_menu::sync(app);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -1640,6 +1641,12 @@ fn main() {
                                         eprintln!("Nami tray screenshot translate: {code}");
                                     }
                                 }
+                            } else if id == "shortcut_conflict" {
+                                if let Err(code) =
+                                    records_runtime::open_settings_page(app, Some("shortcuts"))
+                                {
+                                    eprintln!("Nami tray shortcut conflict settings: {code}");
+                                }
                             } else if id == "settings" {
                                 if let Err(code) = records_runtime::open_settings_window(app) {
                                     eprintln!("Nami tray settings: {code}");
@@ -1698,27 +1705,38 @@ fn main() {
             start_permission_observer(app.handle());
             #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
             windows::install_windows_startup(app.handle());
-            if should_show_onboarding
-                && !cfg!(feature = "ui-tests")
-                && !cfg!(feature = "portable-ui")
-                && !std::env::args().any(|arg| arg == "--background")
-            {
-                let onboarding_app = app.handle().clone();
-                #[cfg(target_os = "macos")]
-                platform::defer_on_main(move || {
-                    if let Err(code) = records_runtime::open_settings_window(&onboarding_app) {
-                        eprintln!("Nami first-run onboarding: {code}");
-                    }
-                });
-                #[cfg(not(target_os = "macos"))]
-                tauri::async_runtime::spawn(async move {
-                    let main_app = onboarding_app.clone();
-                    let _ = onboarding_app.run_on_main_thread(move || {
-                        if let Err(code) = records_runtime::open_settings_window(&main_app) {
-                            eprintln!("Nami first-run onboarding: {code}");
+            let startup_shortcut_errors =
+                !nami::lock_or_recover(&app.state::<AppState>().shortcut_errors).is_empty();
+            let startup_settings_page = if should_show_onboarding {
+                Some(None)
+            } else if startup_shortcut_errors {
+                Some(Some("shortcuts"))
+            } else {
+                None
+            };
+            if let Some(page) = startup_settings_page {
+                if !cfg!(feature = "ui-tests")
+                    && !cfg!(feature = "portable-ui")
+                    && !std::env::args().any(|arg| arg == "--background")
+                {
+                    let startup_app = app.handle().clone();
+                    #[cfg(target_os = "macos")]
+                    platform::defer_on_main(move || {
+                        if let Err(code) = records_runtime::open_settings_page(&startup_app, page) {
+                            eprintln!("Nami startup settings: {code}");
                         }
                     });
-                });
+                    #[cfg(not(target_os = "macos"))]
+                    tauri::async_runtime::spawn(async move {
+                        let main_app = startup_app.clone();
+                        let _ = startup_app.run_on_main_thread(move || {
+                            if let Err(code) = records_runtime::open_settings_page(&main_app, page)
+                            {
+                                eprintln!("Nami startup settings: {code}");
+                            }
+                        });
+                    });
+                }
             }
             let trim_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {

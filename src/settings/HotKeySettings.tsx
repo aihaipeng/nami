@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { ViewProps } from '../App';
 import { hasGlobalShortcuts, translationShortcutEnabled } from '../shared/contracts';
-import { formatShortcutErrorList, shortcutTitles } from '../shared/shortcuts';
+import { formatShortcutErrorList, isBindingInShortcutErrors, shortcutTitles } from '../shared/shortcuts';
 import { SettingsWarningBanner } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 import {
@@ -88,12 +88,16 @@ export function GlobalShortcutsSection({
     const active = translationShortcutEnabled(preferences, action);
     const inactive = !unavailable && !active;
     const dimmed = inactive || (!unavailable && shortcutsDisabled);
+    const binding = preferences.shortcuts[action];
+    const hasRowConflict = hasShortcutErrors && !unavailable && !dimmed && isBindingInShortcutErrors(binding, snapshot.shortcutErrors);
     return <div className="settings-search-row" key={action} data-setting-key={`shortcuts.${action}`}>
       <ShortcutRow
         title={title}
         subtitle={inactive ? t('shortcutDisabledInTranslation') : undefined}
+        conflict={hasRowConflict}
+        conflictText={t('shortcutRowConflictHint')}
         label={t('shortcutActionAriaLabel').replace('{action}', title)}
-        binding={preferences.shortcuts[action]}
+        binding={binding}
         macos={macos}
         unavailable={unavailable}
         dimmed={dimmed}
@@ -131,6 +135,8 @@ export function GlobalShortcutsSection({
       <div className="settings-search-row" data-setting-key="shortcuts.globalClipboard">
         <ShortcutRow
           title={t('clipboardOpenHistory')}
+          conflict={hasShortcutErrors && canRecordClipboard && isBindingInShortcutErrors(snapshot.clipboardBinding, snapshot.shortcutErrors)}
+          conflictText={t('shortcutRowConflictHint')}
           label={t('shortcutActionAriaLabel').replace('{action}', t('clipboardOpenHistory'))}
           unavailable={canRecordClipboard ? undefined : t(snapshot.storageError ? 'storageUnavailable' : 'platformUnavailable')}
           dimmed={canRecordClipboard && shortcutsDisabled}

@@ -668,6 +668,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
               onToggleLaunchAtLogin={saveLaunchAtLogin}
               onSwitchLocale={async (locale) => { await settingsCommand('locale_set', { locale }); }}
               onRequestAccessibility={async () => { await settingsCommand('permission_request', { permission: 'accessibility' }); }}
+              onRequestScreenRecording={async () => { await settingsCommand('permission_request', { permission: 'screenRecording' }); }}
               onComplete={completeOnboarding}
             />
           </div>

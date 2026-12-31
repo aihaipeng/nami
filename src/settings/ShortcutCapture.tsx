@@ -122,8 +122,8 @@ export function useGlobalShortcutRecorder({
   };
 }
 
-export function ShortcutRow({ title, help, subtitle, unavailable, label, binding, macos, recording, dimmed, saving, onToggle, onClear, t }: {
-  title: string; help?: string; subtitle?: string; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
+export function ShortcutRow({ title, help, subtitle, conflict, conflictText, unavailable, label, binding, macos, recording, dimmed, saving, onToggle, onClear, t }: {
+  title: string; help?: string; subtitle?: string; conflict?: boolean; conflictText?: string; unavailable?: string; label: string; binding: KeyBinding | null; macos: boolean;
   recording: boolean; dimmed?: boolean; saving?: boolean;
   onToggle: () => void; onClear: () => void; t: Translate;
 }) {
@@ -145,6 +145,7 @@ export function ShortcutRow({ title, help, subtitle, unavailable, label, binding
       className="settings-recorder-wrap"
       data-recording={recording ? 'true' : undefined}
       data-bound={isBound ? 'true' : undefined}
+      data-conflict={conflict && !recording ? 'true' : undefined}
     >
       <button
         ref={trigger}
@@ -197,6 +198,7 @@ export function ShortcutRow({ title, help, subtitle, unavailable, label, binding
           </div>
         : <span className="settings-field-content">{title}</span>}
       {subtitle && <p className="settings-field-subtitle">{subtitle}</p>}
+      {conflict && conflictText && <p className="settings-field-subtitle settings-shortcut-conflict-hint">{conflictText}</p>}
     </div>
     {renderControl()}
   </div>;
