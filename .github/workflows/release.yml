@@ -136,7 +136,7 @@ jobs:
             # with `xattr -dr com.apple.quarantine /Applications/Nami.app`.
             export APPLE_SIGNING_IDENTITY="-"
           fi
-          npm run tauri -- build --target aarch64-apple-darwin --bundles dmg
+          npm run tauri -- build --target aarch64-apple-darwin --bundles app,dmg
           codesign --verify --deep --strict --verbose=2 src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Nami.app
           test -s src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Nami.app/Contents/Resources/THIRD_PARTY_NOTICES.md
 

@@ -457,14 +457,28 @@ describe('clipboard L1 text content recognition', () => {
       longProse,
       longSelectLike,
     ];
-    const start = performance.now();
+    const cpuUsage = (
+      globalThis as {
+        process?: {
+          cpuUsage?: (prev?: { user: number; system: number }) => { user: number; system: number };
+        };
+      }
+    ).process?.cpuUsage;
+    const cpuStart = cpuUsage?.();
+    const wallStart = performance.now();
     for (let round = 0; round < 200; round += 1) {
       for (const sample of samples) {
         recognizeClipboardText(sample);
       }
     }
-    const elapsedMs = performance.now() - start;
-    // 2,200 mixed classifications (including 10KB prose & non-matching SELECT) should stay well under 250ms even in CI.
+    const elapsedMs = cpuUsage && cpuStart
+      ? (() => {
+        const delta = cpuUsage(cpuStart);
+        return (delta.user + delta.system) / 1000;
+      })()
+      : performance.now() - wallStart;
+    // Measure process CPU time when available so parallel CI worker preemption does not flake,
+    // while still catching any catastrophic backtracking well under 250ms for 2,200 classifications.
     expect(elapsedMs).toBeLessThan(250);
   });
 

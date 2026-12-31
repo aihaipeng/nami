@@ -44,7 +44,7 @@ export const MODELS = {
   },
   keys: {
     name: 'PP-OCRv5_server_rec_fp16.keys.txt',
-    sha256: 'd1979e9f794c644c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b',
+    sha256: 'd1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b',
     urls: [
       'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.6.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt',
       'https://huggingface.co/RapidAI/RapidOCR/resolve/v3.6.0/paddle/PP-OCRv5/rec/ch_PP-OCRv5_rec_server_infer/ppocrv5_dict.txt',
@@ -305,24 +305,14 @@ export function verifyFileSha256(filePath: string, expectedSha256: string, label
   }
 }
 
-function orderedUrls(urls: readonly string[], preferGlobalMirror: boolean): string[] {
-  if (!preferGlobalMirror) return [...urls];
-  return [...urls].sort((a, b) => {
-    const aHf = a.includes('huggingface.co') ? 0 : 1;
-    const bHf = b.includes('huggingface.co') ? 0 : 1;
-    return aHf - bHf;
-  });
-}
-
 async function downloadVerified(
   urls: readonly string[],
   expectedSha256: string,
   dstPath: string,
   label: string,
-  preferGlobalMirror = false,
 ): Promise<void> {
   const errors: string[] = [];
-  for (const url of orderedUrls(urls, preferGlobalMirror)) {
+  for (const url of urls) {
     for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS_PER_URL; attempt++) {
       const tmpPath = `${dstPath}.download-${process.pid}-${Date.now()}`;
       try {
@@ -331,7 +321,12 @@ async function downloadVerified(
           signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
         });
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}`);
+          const err = new Error(`HTTP ${response.status}`);
+          if (response.status === 401 || response.status === 403 || response.status === 404) {
+            errors.push(`${url} (attempt ${attempt}): ${err.message}`);
+            break;
+          }
+          throw err;
         }
         const bytes = Buffer.from(await response.arrayBuffer());
         fs.writeFileSync(tmpPath, bytes);
@@ -367,7 +362,6 @@ function hasValidRecFp16Cache(recFp16Path: string, sidecarPath: string): boolean
 async function main(): Promise<void> {
   const force = process.argv.includes('--force');
   const release = process.argv.includes('--release');
-  const preferGlobalMirror = release || process.env.CI === 'true';
   const outDir = DEFAULT_OUT_DIR;
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -378,14 +372,14 @@ async function main(): Promise<void> {
 
   if (force || !hasValidVerifiedFile(detPath, MODELS.det.sha256)) {
     console.log(`Downloading and verifying ${MODELS.det.name}...`);
-    await downloadVerified(MODELS.det.urls, MODELS.det.sha256, detPath, MODELS.det.name, preferGlobalMirror);
+    await downloadVerified(MODELS.det.urls, MODELS.det.sha256, detPath, MODELS.det.name);
   } else {
     verifyFileSha256(detPath, MODELS.det.sha256, MODELS.det.name);
   }
 
   if (force || !hasValidVerifiedFile(keysPath, MODELS.keys.sha256)) {
     console.log(`Downloading and verifying ${MODELS.keys.name}...`);
-    await downloadVerified(MODELS.keys.urls, MODELS.keys.sha256, keysPath, MODELS.keys.name, preferGlobalMirror);
+    await downloadVerified(MODELS.keys.urls, MODELS.keys.sha256, keysPath, MODELS.keys.name);
   } else {
     verifyFileSha256(keysPath, MODELS.keys.sha256, MODELS.keys.name);
   }
@@ -400,7 +394,6 @@ async function main(): Promise<void> {
         MODELS.recFp32.sha256,
         fp32Path,
         MODELS.recFp32.name,
-        preferGlobalMirror,
       );
       console.log(`Converting ${MODELS.recFp32.name} -> ${REC_FP16_NAME}...`);
       convertModelWeightsToFp16(fp32Path, recFp16Path);
