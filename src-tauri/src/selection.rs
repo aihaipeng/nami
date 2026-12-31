@@ -582,9 +582,6 @@ pub fn start_screenshot_translate(app: &AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn(async move {
         let _guard = ScreenshotCaptureGuard(app_handle.clone());
         if !has_screen_recording {
-            let _ =
-                tauri::async_runtime::spawn_blocking(|| platform::request_screen_recording(false))
-                    .await;
             let _ = crate::commands::on_main(&app_handle, move |app| {
                 let state = app.state::<AppState>();
                 state.standalone_translation.clear();
