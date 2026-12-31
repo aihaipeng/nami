@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date:** 2026-12-28  
+**Effective Date:** 2026-12-31  
 **Project:** Nami (`com.namipaste.nami`)  
 **Website:** https://namipaste.com  
 **Contact:** support@namipaste.com

@@ -2,7 +2,7 @@
 
 All notable changes to Nami are documented in this file.
 
-## [1.0.0] - 2026-12-28
+## [1.0.0] - 2026-12-31
 
 First public stable release of Nami for **macOS 13.0+ (Apple Silicon)** and **Windows 10+ (x64)**.
 

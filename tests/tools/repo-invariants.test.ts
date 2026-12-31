@@ -693,5 +693,8 @@ describe('repository invariants', () => {
     expect(releaseYml).toMatch(/trusted comment:/);
     expect(releaseYml).toContain('gh release delete-asset "$RELEASE_TAG"');
     expect(releaseYml).toMatch(/gh release edit "\$RELEASE_TAG"[\s\S]*?--target/);
+    expect(releaseYml).not.toMatch(/actions\/(?:upload|download)-artifact@v[1-5]\b/);
+    expect(releaseYml).toContain('actions/upload-artifact@v7');
+    expect(releaseYml).toContain('actions/download-artifact@v8');
   });
 });

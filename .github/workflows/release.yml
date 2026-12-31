@@ -85,6 +85,10 @@ jobs:
         shell: bash
         run: |
           channel="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::Failed to parse channel from rust-toolchain.toml"
+            exit 1
+          fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain
@@ -120,6 +124,11 @@ jobs:
             echo "::error::APPLE_CERTIFICATE and APPLE_CERTIFICATE_PASSWORD must both be configured together."
             exit 1
           fi
+          if [ -z "${APPLE_CERTIFICATE:-}" ] && \
+             { [ -n "${APPLE_ID:-}" ] || [ -n "${APPLE_PASSWORD:-}" ] || [ -n "${APPLE_TEAM_ID:-}" ]; }; then
+            echo "::error::APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID notarization secrets require APPLE_CERTIFICATE."
+            exit 1
+          fi
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
             # Without an Apple Developer certificate, explicitly ad-hoc sign the bundle so
             # Apple Silicon code signature validation and SMAppService work once quarantine is cleared.
@@ -143,7 +152,7 @@ jobs:
           subject-path: release-artifacts/*.dmg
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nami-macos-aarch64
           path: release-artifacts/*
@@ -206,6 +215,10 @@ jobs:
         shell: bash
         run: |
           channel="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml | tr -d '\r')"
+          if [ -z "$channel" ]; then
+            echo "::error::Failed to parse channel from rust-toolchain.toml"
+            exit 1
+          fi
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain
@@ -361,7 +374,7 @@ jobs:
           subject-path: release-artifacts/*.exe
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nami-windows-x64
           path: release-artifacts/*
@@ -377,7 +390,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
@@ -436,7 +449,8 @@ jobs:
             echo "::error::Updater signing was enabled but latest.json was not generated."
             exit 1
           fi
-          sha256sum * > SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt SHA256SUMS.txt
           ls -la
 
       - name: Publish Draft GitHub Release
