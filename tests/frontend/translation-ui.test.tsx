@@ -937,25 +937,44 @@ describe('language dropdown keyboard behavior and target swap', () => {
     }
   });
 
-  it('keeps detail language dropdown below detail toolbar at 680x420 without covering trigger and protects narrow preview width (M2)', async () => {
+  it('keeps detail language dropdown below detail toolbar at 680x220 (including tight banner offset) and protects narrow preview width (M2)', async () => {
     const prevWidth = window.innerWidth;
     const prevHeight = window.innerHeight;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 680 });
-    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 420 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 220 });
     try {
       await mount();
       await submitSelection('Compact viewport test');
       const trigger = detailLangButton();
+      // Match real CSS coordinates: source-bar (48px) + detail-toolbar top padding (10px) + 1px centering = top 59, bottom 85.
       trigger.getBoundingClientRect = () => ({
-        x: 420, y: 56, left: 420, top: 56, right: 540, bottom: 82, width: 120, height: 26, toJSON() { return {}; },
+        x: 420, y: 59, left: 420, top: 59, right: 540, bottom: 85, width: 120, height: 26, toJSON() { return {}; },
       });
       const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(320);
       try {
         fireEvent.click(trigger);
         const panel = screen.getByRole('dialog', { name: 'Primary language' });
         expect(panel.dataset.side).toBe('bottom');
-        expect(Number.parseFloat(panel.style.top)).toBeGreaterThanOrEqual(86);
-        expect(Number.parseFloat(panel.style.maxHeight)).toBeLessThanOrEqual(326);
+        const top = Number.parseFloat(panel.style.top);
+        const maxHeight = Number.parseFloat(panel.style.maxHeight);
+        expect(top).toBeGreaterThanOrEqual(91);
+        expect(maxHeight).toBe(121);
+        expect(top + maxHeight).toBeLessThanOrEqual(220 - 8);
+        fireEvent.keyDown(panel, { key: 'Escape' });
+
+        // Under tighter remaining space (e.g. .global-error banner pushing trigger down to 96..122 -> spaceBelow=84 < 120),
+        // FloatingPanel converges to availableHeight instead of snapping up over the trigger.
+        trigger.getBoundingClientRect = () => ({
+          x: 420, y: 96, left: 420, top: 96, right: 540, bottom: 122, width: 120, height: 26, toJSON() { return {}; },
+        });
+        fireEvent.click(trigger);
+        const tightPanel = screen.getByRole('dialog', { name: 'Primary language' });
+        expect(tightPanel.dataset.side).toBe('bottom');
+        const tightTop = Number.parseFloat(tightPanel.style.top);
+        const tightMaxHeight = Number.parseFloat(tightPanel.style.maxHeight);
+        expect(tightTop).toBeGreaterThanOrEqual(128);
+        expect(tightMaxHeight).toBe(84);
+        expect(tightTop + tightMaxHeight).toBeLessThanOrEqual(220 - 8);
       } finally {
         offsetHeightSpy.mockRestore();
       }
@@ -978,6 +997,108 @@ describe('language dropdown keyboard behavior and target swap', () => {
       expect(shell.dataset.resizePane).toBe('list');
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
+    }
+  });
+
+  it('enforces real CSS vertical budgets (220px 4-row min, 320px summary threshold) and aspect-locked adaptive screenshot sizing', async () => {
+    const prevHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 520 });
+    const style = document.createElement('style');
+    const styles = readFileSync('src/styles.css', 'utf8');
+    style.textContent = styles;
+    document.head.appendChild(style);
+    try {
+      await mount();
+      // Empty state scrolls safely if error text overflows at compact heights.
+      const emptyStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.translation-empty')!);
+      expect(emptyStyle.overflowY).toBe('auto');
+
+      // Enter screenshot translation mode (4 rows: primary, secondary, source, image).
+      const original = bridge.invoke.getMockImplementation()!;
+      let pendingSelection: Record<string, unknown> | null = {
+        text: 'Budget check',
+        error: null,
+        presentationId: 202,
+        screenshot: { id: 'shot-budget', width: 1280, height: 720, sizeBytes: 98_304, capturedAtMs: Date.now(), ocrStatus: 'ready' },
+      };
+      bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+        if (name === 'selection_take') {
+          const next = pendingSelection;
+          pendingSelection = null;
+          return next;
+        }
+        return original(name, args);
+      });
+      await act(async () => {
+        emit('selection_ready', undefined);
+      });
+      await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(4));
+
+      // Verify @media (max-height: 319.98px) hides .translation-language-summary AFTER its base rule inside @layer components.
+      const summaryBaseIdx = styles.indexOf('.translation-language-summary {');
+      const mediaIdx = styles.indexOf('@media (max-height: 319.98px)');
+      expect(summaryBaseIdx).toBeGreaterThan(-1);
+      expect(mediaIdx).toBeGreaterThan(summaryBaseIdx);
+      expect(styles.slice(mediaIdx, mediaIdx + 90)).toMatch(/@media\s*\(max-height:\s*319\.98px\)\s*\{\s*\.translation-language-summary\s*\{\s*display:\s*none;\s*\}\s*\}/);
+
+      // Verify real CSS vertical budgets at default height (520px):
+      // 220px min height fits 4 rows without summary (216px <= 220px);
+      // 320px threshold fits 4 rows + sidebar gap + 3-row language summary (318px <= 320px).
+      const sourceBarStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.source-bar')!);
+      const sidebarStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.translation-sidebar')!);
+      const listStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.translation-results-list')!);
+      const rowStyle = window.getComputedStyle(resultRow('primary'));
+      const summaryStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.translation-language-summary')!);
+      const summaryRowStyle = window.getComputedStyle(document.querySelector<HTMLElement>('.translation-language-summary-row')!);
+      expect(summaryStyle.display).toBe('flex');
+      expect(summaryStyle.flexDirection).toBe('column');
+      const fourRowsTotal = Number.parseFloat(sourceBarStyle.height)
+        + Number.parseFloat(sidebarStyle.paddingTop)
+        + Number.parseFloat(sidebarStyle.paddingBottom)
+        + 4 * Number.parseFloat(rowStyle.height)
+        + 3 * Number.parseFloat(listStyle.rowGap || listStyle.gap);
+      expect(fourRowsTotal).toBeLessThanOrEqual(220);
+
+      const summaryHeight = Number.parseFloat(summaryStyle.paddingTop)
+        + 3 * Number.parseFloat(summaryRowStyle.minHeight)
+        + 2 * Number.parseFloat(summaryStyle.rowGap || summaryStyle.gap);
+      const fourRowsWithSummaryTotal = fourRowsTotal + Number.parseFloat(sidebarStyle.rowGap || sidebarStyle.gap) + summaryHeight;
+      expect(fourRowsWithSummaryTotal).toBeLessThanOrEqual(320);
+
+      // Select Image row and verify aspect-locked adaptive screenshot stage CSS + 140px vertical chrome margin.
+      fireEvent.click(document.querySelector<HTMLButtonElement>('.translation-result-row[data-item="image"]')!);
+      const stage = document.querySelector<HTMLElement>('.translation-screenshot-stage')!;
+      const trigger = stage.querySelector<HTMLButtonElement>('.translation-screenshot-trigger')!;
+      const img = trigger.querySelector<HTMLImageElement>('img')!;
+      expect(trigger.dataset.intrinsic).toBe('true');
+      expect(trigger.style.aspectRatio).toBe('1280 / 720');
+      expect(trigger.style.width).toContain('var(--translation-screenshot-max-height)');
+      expect(trigger.style.width).toContain('1280px');
+
+      const detailToolbarStyle = window.getComputedStyle(detailToolbar());
+      const detailFooterStyle = window.getComputedStyle(detailFooter());
+      const detailListStyle = window.getComputedStyle(detailPanel().querySelector<HTMLElement>('.history-list')!);
+      const stageStyle = window.getComputedStyle(stage);
+      const triggerStyle = window.getComputedStyle(trigger);
+      const imgStyle = window.getComputedStyle(img);
+      expect(styles).toMatch(/\.translation-screenshot-stage\s*\{[^}]*--translation-screenshot-max-height:\s*clamp\(64px,\s*calc\(100vh\s*-\s*140px\),\s*320px\)/);
+      expect(triggerStyle.maxWidth).toBe('100%');
+      expect(imgStyle.width).toBe('100%');
+      expect(imgStyle.height).toBe('100%');
+      expect(imgStyle.objectFit).toBe('contain');
+      expect(imgStyle.minWidth).toBe('0px');
+      expect(imgStyle.minHeight).toBe('0px');
+      const screenshotVerticalChrome = Number.parseFloat(sourceBarStyle.height)
+        + Number.parseFloat(detailToolbarStyle.height)
+        + Number.parseFloat(detailFooterStyle.height)
+        + Number.parseFloat(detailListStyle.paddingTop)
+        + Number.parseFloat(detailListStyle.paddingBottom)
+        + Number.parseFloat(stageStyle.paddingTop)
+        + Number.parseFloat(stageStyle.paddingBottom);
+      expect(screenshotVerticalChrome).toBeLessThanOrEqual(140 - 2);
+    } finally {
+      style.remove();
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight });
     }
   });

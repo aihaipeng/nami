@@ -151,7 +151,7 @@ export function FloatingPanel({ anchor, returnFocus = anchor, onRestoreFocus, on
         : (height <= spaceBelow || spaceBelow >= spaceAbove ? 'bottom' : 'top');
       const availableHeight = resolvedSide === 'top' ? spaceAbove : spaceBelow;
       const maxHeight = role === 'dialog' && innerHeight > 0
-        ? Math.max(120, Math.floor(availableHeight))
+        ? Math.max(72, Math.min(Math.floor(availableHeight), innerHeight - 16))
         : undefined;
       const effectiveHeight = maxHeight !== undefined ? Math.min(height, maxHeight) : height;
       const desired = resolvedSide === 'top' ? rect.top - effectiveHeight - 6 : rect.bottom + 6;

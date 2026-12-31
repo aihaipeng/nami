@@ -358,7 +358,7 @@ pub const STANDALONE_TRANSLATION_DEFAULT_WIDTH: f64 =
 pub const STANDALONE_TRANSLATION_MIN_WIDTH: f64 =
     STANDALONE_TRANSLATION_LIST_MIN_WIDTH + STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH;
 pub const STANDALONE_TRANSLATION_DEFAULT_HEIGHT: f64 = 520.0;
-pub const STANDALONE_TRANSLATION_MIN_HEIGHT: f64 = 420.0;
+pub const STANDALONE_TRANSLATION_MIN_HEIGHT: f64 = 220.0;
 pub const WINDOW_SAVED_DIMENSION_MAX: f64 = 4096.0;
 
 pub const CLIPBOARD_DETAIL_MODE_LIMIT: usize = 32;
@@ -1385,11 +1385,15 @@ mod tests {
         state.resize_translation_size(820.0, 520.0);
         assert_eq!(state.translation_width, 820.0);
         assert_eq!(state.translation_height, 520.0);
+        state.resize_translation_size(820.0, 240.0);
+        assert_eq!(state.translation_height, 240.0);
         state.resize_translation_size(300.0, 200.0);
         assert_eq!(
             state.translation_width,
             STANDALONE_TRANSLATION_LIST_DEFAULT_WIDTH + STANDALONE_TRANSLATION_DETAIL_MIN_WIDTH
         );
+        assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
+        assert_eq!(STANDALONE_TRANSLATION_MIN_HEIGHT, 220.0);
         state.resize_translation_size_for_pane(300.0, 200.0, TranslationResizePane::List);
         assert_eq!(state.translation_width, STANDALONE_TRANSLATION_MIN_WIDTH);
         assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
@@ -1888,6 +1892,18 @@ mod tests {
         assert_eq!(state.translation_width, 700.0);
         state.clamp_standalone_translation_to_available(1440.0);
         assert_eq!(state.translation_width, 900.0);
+
+        // Saved compact translation height (240pt) restores cleanly, while sub-minimum values clamp to 220pt.
+        state.apply_saved_window_sizes(SavedWindowSizes {
+            translation_height: Some(240.0),
+            ..Default::default()
+        });
+        assert_eq!(state.translation_height, 240.0);
+        state.apply_saved_window_sizes(SavedWindowSizes {
+            translation_height: Some(180.0),
+            ..Default::default()
+        });
+        assert_eq!(state.translation_height, STANDALONE_TRANSLATION_MIN_HEIGHT);
     }
 
     #[test]

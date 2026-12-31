@@ -1904,7 +1904,8 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             "const primary=document.querySelector('.translation-result-row[data-item=primary]'); const active=document.activeElement; const selected=document.querySelector('.translation-result-row[data-selected=true]')?.dataset.item; const hasPopover=!!document.querySelector('.language-popover'); return { ready: window.__rowDropdownSettled === true && !hasPopover && selected === 'primary' && active === primary, settled: window.__rowDropdownSettled, hasPopover, selected, activeTag: active?.tagName, activeClass: active?.className };",
         )?;
         if expect_synthetic {
-            // Minimum viewport (680 x 420) keeps preview readable (>= 70px) next to long Chinese (Simplified) label (M2).
+            // Minimum viewport (680 x 220) keeps preview readable (>= 70px), collapses language summary,
+            // and shows all result rows without vertical overflow (M2).
             on_main(app, |app| {
                 reset_standalone_size(
                     app,
@@ -1913,7 +1914,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
                 )
             })?;
             settle_chrome_dom(app)?;
-            samples.push(wait_dom(app, "const preview=document.querySelector('.translation-result-row[data-item=primary] .translation-result-preview'); const w=preview?.getBoundingClientRect().width ?? 0; return { ready: Math.abs(innerWidth - 680) < 1 && Math.abs(innerHeight - 420) < 1 && w >= 70, narrowPreviewWidth: w };")?);
+            samples.push(wait_dom(app, "const preview=document.querySelector('.translation-result-row[data-item=primary] .translation-result-preview'); const w=preview?.getBoundingClientRect().width ?? 0; const summary=document.querySelector('.translation-language-summary'); const summaryHidden=!!summary && getComputedStyle(summary).display==='none'; const list=document.querySelector('.translation-results-list'); const listFits=!!list && list.scrollHeight<=list.clientHeight+1; return { ready: Math.abs(innerWidth - 680) < 1 && Math.abs(innerHeight - 220) < 1 && w >= 70 && summaryHidden && listFits, narrowPreviewWidth: w, summaryHidden, listFits };")?);
             on_main(app, |app| {
                 reset_standalone(app, crate::model::STANDALONE_TRANSLATION_DEFAULT_WIDTH)
             })?;
@@ -1963,7 +1964,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             app,
             "return { ready: document.querySelector('.source-input').value === '' && !document.querySelector('.source-clear') && !!document.querySelector('.translation-empty') && document.querySelector('.translation-empty-label')?.textContent === 'Type to translate' && !!document.querySelector('.translation-footer') && !document.querySelector('.translation-footer [data-action=language]') && document.querySelectorAll('.translation-result-row').length === 0 && document.activeElement === document.querySelector('.source-input') };",
         )?;
-        // Minimum viewport (680 x 420) keeps source language popover below header trigger and inside viewport (M2).
+        // Minimum viewport (680 x 220) keeps source language popover below header trigger and inside viewport (M2).
         on_main(app, |app| {
             reset_standalone_size(
                 app,
@@ -1981,7 +1982,7 @@ fn run_right_control_dom(app: &AppHandle) -> DomCase {
             || samples.last().unwrap()["sourceMenuBelowHeader"] != true
         {
             return Err(format!(
-                "source menu extends outside or covers header at 680x420: {}",
+                "source menu extends outside or covers header at 680x220: {}",
                 samples.last().unwrap()
             ));
         }
