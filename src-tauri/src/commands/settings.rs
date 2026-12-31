@@ -1064,6 +1064,86 @@ pub(crate) fn backup_corrupt_database_files(
     Ok(backup_dir)
 }
 
+struct ResetDatabaseAppearance {
+    appearance: crate::model::AppearanceMode,
+    theme: nami::theme::ThemeId,
+    window_opacity: u8,
+    bookmark_groups: Vec<nami::clipboard::BookmarkGroup>,
+}
+
+fn reset_state_from_fresh_database(
+    state: &AppState,
+    database: &crate::database::HistoryDatabase,
+) -> Result<ResetDatabaseAppearance, String> {
+    let empty_prefs = std::collections::HashMap::<String, String>::new();
+    let capabilities = platform::capabilities();
+    let ui_locale = crate::parse_ui_locale(None);
+    let menu_bar_icon = crate::resolve_initial_menu_bar_icon(None);
+    let effective_icon = if capabilities.menu_bar_toggle || menu_bar_icon.is_visible() {
+        menu_bar_icon
+    } else {
+        crate::model::MenuBarIcon::Default
+    };
+    let show_recent_copy =
+        crate::parse_show_recent_copy_in_menu_bar(None) && capabilities.menu_bar_recent_copy;
+    let appearance = crate::model::AppearanceMode::parse(None);
+    let theme = nami::theme::ThemeId::parse(None);
+    let theme_opacities = nami::theme::parse_theme_opacities(None, None, theme);
+    let window_opacity = nami::theme::opacity_for_builtin(&theme_opacities, theme);
+    let window_position_mode = crate::model::WindowPositionMode::parse(None);
+    let mut preferences =
+        crate::translation::Preferences::from_store(|_| None, capabilities.primary_modifier);
+    let recording_types = crate::RecordingTypes::default();
+    let mut clipboard_options =
+        crate::clipboard_preferences::ClipboardOptions::load_from_preferences(&empty_prefs);
+    let bookmark_groups = database.bookmark_groups()?;
+    let mut clipboard_shortcut =
+        crate::load_clipboard_shortcut_from_preferences(&empty_prefs, &preferences.shortcuts);
+    crate::shortcuts::upgrade_legacy_translate_defaults(
+        &mut clipboard_options.record_shortcuts,
+        &mut preferences.shortcuts,
+        clipboard_shortcut.binding.as_ref(),
+    );
+    crate::shortcuts::upgrade_legacy_pin_defaults(
+        &mut clipboard_options.record_shortcuts,
+        &mut preferences.shortcuts,
+        clipboard_shortcut.binding.as_ref(),
+    );
+    crate::shortcuts::reconcile_fixed_shortcut_collisions(
+        &mut clipboard_options.record_shortcuts,
+        &mut preferences.shortcuts,
+        &mut clipboard_shortcut.binding,
+    );
+
+    *nami::lock_or_recover(&state.locale) = ui_locale;
+    *nami::lock_or_recover(&state.menu_bar_icon) = effective_icon;
+    state
+        .show_in_menu_bar
+        .store(effective_icon.is_visible(), Ordering::SeqCst);
+    state
+        .show_recent_copy_in_menu_bar
+        .store(show_recent_copy, Ordering::SeqCst);
+    *nami::lock_or_recover(&state.appearance) = appearance;
+    *nami::lock_or_recover(&state.theme) = theme;
+    *nami::lock_or_recover(&state.theme_opacities) = theme_opacities;
+    *nami::lock_or_recover(&state.active_wallpaper_id) = None;
+    state.window_opacity.store(window_opacity, Ordering::SeqCst);
+    *nami::lock_or_recover(&state.window_position_mode) = window_position_mode;
+    *nami::lock_or_recover(&state.clipboard_options) = clipboard_options;
+    *nami::lock_or_recover(&state.clipboard_recording_types) = recording_types;
+    *nami::lock_or_recover(&state.clipboard_shortcut) = clipboard_shortcut;
+    *nami::lock_or_recover(&state.bookmark_groups) = bookmark_groups.clone();
+    *nami::lock_or_recover(&state.translation_engine) = preferences.engine.clone();
+    *nami::lock_or_recover(&state.translation_preferences) = preferences;
+
+    Ok(ResetDatabaseAppearance {
+        appearance,
+        theme,
+        window_opacity,
+        bookmark_groups,
+    })
+}
+
 #[tauri::command]
 pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result<(), String> {
     authorize(&window, crate::ALL_WEBVIEWS)?;
@@ -1080,39 +1160,45 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
     let reset_app = app.clone();
     let capture_enabled =
         crate::initial_clipboard_capture_enabled(platform::capabilities().clipboard_write);
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        let state = reset_app.state::<AppState>();
-        if nami::lock_or_recover(&state.storage_error).is_none() {
-            return Err("storage_healthy".into());
-        }
-        *nami::lock_or_recover(&state.read_database) = None;
-        *nami::lock_or_recover(&state.database) = None;
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let _ = backup_corrupt_database_files(&dir, ts)?;
-        let db_path = dir.join("nami.sqlite3");
-        let mut database = crate::database::HistoryDatabase::open(&db_path)?;
-        let _ = database.preference_set("onboarding_completed", "true");
-        let read_database = crate::database::HistoryDatabase::open_read_only(&db_path).ok();
-        if let Some(ro) = read_database.as_ref() {
-            ro.seed_read_only_total_cache(database.clipboard_total_records());
-        }
-        *nami::lock_or_recover(&state.database) = Some(database);
-        *nami::lock_or_recover(&state.read_database) = read_database;
-        *nami::lock_or_recover(&state.storage_error) = None;
-        state.onboarding_completed.store(true, Ordering::SeqCst);
-        state.verified_image_cache.clear();
-        crate::media::clear_runtime_media_caches();
-        crate::clipboard_text::clear_image_text_cache();
-        crate::clipboard_preferences::mark_storage_disk_changed();
-        Ok(())
-    })
-    .await
-    .map_err(|_| "storage_worker".to_owned())??;
+    let reset_appearance =
+        tauri::async_runtime::spawn_blocking(move || -> Result<ResetDatabaseAppearance, String> {
+            let state = reset_app.state::<AppState>();
+            if nami::lock_or_recover(&state.storage_error).is_none() {
+                return Err("storage_healthy".into());
+            }
+            *nami::lock_or_recover(&state.read_database) = None;
+            *nami::lock_or_recover(&state.database) = None;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = backup_corrupt_database_files(&dir, ts)?;
+            let db_path = dir.join("nami.sqlite3");
+            let mut database = crate::database::HistoryDatabase::open(&db_path)?;
+            let _ = database.preference_set("onboarding_completed", "true");
+            let reset_appearance = reset_state_from_fresh_database(&state, &database)?;
+            let read_database = crate::database::HistoryDatabase::open_read_only(&db_path).ok();
+            if let Some(ro) = read_database.as_ref() {
+                ro.seed_read_only_total_cache(database.clipboard_total_records());
+            }
+            *nami::lock_or_recover(&state.database) = Some(database);
+            *nami::lock_or_recover(&state.read_database) = read_database;
+            *nami::lock_or_recover(&state.storage_error) = None;
+            state.onboarding_completed.store(true, Ordering::SeqCst);
+            state.verified_image_cache.clear();
+            crate::media::clear_runtime_media_caches();
+            crate::clipboard_text::clear_image_text_cache();
+            crate::clipboard_preferences::mark_storage_disk_changed();
+            Ok(reset_appearance)
+        })
+        .await
+        .map_err(|_| "storage_worker".to_owned())??;
     on_main(&app, move |app| {
         let state = app.state::<AppState>();
+        crate::wallpaper::set_active_wallpaper_path(None);
+        platform::apply_app_appearance(reset_appearance.appearance);
+        platform::apply_app_theme(reset_appearance.theme);
+        nami::theme::set_active_window_opacity(reset_appearance.window_opacity);
         state
             .clipboard_version
             .store(platform::clipboard_version(), Ordering::SeqCst);
@@ -1122,10 +1208,17 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
         if capture_enabled {
             state.capture_suspend.request_poll();
         }
+        crate::sync_global_shortcuts(&app);
         crate::tray_menu::sync(&app);
+        windows::sync_settings_title(&app);
         emit_to_all_webviews(&app, "storage_error", Option::<String>::None);
         emit_to_all_webviews(&app, "clipboard_capture_changed", capture_enabled);
         emit_to_all_webviews(&app, "onboarding_completed_changed", true);
+        emit_to_all_webviews(
+            &app,
+            "bookmark_groups_changed",
+            reset_appearance.bookmark_groups,
+        );
         let _ = crate::clipboard_runtime::changed_immediate(&app);
     })
     .await?;
@@ -1183,6 +1276,59 @@ mod storage_recovery_tests {
         // Fresh HistoryDatabase::open succeeds cleanly after backup even when WAL/SHM were absent.
         let fresh = crate::database::HistoryDatabase::open(&dir.join("nami.sqlite3")).unwrap();
         assert_eq!(fresh.clipboard_total_records(), 0);
+        drop(fresh);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_state_from_fresh_database_clears_stale_runtime_state() {
+        let dir = std::env::temp_dir().join(format!("nami-reset-state-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = crate::database::HistoryDatabase::open(&dir.join("nami.sqlite3")).unwrap();
+        let state = AppState::default();
+
+        // Populate non-default in-memory state as if runtime corruption occurred mid-session.
+        *nami::lock_or_recover(&state.locale) = "zh-CN".into();
+        *nami::lock_or_recover(&state.appearance) = crate::model::AppearanceMode::Dark;
+        *nami::lock_or_recover(&state.theme) = nami::theme::ThemeId::parse(Some("sakura"));
+        *nami::lock_or_recover(&state.active_wallpaper_id) = Some("wp-1".into());
+        state.window_opacity.store(42, Ordering::SeqCst);
+        *nami::lock_or_recover(&state.window_position_mode) =
+            crate::model::WindowPositionMode::Cursor;
+        nami::lock_or_recover(&state.clipboard_options).clear_on_quit = true;
+        *nami::lock_or_recover(&state.bookmark_groups) = vec![nami::clipboard::BookmarkGroup {
+            id: "phantom-tag".into(),
+            name: "Phantom".into(),
+            color: "blue".into(),
+            position: 0,
+            created_at: 1_700_000_000,
+        }];
+        *nami::lock_or_recover(&state.translation_engine) = "google".into();
+        nami::lock_or_recover(&state.translation_preferences).engine = "google".into();
+
+        let reset = reset_state_from_fresh_database(&state, &fresh).unwrap();
+        assert_eq!(*nami::lock_or_recover(&state.locale), "en");
+        assert_eq!(
+            *nami::lock_or_recover(&state.appearance),
+            crate::model::AppearanceMode::System
+        );
+        assert_eq!(
+            *nami::lock_or_recover(&state.theme),
+            nami::theme::ThemeId::default()
+        );
+        assert_eq!(*nami::lock_or_recover(&state.active_wallpaper_id), None);
+        assert_eq!(
+            *nami::lock_or_recover(&state.window_position_mode),
+            crate::model::WindowPositionMode::default()
+        );
+        assert!(!nami::lock_or_recover(&state.clipboard_options).clear_on_quit);
+        assert!(nami::lock_or_recover(&state.bookmark_groups).is_empty());
+        assert!(reset.bookmark_groups.is_empty());
+        assert_eq!(
+            *nami::lock_or_recover(&state.translation_engine),
+            nami::lock_or_recover(&state.translation_preferences).engine
+        );
+
         drop(fresh);
         let _ = std::fs::remove_dir_all(&dir);
     }

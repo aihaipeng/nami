@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { ArrowUpRight, Check, Globe, ShieldCheck } from 'lucide-react';
 import type { AppSnapshot, Locale } from '../shared/contracts';
 import type { Translate } from '../shared/i18n';
@@ -49,6 +49,7 @@ export function OnboardingView({
   onComplete,
 }: OnboardingViewProps) {
   const [completing, setCompleting] = useState(false);
+  const accessibilityTitleId = useId();
   const [requestingAccess, setRequestingAccess] = useState(false);
 
   const platform = snapshot.capabilities.platform;
@@ -130,7 +131,7 @@ export function OnboardingView({
             {showAccessibility && (
               <div className="settings-field onboarding-row">
                 <div className="onboarding-field-stack">
-                  <span className="onboarding-field-title">{t('accessibility')}</span>
+                  <span id={accessibilityTitleId} className="onboarding-field-title">{t('accessibility')}</span>
                   <span className="onboarding-field-desc">{t('onboardingAccessibilityDesc')}</span>
                 </div>
                 {snapshot.accessibility ? (
@@ -143,6 +144,7 @@ export function OnboardingView({
                     type="button"
                     className="settings-perm-pill settings-perm-action"
                     data-state="action"
+                    aria-describedby={accessibilityTitleId}
                     disabled={!native || requestingAccess}
                     onClick={() => void requestAccessibility()}
                   >

@@ -198,7 +198,8 @@ describe('Settings', () => {
         expect(within(rows[2]).getByText('Granted').closest<HTMLElement>('.settings-perm-pill')?.dataset.state).toBe('granted');
       });
 
-      // An in-flight app_snapshot returning stale permission booleans must not overwrite a newer permissions_changed push.
+      // An in-flight silent permission poll must neither overwrite a newer permissions_changed push
+      // nor clobber concurrent non-permission settings such as launchAtLogin.
       let resolveStaleSnapshot: ((snap: typeof bridge.snapshot) => void) | null = null;
       const baseImpl = bridge.invoke.getMockImplementation()!;
       bridge.invoke.mockImplementation((cmd: string, args?: unknown) => {
@@ -214,21 +215,48 @@ describe('Settings', () => {
         screenRecording: true,
         fullDiskAccess: true,
       });
+      await emit('launch_at_login_changed', true);
       await waitFor(() => expect(within(rows[0]).getByRole('button', { name: 'Authorize' })).toBeTruthy());
+      const launchCheckbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Launch at Login' });
+      expect(launchCheckbox.checked).toBe(true);
       const staleSnap = structuredClone(bridge.snapshot);
       staleSnap.accessibility = true;
+      staleSnap.launchAtLogin = false;
       await act(async () => {
         resolveStaleSnapshot!(staleSnap);
         await Promise.resolve();
       });
       bridge.invoke.mockImplementation(baseImpl);
       expect(within(rows[0]).getByRole('button', { name: 'Authorize' })).toBeTruthy();
-      await emit('permissions_changed', {
-        accessibility: true,
-        screenRecording: true,
-        fullDiskAccess: true,
+      expect(launchCheckbox.checked).toBe(true);
+
+      // Out-of-order app_snapshot: an older poll resolving after a newer permission_request snapshot
+      // must not revert the newer permissions.
+      let resolveSlowPoll: ((snap: typeof bridge.snapshot) => void) | null = null;
+      let pollCount = 0;
+      bridge.invoke.mockImplementation((cmd: string, args?: unknown) => {
+        if (cmd === 'app_snapshot' && pollCount === 0) {
+          pollCount += 1;
+          return new Promise((resolve) => { resolveSlowPoll = resolve; });
+        }
+        if (cmd === 'permission_request') {
+          bridge.snapshot.accessibility = true;
+          return Promise.resolve(undefined);
+        }
+        return baseImpl(cmd, args);
       });
+      fireEvent(window, new FocusEvent('focus'));
+      await waitFor(() => expect(resolveSlowPoll).not.toBeNull());
+      fireEvent.click(within(rows[0]).getByRole('button', { name: 'Authorize' }));
       await waitFor(() => expect(within(rows[0]).getByText('Granted')).toBeTruthy());
+      const lateOldPoll = structuredClone(bridge.snapshot);
+      lateOldPoll.accessibility = false;
+      await act(async () => {
+        resolveSlowPoll!(lateOldPoll);
+        await Promise.resolve();
+      });
+      bridge.invoke.mockImplementation(baseImpl);
+      expect(within(rows[0]).getByText('Granted')).toBeTruthy();
 
       // Legacy routes map seamlessly to the new 7-tab structure.
       await emit('settings_page_requested', 'privacy');
@@ -2063,6 +2091,25 @@ describe('Settings', () => {
     fireEvent.click(within(winAbout).getByRole('button', { name: 'Update Now' }));
     await waitFor(() => expect(calls('app_update_install')).toHaveLength(1));
     await waitFor(() => expect(screen.getByText(/Automatic update failed/i)).toBeTruthy());
+    // After auto-install fails, the banner button falls back to manual Download on GitHub Releases.
+    const fallbackDownloadBtn = await within(winAbout).findByRole('button', { name: 'Download' });
+    fireEvent.click(fallbackDownloadBtn);
+    await waitFor(() => expect(calls('settings_open_releases')).toHaveLength(2));
+
+    // Real CSS check: About update primary button retains var(--s-accent) + #fff on :active and :focus-visible.
+    const settingsCss = readFileSync('src/settings/settings.css', 'utf8');
+    expect(settingsCss).toMatch(/\.settings-shell \.settings-action\.settings-about-update-install:not\(:disabled, \[aria-disabled=true\]\):active\s*\{[^}]*background:\s*var\(--s-accent\)/);
+    expect(settingsCss).toMatch(/:where\(:root:not\(\[data-focus-modality=pointer\]\)\)\s+\.settings-shell \.settings-action\.settings-about-update-install:not\(:disabled\):not\(\[aria-disabled=true\]\):focus-visible\s*\{[^}]*background:\s*var\(--s-accent\)/);
+    const updateStyle = document.createElement('style');
+    updateStyle.textContent = settingsCss;
+    document.head.appendChild(updateStyle);
+    try {
+      const computed = window.getComputedStyle(fallbackDownloadBtn);
+      expect(computed.backgroundColor).toBeTruthy();
+      expect(computed.color).toBe('rgb(255, 255, 255)');
+    } finally {
+      updateStyle.remove();
+    }
 
     // 3. Switching away from About while a check is in flight ignores stale failure.
     let rejectPending!: (reason?: unknown) => void;
@@ -2145,6 +2192,11 @@ describe('Settings', () => {
     try {
       const liveView = await mount('settings');
       expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
+      // Onboarding Authorize button binds aria-describedby to the Accessibility row title.
+      const onboardingAuthBtn = screen.getByRole('button', { name: 'Authorize' });
+      const describedById = onboardingAuthBtn.getAttribute('aria-describedby');
+      expect(describedById).toBeTruthy();
+      expect(document.getElementById(describedById!)?.textContent).toBe('Accessibility');
 
       await emit('settings_page_requested', 'permissions');
       await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy());

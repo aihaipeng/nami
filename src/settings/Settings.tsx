@@ -210,6 +210,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
   const [openingLink, setOpeningLink] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateInstallFailed, setUpdateInstallFailed] = useState(false);
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
   const [updateCheckFailed, setUpdateCheckFailed] = useState(false);
   const updateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -324,7 +325,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const refreshPermissions = () => {
       if (document.hidden || permissionRefreshInFlight.current) return;
       permissionRefreshInFlight.current = true;
-      void Promise.resolve(settingsCommand('app_snapshot', { silent: true })).finally(() => {
+      void Promise.resolve(settingsCommand('app_snapshot', { silent: true, permissionsOnly: true })).finally(() => {
         permissionRefreshInFlight.current = false;
       });
     };
@@ -555,6 +556,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
       clearUpdateResetTimer();
       setCheckingUpdate(false);
       setUpdateCheckFailed(false);
+      setUpdateInstallFailed(false);
       setUpdateResult((current) => (current?.status === 'upToDate' ? null : current));
     }
   }, [page, clearUpdateResetTimer]);
@@ -564,6 +566,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
     const seq = ++updateCheckSeqRef.current;
     clearUpdateResetTimer();
     setUpdateCheckFailed(false);
+    setUpdateInstallFailed(false);
     setCheckingUpdate(true);
     try {
       const result = await invoke<AppUpdateCheckResult>('app_update_check');
@@ -595,11 +598,12 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   async function installOrDownloadUpdate() {
     if (!updateResult || installingUpdate) return;
-    if (native && updateResult.canInstall && snapshot.capabilities.autoUpdater) {
+    if (native && updateResult.canInstall && snapshot.capabilities.autoUpdater && !updateInstallFailed) {
       setInstallingUpdate(true);
       try {
         await invoke('app_update_install');
       } catch {
+        setUpdateInstallFailed(true);
         toast.error(t('settingsUpdateInstallFailed'));
       } finally {
         setInstallingUpdate(false);
@@ -854,14 +858,14 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                       <button
                         type="button"
                         className="settings-action settings-about-update-install"
-                        disabled={installingUpdate}
+                        disabled={installingUpdate || openingLink === 'releases'}
                         onClick={() => void installOrDownloadUpdate()}
                       >
                         <Download size={12} strokeWidth={2} aria-hidden="true" />
                         <span>
                           {installingUpdate
                             ? t('settingsUpdatingNow')
-                            : updateResult.canInstall && snapshot.capabilities.autoUpdater
+                            : updateResult.canInstall && snapshot.capabilities.autoUpdater && !updateInstallFailed
                               ? t('settingsUpdateNow')
                               : t('settingsDownloadUpdate')}
                         </span>

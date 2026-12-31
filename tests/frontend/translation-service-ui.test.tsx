@@ -466,26 +466,43 @@ describe('translation engine settings', () => {
     expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).not.toBeNull();
     expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).not.toBeNull();
 
+    // When storage is unavailable, inline permission hints stay suppressed alongside Storage unavailable badges.
+    await emit('storage_error', 'storage_corrupt');
+    await waitFor(() => {
+      expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).toBeNull();
+      expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).toBeNull();
+    });
+    await emit('storage_error', null);
+    await waitFor(() => {
+      expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).not.toBeNull();
+      expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).not.toBeNull();
+    });
+
+    // Re-query toggles after storage_error recovery remounted the inputs.
+    const restoredMasterToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Quick Translate' });
+    const restoredAutofillToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Autofill Selected Text' });
+    const restoredScreenshotToggle = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Screenshot Translate' });
+
     // Turning off Quick Translate hides Accessibility prompt while keeping decoupled Screenshot Translate active.
-    await user.click(masterToggle);
-    await waitFor(() => expect(masterToggle.checked).toBe(false));
+    await user.click(restoredMasterToggle);
+    await waitFor(() => expect(restoredMasterToggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ quickTranslateEnabled: false });
     expect(quickRegion.querySelector('[data-setting-key="translation.accessibility"]')).toBeNull();
     expect(quickRegion.querySelector('[data-setting-key="translation.screenRecording"]')).not.toBeNull();
-    expect(autofillToggle.disabled).toBe(true);
-    expect(screenshotToggle.disabled).toBe(false);
+    expect(restoredAutofillToggle.disabled).toBe(true);
+    expect(restoredScreenshotToggle.disabled).toBe(false);
 
     // Turning Quick Translate back on re-enables Autofill Selected Text.
-    await user.click(masterToggle);
-    await waitFor(() => expect(masterToggle.checked).toBe(true));
-    expect(autofillToggle.disabled).toBe(false);
-    await user.click(autofillToggle);
-    await waitFor(() => expect(autofillToggle.checked).toBe(false));
+    await user.click(restoredMasterToggle);
+    await waitFor(() => expect(restoredMasterToggle.checked).toBe(true));
+    expect(restoredAutofillToggle.disabled).toBe(false);
+    await user.click(restoredAutofillToggle);
+    await waitFor(() => expect(restoredAutofillToggle.checked).toBe(false));
     expect(calls('translation_preferences_set').at(-1)?.[1]).toEqual({ autofillSelectedText: false });
-    await user.click(autofillToggle);
-    await waitFor(() => expect(autofillToggle.checked).toBe(true));
-    await user.click(masterToggle);
-    await waitFor(() => expect(masterToggle.checked).toBe(false));
+    await user.click(restoredAutofillToggle);
+    await waitFor(() => expect(restoredAutofillToggle.checked).toBe(true));
+    await user.click(restoredMasterToggle);
+    await waitFor(() => expect(restoredMasterToggle.checked).toBe(false));
 
     // Disabling Quick Translate dims only Quick Translate in General Shortcuts while Screenshot Translate stays active.
     await user.click(screen.getByRole('button', { name: 'General' }));

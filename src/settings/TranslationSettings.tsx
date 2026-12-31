@@ -33,7 +33,7 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
       ))
     ));
   const selectedLabel = (value: string, side: 'source' | 'target') => supportsLanguage(preferences.engine, side, value) ? undefined : `${languageName(value, t)} (${t('languageUnavailable')})`;
-  const canCheckAccessibility = snapshot.capabilities.accessibilityPermission && !snapshot.accessibility;
+  const canCheckAccessibility = !storageUnavailable && snapshot.capabilities.accessibilityPermission && !snapshot.accessibility;
   const needsSelectionAccessibility = quickTranslateEnabled
     && selectionAvailable
     && autofillSelectedText
@@ -41,7 +41,8 @@ export function TranslationSettings({ t, snapshot, command, native }: Omit<ViewP
   const needsCursorAccessibility = (quickTranslateEnabled || screenshotTranslateEnabled)
     && quickTranslateWindowPosition === 'cursor'
     && canCheckAccessibility;
-  const needsScreenRecordingPermission = screenshotAvailable
+  const needsScreenRecordingPermission = !storageUnavailable
+    && screenshotAvailable
     && screenshotTranslateEnabled
     && snapshot.capabilities.screenRecordingPermission
     && !snapshot.screenRecording;

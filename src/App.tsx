@@ -143,6 +143,8 @@ export default function App() {
   const [beamSuppressed, setBeamSuppressed] = useState(0);
   const previewThemeOpacitiesRef = useRef<Record<string, number>>({});
   const permissionsEpochRef = useRef(0);
+  const snapshotRequestSeqRef = useRef(0);
+  const appliedSnapshotSeqRef = useRef(0);
   const t = translator(snapshot.locale);
 
   useEffect(listenForModifierTaps, []);
@@ -250,14 +252,24 @@ export default function App() {
             if (payload === null) {
               setConfirmStorageReset(false);
               setStorageActionError(null);
+              const reqSeq = ++snapshotRequestSeqRef.current;
               const startPermEpoch = permissionsEpochRef.current;
               void invoke<AppSnapshot>('app_snapshot').then((fresh) => {
-                if (disposed) return;
+                if (disposed || reqSeq < appliedSnapshotSeqRef.current) return;
+                appliedSnapshotSeqRef.current = reqSeq;
                 setSnapshot((current) => {
-                  const merged = permissionsEpochRef.current !== startPermEpoch
+                  const next = permissionsEpochRef.current !== startPermEpoch
                     ? { ...fresh, accessibility: current.accessibility, screenRecording: current.screenRecording, fullDiskAccess: current.fullDiskAccess }
                     : fresh;
-                  return sameRefreshedSnapshot(current, merged) ? current : merged;
+                  return {
+                    ...next,
+                    window: current.window,
+                    menuBarIcon: next.menuBarIcon ?? (next.showInMenuBar ? 'default' : 'hidden'),
+                    wallpapers: next.wallpapers ?? [],
+                    activeWallpaperId: next.activeWallpaperId ?? null,
+                    windowOpacity: normalizeWindowOpacity(next.windowOpacity),
+                    bookmarkGroups: next.bookmarkGroups ?? [],
+                  };
                 });
               }).catch(() => {});
             }
@@ -322,6 +334,7 @@ export default function App() {
       }
       try {
         await viewChunk;
+        const permEpochBeforeSnapshot = permissionsEpochRef.current;
         const data = await invoke<AppSnapshot>('app_snapshot');
         if (currentTarget() === 'clipboard' && !data.capabilities.nativeHistory) {
           await loadClipboardHost();
@@ -346,7 +359,8 @@ export default function App() {
             hasNativeWindowBackdrop(data.capabilities),
           );
           const resolvedMenuBarIcon = latestMenuBarIcon ?? data.menuBarIcon ?? (data.showInMenuBar ? 'default' : 'hidden');
-          setSnapshot({ ...data, ...(latestPermissions ?? {}), launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, onboardingCompleted: latestOnboardingCompleted ?? data.onboardingCompleted, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
+          const newerPermissions = permissionsEpochRef.current !== permEpochBeforeSnapshot ? latestPermissions : undefined;
+          setSnapshot({ ...data, ...(newerPermissions ?? {}), launchAtLogin: latestLaunchAtLogin ?? data.launchAtLogin, showInMenuBar: resolvedMenuBarIcon !== 'hidden', menuBarIcon: resolvedMenuBarIcon, showRecentCopyInMenuBar: latestShowRecentCopyInMenuBar ?? data.showRecentCopyInMenuBar, shortcutsDisabled: latestShortcutsDisabled ?? data.shortcutsDisabled, onboardingCompleted: latestOnboardingCompleted ?? data.onboardingCompleted, appearance: resolvedAppearance, theme: resolvedTheme, wallpapers: resolvedWallpapers, activeWallpaperId: resolvedActiveWallpaperId, windowOpacity: resolvedWindowOpacity, windowPositionMode: latestWindowPositionMode ?? data.windowPositionMode, clipboardControls: latestClipboardControls ?? data.clipboardControls, bookmarkGroups: latestBookmarkGroups ?? data.bookmarkGroups ?? [], clipboardCaptureEnabled: latestCapture ?? data.clipboardCaptureEnabled, clipboardRecordingTypes: latestRecordingTypes ?? data.clipboardRecordingTypes, clipboardBinding: latestClipboardBinding ? latestClipboardBinding.binding : data.clipboardBinding, clipboardShortcutEnabled: latestClipboardBinding?.enabled ?? data.clipboardShortcutEnabled, shortcutErrors: latestClipboardBinding?.shortcutErrors ?? data.shortcutErrors, locale: latestLocale ?? data.locale, translationEngine: latestEngine ?? data.translationEngine, translationPreferences: latestPreferences ?? data.translationPreferences, window: latestWindow ?? data.window });
           setConnected(true);
         }
       } catch (err) {
@@ -532,23 +546,52 @@ export default function App() {
       return;
     }
     const silent = name === 'app_snapshot' && Boolean(args?.silent);
+    const permissionsOnly = name === 'app_snapshot' && Boolean(args?.permissionsOnly);
     const refreshesSnapshot = name === 'permission_request' || name === 'app_snapshot';
     if (refreshesSnapshot && !silent) setPending((count) => count + 1);
     try {
+      let reqSeq = 0;
       let startPermEpoch = permissionsEpochRef.current;
       let refreshed: AppSnapshot | null = null;
       if (name === 'app_snapshot') {
+        reqSeq = ++snapshotRequestSeqRef.current;
         refreshed = await invoke<AppSnapshot>('app_snapshot');
       } else {
         await invoke(name, args);
         if (refreshesSnapshot) {
+          reqSeq = ++snapshotRequestSeqRef.current;
           startPermEpoch = permissionsEpochRef.current;
           refreshed = await invoke<AppSnapshot>('app_snapshot');
         }
       }
-      if (refreshed) {
+      if (refreshed && reqSeq >= appliedSnapshotSeqRef.current) {
+        appliedSnapshotSeqRef.current = reqSeq;
         setSnapshot((current) => {
           const keepPermissions = permissionsEpochRef.current !== startPermEpoch;
+          if (permissionsOnly) {
+            const nextPermissions = keepPermissions
+              ? {
+                  accessibility: current.accessibility,
+                  screenRecording: current.screenRecording,
+                  fullDiskAccess: current.fullDiskAccess,
+                }
+              : {
+                  accessibility: refreshed.accessibility,
+                  screenRecording: refreshed.screenRecording,
+                  fullDiskAccess: refreshed.fullDiskAccess,
+                };
+            const sameCapabilities = JSON.stringify(current.capabilities) === JSON.stringify(refreshed.capabilities);
+            return sameCapabilities
+              && current.accessibility === nextPermissions.accessibility
+              && current.screenRecording === nextPermissions.screenRecording
+              && current.fullDiskAccess === nextPermissions.fullDiskAccess
+              ? current
+              : {
+                  ...current,
+                  capabilities: sameCapabilities ? current.capabilities : refreshed.capabilities,
+                  ...nextPermissions,
+                };
+          }
           const next = keepPermissions
             ? { ...refreshed, accessibility: current.accessibility, screenRecording: current.screenRecording, fullDiskAccess: current.fullDiskAccess }
             : refreshed;

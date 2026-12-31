@@ -434,15 +434,27 @@ fn create_ocr_engine() -> Result<OcrEngine, String> {
     OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| "ocr_failed".to_owned())
 }
 
+fn pp_ocr_runtime_usable() -> bool {
+    pp_ocr_cpu_supported()
+        && resolve_pp_ocr_models_dir().is_some()
+        && ORT_ENV.get().is_none_or(Result::is_ok)
+}
+
+fn resolve_ocr_max_image_dimension(pp_ocr_usable: bool, winrt_max_dim: Option<u32>) -> u32 {
+    if pp_ocr_usable {
+        return PP_OCR_MAX_IMAGE_EDGE;
+    }
+    winrt_max_dim
+        .filter(|&dim| dim > 0)
+        .unwrap_or(PP_OCR_MAX_IMAGE_EDGE)
+}
+
 fn ocr_max_image_dimension() -> u32 {
-    if resolve_pp_ocr_models_dir().is_some() {
+    if pp_ocr_runtime_usable() {
         return PP_OCR_MAX_IMAGE_EDGE;
     }
     ensure_winrt_mta();
-    OcrEngine::MaxImageDimension()
-        .ok()
-        .filter(|&dim| dim > 0)
-        .unwrap_or(PP_OCR_MAX_IMAGE_EDGE)
+    resolve_ocr_max_image_dimension(false, OcrEngine::MaxImageDimension().ok())
 }
 
 fn recognize_bgra_with_winrt(width: u32, height: u32, bgra: &[u8]) -> Result<String, String> {
@@ -1282,5 +1294,22 @@ mod tests {
                 "mixed OCR should not contain QR dot hallucinations: {ocr:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_ocr_max_image_dimension_respects_pp_ocr_usability() {
+        assert_eq!(
+            resolve_ocr_max_image_dimension(true, Some(2600)),
+            PP_OCR_MAX_IMAGE_EDGE
+        );
+        assert_eq!(resolve_ocr_max_image_dimension(false, Some(2600)), 2600);
+        assert_eq!(
+            resolve_ocr_max_image_dimension(false, Some(0)),
+            PP_OCR_MAX_IMAGE_EDGE
+        );
+        assert_eq!(
+            resolve_ocr_max_image_dimension(false, None),
+            PP_OCR_MAX_IMAGE_EDGE
+        );
     }
 }

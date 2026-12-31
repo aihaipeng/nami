@@ -1185,6 +1185,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
                     teardown_wkwebview_before_destroy(&view, false, !other_window_alive);
                 }
                 if !hide_and_destroy_window(&window, &state.settings_destroying) {
+                    sync_settings_activation_policy(app, false);
                     return Err("window_hide".into());
                 }
                 sync_settings_activation_policy(app, false);

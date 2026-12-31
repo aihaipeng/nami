@@ -3834,8 +3834,21 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   font-weight: 500;
 }
 
-.settings-shell .settings-action.settings-about-update-install[data-hovered="true"]:not(:disabled) {
+.settings-shell .settings-action.settings-about-update-install[data-hovered="true"]:not(:disabled, [aria-disabled=true]) {
   background: var(--s-accent);
+  color: #fff;
+  filter: brightness(1.06);
+}
+
+.settings-shell .settings-action.settings-about-update-install:not(:disabled, [aria-disabled=true]):active {
+  background: var(--s-accent);
+  color: #fff;
+  filter: brightness(0.95);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-action.settings-about-update-install:not(:disabled):not([aria-disabled=true]):focus-visible {
+  background: var(--s-accent);
+  color: #fff;
   filter: brightness(1.06);
 }
 
