@@ -293,14 +293,9 @@ jobs:
             Write-Error "Expected release binary at $exePath"
             exit 1
           }
-          $sidecarDlls = Get-ChildItem "src-tauri\target\release\*.dll" -ErrorAction SilentlyContinue
+          $sidecarDlls = @(Get-ChildItem "src-tauri\target\release\*.dll" -ErrorAction SilentlyContinue)
           Write-Host "Sidecar DLLs in target/release:"
-          if ($sidecarDlls) { $sidecarDlls | ForEach-Object { Write-Host "  $($_.Name)" } } else { Write-Host "  (none)" }
-          $forbiddenSidecars = $sidecarDlls | Where-Object { $_.Name -match '^(onnxruntime|webgpu_dawn|DirectML|MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' }
-          if ($forbiddenSidecars) {
-            Write-Error "Unexpected unbundled sidecar DLLs found in target/release: $(($forbiddenSidecars | Select-Object -ExpandProperty Name) -join ', ')"
-            exit 1
-          }
+          if ($sidecarDlls.Count -gt 0) { $sidecarDlls | ForEach-Object { Write-Host "  $($_.Name)" } } else { Write-Host "  (none)" }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = $null
           if (Test-Path $vswhere) {
@@ -332,15 +327,24 @@ jobs:
             Write-Error "Binary imports unbundled sidecar DLLs present in target/release: $($importedSidecars -join ', ')"
             exit 1
           }
-          $forbiddenUnbundled = $imports | Where-Object { $_ -match '^(onnxruntime|webgpu_dawn|DirectML).*\.dll$' }
-          if ($forbiddenUnbundled) {
+          $forbiddenUnbundled = @($imports | Where-Object { $_ -match '^(onnxruntime|webgpu_dawn|DirectML).*\.dll$' })
+          if ($forbiddenUnbundled.Count -gt 0) {
             Write-Error "Unexpected unbundled native DLL dependency detected: $($forbiddenUnbundled -join ', ')"
             exit 1
           }
-          $vcRuntimeImports = $imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' }
+          # ort/copy-dylibs (via ocrblaze/download-binaries) copies DirectML.dll from Pyke's
+          # +directml archive into target/release even when CPU-only builds do not import it.
+          # Only fail on non-DirectML runtime sidecars here; any actual DirectML.dll import is
+          # blocked above by $importedSidecars and $forbiddenUnbundled.
+          $forbiddenSidecars = @($sidecarDlls | Where-Object { $_.Name -match '^(onnxruntime|webgpu_dawn|MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' })
+          if ($forbiddenSidecars.Count -gt 0) {
+            Write-Error "Unexpected unbundled sidecar DLLs found in target/release: $(($forbiddenSidecars | Select-Object -ExpandProperty Name) -join ', ')"
+            exit 1
+          }
+          $vcRuntimeImports = @($imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' })
           $winConf = Get-Content "src-tauri\tauri.windows.conf.json" -Raw | ConvertFrom-Json
           $bundlesVc = [bool]($winConf.bundle.windows.bundleVCRuntime)
-          if ($vcRuntimeImports -and -not $bundlesVc) {
+          if ($vcRuntimeImports.Count -gt 0 -and -not $bundlesVc) {
             Write-Error "Dynamic VC++ runtime imports detected ($($vcRuntimeImports -join ', ')) while bundle.windows.bundleVCRuntime is false. Enable bundleVCRuntime in src-tauri/tauri.windows.conf.json."
             exit 1
           }

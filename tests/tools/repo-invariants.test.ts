@@ -687,7 +687,7 @@ describe('repository invariants', () => {
 
     const releaseYml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
     expect(releaseYml).toMatch(/^\s+requireSignedVersion\s*=\s*\$true$/m);
-    expect(releaseYml).toMatch(/\$forbiddenSidecars\b[^\n]*DirectML/);
+    expect(releaseYml).toMatch(/\$importedSidecars\b[^\n]*\$sidecarNames\s+-contains/);
     expect(releaseYml).toMatch(/\$forbiddenUnbundled\b[^\n]*DirectML/);
     expect(releaseYml).toMatch(/\$output\s*=\s*&\s*\$dumpbin\s+\/dependents\s+\$exePath[\s\S]*?if\s*\(\$LASTEXITCODE\s*-ne\s*0\)/);
     expect(releaseYml).toMatch(/trusted comment:/);
