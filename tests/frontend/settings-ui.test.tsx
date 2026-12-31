@@ -6,8 +6,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { bridge, calls, emit, flushFrames, mount } from './harness';
 
-const STYLES_CSS = readFileSync('src/styles.css', 'utf8');
-const SETTINGS_CSS = readFileSync('src/settings/settings.css', 'utf8');
+// Cross-platform: normalize CRLF checkouts on Windows so multi-line CSS string assertions match reliably.
+const STYLES_CSS = readFileSync('src/styles.css', 'utf8').replaceAll('\r\n', '\n');
+const SETTINGS_CSS = readFileSync('src/settings/settings.css', 'utf8').replaceAll('\r\n', '\n');
 
 describe('Settings', () => {
   it('renders the 7-tab top icon bar, macOS draggable titlebar, keyboard tab cycling, and section structure across all pages', async () => {
