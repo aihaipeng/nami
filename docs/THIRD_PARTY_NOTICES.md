@@ -40,6 +40,7 @@ The following crates are licensed under the **Mozilla Public License 2.0 (MPL-2.
 - **rxing** *(Windows QR/barcode decoding)* — Apache-2.0 — https://github.com/rxing-core/rxing
 - **ort** *(ONNX Runtime Rust bindings)* — Apache-2.0 OR MIT — https://github.com/pykeio/ort
 - **ONNX Runtime** — MIT — Copyright (c) Microsoft Corporation — https://github.com/microsoft/onnxruntime
+- **Microsoft DirectML** (`DirectML.dll`) *(Windows)* — Microsoft Software License Terms for DirectML (redistributed unmodified binary) — https://github.com/microsoft/DirectML
 - **ocrblaze** — Apache-2.0 — https://github.com/sundarshahi/ocrblaze
 - **RapidOCR / PaddleOCR PP-OCRv5 Models** (`ch_PP-OCRv5_mobile_det`, `ch_PP-OCRv5_rec_server_infer`, `ppocrv5_dict.txt`) — Apache-2.0 — https://github.com/RapidAI/RapidOCR & https://github.com/PaddlePaddle/PaddleOCR
 

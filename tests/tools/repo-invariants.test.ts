@@ -662,7 +662,7 @@ describe('repository invariants', () => {
       bundle?: { homepage?: string; resources?: unknown };
     };
     const winConf = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri/tauri.windows.conf.json'), 'utf8')) as {
-      bundle?: { resources?: unknown };
+      bundle?: { resources?: unknown; windows?: { bundleVCRuntime?: boolean } };
     };
     const cargoToml = fs.readFileSync(path.join(ROOT, 'src-tauri/Cargo.toml'), 'utf8');
     const packageSection = cargoToml.match(/(?:^|\r?\n)\[package\]\r?\n([\s\S]*?)(?=\r?\n\[|$)/)?.[1] ?? '';
@@ -672,6 +672,7 @@ describe('repository invariants', () => {
     expect(cargoVersion).toBe(pkg.version);
     expect(tauriConf.bundle?.homepage).toBe('https://namipaste.com');
     expect(cargoHomepage).toBe('https://namipaste.com');
+    expect(winConf.bundle?.windows?.bundleVCRuntime).toBe(true);
 
     // Both configs must use object resource maps so RFC 7396 merge keeps THIRD_PARTY_NOTICES.md + models/ocr/.
     expect(Array.isArray(tauriConf.bundle?.resources)).toBe(false);
@@ -687,7 +688,8 @@ describe('repository invariants', () => {
 
     const releaseYml = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
     expect(releaseYml).toMatch(/^\s+requireSignedVersion\s*=\s*\$true$/m);
-    expect(releaseYml).toMatch(/\$importedSidecars\b[^\n]*\$sidecarNames\s+-contains/);
+    expect(releaseYml).toContain('"target/release/DirectML.dll" = "DirectML.dll"');
+    expect(releaseYml).toMatch(/\$importedUnbundledSidecars\b[^\n]*\$sidecarNames\s+-contains/);
     expect(releaseYml).toMatch(/\$forbiddenUnbundled\b[^\n]*DirectML/);
     expect(releaseYml).toMatch(/\$output\s*=\s*&\s*\$dumpbin\s+\/dependents\s+\$exePath[\s\S]*?if\s*\(\$LASTEXITCODE\s*-ne\s*0\)/);
     expect(releaseYml).toMatch(/trusted comment:/);

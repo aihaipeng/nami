@@ -6,6 +6,7 @@
       "resources/ocr-models/*": "models/ocr/"
     },
     "windows": {
+      "bundleVCRuntime": true,
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English", "SimpChinese"],

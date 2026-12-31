@@ -322,11 +322,11 @@ export function installWindows(deps: LocalAppDeps = {}): void {
   fs.mkdirSync(installDir, { recursive: true });
   fs.copyFileSync(product, installed);
 
-  // Copy any sidecar ONNX Runtime DLLs if present next to the built executable.
+  // Copy any sidecar ONNX Runtime / DirectML DLLs if present next to the built executable.
   const productDir = path.dirname(product);
   if (fs.existsSync(productDir)) {
     for (const entry of fs.readdirSync(productDir)) {
-      if (/^onnxruntime.*\.dll$/i.test(entry)) {
+      if (/^(onnxruntime.*|directml)\.dll$/i.test(entry)) {
         fs.copyFileSync(path.join(productDir, entry), path.join(installDir, entry));
       }
     }

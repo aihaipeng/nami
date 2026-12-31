@@ -185,6 +185,34 @@ describe('tools/local-app.ts', () => {
     });
   });
 
+  it('installWindows copies DirectML.dll and onnxruntime sidecar DLLs next to Nami.exe', () => {
+    withTempDir((tmpDir) => {
+      const product = path.join(tmpDir, 'target', 'release', 'nami.exe');
+      const installed = path.join(tmpDir, 'Programs', 'Nami', 'Nami.exe');
+      fs.mkdirSync(path.dirname(product), { recursive: true });
+      fs.writeFileSync(product, 'exe', 'utf8');
+      fs.writeFileSync(path.join(path.dirname(product), 'DirectML.dll'), 'dml', 'utf8');
+      fs.writeFileSync(path.join(path.dirname(product), 'onnxruntime.dll'), 'ort', 'utf8');
+      fs.writeFileSync(path.join(path.dirname(product), 'unrelated.dll'), 'skip', 'utf8');
+
+      main(['install'], {
+        platform: 'win32',
+        root: tmpDir,
+        product,
+        installed,
+        sleepMs: () => {},
+        spawnRaw: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+        run: () => ({ status: 0, stdout: '', stderr: '' }),
+        log: () => {},
+      });
+
+      const installDir = path.dirname(installed);
+      expect(fs.readFileSync(path.join(installDir, 'DirectML.dll'), 'utf8')).toBe('dml');
+      expect(fs.readFileSync(path.join(installDir, 'onnxruntime.dll'), 'utf8')).toBe('ort');
+      expect(fs.existsSync(path.join(installDir, 'unrelated.dll'))).toBe(false);
+    });
+  });
+
   it('repository name is lowercase and app name is preserved', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       name: string;
