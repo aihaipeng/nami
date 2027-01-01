@@ -939,9 +939,8 @@ pub fn install_windows_startup(app: &AppHandle) {
     });
     let start_hidden = std::env::args().any(|arg| arg == "--background");
     let state = app.state::<AppState>();
-    let onboarding_completed = state.onboarding_completed.load(Ordering::SeqCst);
     let has_shortcut_errors = !nami::lock_or_recover(&state.shortcut_errors).is_empty();
-    if !start_hidden && onboarding_completed && !has_shortcut_errors {
+    if !start_hidden && !has_shortcut_errors {
         let startup_app = app.clone();
         tauri::async_runtime::spawn(async move {
             let main_app = startup_app.clone();
@@ -1312,6 +1311,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 *nami::lock_or_recover(&state.staged_wallpaper) = None;
                 if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                     crate::sync_global_shortcuts(&handle);
+                    crate::commands::emit_clipboard_binding_changed(&handle);
                 }
                 if state.settings_reopen_pending.swap(false, Ordering::SeqCst) {
                     let reopen_app = handle.clone();
@@ -3413,6 +3413,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             state.settings_closing.store(false, Ordering::SeqCst);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
+                crate::commands::emit_clipboard_binding_changed(app);
             }
             if let Some(window) = app.get_window("settings") {
                 if state.settings_destroying.swap(true, Ordering::SeqCst) {

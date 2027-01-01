@@ -140,7 +140,6 @@ fn main() {
             "settings_open_support_email",
             "app_update_check",
             "app_update_install",
-            "onboarding_complete",
             "storage_open_data_dir",
             "storage_backup_and_reset",
             "permission_request",

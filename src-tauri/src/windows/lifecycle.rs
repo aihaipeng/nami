@@ -1504,6 +1504,7 @@ fn create_on_main(
             crate::shortcut_capture::set_active(&handle, false);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(&handle);
+                crate::commands::emit_clipboard_binding_changed(&handle);
             }
             platform::clear_url_cache();
             platform::release_allocator_memory();

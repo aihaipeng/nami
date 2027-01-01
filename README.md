@@ -37,7 +37,7 @@ Download the latest installer from [GitHub Releases](https://github.com/atheboro
 ### macOS (13.0+, Apple Silicon)
 
 1. Download the `.dmg` installer and drag **Nami.app** into **Applications**.
-2. Open **Nami** and follow the quick first-run setup to grant permissions as needed:
+2. Open **Nami** and grant permissions as needed in **Settings**:
    - **Accessibility** — Required for auto-paste and capturing selected text.
    - **Screen Recording** — Required only for Screenshot Translate.
    - **Full Disk Access** *(optional)* — Only needed to preview files inside protected folders (such as Mail or Messages attachments).

@@ -269,7 +269,6 @@ export interface AppSnapshot {
   showInMenuBar: boolean;
   menuBarIcon: MenuBarIcon;
   showRecentCopyInMenuBar: boolean;
-  onboardingCompleted?: boolean;
   translationEngine: TranslationEngine;
   translationPreferences: TranslationPreferences;
   appleLanguages?: CatalogLanguage[];

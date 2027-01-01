@@ -967,27 +967,6 @@ fn emit_to_all_webviews<T: serde::Serialize + Clone>(app: &AppHandle, event: &st
 }
 
 #[tauri::command]
-pub async fn onboarding_complete(window: Webview, app: AppHandle) -> Result<(), String> {
-    authorize(&window, &["settings"])?;
-    let db_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = db_app.state::<AppState>();
-        let mut db_guard = nami::lock_or_recover(&state.database);
-        if let Some(database) = db_guard.as_mut() {
-            database.preference_set("onboarding_completed", "true")?;
-        }
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|_| "storage_worker".to_owned())??;
-    app.state::<AppState>()
-        .onboarding_completed
-        .store(true, Ordering::SeqCst);
-    emit_to_all_webviews(&app, "onboarding_completed_changed", true);
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn storage_open_data_dir(window: Webview, app: AppHandle) -> Result<(), String> {
     use nami::clipboard::open_target::OpenExecution;
     authorize(&window, crate::ALL_WEBVIEWS)?;
@@ -1174,8 +1153,7 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
                 .unwrap_or(0);
             let _ = backup_corrupt_database_files(&dir, ts)?;
             let db_path = dir.join("nami.sqlite3");
-            let mut database = crate::database::HistoryDatabase::open(&db_path)?;
-            let _ = database.preference_set("onboarding_completed", "true");
+            let database = crate::database::HistoryDatabase::open(&db_path)?;
             let reset_appearance = reset_state_from_fresh_database(&state, &database)?;
             let read_database = crate::database::HistoryDatabase::open_read_only(&db_path).ok();
             if let Some(ro) = read_database.as_ref() {
@@ -1184,7 +1162,6 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
             *nami::lock_or_recover(&state.database) = Some(database);
             *nami::lock_or_recover(&state.read_database) = read_database;
             *nami::lock_or_recover(&state.storage_error) = None;
-            state.onboarding_completed.store(true, Ordering::SeqCst);
             state.verified_image_cache.clear();
             crate::media::clear_runtime_media_caches();
             crate::clipboard_text::clear_image_text_cache();
@@ -1213,7 +1190,6 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
         windows::sync_settings_title(&app);
         emit_to_all_webviews(&app, "storage_error", Option::<String>::None);
         emit_to_all_webviews(&app, "clipboard_capture_changed", capture_enabled);
-        emit_to_all_webviews(&app, "onboarding_completed_changed", true);
         emit_to_all_webviews(
             &app,
             "bookmark_groups_changed",

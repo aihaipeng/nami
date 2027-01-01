@@ -977,8 +977,8 @@ describe('Settings', () => {
       expect(aboutPage.dataset.entering).toBe('true');
       expect(getComputedStyle(aboutPage).display).toBe('flex');
       const aboutMain = document.querySelector<HTMLElement>('.settings-about-main')!;
-      expect(getComputedStyle(aboutMain).justifyContent).toBe('flex-start');
-      expect(getComputedStyle(aboutMain).paddingTop).toBe('8px');
+      expect(getComputedStyle(aboutMain).display).toBe('flex');
+      expect(getComputedStyle(aboutMain).rowGap).toBe('10px');
       expect(getComputedStyle(aboutPage).animationName).toBe('settings-page-enter');
       const aboutContent = document.querySelector<HTMLElement>('.settings-content')!;
       expect(aboutContent.dataset.resizing).toBe('true');
@@ -1474,23 +1474,30 @@ describe('Settings', () => {
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
       const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo')!;
       expect(getComputedStyle(aboutLogo).display).toBe('block');
-      expect(getComputedStyle(aboutLogo).width).toBe('178px');
+      expect(getComputedStyle(aboutLogo).width).toBe('104px');
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(240, 240, 242)');
+      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-about-glow')!).backgroundImage).toContain('radial-gradient');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(22, 23, 26)');
       document.documentElement.dataset.appearance = 'dark';
       const aboutVersion = document.querySelector<HTMLElement>('.settings-about-ver-line')!;
-      expect(getComputedStyle(aboutVersion).color).toBe('rgba(255, 255, 255, 0.8)');
+      expect(getComputedStyle(aboutVersion).color).toBe('rgb(110, 110, 117)');
+      const aboutActions = document.querySelector<HTMLElement>('.settings-about-actions')!;
+      expect(getComputedStyle(aboutActions).display).toBe('grid');
+      expect(getComputedStyle(aboutActions).gridTemplateColumns).toBe('repeat(3, minmax(0px, 1fr))');
+      expect(document.querySelectorAll('.settings-about-link')).toHaveLength(3);
       const aboutLink = document.querySelector<HTMLButtonElement>('.settings-about-link')!;
-      expect(getComputedStyle(aboutLink).color).toBe('rgb(76, 162, 255)');
-      aboutLink.setAttribute('data-hovered', 'true');
-      expect(getComputedStyle(aboutLink).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(getComputedStyle(aboutLink).flexDirection).toBe('column');
+      expect(getComputedStyle(aboutLink).color).toBe('rgb(152, 152, 159)');
+      expect(getComputedStyle(aboutLink).minHeight).toBe('54px');
       expect(getComputedStyle(aboutLink).textDecorationLine).toBe('none');
+      aboutLink.setAttribute('data-hovered', 'true');
+      expect(getComputedStyle(aboutLink).backgroundColor).toBe('rgba(255, 255, 255, 0.055)');
       aboutLink.removeAttribute('data-hovered');
+      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-about-update-area')!).display).toBe('flex');
       const updateBtn = document.querySelector<HTMLButtonElement>('.settings-about-update-btn')!;
-      expect(getComputedStyle(updateBtn).height).toBe('27px');
-      expect(getComputedStyle(updateBtn).borderTopWidth).toBe('0px');
-      expect(getComputedStyle(updateBtn).backgroundColor).toBe('rgb(50, 50, 54)');
+      expect(getComputedStyle(updateBtn).height).toBe('25px');
+      expect(getComputedStyle(updateBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
       const copyrightEl = document.querySelector<HTMLElement>('.settings-about-copyright')!;
       expect(getComputedStyle(copyrightEl).marginTop).toBe('auto');
 
@@ -1964,119 +1971,6 @@ describe('Settings', () => {
     }
   });
 
-  it('shows 3-step first-run onboarding with live shortcut conflict setup, permissions, and Windows tray guidance', async () => {
-    bridge.snapshot.onboardingCompleted = false;
-    bridge.snapshot.accessibility = false;
-    bridge.snapshot.screenRecording = false;
-    bridge.snapshot.launchAtLogin = false;
-    bridge.snapshot.shortcutErrors = ['Alt+KeyA'];
-    const style = document.createElement('style');
-    style.textContent = SETTINGS_CSS;
-    document.head.appendChild(style);
-    try {
-      const view = await mount('settings');
-      const fallback = bridge.invoke.getMockImplementation();
-      bridge.invoke.mockImplementation((name: string, args?: unknown) => {
-        if (name === 'onboarding_complete') return Promise.resolve(undefined);
-        return fallback ? fallback(name, args) : Promise.resolve(undefined);
-      });
-
-      // Step 1: Welcome & core feature overview + conflict dot on Shortcuts step pill.
-      expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
-      expect(screen.getByText('18 Smart Previews')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy();
-      expect(screen.queryByRole('navigation', { name: 'Settings' })).toBeNull();
-      expect(document.querySelector('.onboarding-step-dot')).not.toBeNull();
-      await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 560 }));
-      expect(document.querySelector('.settings-content > .settings-page .onboarding-view')).toBeTruthy();
-
-      // Language toggle works on Step 1.
-      fireEvent.click(screen.getByRole('button', { name: 'Language' }));
-      await waitFor(() => expect(calls('locale_set')).toHaveLength(1));
-      await emit('locale_changed', 'en');
-
-      // Step 2: Live editable shortcuts + per-row conflict indicator.
-      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-      expect(screen.getByRole('heading', { name: 'Set Up Core Shortcuts' })).toBeTruthy();
-      expect(screen.getByRole('alert')).toBeTruthy();
-      const screenshotRow = document.querySelector<HTMLElement>('[data-setting-key="onboarding.shortcuts.screenshotTranslation"]')!;
-      expect(screenshotRow.querySelector('.settings-recorder-wrap')?.getAttribute('data-conflict')).toBe('true');
-      expect(within(screenshotRow).getByText(/Registration failed/i)).toBeTruthy();
-
-      // Re-record conflicting shortcut right inside Onboarding -> conflict clears and green ready bar appears.
-      fireEvent.click(within(screenshotRow).getByRole('button', { name: /^Screenshot Translate shortcut:/i }));
-      fireEvent.keyDown(window, { code: 'KeyS', key: 's', altKey: true, shiftKey: true });
-      await waitFor(() => expect(calls('translation_shortcut_set')).toHaveLength(1));
-      await emit('clipboard_binding_changed', {
-        binding: bridge.snapshot.clipboardBinding,
-        enabled: true,
-        shortcutErrors: [],
-      });
-      await waitFor(() => expect(screen.getByText('All global shortcuts are registered and ready')).toBeTruthy());
-      expect(document.querySelector('.onboarding-step-dot')).toBeNull();
-
-      // Step 3: macOS Accessibility + Screen Recording permissions + Launch at Login.
-      fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-      expect(screen.getByRole('heading', { name: 'System & Startup' })).toBeTruthy();
-      const launchToggle = screen.getByRole<HTMLInputElement>('switch', { name: /Launch at Login/i });
-      expect(launchToggle.className).toBe('settings-checkbox');
-      const descEl = screen.getByText('Required for auto-paste and capturing selected text');
-      expect(getComputedStyle(descEl.parentElement!).whiteSpace).toBe('normal');
-
-      const authButtons = screen.getAllByRole('button', { name: 'Authorize' });
-      expect(authButtons).toHaveLength(2);
-      const accessDescId = authButtons[0].getAttribute('aria-describedby');
-      const screenDescId = authButtons[1].getAttribute('aria-describedby');
-      expect(document.getElementById(accessDescId!)?.textContent).toBe('Accessibility');
-      expect(document.getElementById(screenDescId!)?.textContent).toBe('Screen Recording');
-
-      fireEvent.click(authButtons[0]);
-      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'accessibility' }));
-      fireEvent.click(authButtons[1]);
-      await waitFor(() => expect(calls('permission_request').at(-1)?.[1]).toEqual({ permission: 'screenRecording' }));
-      fireEvent.click(launchToggle);
-      await waitFor(() => expect(calls('launch_at_login_set')).toHaveLength(1));
-
-      // Complete onboarding via Open Settings -> reveals Settings tabbar.
-      fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
-      await waitFor(() => expect(calls('onboarding_complete')).toHaveLength(1));
-      await emit('onboarding_completed_changed', true);
-      await waitFor(() => expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy());
-      view.unmount();
-
-      // Windows onboarding hides macOS permissions, shows System Tray guidance on Step 3, sizes to 480px, and renders overlay scrollbar.
-      bridge.snapshot.onboardingCompleted = false;
-      bridge.snapshot.shortcutErrors = [];
-      bridge.snapshot.capabilities = {
-        ...bridge.snapshot.capabilities,
-        platform: 'windows',
-        nativeChrome: false,
-        nativeMaterial: false,
-        accessibilityPermission: false,
-        screenRecordingPermission: false,
-      };
-      const winView = await mount('settings');
-      await waitFor(() => expect(calls('settings_ready').at(-1)?.[1]).toEqual({ height: 480 }));
-      const onboardingContent = document.querySelector<HTMLElement>('.settings-content')!;
-      Object.defineProperties(onboardingContent, {
-        clientHeight: { configurable: true, value: 360 },
-        scrollHeight: { configurable: true, value: 520 },
-      });
-      fireEvent.wheel(onboardingContent, { deltaY: 40 });
-      expect(await screen.findByRole('scrollbar', { name: 'Scroll Welcome to Nami' })).toBeTruthy();
-
-      fireEvent.click(screen.getByRole('button', { name: /Setup/i }));
-      expect(screen.queryByText('Accessibility')).toBeNull();
-      expect(screen.queryByText('Screen Recording')).toBeNull();
-      expect(screen.getByText('System Tray Access')).toBeTruthy();
-      fireEvent.click(screen.getByRole('button', { name: 'Get Started' }));
-      await waitFor(() => expect(calls('onboarding_complete')).toHaveLength(2));
-      winView.unmount();
-    } finally {
-      style.remove();
-    }
-  });
-
   it('handles available update banners for macOS download and Windows auto-install, plus stale tab-switch guard', async () => {
     const fallback = bridge.invoke.getMockImplementation();
     // 1. macOS available update opens GitHub Releases without Homebrew hint.
@@ -2212,36 +2106,5 @@ describe('Settings', () => {
     bridge.snapshot.storageError = null;
     await emit('storage_error', null);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-  });
-
-  it('bypasses unfinished onboarding on initialSettingsPage deep link and live settings_page_requested with revealKey', async () => {
-    // 1. Opening Settings via an explicit initialSettingsPage deep link skips onboarding directly.
-    bridge.snapshot.onboardingCompleted = false;
-    bridge.snapshot.initialSettingsPage = 'storage';
-    const directView = await mount('settings');
-    expect(screen.queryByRole('heading', { name: 'Welcome to Nami' })).toBeNull();
-    expect(screen.getByRole('navigation', { name: 'Settings' })).toBeTruthy();
-    expect(screen.getByRole('heading', { level: 1, name: 'Storage' })).toBeTruthy();
-    directView.unmount();
-
-    // 2. Receiving settings_page_requested while onboarding is open switches out and invokes revealSettingKey on mounted DOM.
-    bridge.snapshot.onboardingCompleted = false;
-    bridge.snapshot.initialSettingsPage = undefined;
-    const scrolledKeys: string[] = [];
-    const scrollSpy = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
-      if (this.dataset.settingKey) scrolledKeys.push(this.dataset.settingKey);
-    });
-    try {
-      const liveView = await mount('settings');
-      expect(screen.getByRole('heading', { name: 'Welcome to Nami' })).toBeTruthy();
-
-      await emit('settings_page_requested', 'permissions');
-      await waitFor(() => expect(screen.getByRole('heading', { level: 1, name: 'General' })).toBeTruthy());
-      expect(screen.queryByRole('heading', { name: 'Welcome to Nami' })).toBeNull();
-      expect(scrolledKeys).toContain('system.accessibility');
-      liveView.unmount();
-    } finally {
-      scrollSpy.mockRestore();
-    }
   });
 });

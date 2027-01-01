@@ -95,7 +95,7 @@ pub(super) async fn stage_global_shortcuts(
     .await?
 }
 
-pub(super) fn emit_clipboard_binding_changed(app: &AppHandle) {
+pub(crate) fn emit_clipboard_binding_changed(app: &AppHandle) {
     let state = app.state::<AppState>();
     let clipboard = nami::lock_or_recover(&state.clipboard_shortcut).clone();
     let _ = app.emit(
@@ -416,6 +416,9 @@ pub async fn translation_shortcut_capture(
             .shortcuts_suspended
             .store(active, Ordering::SeqCst);
         crate::sync_global_shortcuts(&app);
+        if !active {
+            emit_clipboard_binding_changed(&app);
+        }
         Ok(())
     })
     .await?
@@ -433,6 +436,7 @@ pub(crate) async fn set_shortcuts_disabled(
             .shortcuts_disabled
             .store(next, Ordering::SeqCst);
         crate::sync_global_shortcuts(&app);
+        emit_clipboard_binding_changed(&app);
         for label in crate::ALL_WEBVIEWS {
             if let Some(view) = app.get_webview(label) {
                 let _ = view.emit("shortcuts_disabled_changed", next);

@@ -1173,6 +1173,7 @@ pub fn hide(app: &AppHandle, region: &str) -> Result<(), String> {
             crate::shortcut_capture::set_active(app, false);
             if state.shortcuts_suspended.swap(false, Ordering::SeqCst) {
                 crate::sync_global_shortcuts(app);
+                crate::commands::emit_clipboard_binding_changed(app);
             }
             if let Some(window) = app.get_window("settings") {
                 if state.settings_destroying.swap(true, Ordering::SeqCst) {

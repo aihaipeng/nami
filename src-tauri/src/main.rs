@@ -314,7 +314,6 @@ pub struct AppState {
     show_in_menu_bar: AtomicBool,
     menu_bar_icon: Mutex<model::MenuBarIcon>,
     show_recent_copy_in_menu_bar: AtomicBool,
-    onboarding_completed: AtomicBool,
     tray_title_generation: AtomicU64,
     appearance: Mutex<model::AppearanceMode>,
     theme: Mutex<nami::theme::ThemeId>,
@@ -585,7 +584,6 @@ impl Default for AppState {
             show_in_menu_bar: AtomicBool::new(initial_menu_bar_icon.is_visible()),
             menu_bar_icon: Mutex::new(initial_menu_bar_icon),
             show_recent_copy_in_menu_bar: AtomicBool::new(false),
-            onboarding_completed: AtomicBool::new(true),
             tray_title_generation: AtomicU64::new(0),
             appearance: Mutex::new(model::AppearanceMode::default()),
             theme: Mutex::new(nami::theme::ThemeId::default()),
@@ -686,17 +684,6 @@ pub(crate) fn resolve_initial_menu_bar_icon(stored: Option<&str>) -> model::Menu
     }
 }
 
-pub(crate) fn resolve_onboarding_completed(
-    prefs: &std::collections::HashMap<String, String>,
-    total_records: usize,
-) -> bool {
-    if let Some(stored) = prefs.get("onboarding_completed").map(String::as_str) {
-        return stored == "true";
-    }
-    // Existing users upgrading with saved preferences or history skip the first-run guide.
-    !prefs.is_empty() || total_records > 0
-}
-
 pub(crate) fn load_clipboard_binding(
     stored: Option<&str>,
     translation: &shortcuts::TranslationShortcuts,
@@ -782,7 +769,9 @@ pub(crate) fn sync_global_shortcuts(app: &tauri::AppHandle) {
             failures.push(shortcut.to_string());
         }
     }
-    *nami::lock_or_recover(&state.shortcut_errors) = failures;
+    if !suspended {
+        *nami::lock_or_recover(&state.shortcut_errors) = failures;
+    }
     *nami::lock_or_recover(&state.registered_shortcuts) = desired;
     tray_menu::sync(app);
 }
@@ -1233,7 +1222,6 @@ fn main() {
             commands::settings_open_support_email,
             commands::app_update_check,
             commands::app_update_install,
-            commands::onboarding_complete,
             commands::storage_open_data_dir,
             commands::storage_backup_and_reset,
             commands::permission_request,
@@ -1320,7 +1308,7 @@ fn main() {
                         .map_err(|_| "storage_unavailable")?;
                 }
                 let db_path = directory.join("nami.sqlite3");
-                let mut database = database::HistoryDatabase::open(&db_path)?;
+                let database = database::HistoryDatabase::open(&db_path)?;
                 let read_database = database::HistoryDatabase::open_read_only(&db_path).ok();
                 let total_records = database.clipboard_total_records();
                 if let Some(ro) = read_database.as_ref() {
@@ -1330,10 +1318,6 @@ fn main() {
                 let pref = |key: &str| prefs.get(key).map(String::as_str);
                 let ui_locale = parse_ui_locale(pref("ui_locale"));
                 let menu_bar_icon = resolve_initial_menu_bar_icon(pref("show_in_menu_bar"));
-                let onboarding_completed = resolve_onboarding_completed(&prefs, total_records);
-                if onboarding_completed && !prefs.contains_key("onboarding_completed") {
-                    let _ = database.preference_set("onboarding_completed", "true");
-                }
                 let show_recent_copy_in_menu_bar =
                     parse_show_recent_copy_in_menu_bar(pref("show_recent_copy_in_menu_bar"));
                 let initial_recent_copy_title = if platform::capabilities().menu_bar_recent_copy
@@ -1403,14 +1387,12 @@ fn main() {
                     clipboard_shortcut,
                     clipboard_options,
                     bookmark_groups,
-                    onboarding_completed,
                 ))
             })
             .join()
             .map_err(|_| "storage_worker".to_owned())
             .and_then(|loaded| loaded);
             let mut startup_recent_copy_title: Option<String> = None;
-            let mut should_show_onboarding = false;
             match loaded {
                 Ok((
                     database,
@@ -1430,14 +1412,9 @@ fn main() {
                     clipboard_shortcut,
                     clipboard_options,
                     bookmark_groups,
-                    onboarding_completed,
                 )) => {
                     startup_recent_copy_title = initial_recent_copy_title;
-                    should_show_onboarding = !onboarding_completed;
                     let state = app.state::<AppState>();
-                    state
-                        .onboarding_completed
-                        .store(onboarding_completed, Ordering::SeqCst);
                     *nami::lock_or_recover(&state.locale) = ui_locale;
                     let effective_icon =
                         if platform::capabilities().menu_bar_toggle || menu_bar_icon.is_visible() {
@@ -1707,36 +1684,26 @@ fn main() {
             windows::install_windows_startup(app.handle());
             let startup_shortcut_errors =
                 !nami::lock_or_recover(&app.state::<AppState>().shortcut_errors).is_empty();
-            let startup_settings_page = if should_show_onboarding {
-                Some(None)
-            } else if startup_shortcut_errors {
-                Some(Some("shortcuts"))
-            } else {
-                None
-            };
-            if let Some(page) = startup_settings_page {
-                if !cfg!(feature = "ui-tests")
-                    && !cfg!(feature = "portable-ui")
-                    && !std::env::args().any(|arg| arg == "--background")
-                {
-                    let startup_app = app.handle().clone();
-                    #[cfg(target_os = "macos")]
-                    platform::defer_on_main(move || {
-                        if let Err(code) = records_runtime::open_settings_page(&startup_app, page) {
-                            eprintln!("Nami startup settings: {code}");
-                        }
+            if startup_shortcut_errors
+                && !cfg!(feature = "ui-tests")
+                && !cfg!(feature = "portable-ui")
+                && !std::env::args().any(|arg| arg == "--background")
+            {
+                let startup_app = app.handle().clone();
+                let open_startup_settings = move |app: &tauri::AppHandle| {
+                    if let Err(code) = records_runtime::open_settings_page(app, Some("shortcuts")) {
+                        eprintln!("Nami startup settings: {code}");
+                    }
+                };
+                #[cfg(target_os = "macos")]
+                platform::defer_on_main(move || open_startup_settings(&startup_app));
+                #[cfg(not(target_os = "macos"))]
+                tauri::async_runtime::spawn(async move {
+                    let main_app = startup_app.clone();
+                    let _ = startup_app.run_on_main_thread(move || {
+                        open_startup_settings(&main_app);
                     });
-                    #[cfg(not(target_os = "macos"))]
-                    tauri::async_runtime::spawn(async move {
-                        let main_app = startup_app.clone();
-                        let _ = startup_app.run_on_main_thread(move || {
-                            if let Err(code) = records_runtime::open_settings_page(&main_app, page)
-                            {
-                                eprintln!("Nami startup settings: {code}");
-                            }
-                        });
-                    });
-                }
+                });
             }
             let trim_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -2104,10 +2071,7 @@ mod shortcut_tests {
     }
 
     #[test]
-    fn onboarding_and_initial_menu_bar_defaults_match_fresh_and_upgrading_installs() {
-        let empty = std::collections::HashMap::new();
-        assert!(!resolve_onboarding_completed(&empty, 0));
-        assert!(resolve_onboarding_completed(&empty, 1));
+    fn initial_menu_bar_defaults_match_fresh_and_upgrading_installs() {
         assert_eq!(
             resolve_initial_menu_bar_icon(None),
             model::MenuBarIcon::Default
@@ -2120,15 +2084,6 @@ mod shortcut_tests {
             resolve_initial_menu_bar_icon(Some("false")),
             model::MenuBarIcon::Hidden
         );
-
-        let mut existing = std::collections::HashMap::new();
-        existing.insert("ui_locale".into(), "zh-CN".into());
-        assert!(resolve_onboarding_completed(&existing, 0));
-
-        existing.insert("onboarding_completed".into(), "false".into());
-        assert!(!resolve_onboarding_completed(&existing, 10));
-        existing.insert("onboarding_completed".into(), "true".into());
-        assert!(resolve_onboarding_completed(&existing, 0));
     }
 
     #[test]
