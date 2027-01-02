@@ -5,6 +5,7 @@ import { translationFallbackChain } from './translationServices';
 export const TRANSLATION_STRATEGY_VERSION = 1;
 export const TRANSLATION_VARIANT_CACHE_MAX_ENTRIES = 16;
 export const TRANSLATION_VARIANT_CACHE_MAX_BYTES = 256 * 1024;
+export const TRANSLATION_VARIANT_CACHE_TTL_MS = 15 * 60 * 1000;
 const VARIANT_METADATA_BYTES = 128;
 
 export interface CachedTranslationVariant {
@@ -95,6 +96,7 @@ interface StoredVariant {
   scope?: string;
   value: CachedTranslationVariant;
   bytes: number;
+  expiresAt: number;
 }
 
 /**
@@ -106,13 +108,16 @@ export class TranslationVariantCache {
   private totalBytes = 0;
   readonly maxEntries: number;
   readonly maxBytes: number;
+  readonly ttlMs: number;
 
   constructor(
     maxEntries = TRANSLATION_VARIANT_CACHE_MAX_ENTRIES,
     maxBytes = TRANSLATION_VARIANT_CACHE_MAX_BYTES,
+    ttlMs = TRANSLATION_VARIANT_CACHE_TTL_MS,
   ) {
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
+    this.ttlMs = ttlMs;
   }
 
   get size(): number {
@@ -129,19 +134,26 @@ export class TranslationVariantCache {
     target: string,
     text: string,
     scope?: string,
+    now = Date.now(),
   ): CachedTranslationVariant | undefined {
     const key = variantCacheKey(engine, source, target, text, scope);
     const existing = this.entries.get(key);
     if (!existing) return undefined;
+    if (existing.expiresAt <= now) {
+      this.entries.delete(key);
+      this.totalBytes -= existing.bytes;
+      return undefined;
+    }
     this.entries.delete(key);
     this.entries.set(key, existing);
     return existing.value;
   }
 
-  private writeKey(key: string, value: CachedTranslationVariant, scope?: string): boolean {
-    if (this.maxEntries <= 0 || this.maxBytes <= 0) return false;
+  private writeKey(key: string, value: CachedTranslationVariant, scope?: string, now = Date.now()): boolean {
+    if (this.maxEntries <= 0 || this.maxBytes <= 0 || this.ttlMs <= 0) return false;
     const bytes = estimateTranslationVariantBytes(key, value);
     if (bytes > this.maxBytes) return false;
+    this.pruneExpired(now);
     const previous = this.entries.get(key);
     if (previous) {
       this.totalBytes -= previous.bytes;
@@ -154,7 +166,7 @@ export class TranslationVariantCache {
       this.entries.delete(oldestKey);
       if (oldest) this.totalBytes -= oldest.bytes;
     }
-    this.entries.set(key, { scope, value, bytes });
+    this.entries.set(key, { scope, value, bytes, expiresAt: now + this.ttlMs });
     this.totalBytes += bytes;
     return true;
   }
@@ -165,13 +177,25 @@ export class TranslationVariantCache {
     text: string,
     entry: CachedTranslationVariant,
     scope?: string,
+    now = Date.now(),
   ): void {
     if (!entry.translatedText) return;
-    this.writeKey(variantCacheKey(entry.actualEngine, requestedSource, target, text, scope), entry, scope);
+    this.writeKey(variantCacheKey(entry.actualEngine, requestedSource, target, text, scope), entry, scope, now);
     const concrete = concreteSourceLanguage(requestedSource, entry.resolvedSource);
     if (concrete) {
-      this.writeKey(variantCacheKey(entry.actualEngine, concrete, target, text, scope), entry, scope);
+      this.writeKey(variantCacheKey(entry.actualEngine, concrete, target, text, scope), entry, scope, now);
     }
+  }
+
+  pruneExpired(now = Date.now()): number {
+    let removed = 0;
+    for (const [key, stored] of this.entries) {
+      if (stored.expiresAt > now) continue;
+      this.entries.delete(key);
+      this.totalBytes -= stored.bytes;
+      removed += 1;
+    }
+    return removed;
   }
 
   trimToBytes(maxAllowedBytes: number): void {

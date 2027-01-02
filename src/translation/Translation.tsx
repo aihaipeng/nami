@@ -525,6 +525,11 @@ export function Translation({ t, snapshot, command, native, activity }: ViewProp
       setActiveItem(firstVisibleResultItem(resultOrderRef.current, false));
     }
     wasStandaloneVisible.current = standaloneVisible;
+    if (!standaloneVisible) return;
+    const pruneTimer = window.setInterval(() => {
+      sessionCache.current.pruneExpired();
+    }, 5 * 60 * 1000);
+    return () => { window.clearInterval(pruneTimer); };
   }, [standaloneVisible]);
 
   useEffect(() => {

@@ -5,6 +5,7 @@ import { evictDetailLinkPreviewCacheByRecordId } from './linkPreview';
 import type { DetailTextAnalysis } from './smartDetail';
 
 export const MAX_PALETTE_CACHE_ENTRIES = 256;
+export const DETAIL_TRANSIENT_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_DETAIL_CACHE_ENTRIES = 6;
 const MAX_DETAIL_CACHE_BYTES = 512 * 1024;
 const MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES = 4;
@@ -26,6 +27,7 @@ interface FileTextPreviewCacheEntry {
   isCode: boolean;
   truncated: boolean;
   bytes: number;
+  expiresAt: number;
 }
 
 interface SmartTabCacheEntry {
@@ -34,6 +36,7 @@ interface SmartTabCacheEntry {
   rawText: string;
   value: unknown;
   bytes: number;
+  expiresAt: number;
 }
 
 interface DetailAnalysisCacheEntry {
@@ -41,6 +44,7 @@ interface DetailAnalysisCacheEntry {
   rawText: string;
   value: DetailTextAnalysis;
   bytes: number;
+  expiresAt: number;
 }
 
 function estimateDetailAnalysisBytes(rawText: string, value: DetailTextAnalysis): number {
@@ -98,7 +102,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
   onInvalidateRecordRef.current = onInvalidateRecord;
 
   const paletteRecord = useRef<string | null>(null);
-  const detailCacheRef = useRef(new Map<string, { record: ClipboardDetailData; bytes: number }>());
+  const detailCacheRef = useRef(new Map<string, { record: ClipboardDetailData; bytes: number; expiresAt: number }>());
   const detailCacheBytesRef = useRef(0);
   const fileTextPreviewCacheRef = useRef(new Map<string, FileTextPreviewCacheEntry>());
   const fileTextPreviewCacheBytesRef = useRef(0);
@@ -113,11 +117,16 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     fileTextPreviewCacheBytesRef.current = 0;
   };
 
-  const getFileTextPreviewCache = (key: string) => {
+  const getFileTextPreviewCache = (key: string, now = Date.now()) => {
     const cache = fileTextPreviewCacheRef.current;
     const entry = cache.get(key);
     if (!entry) return undefined;
     cache.delete(key);
+    if (entry.expiresAt <= now) {
+      fileTextPreviewCacheBytesRef.current = Math.max(0, fileTextPreviewCacheBytesRef.current - entry.bytes);
+      return undefined;
+    }
+    entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
     cache.set(key, entry);
     return entry;
   };
@@ -131,7 +140,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     }
   };
 
-  const putFileTextPreviewCache = (key: string, text: string, isCode: boolean, truncated: boolean) => {
+  const putFileTextPreviewCache = (key: string, text: string, isCode: boolean, truncated: boolean, now = Date.now()) => {
     const cache = fileTextPreviewCacheRef.current;
     const existing = cache.get(key);
     if (existing) {
@@ -140,7 +149,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     }
     const bytes = text.length * 2;
     if (bytes > MAX_FILE_TEXT_PREVIEW_CACHE_BYTES) return;
-    cache.set(key, { text, isCode, truncated, bytes });
+    cache.set(key, { text, isCode, truncated, bytes, expiresAt: now + DETAIL_TRANSIENT_CACHE_TTL_MS });
     fileTextPreviewCacheBytesRef.current += bytes;
     while (cache.size > MAX_FILE_TEXT_PREVIEW_CACHE_ENTRIES || fileTextPreviewCacheBytesRef.current > MAX_FILE_TEXT_PREVIEW_CACHE_BYTES) {
       const oldest = cache.keys().next().value;
@@ -174,12 +183,14 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     configKey: string,
     rawText: string,
     compute: () => DetailTextAnalysis,
+    now = Date.now(),
   ): DetailTextAnalysis => {
     const cache = detailAnalysisCacheRef.current;
     const existing = cache.get(recordId);
     if (existing) {
-      if (existing.configKey === configKey && existing.rawText === rawText) {
+      if (existing.expiresAt > now && existing.configKey === configKey && existing.rawText === rawText) {
         cache.delete(recordId);
+        existing.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
         cache.set(recordId, existing);
         return existing.value;
       }
@@ -188,7 +199,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     const value = compute();
     const bytes = estimateDetailAnalysisBytes(rawText, value);
     if (bytes <= MAX_DETAIL_ANALYSIS_CACHE_BYTES) {
-      cache.set(recordId, { configKey, rawText, value, bytes });
+      cache.set(recordId, { configKey, rawText, value, bytes, expiresAt: now + DETAIL_TRANSIENT_CACHE_TTL_MS });
       detailAnalysisCacheBytesRef.current += bytes;
       while (cache.size > MAX_DETAIL_ANALYSIS_CACHE_ENTRIES || detailAnalysisCacheBytesRef.current > MAX_DETAIL_ANALYSIS_CACHE_BYTES) {
         const oldest = cache.keys().next().value;
@@ -236,13 +247,15 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     tabKey: string,
     rawText: string,
     compute: () => T,
+    now = Date.now(),
   ): T => {
     const cache = smartTabCacheRef.current;
     const key = `${recordId}:${tabKey}`;
     const existing = cache.get(key);
     if (existing) {
-      if (existing.rawText === rawText) {
+      if (existing.expiresAt > now && existing.rawText === rawText) {
         cache.delete(key);
+        existing.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
         cache.set(key, existing);
         return existing.value as T;
       }
@@ -251,7 +264,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     const value = compute();
     const bytes = estimateSmartTabValueBytes(value) + rawText.length * 2;
     if (bytes <= MAX_SMART_TAB_CACHE_BYTES) {
-      cache.set(key, { recordId, tabKey, rawText, value, bytes });
+      cache.set(key, { recordId, tabKey, rawText, value, bytes, expiresAt: now + DETAIL_TRANSIENT_CACHE_TTL_MS });
       smartTabCacheBytesRef.current += bytes;
       while (cache.size > MAX_SMART_TAB_CACHE_ENTRIES || smartTabCacheBytesRef.current > MAX_SMART_TAB_CACHE_BYTES) {
         const oldest = cache.keys().next().value;
@@ -287,11 +300,16 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     detailCacheBytesRef.current = 0;
   };
 
-  const detailCacheGet = (recordId: string) => {
+  const detailCacheGet = (recordId: string, now = Date.now()) => {
     const cache = detailCacheRef.current;
     const entry = cache.get(recordId);
     if (!entry) return undefined;
     cache.delete(recordId);
+    if (entry.expiresAt <= now) {
+      detailCacheBytesRef.current = Math.max(0, detailCacheBytesRef.current - entry.bytes);
+      return undefined;
+    }
+    entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
     cache.set(recordId, entry);
     return entry.record;
   };
@@ -303,12 +321,12 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     detailCacheBytesRef.current = Math.max(0, detailCacheBytesRef.current - existing.bytes);
   };
 
-  const cachePut = (record: ClipboardDetailData) => {
+  const cachePut = (record: ClipboardDetailData, now = Date.now()) => {
     const cache = detailCacheRef.current;
     deleteDetailCache(record.id);
     const bytes = estimateDetailCacheBytes(record);
     if (bytes > MAX_DETAIL_CACHE_BYTES) return;
-    cache.set(record.id, { record, bytes });
+    cache.set(record.id, { record, bytes, expiresAt: now + DETAIL_TRANSIENT_CACHE_TTL_MS });
     detailCacheBytesRef.current += bytes;
     while (cache.size > MAX_DETAIL_CACHE_ENTRIES || detailCacheBytesRef.current > MAX_DETAIL_CACHE_BYTES) {
       const oldest = cache.keys().next().value;
@@ -332,6 +350,53 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     }
     evictDetailLinkPreviewCacheByRecordId(recordId);
     onInvalidateRecordRef.current?.(recordId);
+  };
+
+  const pruneExpiredTransientCaches = (activeRecordId?: string | null, now = Date.now()): number => {
+    let removed = 0;
+    const activePrefix = activeRecordId ? `${activeRecordId}:` : null;
+    for (const [id, entry] of detailCacheRef.current) {
+      if (id === activeRecordId) {
+        entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
+        continue;
+      }
+      if (entry.expiresAt <= now) {
+        deleteDetailCache(id);
+        removed += 1;
+      }
+    }
+    for (const [key, entry] of fileTextPreviewCacheRef.current) {
+      if (activePrefix && key.startsWith(activePrefix)) {
+        entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
+        continue;
+      }
+      if (entry.expiresAt <= now) {
+        fileTextPreviewCacheRef.current.delete(key);
+        fileTextPreviewCacheBytesRef.current = Math.max(0, fileTextPreviewCacheBytesRef.current - entry.bytes);
+        removed += 1;
+      }
+    }
+    for (const [key, entry] of smartTabCacheRef.current) {
+      if (entry.recordId === activeRecordId) {
+        entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
+        continue;
+      }
+      if (entry.expiresAt <= now) {
+        deleteSmartTabCacheEntry(key);
+        removed += 1;
+      }
+    }
+    for (const [id, entry] of detailAnalysisCacheRef.current) {
+      if (id === activeRecordId) {
+        entry.expiresAt = now + DETAIL_TRANSIENT_CACHE_TTL_MS;
+        continue;
+      }
+      if (entry.expiresAt <= now) {
+        deleteDetailAnalysisCacheEntry(id);
+        removed += 1;
+      }
+    }
+    return removed;
   };
 
   const clearTransientDetailCaches = () => {
@@ -365,6 +430,7 @@ export function useDetailRecordCaches(onInvalidateRecord?: (recordId: string) =>
     deleteDetailCache,
     cachePut,
     invalidateRecordCaches,
+    pruneExpiredTransientCaches,
     clearTransientDetailCaches,
     clearAllDetailCaches,
   };

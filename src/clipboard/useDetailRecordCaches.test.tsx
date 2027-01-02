@@ -4,10 +4,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SMART_VIEWS, resolveSmartViews, smartViewsSignature } from '../shared/smartViews';
 import { analyzeDetailText } from './smartDetail';
 import {
+  DETAIL_TRANSIENT_CACHE_TTL_MS,
   MAX_DETAIL_ANALYSIS_CACHE_BYTES,
   MAX_DETAIL_ANALYSIS_CACHE_ENTRIES,
   useDetailRecordCaches,
 } from './useDetailRecordCaches';
+import {
+  clearDetailLinkPreviewCache,
+  getCachedDetailLinkPreview,
+  pruneExpiredLinkPreviewCaches,
+  putCachedDetailLinkPreview,
+  resetFaviconSessionCache,
+} from './linkPreview';
 
 describe('useDetailRecordCaches detail analysis cache', () => {
   it('reuses cached analysis across record switches and invalidates on text/config change or clear', () => {
@@ -119,5 +127,76 @@ describe('useDetailRecordCaches detail analysis cache', () => {
     expect(toggledJson).not.toBe(sigBase);
     expect(toggledGroup).not.toBe(sigBase);
     expect(toggledJson).not.toBe(toggledGroup);
+  });
+
+  it('expires inactive transient detail caches on TTL while refreshing active recordId', () => {
+    const { result } = renderHook(() => useDetailRecordCaches());
+    const t0 = 5_000_000;
+    result.current.cachePut({
+      id: 'rec-active',
+      kind: 'text',
+      text: 'active text',
+      date: '2027-01-02T00:00:00Z',
+      title: '',
+      isFavorite: false,
+      isPinned: false,
+      width: null,
+      height: null,
+      size: null,
+      characterCount: 11,
+      files: [],
+    }, t0);
+    result.current.cachePut({
+      id: 'rec-stale',
+      kind: 'text',
+      text: 'stale text',
+      date: '2027-01-02T00:00:00Z',
+      title: '',
+      isFavorite: false,
+      isPinned: false,
+      width: null,
+      height: null,
+      size: null,
+      characterCount: 10,
+      files: [],
+    }, t0);
+    result.current.putFileTextPreviewCache('rec-active:0', 'active preview', false, false, t0);
+    result.current.putFileTextPreviewCache('rec-stale:0', 'stale preview', false, false, t0);
+    result.current.getOrComputeSmartTab('rec-active', 'json', '{"a":1}', () => ({ ok: true }), t0);
+    result.current.getOrComputeSmartTab('rec-stale', 'json', '{"b":2}', () => ({ ok: true }), t0);
+    result.current.getOrComputeDetailAnalysis('rec-active', 'macos:1', '{"a":1}', () => analyzeDetailText('{"a":1}'), t0);
+    result.current.getOrComputeDetailAnalysis('rec-stale', 'macos:1', '{"b":2}', () => analyzeDetailText('{"b":2}'), t0);
+
+    const expiredAt = t0 + DETAIL_TRANSIENT_CACHE_TTL_MS + 1;
+    const removed = result.current.pruneExpiredTransientCaches('rec-active', expiredAt);
+    expect(removed).toBe(4);
+
+    // Active record entries were refreshed and stay cached.
+    expect(result.current.detailCacheGet('rec-active', expiredAt + 1000)?.text).toBe('active text');
+    expect(result.current.getFileTextPreviewCache('rec-active:0', expiredAt + 1000)?.text).toBe('active preview');
+    // Stale inactive entries were evicted.
+    expect(result.current.detailCacheGet('rec-stale', expiredAt + 1000)).toBeUndefined();
+    expect(result.current.getFileTextPreviewCache('rec-stale:0', expiredAt + 1000)).toBeUndefined();
+  });
+
+  it('pruneExpiredLinkPreviewCaches removes expired detail link previews and keeps fresh ones', () => {
+    clearDetailLinkPreviewCache();
+    resetFaviconSessionCache();
+    const now = Date.now();
+    putCachedDetailLinkPreview('rec-short:https://short.example', {
+      title: 'Short TTL',
+      imageUrl: null,
+      cacheTtlSecs: 10,
+    });
+    putCachedDetailLinkPreview('rec-long:https://long.example', {
+      title: 'Long TTL',
+      imageUrl: null,
+      cacheTtlSecs: 3600,
+    });
+
+    expect(pruneExpiredLinkPreviewCaches(now + 15_000)).toBe(1);
+    expect(getCachedDetailLinkPreview('rec-short:https://short.example')).toBeUndefined();
+    expect(getCachedDetailLinkPreview('rec-long:https://long.example')?.title).toBe('Long TTL');
+    clearDetailLinkPreviewCache();
   });
 });

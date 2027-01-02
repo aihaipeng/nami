@@ -38,6 +38,7 @@ import { ClipboardTablePreview } from './ClipboardTablePreview';
 import { ClipboardUrlParamsPreview } from './ClipboardUrlParamsPreview';
 import { ClipboardTextPreview } from './ClipboardTextPreview';
 import { LinkPreviewCover } from './LinkPreviewCover';
+import { pruneExpiredLinkPreviewCaches } from './linkPreview';
 import { useDetailLinkPreview } from './useDetailLinkPreview';
 import { useDetailRecordCaches } from './useDetailRecordCaches';
 import {
@@ -197,6 +198,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
     deleteDetailCache,
     cachePut,
     invalidateRecordCaches,
+    pruneExpiredTransientCaches,
     clearTransientDetailCaches,
     clearAllDetailCaches,
   } = useDetailRecordCaches((recordId) => {
@@ -267,6 +269,16 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
       setFileTextPreviewError(null);
     }
   }, [active, visuallyOpen, snapshot.window.recordsSession]);
+  const activeDetailIdRef = useRef<string | null>(id);
+  activeDetailIdRef.current = id;
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => {
+      pruneExpiredLinkPreviewCaches();
+      pruneExpiredTransientCaches(activeDetailIdRef.current);
+    }, 5 * 60 * 1000);
+    return () => { window.clearInterval(timer); };
+  }, [active]);
   const invalidateEmbeddedLinkPreviews = () => {
     linkPreviewEpochRef.current += 1;
     setDetail((prev) => (prev?.linkPreview ? { ...prev, linkPreview: undefined } : prev));

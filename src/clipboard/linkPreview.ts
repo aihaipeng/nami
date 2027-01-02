@@ -234,12 +234,26 @@ function notifyAllHosts() {
   for (const host of faviconListeners.keys()) notifyHost(host);
 }
 
+export function pruneExpiredLinkPreviewCaches(now = Date.now()): number {
+  let removed = 0;
+  for (const [host, entry] of faviconCache) {
+    if (entry.expiresAt <= now) {
+      faviconCache.delete(host);
+      removed += 1;
+    }
+  }
+  for (const [key, entry] of detailLinkPreviewCache) {
+    if (entry.expiresAt <= now) {
+      detailLinkPreviewCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function hibernateFaviconSessionCache() {
   clearFaviconQueue();
-  const now = Date.now();
-  for (const [host, entry] of faviconCache) {
-    if (entry.expiresAt <= now) faviconCache.delete(host);
-  }
+  pruneExpiredLinkPreviewCaches();
   notifyAllHosts();
 }
 

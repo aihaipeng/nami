@@ -68,6 +68,8 @@ export interface CachedClipboardTranslation {
 
 export const CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES = 8;
 export const CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES = 256 * 1024;
+export const CLIPBOARD_TRANSLATION_CACHE_TTL_MS = 15 * 60 * 1000;
+const TRANSLATION_ACTIVE_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 const ENTRY_METADATA_BYTES = 256;
 
 function stringBytes(value: string | null | undefined): number {
@@ -94,18 +96,26 @@ export function estimateClipboardTranslationBytes(
   return total;
 }
 
+interface StoredClipboardTranslation {
+  entry: CachedClipboardTranslation;
+  expiresAt: number;
+}
+
 export class ClipboardTranslationCache {
-  private readonly entries = new Map<string, CachedClipboardTranslation>();
+  private readonly entries = new Map<string, StoredClipboardTranslation>();
   private totalBytes = 0;
   readonly maxEntries: number;
   readonly maxBytes: number;
+  readonly ttlMs: number;
 
   constructor(
     maxEntries = CLIPBOARD_TRANSLATION_CACHE_MAX_ENTRIES,
     maxBytes = CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES,
+    ttlMs = CLIPBOARD_TRANSLATION_CACHE_TTL_MS,
   ) {
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
+    this.ttlMs = ttlMs;
   }
 
   get size(): number {
@@ -120,47 +130,93 @@ export class ClipboardTranslationCache {
     return [...this.entries.keys()];
   }
 
-  peek(recordId: string): CachedClipboardTranslation | undefined {
-    return this.entries.get(recordId);
+  peek(
+    recordId: string,
+    now = Date.now(),
+    options?: { ignoreExpiry?: boolean },
+  ): CachedClipboardTranslation | undefined {
+    const stored = this.entries.get(recordId);
+    if (!stored) return undefined;
+    if (options?.ignoreExpiry) {
+      stored.expiresAt = now + this.ttlMs;
+      return stored.entry;
+    }
+    if (stored.expiresAt <= now) {
+      this.entries.delete(recordId);
+      this.totalBytes -= stored.entry.bytes;
+      return undefined;
+    }
+    return stored.entry;
   }
 
-  get(recordId: string): CachedClipboardTranslation | undefined {
-    const existing = this.entries.get(recordId);
-    if (!existing) return undefined;
+  get(
+    recordId: string,
+    now = Date.now(),
+    options?: { ignoreExpiry?: boolean },
+  ): CachedClipboardTranslation | undefined {
+    const stored = this.entries.get(recordId);
+    if (!stored) return undefined;
+    if (options?.ignoreExpiry) {
+      stored.expiresAt = now + this.ttlMs;
+    } else if (stored.expiresAt <= now) {
+      this.entries.delete(recordId);
+      this.totalBytes -= stored.entry.bytes;
+      return undefined;
+    }
     this.entries.delete(recordId);
-    this.entries.set(recordId, existing);
-    return existing;
+    this.entries.set(recordId, stored);
+    return stored.entry;
   }
 
-  set(recordId: string, entry: Omit<CachedClipboardTranslation, 'bytes'>): string[] {
+  set(
+    recordId: string,
+    entry: Omit<CachedClipboardTranslation, 'bytes'>,
+    now = Date.now(),
+    keepRecordId?: string | null,
+  ): string[] {
     const bytes = estimateClipboardTranslationBytes(entry);
     const sized: CachedClipboardTranslation = { ...entry, bytes };
+    const evicted = this.pruneExpired(now, keepRecordId).filter((id) => id !== recordId);
     const previous = this.entries.get(recordId);
     if (previous) {
-      this.totalBytes -= previous.bytes;
+      this.totalBytes -= previous.entry.bytes;
       this.entries.delete(recordId);
     }
-    if (bytes > this.maxBytes || this.maxEntries <= 0) {
-      return [recordId];
+    if (bytes > this.maxBytes || this.maxEntries <= 0 || this.ttlMs <= 0) {
+      return [...evicted, recordId];
     }
-    const evicted: string[] = [];
     while (this.entries.size >= this.maxEntries || this.totalBytes + bytes > this.maxBytes) {
       const oldestKey = this.entries.keys().next().value;
       if (oldestKey === undefined) break;
       const oldest = this.entries.get(oldestKey);
       this.entries.delete(oldestKey);
-      if (oldest) this.totalBytes -= oldest.bytes;
+      if (oldest) this.totalBytes -= oldest.entry.bytes;
       evicted.push(oldestKey);
     }
-    this.entries.set(recordId, sized);
+    this.entries.set(recordId, { entry: sized, expiresAt: now + this.ttlMs });
     this.totalBytes += bytes;
+    return evicted;
+  }
+
+  pruneExpired(now = Date.now(), keepRecordId?: string | null): string[] {
+    const evicted: string[] = [];
+    for (const [id, stored] of this.entries) {
+      if (id === keepRecordId) {
+        stored.expiresAt = now + this.ttlMs;
+        continue;
+      }
+      if (stored.expiresAt > now) continue;
+      this.entries.delete(id);
+      this.totalBytes -= stored.entry.bytes;
+      evicted.push(id);
+    }
     return evicted;
   }
 
   delete(recordId: string): boolean {
     const existing = this.entries.get(recordId);
     if (!existing) return false;
-    this.totalBytes -= existing.bytes;
+    this.totalBytes -= existing.entry.bytes;
     this.entries.delete(recordId);
     return true;
   }
@@ -254,6 +310,7 @@ export function useClipboardTranslationSession({
   const commandRef = useRef(command);
   const recordIdRef = useRef(recordId);
   const translateActiveRef = useRef(translateActive);
+  const keepEntryVisibleRef = useRef(keepEntryVisible);
   const openNamiTextRef = useRef(openNamiToTranslate);
   const readErrorTextRef = useRef(clipboardReadError);
   const translationFailedTextRef = useRef(translationFailed);
@@ -281,6 +338,7 @@ export function useClipboardTranslationSession({
   commandRef.current = command;
   recordIdRef.current = recordId;
   translateActiveRef.current = translateActive;
+  keepEntryVisibleRef.current = keepEntryVisible;
   openNamiTextRef.current = openNamiToTranslate;
   readErrorTextRef.current = clipboardReadError;
   translationFailedTextRef.current = translationFailed;
@@ -296,10 +354,24 @@ export function useClipboardTranslationSession({
     variantCacheRef.current.trimToBytes(remainingForVariants);
   }, []);
 
+  const pruneOrphanEpochs = useCallback(() => {
+    const keepId = (translateActiveRef.current || keepEntryVisibleRef.current) ? recordIdRef.current : null;
+    const transientId = transientEntryRef.current?.recordId ?? null;
+    const activeBackendId = activeBackendRecordRef.current;
+    for (const id of entryEpochsRef.current.keys()) {
+      if (id === keepId || id === transientId || id === activeBackendId) continue;
+      if (cacheRef.current.peek(id)) continue;
+      entryEpochsRef.current.delete(id);
+    }
+  }, []);
+
   const notifyEvicted = useCallback((evicted: string[], keepActiveId?: string) => {
     const toForget = keepActiveId ? evicted.filter((id) => id !== keepActiveId) : evicted;
     for (const id of toForget) {
       variantCacheRef.current.deleteByScope(id);
+      if (id !== activeBackendRecordRef.current && id !== transientEntryRef.current?.recordId) {
+        entryEpochsRef.current.delete(id);
+      }
     }
     if (toForget.length > 0) {
       void commandRef.current('clipboard_detail_mode_forget', { recordIds: toForget });
@@ -312,7 +384,8 @@ export function useClipboardTranslationSession({
     options?: { keepTransientIfOversized?: boolean },
   ) => {
     const previousTransientId = transientEntryRef.current?.recordId ?? null;
-    const evicted = cacheRef.current.set(targetId, next);
+    const activeKeepId = (translateActiveRef.current || keepEntryVisibleRef.current) ? recordIdRef.current : null;
+    const evicted = cacheRef.current.set(targetId, next, Date.now(), activeKeepId);
     const oversized = evicted.includes(targetId);
     const forgotten = [...evicted];
     if (oversized) {
@@ -337,7 +410,11 @@ export function useClipboardTranslationSession({
 
   const readEntry = useCallback((targetId: string, touch = false): CachedClipboardTranslation | undefined => {
     if (transientEntryRef.current?.recordId === targetId) return transientEntryRef.current;
-    return touch ? cacheRef.current.get(targetId) : cacheRef.current.peek(targetId);
+    const ignoreExpiry = targetId === recordIdRef.current
+      && (translateActiveRef.current || keepEntryVisibleRef.current);
+    return touch
+      ? cacheRef.current.get(targetId, Date.now(), { ignoreExpiry })
+      : cacheRef.current.peek(targetId, Date.now(), { ignoreExpiry });
   }, []);
 
   const bumpEpoch = useCallback((targetId: string): number => {
@@ -1135,7 +1212,8 @@ export function useClipboardTranslationSession({
   }, [readEntry, translateEntry, translateSingleSlot, writeEntry]);
   applyPreferencesToEntryRef.current = applyPreferencesToEntry;
 
-  // Clear entire session cache when clipboard window hides or recordsSession advances.
+  // Clear entire session cache when clipboard window hides or recordsSession advances;
+  // while pinned visible, periodically expire stale inactive translation entries.
   useEffect(() => {
     if (!snapshot.window.clipboardVisible) {
       ++sessionGenRef.current;
@@ -1145,8 +1223,19 @@ export function useClipboardTranslationSession({
       entryEpochsRef.current.clear();
       cancelBackendIfOwned(undefined, { clearSession: true });
       bump();
+      return;
     }
-  }, [snapshot.window.clipboardVisible, snapshot.window.recordsSession, cancelBackendIfOwned, bump]);
+    const timer = window.setInterval(() => {
+      const keepId = (translateActiveRef.current || keepEntryVisibleRef.current) ? recordIdRef.current : null;
+      const evicted = cacheRef.current.pruneExpired(Date.now(), keepId);
+      variantCacheRef.current.pruneExpired();
+      if (evicted.length > 0) {
+        notifyEvicted(evicted, keepId ?? undefined);
+      }
+      pruneOrphanEpochs();
+    }, TRANSLATION_ACTIVE_PRUNE_INTERVAL_MS);
+    return () => { window.clearInterval(timer); };
+  }, [snapshot.window.clipboardVisible, snapshot.window.recordsSession, cancelBackendIfOwned, bump, notifyEvicted, pruneOrphanEpochs]);
 
   const lastSessionRef = useRef(snapshot.window.recordsSession);
   useEffect(() => {

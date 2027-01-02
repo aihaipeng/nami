@@ -29,11 +29,12 @@ type FilesPreviewResponse = FilesPreviewPayload | FileEntry[];
 export const IMAGE_HIBERNATE_MS = 3_000;
 
 const MAX_FILES_PREVIEW_CACHE = 16;
+const FILES_PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_WARM_IMAGE_URLS = 16;
 const FAST_SCROLL_GAP_MS = 90;
 const FAST_SCROLL_COOLDOWN_MS = 110;
 const FAST_SCROLL_IMAGE_DEFER_MS = 60;
-const filesPreviewCache = new Map<string, FilesPreviewPayload>();
+const filesPreviewCache = new Map<string, { payload: FilesPreviewPayload; expiresAt: number }>();
 const filesPreviewInvalidationListeners = new Map<string, Set<() => void>>();
 const warmImageUrls = new Map<string, string>();
 let lastListScrollAt = 0;
@@ -257,6 +258,36 @@ function putBounded<V>(map: Map<string, V>, key: string, value: V, limit: number
     if (oldest === undefined) break;
     map.delete(oldest);
   }
+}
+
+function getFilesPreviewLru(key: string, now = Date.now()): FilesPreviewPayload | undefined {
+  const entry = filesPreviewCache.get(key);
+  if (entry === undefined) return undefined;
+  filesPreviewCache.delete(key);
+  if (entry.expiresAt <= now) return undefined;
+  filesPreviewCache.set(key, entry);
+  return entry.payload;
+}
+
+function putFilesPreviewBounded(key: string, payload: FilesPreviewPayload, now = Date.now()) {
+  pruneExpiredMediaCaches(now);
+  putBounded(
+    filesPreviewCache,
+    key,
+    { payload, expiresAt: now + FILES_PREVIEW_CACHE_TTL_MS },
+    MAX_FILES_PREVIEW_CACHE,
+  );
+}
+
+export function pruneExpiredMediaCaches(now = Date.now()): number {
+  let removed = 0;
+  for (const [key, entry] of filesPreviewCache) {
+    if (entry.expiresAt <= now) {
+      filesPreviewCache.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 export function clearMediaSessionCache() {
@@ -911,7 +942,7 @@ function SingleImageFileRow({
 export function useFilesPreview(record: ClipboardRecord, native: boolean, active: boolean, enabled = true, imageFilePreviewEnabled = true) {
   const { element, visible } = useVisible(enabled && native && active);
   const cacheKey = `${record.id}:${record.text}:${imageFilePreviewEnabled ? '1' : '0'}`;
-  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? getLru(filesPreviewCache, cacheKey) ?? null : null));
+  const [preview, setPreview] = useState<FilesPreviewPayload | null>(() => (enabled && native ? getFilesPreviewLru(cacheKey) ?? null : null));
   const [failed, setFailed] = useState(false);
   const [thumbFailedKey, setThumbFailedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -959,7 +990,7 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       return () => window.clearTimeout(timer);
     }
     const needsRevalidate = staleAfterInactive.current;
-    const cached = native ? getLru(filesPreviewCache, cacheKey) : undefined;
+    const cached = native ? getFilesPreviewLru(cacheKey) : undefined;
     if (cached && !needsRevalidate) {
       setPreview(cached);
       setFailed(false);
@@ -976,7 +1007,7 @@ export function useFilesPreview(record: ClipboardRecord, native: boolean, active
       if (disposed) return;
       const next = normalizeFilesPreview(response);
       staleAfterInactive.current = false;
-      putBounded(filesPreviewCache, cacheKey, next, MAX_FILES_PREVIEW_CACHE);
+      putFilesPreviewBounded(cacheKey, next);
       setPreview(next);
       setThumbFailedKey(null);
     }).catch(() => {

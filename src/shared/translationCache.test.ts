@@ -81,4 +81,29 @@ describe('TranslationVariantCache', () => {
     expect(cache.get('edge', 'auto', 'zh-CN', sourceText)?.translatedText).toBe(translated);
     expect(cache.get('edge', 'en', 'zh-CN', sourceText)?.translatedText).toBe(translated);
   });
+
+  it('expires stale entries lazily on get() and eagerly via pruneExpired()', () => {
+    const cache = new TranslationVariantCache(4, 8192, 60_000);
+    const t0 = 1_000_000;
+    cache.set('en', 'zh-CN', 'first', {
+      translatedText: '一',
+      actualEngine: 'edge',
+      resolvedSource: 'en',
+      detections: [],
+    }, 'rec-1', t0);
+    cache.set('en', 'zh-CN', 'second', {
+      translatedText: '二',
+      actualEngine: 'edge',
+      resolvedSource: 'en',
+      detections: [],
+    }, 'rec-2', t0 + 30_000);
+
+    expect(cache.get('edge', 'en', 'zh-CN', 'first', 'rec-1', t0 + 60_000)).toBeUndefined();
+    expect(cache.size).toBe(1);
+    expect(cache.get('edge', 'en', 'zh-CN', 'second', 'rec-2', t0 + 60_000)?.translatedText).toBe('二');
+
+    expect(cache.pruneExpired(t0 + 90_000)).toBe(1);
+    expect(cache.size).toBe(0);
+    expect(cache.bytes).toBe(0);
+  });
 });

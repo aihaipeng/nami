@@ -101,4 +101,28 @@ describe('ClipboardTranslationCache', () => {
     expect(cache.size).toBe(0);
     expect(cache.bytes).toBe(0);
   });
+
+  it('expires stale entries on TTL while preserving keepRecordId during active pruning', () => {
+    const cache = new ClipboardTranslationCache(8, CLIPBOARD_TRANSLATION_CACHE_MAX_BYTES, 60_000);
+    const t0 = 2_000_000;
+    cache.set('rec-active', makeEntry('rec-active', 'active', '活跃'), t0);
+    cache.set('rec-idle', makeEntry('rec-idle', 'idle', '闲置'), t0);
+    cache.set('rec-fresh', makeEntry('rec-fresh', 'fresh', '新鲜'), t0 + 40_000);
+
+    // Active record stays protected and gets its TTL refreshed while expired inactive record is evicted.
+    expect(cache.pruneExpired(t0 + 65_000, 'rec-active')).toEqual(['rec-idle']);
+    expect(cache.size).toBe(2);
+    expect(cache.peek('rec-idle', t0 + 65_000)).toBeUndefined();
+    expect(cache.peek('rec-active', t0 + 65_000)).toBeTruthy();
+    expect(cache.peek('rec-fresh', t0 + 65_000)).toBeTruthy();
+
+    // Active reads with ignoreExpiry survive clock jumps / sleep wakeups and refresh TTL.
+    expect(cache.peek('rec-active', t0 + 200_000, { ignoreExpiry: true })?.recordId).toBe('rec-active');
+    expect(cache.peek('rec-active', t0 + 210_000)?.recordId).toBe('rec-active');
+
+    // Once unprotected and past refreshed TTL, expired entries drop cleanly and byte count returns to 0.
+    expect(cache.pruneExpired(t0 + 300_000)).toEqual(['rec-active', 'rec-fresh']);
+    expect(cache.size).toBe(0);
+    expect(cache.bytes).toBe(0);
+  });
 });

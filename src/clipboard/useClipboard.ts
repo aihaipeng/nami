@@ -4,8 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 import { jumpWindow, mergeWindow, reloadWindow, ORDINARY_LIMIT, ORDINARY_PAGE_SIZE, type Band, type PageDirection, type WindowPosition } from './ordinaryWindow';
 import { VIRTUALIZE_THRESHOLD } from '../shared/virtualList';
 import { resolveUpdatedPinState } from './clipboardFeedback';
-import { hibernateMediaCaches } from './ClipboardMedia';
-import { hibernateFaviconSessionCache } from './linkPreview';
+import { hibernateMediaCaches, pruneExpiredMediaCaches } from './ClipboardMedia';
+import { hibernateFaviconSessionCache, pruneExpiredLinkPreviewCaches } from './linkPreview';
 import { classifyClipboardTextSubtype } from './textClassify';
 import { resolveRecordBookmarkIds } from '../shared/bookmarks';
 import {
@@ -49,6 +49,7 @@ export function matchesKindFilter(
 }
 export const classifyRecordTextSubtype = classifyClipboardTextSubtype;
 const MAX_CACHED_FILTER_BUCKETS = 4;
+const ACTIVE_CACHE_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
 // Keep up to 2 pages (~200 rows) warm across inactive filter buckets so recent
 // category switches retain scroll position, while evicting deeply scrolled inactive buckets.
 export const INACTIVE_BUCKET_MAX_RECORDS = 200;
@@ -657,7 +658,11 @@ export function useClipboard(native: boolean, query: string, bookmarkId: string 
   useEffect(() => {
     if (panelActive) {
       if (hiddenDirty.current) void fetchPage(false, false);
-      return;
+      const pruneTimer = window.setInterval(() => {
+        pruneExpiredLinkPreviewCaches();
+        pruneExpiredMediaCaches();
+      }, ACTIVE_CACHE_PRUNE_INTERVAL_MS);
+      return () => { window.clearInterval(pruneTimer); };
     }
     flushPendingDeletesRef.current();
     hibernateFaviconSessionCache();
