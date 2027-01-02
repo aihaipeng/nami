@@ -337,14 +337,20 @@ describe('clipboard drag-to-reorder UI & smart handoff', () => {
         if (!req.cursor) {
           return encode(initial, { older: 'cursor-1' }, true);
         }
-        return allowSecondPage ? encode(extra, null, false) : encode([], null, false);
+        return allowSecondPage ? encode(extra, null, false) : encode([], { older: 'cursor-1' }, true);
       }
       return baseInvoke(name, args);
     });
 
     await mount('clipboard');
-    selectFooterFilter('bookmark:bm-1');
     await waitFor(() => expect(visibleIds()).toEqual(['f-0', 'f-1', 'f-2', 'f-3']));
+    selectFooterFilter('bookmark:bm-1');
+    // Wait for the bookmark-scoped query to settle (`displayReady` -> reorderable `draggable="false"`),
+    // because `visibleIds()` already matches `f-0..f-3` from the initial All view while the filter switch is in flight.
+    await waitFor(() => {
+      expect(visibleIds()).toEqual(['f-0', 'f-1', 'f-2', 'f-3']);
+      expect(rowButton('f-0').getAttribute('draggable')).toBe('false');
+    });
 
     const scroller = document.querySelector<HTMLDivElement>('.clipboard-panel .history-list')!;
     Object.defineProperties(scroller, {
