@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Braces,
@@ -38,6 +38,83 @@ import { SettingsHelpTip } from './SettingsField';
 import { useSettingsToast } from './SettingsToast';
 
 type SmartViewId = SmartViewsItemKey | 'linkPreview';
+
+const ACCORDION_ANIM_MS = 200;
+
+interface AccordionTransition {
+  opening: SmartViewsGroupKey | null;
+  openingStartH: number;
+  closing: SmartViewsGroupKey | null;
+  closingStartH: number;
+  startScrollTop: number;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function easeOutQuart(t: number): number {
+  const inv = 1 - Math.max(0, Math.min(1, t));
+  return 1 - inv * inv * inv * inv;
+}
+
+function clearCollapseStyles(el: HTMLElement | null | undefined) {
+  if (!el) return;
+  el.style.height = '';
+  el.style.opacity = '';
+  el.style.overflow = '';
+}
+
+function computeExpandedScrollTop(
+  container: HTMLElement,
+  sectionEl: HTMLElement,
+  groupEl: HTMLElement,
+  baseScrollTop?: number,
+): number {
+  const viewH = container.clientHeight;
+  const maxScroll = Math.max(0, container.scrollHeight - viewH);
+  if (viewH <= 0 || maxScroll <= 0) return 0;
+
+  const containerRect = container.getBoundingClientRect();
+  const sectionRect = sectionEl.getBoundingClientRect();
+  const groupRect = groupEl.getBoundingClientRect();
+  const style = window.getComputedStyle(container);
+  const padBottom = Number.parseFloat(style.paddingBottom) || 18;
+  const topMargin = 8;
+
+  const liveTop = container.scrollTop;
+  const sectionTop = sectionRect.top - containerRect.top + liveTop;
+  const sectionBottom = sectionRect.bottom - containerRect.top + liveTop;
+  const groupTop = groupRect.top - containerRect.top + liveTop;
+  const groupBottom = groupRect.bottom - containerRect.top + liveTop;
+  const currentTop = Math.max(0, Math.min(maxScroll, baseScrollTop ?? liveTop));
+
+  // Frame the entire Smart Views section whenever it fits in the viewport so the expanded group
+  // and sibling group headers stay cleanly visible without clipping.
+  if ((sectionBottom - sectionTop) + padBottom + topMargin <= viewH) {
+    let target = currentTop;
+    if (sectionBottom + padBottom > target + viewH) {
+      target = sectionBottom + padBottom - viewH;
+    }
+    if (sectionTop - topMargin < target) {
+      target = sectionTop - topMargin;
+    }
+    return Math.max(0, Math.min(maxScroll, Math.round(target)));
+  }
+
+  // Fallback when the section exceeds viewport height: guarantee the expanded group header
+  // and all of its expanded items stay visible inside the viewport.
+  let target = currentTop;
+  if (groupBottom + padBottom > target + viewH) {
+    target = groupBottom + padBottom - viewH;
+  }
+  if (groupTop - topMargin < target) {
+    target = groupTop - topMargin;
+  }
+  return Math.max(0, Math.min(maxScroll, Math.round(target)));
+}
 
 function SmartViewIcon({ id }: { id: SmartViewId }) {
   switch (id) {
@@ -82,12 +159,171 @@ export function SmartViewsCard({
   );
   const linkPreviewEnabled = (optionsState.options?.linkPreviewEnabled ?? snapshot.clipboardControls.linkPreviewEnabled) !== false;
 
-  const [expandedGroups, setExpandedGroups] = useState<Record<SmartViewsGroupKey, boolean>>({
-    docsUtilities: false,
-    urls: false,
-    imagesColors: false,
-    devDebugging: false,
-  });
+  const [expandedGroup, setExpandedGroup] = useState<SmartViewsGroupKey | null>(null);
+  const [closingGroup, setClosingGroup] = useState<SmartViewsGroupKey | null>(null);
+
+  const sectionRef = useRef<HTMLElement>(null);
+  const groupRefs = useRef<Partial<Record<SmartViewsGroupKey, HTMLDivElement | null>>>({});
+  const collapseRefs = useRef<Partial<Record<SmartViewsGroupKey, HTMLDivElement | null>>>({});
+  const preExpandScrollTopRef = useRef(0);
+  const pendingTransitionRef = useRef<AccordionTransition | null>(null);
+  const animRafRef = useRef<number | null>(null);
+  const interruptCleanupRef = useRef<(() => void) | null>(null);
+
+  const cancelAnimation = useCallback(() => {
+    if (animRafRef.current !== null) {
+      window.cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+    interruptCleanupRef.current?.();
+    interruptCleanupRef.current = null;
+  }, []);
+
+  useEffect(() => () => {
+    cancelAnimation();
+  }, [cancelAnimation]);
+
+  const toggleGroup = useCallback((groupId: SmartViewsGroupKey) => {
+    cancelAnimation();
+    const container = sectionRef.current?.closest<HTMLElement>('.settings-content') ?? null;
+    const prev = expandedGroup;
+    const next = prev === groupId ? null : groupId;
+
+    if (prev === null && next !== null && closingGroup === null) {
+      preExpandScrollTopRef.current = container?.scrollTop ?? 0;
+    }
+
+    const closingCandidate = prev ?? (closingGroup !== next ? closingGroup : null);
+    const prevCurrentH = closingCandidate
+      ? (collapseRefs.current[closingCandidate]?.getBoundingClientRect().height ?? 0)
+      : 0;
+    const nextStartH = next ? (collapseRefs.current[next]?.getBoundingClientRect().height ?? 0) : 0;
+    const shouldAnimateClose = !prefersReducedMotion() && closingCandidate !== null && prevCurrentH > 0;
+    const nextClosing = shouldAnimateClose ? closingCandidate : null;
+
+    pendingTransitionRef.current = {
+      opening: next,
+      openingStartH: nextStartH,
+      closing: nextClosing,
+      closingStartH: prevCurrentH,
+      startScrollTop: container?.scrollTop ?? 0,
+    };
+
+    setExpandedGroup(next);
+    setClosingGroup(nextClosing);
+  }, [cancelAnimation, closingGroup, expandedGroup]);
+
+  useLayoutEffect(() => {
+    const transition = pendingTransitionRef.current;
+    if (!transition) return;
+    pendingTransitionRef.current = null;
+
+    const container = sectionRef.current?.closest<HTMLElement>('.settings-content') ?? null;
+    const sectionEl = sectionRef.current;
+    const openingEl = transition.opening ? (collapseRefs.current[transition.opening] ?? null) : null;
+    const closingEl = transition.closing ? (collapseRefs.current[transition.closing] ?? null) : null;
+    const openingGroupEl = transition.opening ? (groupRefs.current[transition.opening] ?? null) : null;
+
+    clearCollapseStyles(openingEl);
+    const openingTargetH = openingEl ? openingEl.scrollHeight : 0;
+
+    let finalScrollTop = transition.startScrollTop;
+    if (container) {
+      const prevClosingDisplay = closingEl?.style.display;
+      if (closingEl) closingEl.style.display = 'none';
+      if (sectionEl && openingGroupEl) {
+        finalScrollTop = computeExpandedScrollTop(container, sectionEl, openingGroupEl, transition.startScrollTop);
+      } else {
+        const collapsedMax = Math.max(0, container.scrollHeight - container.clientHeight);
+        finalScrollTop = Math.max(0, Math.min(collapsedMax, preExpandScrollTopRef.current));
+      }
+      if (closingEl) closingEl.style.display = prevClosingDisplay ?? '';
+      container.scrollTop = transition.startScrollTop;
+    }
+
+    const canAnimate = !prefersReducedMotion() && (openingTargetH > 0 || transition.closingStartH > 0);
+    if (!canAnimate) {
+      clearCollapseStyles(openingEl);
+      if (transition.closing) {
+        setClosingGroup((current) => (current === transition.closing ? null : current));
+      }
+      if (container) {
+        const maxNow = Math.max(0, container.scrollHeight - container.clientHeight);
+        container.scrollTop = Math.max(0, Math.min(maxNow, finalScrollTop));
+      }
+      return;
+    }
+
+    if (openingEl) {
+      openingEl.style.overflow = 'hidden';
+      openingEl.style.height = `${transition.openingStartH}px`;
+      openingEl.style.opacity = transition.openingStartH > 0
+        ? `${Math.min(1, 0.2 + (transition.openingStartH / Math.max(1, openingTargetH)) * 0.8)}`
+        : '0';
+    }
+    if (closingEl) {
+      closingEl.style.overflow = 'hidden';
+      closingEl.style.height = `${transition.closingStartH}px`;
+    }
+
+    let userInterruptedScroll = false;
+    const markUserScroll = () => {
+      userInterruptedScroll = true;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest('.settings-overlay-scrollbar')) {
+        userInterruptedScroll = true;
+      }
+    };
+    if (container) {
+      container.addEventListener('wheel', markUserScroll, { passive: true });
+      container.addEventListener('touchstart', markUserScroll, { passive: true });
+      document.addEventListener('pointerdown', onPointerDown, true);
+      interruptCleanupRef.current = () => {
+        container.removeEventListener('wheel', markUserScroll);
+        container.removeEventListener('touchstart', markUserScroll);
+        document.removeEventListener('pointerdown', onPointerDown, true);
+      };
+    }
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const progress = Math.min(1, Math.max(0, (now - startTime) / ACCORDION_ANIM_MS));
+      const eased = easeOutQuart(progress);
+      if (openingEl) {
+        openingEl.style.height = `${transition.openingStartH + (openingTargetH - transition.openingStartH) * eased}px`;
+        openingEl.style.opacity = `${Math.min(1, 0.2 + eased * 0.8)}`;
+      }
+      if (closingEl) {
+        closingEl.style.height = `${transition.closingStartH * (1 - eased)}px`;
+        closingEl.style.opacity = `${Math.max(0, 1 - progress * 1.5)}`;
+      }
+      if (container && !userInterruptedScroll) {
+        const desired = transition.startScrollTop + (finalScrollTop - transition.startScrollTop) * eased;
+        container.scrollTop = Math.max(0, desired);
+      }
+      if (progress < 1) {
+        animRafRef.current = window.requestAnimationFrame(step);
+        return;
+      }
+      animRafRef.current = null;
+      interruptCleanupRef.current?.();
+      interruptCleanupRef.current = null;
+      clearCollapseStyles(openingEl);
+      if (closingEl) {
+        closingEl.style.height = '0px';
+        closingEl.style.opacity = '0';
+      }
+      if (transition.closing) {
+        setClosingGroup((current) => (current === transition.closing ? null : current));
+      }
+      if (container && !userInterruptedScroll) {
+        container.scrollTop = Math.max(0, finalScrollTop);
+      }
+    };
+    animRafRef.current = window.requestAnimationFrame(step);
+  }, [expandedGroup, closingGroup]);
 
   const inFlightKeysRef = useRef(new Set<SmartViewToggleKey>());
   const [savingKeys, setSavingKeys] = useState<ReadonlySet<SmartViewToggleKey>>(() => new Set());
@@ -119,7 +355,7 @@ export function SmartViewsCard({
     }
   }
 
-  return <section aria-labelledby="appearance-smart-views-heading" data-setting-key="smartViews">
+  return <section ref={sectionRef} aria-labelledby="appearance-smart-views-heading" data-setting-key="smartViews">
     <div className="settings-section-heading">
       <div className="settings-section-title-wrap">
         <h2 id="appearance-smart-views-heading">{t('smartViewsPage')}</h2>
@@ -130,7 +366,9 @@ export function SmartViewsCard({
     <div className="settings-group settings-smart-views-card" data-dimmed={(!canManage) ? 'true' : undefined}>
       {SMART_VIEW_GROUP_ITEMS.map((group) => {
         const groupOn = smartViews[group.id];
-        const open = expandedGroups[group.id];
+        const open = expandedGroup === group.id;
+        const isClosing = !open && closingGroup === group.id;
+        const mounted = open || isClosing;
         const headingId = `${baseId}-sv-group-${group.id}`;
         const panelId = `${baseId}-sv-panel-${group.id}`;
         const groupActiveCount = groupOn
@@ -139,6 +377,7 @@ export function SmartViewsCard({
 
         return <div
           key={group.id}
+          ref={(node) => { groupRefs.current[group.id] = node; }}
           className="settings-sv-group"
           data-group-card={group.id}
           data-open={open || undefined}
@@ -149,7 +388,7 @@ export function SmartViewsCard({
               className="settings-sv-group-toggle"
               aria-expanded={open}
               aria-controls={panelId}
-              onClick={() => setExpandedGroups((prev) => ({ ...prev, [group.id]: !prev[group.id] }))}
+              onClick={() => toggleGroup(group.id)}
             >
               <ChevronRight className="settings-sv-chevron" data-open={open || undefined} aria-hidden="true" />
               <span id={headingId} className="settings-sv-group-name">{t(group.titleKey)}</span>
@@ -169,50 +408,58 @@ export function SmartViewsCard({
             )}
           </div>
 
-          {open && <div
-            id={panelId}
-            className="settings-sv-sublist"
-            role="group"
-            aria-labelledby={headingId}
-            data-dimmed={(!canManage || !groupOn) ? 'true' : undefined}
+          {mounted && <div
+            ref={(node) => { collapseRefs.current[group.id] = node; }}
+            className="settings-sv-sublist-collapse"
+            data-closing={isClosing ? 'true' : undefined}
+            aria-hidden={isClosing || undefined}
+            inert={isClosing || undefined}
           >
-            <div className="settings-sv-sublist-inner">
-              {group.items.map((item) => {
-                const inputId = `${baseId}-sv-item-${item.id}`;
-                const checked = item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id];
-                const descText = item.id === 'linkPreview'
-                  ? t('clipboardLinkPreviewsSubtitle')
-                  : (item.infoTooltipKey ? t(item.infoTooltipKey) : t(item.subtitleKey));
-                return <div key={item.id} className="settings-sv-subrow" data-setting-key={item.settingKey}>
-                  <span className="settings-sv-subrow-icon" aria-hidden="true">
-                    <SmartViewIcon id={item.id} />
-                  </span>
-                  <div className="settings-sv-subrow-text">
-                    <div className="settings-field-label-row">
-                      {canManage
-                        ? <label className="settings-sv-item-label" htmlFor={inputId}>{t(item.labelKey)}</label>
-                        : <span className="settings-sv-item-label">{t(item.labelKey)}</span>}
-                      {item.id === 'linkPreview' && (
-                        <span className="settings-sv-net-badge">{t('smartViewsOnlineBadge')}</span>
-                      )}
+            <div
+              id={open ? panelId : undefined}
+              className="settings-sv-sublist"
+              role="group"
+              aria-labelledby={headingId}
+              data-dimmed={(!canManage || !groupOn) ? 'true' : undefined}
+            >
+              <div className="settings-sv-sublist-inner">
+                {group.items.map((item) => {
+                  const inputId = `${baseId}-sv-item-${item.id}`;
+                  const checked = item.id === 'linkPreview' ? linkPreviewEnabled : smartViews[item.id];
+                  const descText = item.id === 'linkPreview'
+                    ? t('clipboardLinkPreviewsSubtitle')
+                    : (item.infoTooltipKey ? t(item.infoTooltipKey) : t(item.subtitleKey));
+                  return <div key={item.id} className="settings-sv-subrow" data-setting-key={item.settingKey}>
+                    <span className="settings-sv-subrow-icon" aria-hidden="true">
+                      <SmartViewIcon id={item.id} />
+                    </span>
+                    <div className="settings-sv-subrow-text">
+                      <div className="settings-field-label-row">
+                        {canManage
+                          ? <label className="settings-sv-item-label" htmlFor={inputId}>{t(item.labelKey)}</label>
+                          : <span className="settings-sv-item-label">{t(item.labelKey)}</span>}
+                        {item.id === 'linkPreview' && (
+                          <span className="settings-sv-net-badge">{t('smartViewsOnlineBadge')}</span>
+                        )}
+                      </div>
+                      <span className="settings-sv-subrow-desc">{descText}</span>
                     </div>
-                    <span className="settings-sv-subrow-desc">{descText}</span>
-                  </div>
-                  {canManage ? (
-                    <input
-                      id={inputId}
-                      type="checkbox"
-                      className="settings-sv-check"
-                      checked={checked}
-                      disabled={!groupOn}
-                      aria-disabled={savingKeys.has(item.id) || undefined}
-                      onChange={(event) => void toggleSetting(item.id, event.target.checked)}
-                    />
-                  ) : (
-                    <span className="settings-badge">{unavailableLabel}</span>
-                  )}
-                </div>;
-              })}
+                    {canManage ? (
+                      <input
+                        id={inputId}
+                        type="checkbox"
+                        className="settings-sv-check"
+                        checked={checked}
+                        disabled={!groupOn}
+                        aria-disabled={savingKeys.has(item.id) || undefined}
+                        onChange={(event) => void toggleSetting(item.id, event.target.checked)}
+                      />
+                    ) : (
+                      <span className="settings-badge">{unavailableLabel}</span>
+                    )}
+                  </div>;
+                })}
+              </div>
             </div>
           </div>}
         </div>;

@@ -30,10 +30,19 @@ export function SettingsHelpTip({ text }: { text: string }) {
     const rect = triggerRef.current.getBoundingClientRect();
     const tipRect = tooltipRef.current.getBoundingClientRect();
     const margin = 8;
+    const viewport = triggerRef.current.closest<HTMLElement>('.settings-content-viewport');
+    const titlebar = document.querySelector<HTMLElement>('.settings-titlebar');
+    const topBound = Math.max(
+      viewport ? viewport.getBoundingClientRect().top : 0,
+      titlebar ? titlebar.getBoundingClientRect().bottom : 0,
+    );
+    const topSafe = topBound + margin;
     let top = rect.top - tipRect.height - 6;
-    if (top < margin) {
+    if (top < topSafe) {
       top = rect.bottom + 6;
     }
+    const maxTop = Math.max(topSafe, window.innerHeight - tipRect.height - margin);
+    top = Math.max(topSafe, Math.min(maxTop, top));
     let left = rect.left + rect.width / 2 - tipRect.width / 2;
     left = Math.max(margin, Math.min(window.innerWidth - tipRect.width - margin, left));
     setCoords({ top: Math.round(top), left: Math.round(left), ready: true });
