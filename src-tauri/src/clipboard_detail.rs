@@ -10,6 +10,7 @@ use std::{
 };
 
 const MAX_VERIFIED_IMAGE_CACHE: usize = 64;
+const VERIFIED_IMAGE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 // Classic racy-clean guard: only trust cached metadata once the file mtime is at least 1s in the past.
 const VERIFIED_IMAGE_RACY_GUARD: Duration = Duration::from_secs(1);
 
@@ -163,7 +164,9 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner.entries.insert(path, (stamp, meta), 0, None);
+        inner
+            .entries
+            .insert(path, (stamp, meta), 0, Some(VERIFIED_IMAGE_CACHE_TTL));
     }
 
     pub(crate) fn remove(&self, root: &Path, relative: &str) {
@@ -193,9 +196,12 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner
-            .local_probes
-            .insert(path.to_path_buf(), (stamp, probed), 0, None);
+        inner.local_probes.insert(
+            path.to_path_buf(),
+            (stamp, probed),
+            0,
+            Some(VERIFIED_IMAGE_CACHE_TTL),
+        );
     }
 
     pub(crate) fn clear_local_probes(&self) {
@@ -221,9 +227,12 @@ impl VerifiedImageCache {
             return;
         }
         let mut inner = nami::lock_or_recover(&self.inner);
-        inner
-            .text_probes
-            .insert(path.to_path_buf(), (stamp, text_previewable), 0, None);
+        inner.text_probes.insert(
+            path.to_path_buf(),
+            (stamp, text_previewable),
+            0,
+            Some(VERIFIED_IMAGE_CACHE_TTL),
+        );
     }
 
     pub(crate) fn remove_local_probes_for_paths(&self, paths: &[PathBuf]) {
@@ -240,6 +249,17 @@ impl VerifiedImageCache {
     pub(crate) fn clear_text_probes(&self) {
         let mut inner = nami::lock_or_recover(&self.inner);
         inner.text_probes.clear();
+    }
+
+    pub(crate) fn prune_expired(&self) -> usize {
+        self.prune_expired_at(std::time::Instant::now())
+    }
+
+    pub(crate) fn prune_expired_at(&self, now: std::time::Instant) -> usize {
+        let mut inner = nami::lock_or_recover(&self.inner);
+        inner.entries.prune_expired_at(now)
+            + inner.local_probes.prune_expired_at(now)
+            + inner.text_probes.prune_expired_at(now)
     }
 
     pub(crate) fn clear(&self) {
@@ -1766,5 +1786,54 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verified_image_cache_expires_all_sub_caches_on_ttl_prune() {
+        let dir = std::env::temp_dir().join(format!("nami-verified-ttl-{}", uuid::Uuid::new_v4()));
+        let origin = dir.join("origin").join("ab");
+        std::fs::create_dir_all(&origin).unwrap();
+        let hash = "ab".to_owned() + &"0".repeat(62);
+        let rel = format!("origin/ab/{hash}.png");
+        let img_path = dir.join(&rel);
+        let local_img = dir.join("local.png");
+        let local_txt = dir.join("local.txt");
+        let old = SystemTime::now() - Duration::from_secs(10);
+        for path in [&img_path, &local_img, &local_txt] {
+            std::fs::write(path, b"fixture").unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+
+        let cache = VerifiedImageCache::default();
+        cache.insert(
+            &dir,
+            &rel,
+            VerifiedImageMeta {
+                size: 7,
+                width: Some(10),
+                height: Some(10),
+            },
+        );
+        cache.insert_local_image(&local_img, None);
+        cache.insert_local_text(&local_txt, true);
+
+        let now = std::time::Instant::now();
+        assert_eq!(cache.prune_expired_at(now), 0);
+        assert!(cache.lookup(&dir, &rel).is_some());
+        assert!(cache.lookup_local_image(&local_img).is_some());
+        assert_eq!(cache.lookup_local_text(&local_txt), Some(true));
+
+        let after_ttl = now + VERIFIED_IMAGE_CACHE_TTL + Duration::from_secs(1);
+        assert_eq!(cache.prune_expired_at(after_ttl), 3);
+        assert!(cache.lookup(&dir, &rel).is_none());
+        assert!(cache.lookup_local_image(&local_img).is_none());
+        assert!(cache.lookup_local_text(&local_txt).is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

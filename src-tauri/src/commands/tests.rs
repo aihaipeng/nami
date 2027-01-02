@@ -1326,6 +1326,43 @@ fn translation_session_cache_reuses_targets_swaps_engines_and_respects_clear_and
     }
     assert!(byte_cache.total_bytes <= super::MAX_TRANSLATION_SESSION_CACHE_BYTES);
     assert!(byte_cache.entries.len() <= 2);
+
+    // 10. Verify TTL expiration on get_at and explicit prune_expired_at.
+    let mut ttl_cache = super::TranslationSessionCache::default();
+    let t0 = std::time::Instant::now();
+    let key_a = super::TranslationCacheKey {
+        engine: "edge".into(),
+        requested_source: "auto".into(),
+        target: "zh-CN".into(),
+        strategy_version: crate::translation::STRATEGY_VERSION,
+        table_format: None,
+        text: "hello-ttl".into(),
+    };
+    let key_b = super::TranslationCacheKey {
+        text: "fresh-ttl".into(),
+        ..key_a.clone()
+    };
+    let val = super::CachedTargetTranslation {
+        translated_text: "你好".into(),
+        actual_engine: "edge".into(),
+        resolved_source: "en".into(),
+        detections: Vec::new(),
+    };
+    ttl_cache.insert_at(key_a.clone(), val.clone(), t0);
+    let t_mid = t0 + std::time::Duration::from_secs(60);
+    ttl_cache.insert_at(key_b.clone(), val, t_mid);
+    assert_eq!(ttl_cache.entries.len(), 2);
+
+    let t_after_a = t0 + super::TRANSLATION_SESSION_CACHE_TTL + std::time::Duration::from_secs(1);
+    assert!(ttl_cache.get_at(&key_a, t_after_a).is_none());
+    assert!(ttl_cache.get_at(&key_b, t_after_a).is_some());
+    assert_eq!(ttl_cache.entries.len(), 1);
+
+    let t_after_b =
+        t_mid + super::TRANSLATION_SESSION_CACHE_TTL + std::time::Duration::from_secs(1);
+    assert_eq!(ttl_cache.prune_expired_at(t_after_b), 1);
+    assert_eq!(ttl_cache.entries.len(), 0);
+    assert_eq!(ttl_cache.total_bytes, 0);
 }
 
 #[test]

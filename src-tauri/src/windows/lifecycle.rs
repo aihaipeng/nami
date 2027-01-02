@@ -152,14 +152,8 @@ fn trim_warm_idle_runtime_memory(state: &AppState) {
     } else {
         crate::wallpaper::release_cached_surface();
     }
-    crate::clipboard_text::prune_expired_image_text_cache();
-    state.link_preview.prune_expired_memory_status();
-    if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
-        db.shrink_memory();
-    }
-    if let Some(ro) = nami::lock_or_recover(&state.read_database).as_ref() {
-        ro.shrink_memory();
-    }
+    let _ = state.prune_expired_runtime_caches();
+    state.shrink_database_memory();
     platform::release_allocator_memory();
 }
 

@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nami::clipboard::open_target::OpenExecution;
 use nami::model::{AppearanceMode, SavedWindowSizes};
@@ -42,7 +42,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const MAX_ICON_CACHE_ENTRIES: usize = 512;
 const MAX_ICON_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const POSITIVE_ICON_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const NEGATIVE_ICON_CACHE_TTL: Duration = Duration::from_secs(60);
+const DISCOVERED_CATALOG_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_APP_META_ENTRIES: usize = 384;
 const MAX_APP_META_FILE_BYTES: u64 = 512 * 1024;
 const MAX_DISCOVERED_CATALOG_ENTRIES: usize = 512;
@@ -167,11 +169,49 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[derive(Default)]
+struct DiscoveredAppCatalog {
+    updated_at: Option<Instant>,
+    entries: HashMap<String, AppMetaRecord>,
+}
+
+impl DiscoveredAppCatalog {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.updated_at = None;
+    }
+
+    fn replace_at(&mut self, records: &[AppMetaRecord], now: Instant) {
+        self.entries.clear();
+        for record in records.iter().take(MAX_DISCOVERED_CATALOG_ENTRIES) {
+            self.entries
+                .insert(record.bundle_id.to_ascii_lowercase(), record.clone());
+        }
+        self.updated_at = (!self.entries.is_empty()).then_some(now);
+    }
+
+    fn prune_if_expired_at(&mut self, now: Instant) -> bool {
+        if self
+            .updated_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= DISCOVERED_CATALOG_TTL)
+        {
+            self.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn prune_if_expired(&mut self) -> bool {
+        self.prune_if_expired_at(Instant::now())
+    }
+}
+
 static APP_META_CACHE: OnceLock<Mutex<Option<HashMap<String, AppMetaEntry>>>> = OnceLock::new();
 static APP_META_PERSIST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static APP_META_FLUSH_PENDING: AtomicBool = AtomicBool::new(false);
 static APP_META_FLUSH_DIRTY: AtomicBool = AtomicBool::new(false);
-static DISCOVERED_APP_CATALOG: OnceLock<Mutex<HashMap<String, AppMetaRecord>>> = OnceLock::new();
+static DISCOVERED_APP_CATALOG: OnceLock<Mutex<DiscoveredAppCatalog>> = OnceLock::new();
 static ICON_PNG_CACHE: OnceLock<Mutex<SieveCache<String, Option<Vec<u8>>>>> = OnceLock::new();
 static WINDOW_SIZES_CACHE: OnceLock<Mutex<Option<SavedWindowSizes>>> = OnceLock::new();
 static MAIN_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
@@ -192,23 +232,21 @@ fn app_meta_cache() -> &'static Mutex<Option<HashMap<String, AppMetaEntry>>> {
     APP_META_CACHE.get_or_init(|| Mutex::new(None))
 }
 
-fn discovered_app_catalog() -> &'static Mutex<HashMap<String, AppMetaRecord>> {
-    DISCOVERED_APP_CATALOG.get_or_init(|| Mutex::new(HashMap::new()))
+fn discovered_app_catalog() -> &'static Mutex<DiscoveredAppCatalog> {
+    DISCOVERED_APP_CATALOG.get_or_init(|| Mutex::new(DiscoveredAppCatalog::default()))
 }
 
 pub(super) fn replace_discovered_app_catalog(records: &[AppMetaRecord]) {
-    let mut catalog = nami::lock_or_recover(discovered_app_catalog());
-    catalog.clear();
-    for record in records.iter().take(MAX_DISCOVERED_CATALOG_ENTRIES) {
-        catalog.insert(record.bundle_id.to_ascii_lowercase(), record.clone());
-    }
+    nami::lock_or_recover(discovered_app_catalog()).replace_at(records, Instant::now());
 }
 
 fn lookup_discovered_app(bundle_id: &str) -> Option<AppMetaRecord> {
     let key = bundle_id.to_ascii_lowercase();
-    nami::lock_or_recover(discovered_app_catalog())
-        .get(&key)
-        .cloned()
+    let mut catalog = nami::lock_or_recover(discovered_app_catalog());
+    if catalog.prune_if_expired() {
+        return None;
+    }
+    catalog.entries.get(&key).cloned()
 }
 
 fn app_paths_file() -> Option<PathBuf> {
@@ -1442,7 +1480,7 @@ fn cached_icon_png(cache_key: &str, load: impl FnOnce() -> Option<Vec<u8>>) -> O
     }
     let png = load();
     let (cost, ttl) = match &png {
-        Some(bytes) => (bytes.len(), None),
+        Some(bytes) => (bytes.len(), Some(POSITIVE_ICON_CACHE_TTL)),
         None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
     };
     nami::lock_or_recover(icon_png_cache()).insert(cache_key.to_owned(), png.clone(), cost, ttl);
@@ -1633,7 +1671,7 @@ pub(super) fn resolve_apps_folder_presentation_for_aumid(
         Some(cached_png) => cached_png,
         None => {
             let (cost, ttl) = match &fresh_png {
-                Some(bytes) => (bytes.len(), None),
+                Some(bytes) => (bytes.len(), Some(POSITIVE_ICON_CACHE_TTL)),
                 None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
             };
             nami::lock_or_recover(icon_png_cache()).insert(key, fresh_png.clone(), cost, ttl);
@@ -1698,7 +1736,7 @@ pub(super) fn application_icon_data_urls_for_sources(
         let mut cache = nami::lock_or_recover(icon_png_cache());
         for (idx, key, png) in extracted {
             let (cost, ttl) = match &png {
-                Some(bytes) => (bytes.len(), None),
+                Some(bytes) => (bytes.len(), Some(POSITIVE_ICON_CACHE_TTL)),
                 None => (0, Some(NEGATIVE_ICON_CACHE_TTL)),
             };
             cache.insert(key, png.clone(), cost, ttl);
@@ -1756,8 +1794,11 @@ pub(crate) fn load_excluded_app_candidate_icons(bundle_ids: &[String]) -> HashMa
         return HashMap::new();
     }
     let (raw_ids, sources) = {
-        let catalog = nami::lock_or_recover(discovered_app_catalog());
-        with_app_meta_map(|meta_map| resolve_icon_batch_sources(bundle_ids, &catalog, meta_map))
+        let mut catalog = nami::lock_or_recover(discovered_app_catalog());
+        catalog.prune_if_expired();
+        with_app_meta_map(|meta_map| {
+            resolve_icon_batch_sources(bundle_ids, &catalog.entries, meta_map)
+        })
     };
     if raw_ids.is_empty() {
         return HashMap::new();
@@ -1947,12 +1988,13 @@ pub fn file_icon_data_url_for_extension(extension: &str, is_dir: bool) -> Option
 
 pub(crate) fn clear_icon_caches() {
     nami::lock_or_recover(icon_png_cache()).clear();
+    nami::lock_or_recover(discovered_app_catalog()).clear();
     super::target_and_paste::clear_apps_folder_cache();
 }
 
-#[allow(dead_code)]
 pub(crate) fn trim_icon_caches_idle() {
-    nami::lock_or_recover(icon_png_cache()).clear();
+    nami::lock_or_recover(icon_png_cache()).prune_expired();
+    nami::lock_or_recover(discovered_app_catalog()).prune_if_expired();
     super::target_and_paste::clear_apps_folder_cache();
 }
 
@@ -2179,5 +2221,27 @@ mod tests {
             .map(|r| r.bundle_id)
             .collect();
         assert_eq!(ordered, vec!["c.exe", "a.exe", "b.exe"]);
+    }
+
+    #[test]
+    fn discovered_app_catalog_expires_on_ttl_and_clears() {
+        let mut catalog = DiscoveredAppCatalog::default();
+        let t0 = Instant::now();
+        catalog.replace_at(
+            &[AppMetaRecord {
+                bundle_id: "Code.exe".into(),
+                name: "VS Code".into(),
+                path: PathBuf::from(r"C:\Apps\Code.exe"),
+                aumid: None,
+            }],
+            t0,
+        );
+        assert_eq!(catalog.entries.len(), 1);
+        assert!(!catalog.prune_if_expired_at(t0 + Duration::from_secs(60)));
+        assert_eq!(catalog.entries.len(), 1);
+
+        assert!(catalog.prune_if_expired_at(t0 + DISCOVERED_CATALOG_TTL));
+        assert!(catalog.entries.is_empty());
+        assert!(catalog.updated_at.is_none());
     }
 }

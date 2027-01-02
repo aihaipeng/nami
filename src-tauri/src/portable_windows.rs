@@ -255,14 +255,8 @@ fn trim_windows_warm_memory(state: &AppState) {
     nami::translation::clear_idle_clients();
     crate::link_preview::clear_http_clients();
     platform::trim_icon_caches_idle();
-    crate::clipboard_text::prune_expired_image_text_cache();
-    state.link_preview.prune_expired_memory_status();
-    if let Some(db) = nami::lock_or_recover(&state.database).as_ref() {
-        db.shrink_memory();
-    }
-    if let Some(ro) = nami::lock_or_recover(&state.read_database).as_ref() {
-        ro.shrink_memory();
-    }
+    let _ = state.prune_expired_runtime_caches();
+    state.shrink_database_memory();
 }
 
 #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]

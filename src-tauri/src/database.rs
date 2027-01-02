@@ -7,7 +7,8 @@ mod storage_shadow;
 
 pub use clipboard::{
     orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,
-    unlink_orphan_clipboard_images, unlink_pending_clipboard_images,
+    unlink_orphan_clipboard_blobs_with_status, unlink_orphan_clipboard_images,
+    unlink_orphan_clipboard_images_with_status, unlink_pending_clipboard_images,
     validate_clipboard_clear_group, BookmarkStorageBucket, ClipboardBatchDeleteOutcome,
     ClipboardEditOutcome, ClipboardPreviewSource, ClipboardRecordMeta, ClipboardStorageBreakdown,
     DetailedTextBreakdown, PreparedExternalBlobs, SourceAppMetaHooks, StatusStorageBreakdown,
@@ -358,19 +359,33 @@ fn migrate_v26(connection: &mut Connection) -> Result<(), String> {
 pub struct SqliteCompactPolicy {
     pub min_reclaimable_bytes: u64,
     pub truncate_wal_when_clean: bool,
+    pub max_pages_per_batch: u32,
+    pub budget_ms: u64,
 }
 
 impl SqliteCompactPolicy {
-    /// Unified debounced threshold for post-deletion and 30-minute background maintenance.
+    /// Unified debounced threshold for immediate post-deletion compaction.
     pub const DEBOUNCED: Self = Self {
         min_reclaimable_bytes: 256 * 1024,
         truncate_wal_when_clean: false,
+        max_pages_per_batch: 32,
+        budget_ms: 8,
     };
 
-    /// Explicit manual cache cleanup: vacuum any non-zero freelist so Cache resets to 0 B.
+    /// Background maintenance compaction: reclaims up to ~1 MiB per tick without blocking UI.
+    pub const BACKGROUND: Self = Self {
+        min_reclaimable_bytes: 256 * 1024,
+        truncate_wal_when_clean: false,
+        max_pages_per_batch: 256,
+        budget_ms: 24,
+    };
+
+    /// Explicit forced compaction: vacuum any non-zero freelist.
     pub const FORCE: Self = Self {
         min_reclaimable_bytes: 1,
         truncate_wal_when_clean: true,
+        max_pages_per_batch: 0,
+        budget_ms: 0,
     };
 }
 
@@ -766,12 +781,29 @@ impl HistoryDatabase {
         })
     }
 
+    pub fn has_any_link_records(&self) -> Result<bool, String> {
+        let schema = self.schema_flags()?;
+        let sql = if schema.has_text_subtype {
+            "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE kind = 'text' AND text_subtype = 'link')"
+        } else {
+            "SELECT EXISTS(SELECT 1 FROM clipboard_records WHERE kind = 'text')"
+        };
+        self.connection
+            .prepare_cached(sql)
+            .map_err(storage_error)?
+            .query_row([], |row| row.get::<_, i64>(0))
+            .map(|exists| exists != 0)
+            .map_err(storage_error)
+    }
+
     pub fn compact_if_needed(&mut self, policy: SqliteCompactPolicy) -> Result<u64, String> {
         if !policy.truncate_wal_when_clean {
-            let deadline = std::time::Instant::now() + Duration::from_millis(8);
-            return self.compact_incremental_batch(policy.min_reclaimable_bytes, || {
-                std::time::Instant::now() < deadline
-            });
+            let deadline = std::time::Instant::now() + Duration::from_millis(policy.budget_ms);
+            return self.compact_incremental_batch_with_pages(
+                policy.min_reclaimable_bytes,
+                policy.max_pages_per_batch.max(1),
+                || std::time::Instant::now() < deadline,
+            );
         }
         // Skip in-memory databases; only file-backed databases hold disk freelist pages.
         if !self.is_file_backed()? {
@@ -794,9 +826,19 @@ impl HistoryDatabase {
         Ok(reclaimable)
     }
 
+    #[cfg(test)]
     fn compact_incremental_batch(
         &mut self,
         min_bytes: u64,
+        within_budget: impl FnMut() -> bool,
+    ) -> Result<u64, String> {
+        self.compact_incremental_batch_with_pages(min_bytes, 32, within_budget)
+    }
+
+    fn compact_incremental_batch_with_pages(
+        &mut self,
+        min_bytes: u64,
+        max_pages: u32,
         mut within_budget: impl FnMut() -> bool,
     ) -> Result<u64, String> {
         if self.read_only || !self.connection.is_autocommit() {
@@ -838,9 +880,8 @@ impl HistoryDatabase {
                 .map_err(storage_error)?;
             let mut pages = 0u64;
             {
-                let mut stmt = tx
-                    .prepare("PRAGMA main.incremental_vacuum(32)")
-                    .map_err(storage_error)?;
+                let sql = format!("PRAGMA main.incremental_vacuum({max_pages})");
+                let mut stmt = tx.prepare(&sql).map_err(storage_error)?;
                 let mut rows = stmt.query([]).map_err(storage_error)?;
                 while within_budget() && rows.next().map_err(storage_error)?.is_some() {
                     pages += 1;
@@ -1080,6 +1121,118 @@ mod tests {
             .unwrap();
         assert_eq!(reclaimed, 2 * page);
         assert_eq!(db.sqlite_freelist_bytes().unwrap(), before - reclaimed);
+    }
+
+    #[test]
+    fn background_compact_reclaims_more_than_debounced_batch_and_has_any_link_records_tracks_links()
+    {
+        let fixture = Fixture::new();
+        let mut db = HistoryDatabase::open(&fixture.0).unwrap();
+        assert!(!db.has_any_link_records().unwrap());
+        db.clipboard_insert_text_copy("plain text".into()).unwrap();
+        assert!(!db.has_any_link_records().unwrap());
+        let link_id = db
+            .clipboard_insert_text_copy("https://example.com".into())
+            .unwrap()
+            .id;
+        assert!(db.has_any_link_records().unwrap());
+        db.clipboard_delete_batch(&[link_id]).unwrap();
+        assert!(!db.has_any_link_records().unwrap());
+
+        seed_compact_freelist(&db);
+        let page = u64::from(compact_pragma(&db, "page_size"));
+        let before = db.sqlite_freelist_bytes().unwrap();
+        // Deterministic verification of BACKGROUND's 256-page batch limit (host-speed independent).
+        let deterministic_reclaimed = db
+            .compact_incremental_batch_with_pages(
+                SqliteCompactPolicy::BACKGROUND.min_reclaimable_bytes,
+                SqliteCompactPolicy::BACKGROUND.max_pages_per_batch,
+                || true,
+            )
+            .unwrap();
+        assert_eq!(
+            deterministic_reclaimed,
+            u64::from(SqliteCompactPolicy::BACKGROUND.max_pages_per_batch) * page
+        );
+        assert_eq!(
+            before - deterministic_reclaimed,
+            db.sqlite_freelist_bytes().unwrap()
+        );
+        // Real wall-clock BACKGROUND invocation also stays strictly bounded within 256 pages.
+        let before_wall = db.sqlite_freelist_bytes().unwrap();
+        let wall_reclaimed = db
+            .compact_if_needed(SqliteCompactPolicy::BACKGROUND)
+            .unwrap();
+        assert!(
+            (page..=u64::from(SqliteCompactPolicy::BACKGROUND.max_pages_per_batch) * page)
+                .contains(&wall_reclaimed),
+            "expected BACKGROUND to reclaim within 1..=256 pages, got {wall_reclaimed}"
+        );
+        assert_eq!(
+            before_wall - wall_reclaimed,
+            db.sqlite_freelist_bytes().unwrap()
+        );
+        drop(db);
+    }
+
+    #[test]
+    fn orphan_cleanup_with_status_flags_only_young_unreferenced_files() {
+        let dir = std::env::temp_dir().join(format!("nami-orphan-status-{}", uuid::Uuid::new_v4()));
+        let img_bucket = dir.join("origin").join("aa");
+        let blob_bucket = dir.join("blobs").join("bb");
+        std::fs::create_dir_all(&img_bucket).unwrap();
+        std::fs::create_dir_all(&blob_bucket).unwrap();
+
+        let live_img = img_bucket.join("live.png");
+        let orphan_img = img_bucket.join("orphan.png");
+        let live_blob = blob_bucket.join("live.blob");
+        let orphan_blob = blob_bucket.join("orphan.blob");
+        std::fs::write(&live_img, b"live").unwrap();
+        std::fs::write(&live_blob, b"live").unwrap();
+
+        let img_refs = std::collections::HashSet::from(["origin/aa/live.png".to_owned()]);
+        let blob_refs = std::collections::HashSet::from(["bb/live.blob".to_owned()]);
+
+        // Fresh referenced files must NOT flag skipped_young_orphan.
+        let (img_rm, _, _, img_young) =
+            unlink_orphan_clipboard_images_with_status(&dir, &img_refs, Duration::from_secs(60));
+        let (blob_rm, _, blob_young) = unlink_orphan_clipboard_blobs_with_status(
+            &dir.join("blobs"),
+            &blob_refs,
+            Duration::from_secs(60),
+        );
+        assert_eq!((img_rm, img_young), (0, false));
+        assert_eq!((blob_rm, blob_young), (0, false));
+
+        // Fresh UNREFERENCED files must flag skipped_young_orphan = true so maintenance retries.
+        std::fs::write(&orphan_img, b"orphan").unwrap();
+        std::fs::write(&orphan_blob, b"orphan").unwrap();
+        let (img_rm2, _, _, img_young2) =
+            unlink_orphan_clipboard_images_with_status(&dir, &img_refs, Duration::from_secs(60));
+        let (blob_rm2, _, blob_young2) = unlink_orphan_clipboard_blobs_with_status(
+            &dir.join("blobs"),
+            &blob_refs,
+            Duration::from_secs(60),
+        );
+        assert_eq!((img_rm2, img_young2), (0, true));
+        assert_eq!((blob_rm2, blob_young2), (0, true));
+        assert!(orphan_img.exists() && orphan_blob.exists());
+
+        // With Duration::ZERO they are unlinked and skipped_young_orphan becomes false.
+        let (img_rm3, _, paths3, img_young3) =
+            unlink_orphan_clipboard_images_with_status(&dir, &img_refs, Duration::ZERO);
+        let (blob_rm3, _, blob_young3) = unlink_orphan_clipboard_blobs_with_status(
+            &dir.join("blobs"),
+            &blob_refs,
+            Duration::ZERO,
+        );
+        assert_eq!((img_rm3, img_young3), (1, false));
+        assert_eq!(paths3, vec!["origin/aa/orphan.png".to_owned()]);
+        assert_eq!((blob_rm3, blob_young3), (1, false));
+        assert!(live_img.exists() && live_blob.exists());
+        assert!(!orphan_img.exists() && !orphan_blob.exists());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

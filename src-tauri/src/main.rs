@@ -287,6 +287,7 @@ pub struct AppState {
     clipboard_revision: AtomicU64,
     cache_cleanup_revision: AtomicU64,
     cache_cleanup_dirty: AtomicBool,
+    cache_cleanup_followup_streak: AtomicUsize,
     storage_usage_cache: clipboard_preferences::StorageUsageCache,
     deferred_delete_cleanup: clipboard_preferences::DeferredDeleteCleanup,
     clipboard_dragging: AtomicBool,
@@ -350,6 +351,24 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn prune_expired_runtime_caches(&self) -> usize {
+        crate::media::prune_expired_runtime_media_caches()
+            + self.verified_image_cache.prune_expired()
+            + nami::lock_or_recover(&self.clipboard_side_translation.cache).prune_expired()
+            + nami::lock_or_recover(&self.standalone_translation.cache).prune_expired()
+            + crate::clipboard_text::prune_expired_image_text_cache()
+            + self.link_preview.prune_expired_memory_status()
+    }
+
+    pub(crate) fn shrink_database_memory(&self) {
+        if let Some(db) = nami::lock_or_recover(&self.database).as_ref() {
+            db.shrink_memory();
+        }
+        if let Some(ro) = nami::lock_or_recover(&self.read_database).as_ref() {
+            ro.shrink_memory();
+        }
+    }
+
     pub(crate) fn window_position_mode_for(
         &self,
         kind: model::WindowKind,
@@ -556,6 +575,7 @@ impl Default for AppState {
             clipboard_revision: AtomicU64::new(0),
             cache_cleanup_revision: AtomicU64::new(u64::MAX),
             cache_cleanup_dirty: AtomicBool::new(true),
+            cache_cleanup_followup_streak: AtomicUsize::new(0),
             storage_usage_cache: clipboard_preferences::StorageUsageCache::default(),
             deferred_delete_cleanup: clipboard_preferences::DeferredDeleteCleanup::default(),
             clipboard_dragging: AtomicBool::new(false),

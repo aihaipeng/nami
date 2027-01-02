@@ -782,7 +782,8 @@ async fn clipboard_record_update_inner(
     })
     .await?;
     if let Some(old_text) = outcome.removed_link_text {
-        crate::link_preview::purge_deleted_link_caches(app, vec![old_text], false).await;
+        crate::clipboard_preferences::purge_or_clear_link_caches_locked(app, vec![old_text], false)
+            .await;
     }
     if let Some(ref invalidated_id) = outcome.invalidated_id {
         invalidate_detail_and_translation(app, &state, std::slice::from_ref(invalidated_id), true)
@@ -990,7 +991,12 @@ pub async fn bookmark_group_delete(
         })
         .await?;
     if !removed_link_texts.is_empty() {
-        crate::link_preview::purge_deleted_link_caches(&app, removed_link_texts, false).await;
+        crate::clipboard_preferences::purge_or_clear_link_caches_locked(
+            &app,
+            removed_link_texts,
+            false,
+        )
+        .await;
     }
     if active_detail_deleted {
         let detail_id = {

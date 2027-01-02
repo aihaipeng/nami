@@ -511,6 +511,8 @@ pub struct PartialTranslationView {
 
 pub(super) const MAX_TRANSLATION_SESSION_CACHE_ENTRIES: usize = 12;
 pub(super) const MAX_TRANSLATION_SESSION_CACHE_BYTES: usize = 256 * 1024;
+pub(super) const TRANSLATION_SESSION_CACHE_TTL: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
 const TRANSLATION_CACHE_ENTRY_OVERHEAD: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -550,17 +552,35 @@ fn estimate_cache_entry_bytes(key: &TranslationCacheKey, value: &CachedTargetTra
 
 #[derive(Default)]
 pub(crate) struct TranslationSessionCache {
-    pub(super) entries:
-        std::collections::VecDeque<(TranslationCacheKey, CachedTargetTranslation, usize)>,
+    pub(super) entries: std::collections::VecDeque<(
+        TranslationCacheKey,
+        CachedTargetTranslation,
+        usize,
+        std::time::Instant,
+    )>,
     pub(super) total_bytes: usize,
 }
 
 impl TranslationSessionCache {
     pub(super) fn get(&mut self, key: &TranslationCacheKey) -> Option<CachedTargetTranslation> {
+        self.get_at(key, std::time::Instant::now())
+    }
+
+    pub(super) fn get_at(
+        &mut self,
+        key: &TranslationCacheKey,
+        now: std::time::Instant,
+    ) -> Option<CachedTargetTranslation> {
         let pos = self
             .entries
             .iter()
-            .position(|(existing, _, _)| existing == key)?;
+            .position(|(existing, _, _, _)| existing == key)?;
+        if self.entries[pos].3 <= now {
+            if let Some((_, _, old_bytes, _)) = self.entries.remove(pos) {
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            }
+            return None;
+        }
         let entry = self.entries.remove(pos)?;
         let value = entry.1.clone();
         self.entries.push_back(entry);
@@ -568,29 +588,60 @@ impl TranslationSessionCache {
     }
 
     pub(super) fn insert(&mut self, key: TranslationCacheKey, value: CachedTargetTranslation) {
+        self.insert_at(key, value, std::time::Instant::now());
+    }
+
+    pub(super) fn insert_at(
+        &mut self,
+        key: TranslationCacheKey,
+        value: CachedTargetTranslation,
+        now: std::time::Instant,
+    ) {
         let bytes = estimate_cache_entry_bytes(&key, &value);
         if bytes > MAX_TRANSLATION_SESSION_CACHE_BYTES {
             return;
         }
+        self.prune_expired_at(now);
         if let Some(pos) = self
             .entries
             .iter()
-            .position(|(existing, _, _)| existing == &key)
+            .position(|(existing, _, _, _)| existing == &key)
         {
-            if let Some((_, _, old_bytes)) = self.entries.remove(pos) {
+            if let Some((_, _, old_bytes, _)) = self.entries.remove(pos) {
                 self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
             }
         }
         while self.entries.len() >= MAX_TRANSLATION_SESSION_CACHE_ENTRIES
             || self.total_bytes.saturating_add(bytes) > MAX_TRANSLATION_SESSION_CACHE_BYTES
         {
-            let Some((_, _, evicted_bytes)) = self.entries.pop_front() else {
+            let Some((_, _, evicted_bytes, _)) = self.entries.pop_front() else {
                 break;
             };
             self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
         }
         self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.push_back((key, value, bytes));
+        self.entries
+            .push_back((key, value, bytes, now + TRANSLATION_SESSION_CACHE_TTL));
+    }
+
+    pub(crate) fn prune_expired(&mut self) -> usize {
+        self.prune_expired_at(std::time::Instant::now())
+    }
+
+    pub(super) fn prune_expired_at(&mut self, now: std::time::Instant) -> usize {
+        let mut removed = 0usize;
+        let mut idx = 0usize;
+        while idx < self.entries.len() {
+            if self.entries[idx].3 <= now {
+                if let Some((_, _, old_bytes, _)) = self.entries.remove(idx) {
+                    self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                    removed += 1;
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        removed
     }
 
     pub(crate) fn clear(&mut self) {

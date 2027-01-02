@@ -519,19 +519,23 @@ impl LinkPreviewRuntime {
         self.enqueue_favicon_hosts_with_mode(hosts, false);
     }
 
-    pub(crate) fn prune_expired_memory_status(&self) {
+    pub(crate) fn prune_expired_memory_status(&self) -> usize {
         let now = now_secs();
+        let mut removed = 0usize;
         {
             let mut queue = nami::lock_or_recover(&self.favicon_state);
+            let before = queue.status.len();
             queue.status.retain(|_, status| match *status {
                 FaviconMemoryStatus::Ready => true,
                 FaviconMemoryStatus::FailedUntil(until) => now < until,
             });
+            removed += before.saturating_sub(queue.status.len());
             let remaining: HashSet<String> = queue.status.keys().cloned().collect();
             queue.status_order.retain(|host| remaining.contains(host));
             queue.stale_refresh_cooldown.prune_expired(now);
         }
         nami::lock_or_recover(&self.detail_refresh_cooldown).prune_expired(now);
+        removed + cache::prune_expired_memory_caches()
     }
 
     #[cfg_attr(
@@ -573,6 +577,23 @@ impl LinkPreviewRuntime {
         platform::release_allocator_memory();
         removed_bytes
     }
+}
+
+pub(crate) async fn clear_all_caches_async(app: &AppHandle, emit_when_empty: bool) -> u64 {
+    let lp_root = cache_root(app);
+    let app_for_clear = app.clone();
+    let removed = tauri::async_runtime::spawn_blocking(move || {
+        app_for_clear
+            .state::<AppState>()
+            .link_preview
+            .clear_all_caches(lp_root.as_deref())
+    })
+    .await
+    .unwrap_or(0);
+    if emit_when_empty || removed > 0 {
+        emit_cache_cleared(app);
+    }
+    removed
 }
 
 struct RefreshingGuard {

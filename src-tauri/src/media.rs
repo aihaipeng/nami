@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Mutex,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder};
 
@@ -31,14 +31,8 @@ pub(crate) enum ImagePreviewFit {
     Contain,
     Cover { trim_transparent: bool },
 }
-#[cfg(any(
-    all(
-        any(target_os = "macos", target_os = "windows"),
-        not(feature = "portable-ui")
-    ),
-    test
-))]
 const MAX_THUMB_CACHE_FILES: usize = 512;
+const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 #[cfg(any(
     all(
         any(target_os = "macos", target_os = "windows"),
@@ -46,7 +40,8 @@ const MAX_THUMB_CACHE_FILES: usize = 512;
     ),
     test
 ))]
-const MAX_THUMB_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const THUMB_LRU_TOUCH_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const FILE_THUMB_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const MAX_ICON_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(any(
     not(any(target_os = "macos", target_os = "windows")),
@@ -66,9 +61,12 @@ const SVG_PREVIEW_CSP: &str =
     "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'";
 
 const MAX_PREVIEW_SOURCE_CACHE_ENTRIES: usize = 256;
+const PREVIEW_SOURCE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_SOURCE_ICON_CACHE_ENTRIES: usize = 32;
 const MAX_SOURCE_ICON_CACHE_BYTES: usize = 512 * 1024;
+const SOURCE_ICON_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_SOURCE_APP_META_CACHE_ENTRIES: usize = 64;
+const SOURCE_APP_META_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 #[cfg_attr(
     any(not(target_os = "macos"), feature = "portable-ui"),
     allow(dead_code)
@@ -79,6 +77,14 @@ const MAX_FILE_ICON_MEDIA_CACHE_ENTRIES: usize = 128;
     allow(dead_code)
 )]
 const MAX_FILE_ICON_MEDIA_CACHE_BYTES: usize = 2 * 1024 * 1024;
+#[cfg_attr(
+    not(all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    )),
+    allow(dead_code)
+)]
+const FILE_ICON_MEDIA_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 static IMAGE_PREVIEW_SEMAPHORE: std::sync::OnceLock<tokio::sync::Semaphore> =
     std::sync::OnceLock::new();
@@ -99,8 +105,15 @@ static FILE_ICON_MEDIA_CACHE: std::sync::OnceLock<Mutex<SieveCache<String, Vec<u
     ),
     test
 ))]
-static THUMB_PRUNE_RUNNING: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static THUMB_PRUNE_STATE: Mutex<(bool, bool)> = Mutex::new((false, false));
+#[cfg(any(
+    all(
+        any(target_os = "macos", target_os = "windows"),
+        not(feature = "portable-ui")
+    ),
+    test
+))]
+const MAX_THUMB_PRUNE_ROUNDS: usize = 4;
 
 fn image_preview_semaphore() -> &'static tokio::sync::Semaphore {
     IMAGE_PREVIEW_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2))
@@ -145,6 +158,17 @@ pub(crate) fn clear_runtime_media_caches() {
     nami::lock_or_recover(file_icon_media_cache()).clear();
 }
 
+pub(crate) fn prune_expired_runtime_media_caches() -> usize {
+    prune_expired_runtime_media_caches_at(std::time::Instant::now())
+}
+
+pub(crate) fn prune_expired_runtime_media_caches_at(now: std::time::Instant) -> usize {
+    nami::lock_or_recover(preview_source_cache()).prune_expired_at(now)
+        + nami::lock_or_recover(source_icon_png_cache()).prune_expired_at(now)
+        + nami::lock_or_recover(source_app_meta_cache()).prune_expired_at(now)
+        + nami::lock_or_recover(file_icon_media_cache()).prune_expired_at(now)
+}
+
 pub(crate) fn clear_preview_source_cache() {
     nami::lock_or_recover(preview_source_cache()).clear();
 }
@@ -163,7 +187,12 @@ pub(crate) fn cache_rewritten_source_app_meta(
     mut value: serde_json::Value,
 ) -> serde_json::Value {
     rewrite_source_app_icon(id, &mut value);
-    nami::lock_or_recover(source_app_meta_cache()).insert(id, value.clone(), 0, None);
+    nami::lock_or_recover(source_app_meta_cache()).insert(
+        id,
+        value.clone(),
+        0,
+        Some(SOURCE_APP_META_CACHE_TTL),
+    );
     value
 }
 
@@ -262,7 +291,12 @@ pub(crate) fn has_file_icon_png(key: &str) -> bool {
 ))]
 pub(crate) fn store_file_icon_png(key: String, bytes: Vec<u8>) {
     let len = bytes.len();
-    nami::lock_or_recover(file_icon_media_cache()).insert(key, bytes, len, None);
+    nami::lock_or_recover(file_icon_media_cache()).insert(
+        key,
+        bytes,
+        len,
+        Some(FILE_ICON_MEDIA_CACHE_TTL),
+    );
 }
 
 pub(crate) fn invalidate_preview_source(record_id: &str) {
@@ -471,6 +505,27 @@ fn cache_key_stem(key: &str) -> &str {
         .unwrap_or(key)
 }
 
+// Cross-platform: Windows `set_modified` only requires `FILE_WRITE_ATTRIBUTES` (0x0100) with full
+// sharing flags; requesting `GENERIC_WRITE` via `write(true)` amplifies sharing conflicts against
+// concurrent atomic replacement/removal and triggers Defender write-rescans on hot cache reads.
+pub(crate) fn touch_file_mtime(path: &Path) {
+    #[cfg(windows)]
+    let opened = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+        std::fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .share_mode(FILE_SHARE_ALL)
+            .open(path)
+    };
+    #[cfg(not(windows))]
+    let opened = std::fs::OpenOptions::new().write(true).open(path);
+    if let Ok(file) = opened {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
 #[cfg(any(
     all(
         any(target_os = "macos", target_os = "windows"),
@@ -485,7 +540,18 @@ fn read_cached_image_file(directory: &Path, filename: &str, signature: &[u8]) ->
         return None;
     }
     let bytes = std::fs::read(&path).ok()?;
-    bytes.starts_with(signature).then_some(bytes)
+    if !bytes.starts_with(signature) {
+        return None;
+    }
+    let stale_for_lru = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age >= THUMB_LRU_TOUCH_INTERVAL);
+    if stale_for_lru {
+        touch_file_mtime(&path);
+    }
+    Some(bytes)
 }
 
 #[cfg(all(
@@ -581,21 +647,42 @@ fn schedule_thumb_cache_prune(directory: &Path) {
     struct ThumbPruneGuard;
     impl Drop for ThumbPruneGuard {
         fn drop(&mut self) {
-            THUMB_PRUNE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+            let mut state = nami::lock_or_recover(&THUMB_PRUNE_STATE);
+            state.0 = false;
+            state.1 = false;
         }
     }
-    if THUMB_PRUNE_RUNNING.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return;
+    {
+        let mut state = nami::lock_or_recover(&THUMB_PRUNE_STATE);
+        if state.0 {
+            state.1 = true;
+            return;
+        }
+        state.0 = true;
+        state.1 = false;
     }
     let dir = directory.to_path_buf();
+    let run = move || {
+        let mut guard = Some(ThumbPruneGuard);
+        for round in 0..MAX_THUMB_PRUNE_ROUNDS {
+            let _ = prune_thumb_cache(&dir, MAX_THUMB_CACHE_FILES, MAX_THUMB_CACHE_BYTES);
+            let mut state = nami::lock_or_recover(&THUMB_PRUNE_STATE);
+            if !state.1 || round + 1 >= MAX_THUMB_PRUNE_ROUNDS {
+                state.0 = false;
+                state.1 = false;
+                // Disarm guard drop after atomically clearing under the same lock.
+                if let Some(g) = guard.take() {
+                    std::mem::forget(g);
+                }
+                break;
+            }
+            state.1 = false;
+        }
+    };
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        drop(handle.spawn_blocking(move || {
-            let _guard = ThumbPruneGuard;
-            prune_thumb_cache(&dir, MAX_THUMB_CACHE_FILES, MAX_THUMB_CACHE_BYTES);
-        }));
+        drop(handle.spawn_blocking(run));
     } else {
-        let _guard = ThumbPruneGuard;
-        prune_thumb_cache(&dir, MAX_THUMB_CACHE_FILES, MAX_THUMB_CACHE_BYTES);
+        run();
     }
 }
 
@@ -611,69 +698,107 @@ fn write_cached_png(directory: &Path, key: &str, bytes: &[u8]) {
     ),
     test
 ))]
-fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) {
+fn prune_thumb_cache(directory: &Path, max_files: usize, max_bytes: u64) -> (usize, u64) {
+    let (removed, removed_bytes) = prune_thumbs_single_pass(
+        directory,
+        None,
+        Duration::from_secs(60),
+        None,
+        max_files,
+        max_bytes,
+    );
+    if removed > 0 {
+        crate::clipboard_preferences::mark_storage_disk_changed();
+    }
+    (removed, removed_bytes)
+}
+
+fn prune_thumbs_single_pass(
+    directory: &Path,
+    referenced_hashes: Option<&std::collections::HashSet<&str>>,
+    min_tmp_age: Duration,
+    file_thumb_max_age: Option<Duration>,
+    max_files: usize,
+    max_bytes: u64,
+) -> (usize, u64) {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
+        return (0, 0);
     };
-    let mut files = Vec::new();
+    let now = SystemTime::now();
+    let mut survivors = Vec::new();
     let mut total_bytes = 0u64;
-    let mut removed_any = false;
+    let mut removed = 0usize;
+    let mut removed_bytes = 0u64;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(metadata) = entry.metadata() else {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
         if !metadata.is_file() {
             continue;
         }
+        let len = metadata.len();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') && name.ends_with(".tmp") {
-            let stale = metadata
-                .modified()
-                .ok()
-                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-                .is_some_and(|age| age.as_secs() >= 60);
-            if stale && std::fs::remove_file(path).is_ok() {
-                removed_any = true;
+        let is_tmp = name.starts_with('.') && name.ends_with(".tmp");
+        if is_tmp {
+            let stale = min_tmp_age.is_zero()
+                || metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age >= min_tmp_age);
+            if stale && std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                removed_bytes = removed_bytes.saturating_add(len);
             }
             continue;
         }
-        let len = metadata.len();
+        let should_evict_now = if let Some(rest) = name.strip_prefix("img_") {
+            referenced_hashes.is_some_and(|refs| {
+                rest.split_once('_')
+                    .map(|(hash, _)| !refs.contains(hash))
+                    .unwrap_or(false)
+            })
+        } else if name.starts_with("file_") {
+            file_thumb_max_age.is_some_and(|max_age| {
+                max_age.is_zero()
+                    || metadata
+                        .modified()
+                        .ok()
+                        .and_then(|modified| now.duration_since(modified).ok())
+                        .is_some_and(|age| age >= max_age)
+            })
+        } else {
+            false
+        };
+        if should_evict_now {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+                removed_bytes = removed_bytes.saturating_add(len);
+            }
+            continue;
+        }
         let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         total_bytes = total_bytes.saturating_add(len);
-        files.push((path, len, modified));
+        survivors.push((path, len, modified));
     }
-    if files.len() > max_files || total_bytes > max_bytes {
-        files.sort_by_key(|(_, _, modified)| *modified);
-        let mut remaining_files = files.len();
-        for (path, len, _) in files {
+    if survivors.len() > max_files || total_bytes > max_bytes {
+        survivors.sort_by_key(|(_, _, modified)| *modified);
+        let mut remaining_files = survivors.len();
+        for (path, len, _) in survivors {
             if remaining_files <= max_files && total_bytes <= max_bytes {
                 break;
             }
             if std::fs::remove_file(path).is_ok() {
-                removed_any = true;
+                removed += 1;
+                removed_bytes = removed_bytes.saturating_add(len);
                 remaining_files = remaining_files.saturating_sub(1);
                 total_bytes = total_bytes.saturating_sub(len);
             }
         }
     }
-    if removed_any {
-        crate::clipboard_preferences::mark_storage_disk_changed();
-    }
-}
-
-pub(crate) fn remove_thumbs_for_image_paths(app: &AppHandle, relative_paths: &[String]) {
-    if relative_paths.is_empty() {
-        return;
-    }
-    let Some(directory) = thumb_cache_dir(app) else {
-        return;
-    };
-    let paths = relative_paths.to_vec();
-    drop(tauri::async_runtime::spawn_blocking(move || {
-        remove_thumbs_for_image_paths_in(&directory, &paths);
-    }));
+    (removed, removed_bytes)
 }
 
 pub(crate) async fn remove_thumbs_for_image_paths_async(
@@ -823,22 +948,34 @@ pub(crate) fn remove_file_thumbs_in(directory: &Path) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StaleCachePruneOutcome {
+    pub(crate) removed: usize,
+    pub(crate) bytes: u64,
+    pub(crate) has_remaining_drag_exports: bool,
+}
+
 pub(crate) fn prune_stale_caches(
     app: &AppHandle,
     referenced_images: &std::collections::HashSet<String>,
     drag_max_age: std::time::Duration,
-) -> (usize, u64) {
+    prune_link_preview: bool,
+) -> StaleCachePruneOutcome {
     let Ok(cache_root) = app.path().app_cache_dir() else {
-        return (0, 0);
+        return StaleCachePruneOutcome::default();
     };
-    let (removed, bytes) = prune_stale_caches_in(
+    let mut outcome = prune_stale_caches_in(
         &cache_root,
         referenced_images,
         std::time::Duration::from_secs(60),
         drag_max_age,
     );
-    let (lp_removed, lp_bytes) = crate::link_preview::prune_caches(app);
-    (removed + lp_removed, bytes.saturating_add(lp_bytes))
+    if prune_link_preview {
+        let (lp_removed, lp_bytes) = crate::link_preview::prune_caches(app);
+        outcome.removed = outcome.removed.saturating_add(lp_removed);
+        outcome.bytes = outcome.bytes.saturating_add(lp_bytes);
+    }
+    outcome
 }
 
 fn dir_regular_bytes(directory: &Path) -> u64 {
@@ -927,79 +1064,59 @@ fn prune_stale_caches_in(
     referenced_images: &std::collections::HashSet<String>,
     min_tmp_age: std::time::Duration,
     drag_max_age: std::time::Duration,
-) -> (usize, u64) {
+) -> StaleCachePruneOutcome {
+    prune_stale_caches_in_with_limits(
+        cache_root,
+        referenced_images,
+        min_tmp_age,
+        drag_max_age,
+        MAX_THUMB_CACHE_FILES,
+        MAX_THUMB_CACHE_BYTES,
+    )
+}
+
+fn prune_stale_caches_in_with_limits(
+    cache_root: &Path,
+    referenced_images: &std::collections::HashSet<String>,
+    min_tmp_age: std::time::Duration,
+    drag_max_age: std::time::Duration,
+    max_thumb_files: usize,
+    max_thumb_bytes: u64,
+) -> StaleCachePruneOutcome {
     let referenced_hashes: std::collections::HashSet<&str> = referenced_images
         .iter()
         .filter_map(|rel| extract_stored_image_hash(rel))
         .collect();
-    let (thumb_removed, thumb_bytes) = prune_unreferenced_thumbs(
-        &cache_root.join("clipboard-thumbs"),
-        &referenced_hashes,
+    let thumbs_dir = cache_root.join("clipboard-thumbs");
+    let (thumb_removed, thumb_bytes) = prune_thumbs_single_pass(
+        &thumbs_dir,
+        Some(&referenced_hashes),
         min_tmp_age,
+        Some(FILE_THUMB_MAX_AGE),
+        max_thumb_files,
+        max_thumb_bytes,
     );
-    let (drag_removed, drag_bytes) =
+    let (drag_removed, drag_bytes, has_remaining_drag_exports) =
         prune_expired_files(&cache_root.join("drag-exports"), drag_max_age);
     let total_removed = thumb_removed + drag_removed;
     if total_removed > 0 {
         crate::clipboard_preferences::mark_storage_disk_changed();
     }
-    (total_removed, thumb_bytes.saturating_add(drag_bytes))
-}
-
-fn prune_unreferenced_thumbs(
-    directory: &Path,
-    referenced_hashes: &std::collections::HashSet<&str>,
-    min_tmp_age: std::time::Duration,
-) -> (usize, u64) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return (0, 0);
-    };
-    let now = SystemTime::now();
-    let mut removed = 0usize;
-    let mut bytes = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let should_remove = if name.starts_with('.') && name.ends_with(".tmp") {
-            min_tmp_age.is_zero()
-                || metadata
-                    .modified()
-                    .ok()
-                    .and_then(|modified| now.duration_since(modified).ok())
-                    .is_some_and(|age| age >= min_tmp_age)
-        } else if let Some(rest) = name.strip_prefix("img_") {
-            rest.split_once('_')
-                .map(|(hash, _)| !referenced_hashes.contains(hash))
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if !should_remove {
-            continue;
-        }
-        let len = metadata.len();
-        if std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-            bytes = bytes.saturating_add(len);
-        }
+    StaleCachePruneOutcome {
+        removed: total_removed,
+        bytes: thumb_bytes.saturating_add(drag_bytes),
+        has_remaining_drag_exports,
     }
-    (removed, bytes)
 }
 
-fn prune_expired_files(directory: &Path, max_age: std::time::Duration) -> (usize, u64) {
+fn prune_expired_files(directory: &Path, max_age: std::time::Duration) -> (usize, u64, bool) {
     let Ok(entries) = std::fs::read_dir(directory) else {
-        return (0, 0);
+        return (0, 0, false);
     };
     let now = SystemTime::now();
     let mut removed = 0usize;
     let mut bytes = 0u64;
+    let mut remaining = false;
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
@@ -1015,15 +1132,18 @@ fn prune_expired_files(directory: &Path, max_age: std::time::Duration) -> (usize
                 .and_then(|modified| now.duration_since(modified).ok())
                 .is_some_and(|age| age >= max_age);
         if !expired {
+            remaining = true;
             continue;
         }
         let len = metadata.len();
         if std::fs::remove_file(&path).is_ok() {
             removed += 1;
             bytes = bytes.saturating_add(len);
+        } else {
+            remaining = true;
         }
     }
-    (removed, bytes)
+    (removed, bytes, remaining)
 }
 
 #[derive(Clone)]
@@ -1062,7 +1182,12 @@ async fn resolve_preview_source(
             PreviewSource::LocalFile { path }
         }
     };
-    nami::lock_or_recover(preview_source_cache()).insert(record_id, source.clone(), 0, None);
+    nami::lock_or_recover(preview_source_cache()).insert(
+        record_id,
+        source.clone(),
+        0,
+        Some(PREVIEW_SOURCE_CACHE_TTL),
+    );
     Ok(source)
 }
 
@@ -1726,7 +1851,7 @@ pub(crate) async fn load_source_icon(
             source_app_id,
             png.clone(),
             len,
-            None,
+            Some(SOURCE_ICON_CACHE_TTL),
         );
         return Ok(png);
     }
@@ -1747,7 +1872,12 @@ pub(crate) async fn load_source_icon(
             .map_err(|_| "storage_worker".to_owned())?
             .ok_or_else(|| "not_found".to_owned())?;
     let len = png.len();
-    nami::lock_or_recover(source_icon_png_cache()).insert(source_app_id, png.clone(), len, None);
+    nami::lock_or_recover(source_icon_png_cache()).insert(
+        source_app_id,
+        png.clone(),
+        len,
+        Some(SOURCE_ICON_CACHE_TTL),
+    );
     Ok(png)
 }
 
@@ -2753,14 +2883,15 @@ mod tests {
         referenced.insert(format!("origin/aa/{live_hash}.png"));
 
         // With 30-min drag max age, a freshly created drag export is preserved while orphan thumb & tmp are pruned.
-        let (removed, bytes) = prune_stale_caches_in(
+        let first = prune_stale_caches_in(
             &base,
             &referenced,
             std::time::Duration::ZERO,
             std::time::Duration::from_secs(30 * 60),
         );
-        assert_eq!(removed, 2);
-        assert_eq!(bytes, (b"orphan-thumb".len() + b"tmp".len()) as u64);
+        assert_eq!(first.removed, 2);
+        assert_eq!(first.bytes, (b"orphan-thumb".len() + b"tmp".len()) as u64);
+        assert!(first.has_remaining_drag_exports);
         assert!(live_thumb.exists());
         assert!(file_thumb.exists());
         assert!(drag_file.exists());
@@ -2768,15 +2899,88 @@ mod tests {
         assert!(!stale_tmp.exists());
 
         // Once expired (ZERO max age), drag export is pruned while live thumb stays intact.
-        let (removed_expired, _) = prune_stale_caches_in(
+        let second = prune_stale_caches_in(
             &base,
             &referenced,
             std::time::Duration::ZERO,
             std::time::Duration::ZERO,
         );
-        assert_eq!(removed_expired, 1);
+        assert_eq!(second.removed, 1);
+        assert!(!second.has_remaining_drag_exports);
         assert!(live_thumb.exists());
         assert!(!drag_file.exists());
+
+        // Stale file_* thumbs older than FILE_THUMB_MAX_AGE are expired by periodic maintenance.
+        let old_time = SystemTime::now() - FILE_THUMB_MAX_AGE - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file_thumb)
+            .unwrap()
+            .set_modified(old_time)
+            .unwrap();
+        let third = prune_stale_caches_in(
+            &base,
+            &referenced,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(30 * 60),
+        );
+        assert_eq!(third.removed, 1);
+        assert!(!file_thumb.exists());
+        assert!(live_thumb.exists());
+
+        // Reading a stale (>24h) cached preview touches its mtime so eviction behaves as LRU.
+        let png_thumb = thumbs.join(format!("img_{live_hash}_256.png"));
+        std::fs::write(&png_thumb, PNG_SIGNATURE).unwrap();
+        let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&png_thumb)
+            .unwrap()
+            .set_modified(two_days_ago)
+            .unwrap();
+        assert!(read_cached_png(&thumbs, &format!("img_{live_hash}_256.png")).is_some());
+        let touched_age = std::fs::metadata(&png_thumb)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .elapsed()
+            .unwrap();
+        assert!(touched_age < Duration::from_secs(60));
+
+        // Single-pass prune_stale_caches_in_with_limits enforces file/byte caps on surviving thumbs.
+        let extra_thumb = thumbs.join(format!("img_{live_hash}_128.png"));
+        std::fs::write(&extra_thumb, PNG_SIGNATURE).unwrap();
+        let capped = prune_stale_caches_in_with_limits(
+            &base,
+            &referenced,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_secs(30 * 60),
+            1,
+            u64::MAX,
+        );
+        assert_eq!(capped.removed, 2);
+        assert_eq!(std::fs::read_dir(&thumbs).unwrap().count(), 1);
+
+        // Runtime media RAM caches expire deterministically on TTL prune.
+        let key = format!("ttl-preview-{}", uuid::Uuid::new_v4());
+        nami::lock_or_recover(preview_source_cache()).insert(
+            key.clone(),
+            PreviewSource::StoredImage {
+                relative: "origin/aa/test.png".into(),
+            },
+            0,
+            Some(PREVIEW_SOURCE_CACHE_TTL),
+        );
+        let now = std::time::Instant::now();
+        assert_eq!(prune_expired_runtime_media_caches_at(now), 0);
+        assert!(nami::lock_or_recover(preview_source_cache())
+            .get(&key)
+            .is_some());
+        let after_ttl = now + PREVIEW_SOURCE_CACHE_TTL + Duration::from_secs(1);
+        assert!(prune_expired_runtime_media_caches_at(after_ttl) >= 1);
+        assert!(nami::lock_or_recover(preview_source_cache())
+            .get(&key)
+            .is_none());
 
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -1555,7 +1555,7 @@ pub async fn clipboard_link_preview_set(
         state.link_preview.reset_favicon_state();
     } else {
         state.link_preview.on_link_preview_disabled();
-        crate::link_preview::clear_http_clients();
+        crate::link_preview::clear_all_caches_async(&app, true).await;
     }
     publish_controls(&app, &state);
     Ok(())
@@ -1608,7 +1608,7 @@ pub async fn clipboard_smart_views_set(
     };
     if was_effective && !is_effective {
         state.link_preview.on_link_preview_disabled();
-        crate::link_preview::clear_http_clients();
+        crate::link_preview::clear_all_caches_async(&app, true).await;
     } else if !was_effective && is_effective {
         state.link_preview.reset_favicon_state();
     }
@@ -1835,20 +1835,13 @@ struct StorageRefs {
     sqlite_freelist_bytes: u64,
 }
 
-fn collect_storage_refs_with_freelist(
-    db: &HistoryDatabase,
-    sqlite_freelist_bytes: u64,
-) -> Result<StorageRefs, String> {
+fn collect_storage_refs(db: &HistoryDatabase) -> Result<StorageRefs, String> {
     Ok(StorageRefs {
         referenced_images: db.referenced_image_status_buckets()?,
         referenced_blobs: db.referenced_clipboard_blobs()?,
         blob_root: db.blob_root().map(Path::to_path_buf),
-        sqlite_freelist_bytes,
+        sqlite_freelist_bytes: db.sqlite_freelist_bytes()?,
     })
-}
-
-fn collect_storage_refs(db: &HistoryDatabase) -> Result<StorageRefs, String> {
-    collect_storage_refs_with_freelist(db, db.sqlite_freelist_bytes()?)
 }
 
 fn sum_cache_bytes_blocking(app: &AppHandle, refs: &StorageRefs, orphan_images: u64) -> u64 {
@@ -1878,19 +1871,16 @@ async fn compute_total_cache_bytes(app: &AppHandle, refs: StorageRefs) -> u64 {
 async fn build_storage_usage(
     app: &AppHandle,
     mut breakdown: ClipboardStorageBreakdown,
-    refs: StorageRefs,
+    referenced_images: std::collections::HashMap<String, StorageStatusBucket>,
 ) -> Result<StorageUsageSnapshot, String> {
     let root = image_root(app)?;
-    let app_for_cache = app.clone();
-    let (referenced_media, status_media, cache_bytes) =
-        tauri::async_runtime::spawn_blocking(move || {
-            let (referenced_media, status_media, orphan_images) =
-                split_image_bytes_by_status(&root, &refs.referenced_images)?;
-            let cache_bytes = sum_cache_bytes_blocking(&app_for_cache, &refs, orphan_images);
-            Ok::<_, String>((referenced_media, status_media, cache_bytes))
-        })
-        .await
-        .map_err(|_| "storage_worker")??;
+    let (referenced_media, status_media) = tauri::async_runtime::spawn_blocking(move || {
+        let (referenced_media, status_media, _orphan_images) =
+            split_image_bytes_by_status(&root, &referenced_images)?;
+        Ok::<_, String>((referenced_media, status_media))
+    })
+    .await
+    .map_err(|_| "storage_worker")??;
     let both_media = status_media[StorageStatusBucket::PinnedBookmarked as usize];
     breakdown.image.bytes = breakdown.image.bytes.saturating_add(referenced_media);
     breakdown.status.ordinary.bytes = breakdown
@@ -1916,9 +1906,9 @@ async fn build_storage_usage(
         .bytes
         .saturating_add(both_media);
     Ok(StorageUsageSnapshot {
-        bytes: breakdown.total_bytes().saturating_add(cache_bytes),
+        bytes: breakdown.total_bytes(),
         breakdown,
-        cache_bytes,
+        cache_bytes: 0,
     })
 }
 
@@ -1927,7 +1917,7 @@ enum StorageUsageRead {
     Miss {
         stamp: StorageUsageStamp,
         breakdown: ClipboardStorageBreakdown,
-        refs: StorageRefs,
+        referenced_images: std::collections::HashMap<String, StorageStatusBucket>,
     },
 }
 
@@ -1949,7 +1939,7 @@ fn read_storage_usage_or_hit(
     Ok(StorageUsageRead::Miss {
         stamp,
         breakdown: db.clipboard_storage_breakdown()?,
-        refs: collect_storage_refs_with_freelist(db, db_stamp.freelist_bytes)?,
+        referenced_images: db.referenced_image_status_buckets()?,
     })
 }
 
@@ -1976,9 +1966,9 @@ async fn resolve_storage_usage_read(
         StorageUsageRead::Miss {
             stamp,
             breakdown,
-            refs,
+            referenced_images,
         } => {
-            let usage = build_storage_usage(app, breakdown, refs).await?;
+            let usage = build_storage_usage(app, breakdown, referenced_images).await?;
             let _ = commit_storage_usage_cache(
                 &app.state::<AppState>().storage_usage_cache,
                 stamp,
@@ -2267,26 +2257,66 @@ where
         return cleared_cache_bytes;
     }
     if let Some(after_bytes) = fetch_and_publish().await {
-        return before.saturating_sub(after_bytes).max(cleared_cache_bytes);
+        let record_reclaimed = before.saturating_sub(after_bytes);
+        return if clear_cache {
+            record_reclaimed.saturating_add(cleared_cache_bytes)
+        } else {
+            record_reclaimed.max(cleared_cache_bytes)
+        };
     }
     cleared_cache_bytes
 }
 
-const AUTO_CACHE_DRAG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const AUTO_CACHE_DRAG_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const MAX_AUTO_CACHE_FOLLOWUP_STREAK: usize = 8;
+
+/// Purges deleted link metadata caches, or clears all link-preview caches (including favicons)
+/// when no link records remain in the database. Caller MUST hold `state.clipboard_writes`.
+pub(crate) async fn purge_or_clear_link_caches_locked(
+    app: &AppHandle,
+    removed_links: Vec<String>,
+    overflowed: bool,
+) {
+    if !overflowed && removed_links.is_empty() {
+        return;
+    }
+    let has_links = database_read(app, |db| db.has_any_link_records())
+        .await
+        .unwrap_or(true);
+    if !has_links {
+        let _ = crate::link_preview::clear_all_caches_async(app, false).await;
+    } else {
+        crate::link_preview::purge_deleted_link_caches(app, removed_links, overflowed).await;
+    }
+}
 
 /// Lossless background cache maintenance (caller holds `clipboard_writes`).
-/// Preserves hot thumbnails of live records and skips completely when nothing changed.
+/// Always expires TTL-bounded in-memory caches and trims idle HTTP/DB pools even when a floating
+/// panel stays pinned open, preserves hot thumbnails of live records, and re-arms bounded follow-up
+/// sweeps whenever deferred work (young orphans, young drag exports, failed image unlinks, or
+/// remaining SQLite freelist) exists.
 pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     let state = app.state::<AppState>();
-    // Always expire TTL-bounded L2 in-memory caches on every 30-minute tick even if clipboard
-    // records did not change (e.g. when a floating panel stays pinned open).
-    crate::clipboard_text::prune_expired_image_text_cache();
+    // Always expire TTL-bounded L2 in-memory caches and trim idle HTTP/DB pools on every tick
+    // even if clipboard records did not change (e.g. when a floating panel stays pinned open).
+    nami::translation::clear_idle_clients();
+    crate::link_preview::clear_http_clients();
+    let pruned_mem = state.prune_expired_runtime_caches();
     platform::trim_icon_caches_idle();
-    state.link_preview.prune_expired_memory_status();
+    state.shrink_database_memory();
+    if pruned_mem > 0 {
+        platform::release_allocator_memory();
+    }
+
     let current_rev = state.clipboard_revision.load(Ordering::SeqCst);
     let dirty = state.cache_cleanup_dirty.swap(false, Ordering::SeqCst);
     let link_preview_dirty = crate::link_preview::take_cache_dirty();
     let last_rev = state.cache_cleanup_revision.load(Ordering::SeqCst);
+    if current_rev != last_rev {
+        state
+            .cache_cleanup_followup_streak
+            .store(0, Ordering::SeqCst);
+    }
     if !dirty && last_rev == current_rev {
         if link_preview_dirty {
             let app_for_lp = app.clone();
@@ -2303,16 +2333,30 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
         return;
     };
 
-    // 1. Retry any pending image deletions first.
-    let _ = retry_image_deletions_detailed_locked(app, root.clone()).await;
+    let mut needs_followup = false;
+    let mut made_progress = false;
 
-    // 2. Remove orphan stored images & external blobs older than 60s and stale thumbnails.
-    let Ok((referenced, referenced_blobs, blob_root)) = database_read(app, |db| {
+    // 1. Retry any pending image deletions first.
+    match retry_image_deletions_detailed_locked(app, root.clone()).await {
+        Ok(retry) => {
+            if retry.unlinked > 0 {
+                made_progress = true;
+            }
+            if retry.failed {
+                needs_followup = true;
+            }
+        }
+        Err(_) => needs_followup = true,
+    }
+
+    // 2. Remove orphan stored images & external blobs older than 60s.
+    let Ok((referenced, referenced_blobs, blob_root, has_links)) = database_read(app, |db| {
         db.with_read_snapshot(|db| {
             Ok((
                 db.referenced_clipboard_images()?,
                 db.referenced_clipboard_blobs()?,
                 db.blob_root().map(Path::to_path_buf),
+                db.has_any_link_records()?,
             ))
         })
     })
@@ -2323,49 +2367,104 @@ pub(crate) async fn run_auto_cache_cleanup_locked(app: &AppHandle) {
     };
     let referenced_for_orphans = referenced.clone();
     let root_for_orphans = root.clone();
-    let orphan_paths = tauri::async_runtime::spawn_blocking(move || {
-        let (_img_files, _img_bytes, paths) = nami::database::unlink_orphan_clipboard_images(
-            &root_for_orphans,
-            &referenced_for_orphans,
-            std::time::Duration::from_secs(60),
-        );
-        if let Some(blob_dir) = blob_root {
-            let _ = nami::database::unlink_orphan_clipboard_blobs(
+    let (orphan_removed, has_young_orphans) = tauri::async_runtime::spawn_blocking(move || {
+        let (img_files, _img_bytes, _paths, img_young) =
+            nami::database::unlink_orphan_clipboard_images_with_status(
+                &root_for_orphans,
+                &referenced_for_orphans,
+                std::time::Duration::from_secs(60),
+            );
+        let (blob_files, blob_young) = blob_root.map_or((0, false), |blob_dir| {
+            let (removed, _, young) = nami::database::unlink_orphan_clipboard_blobs_with_status(
                 &blob_dir,
                 &referenced_blobs,
                 std::time::Duration::from_secs(60),
             );
-        }
-        paths
+            (removed, young)
+        });
+        (img_files + blob_files, img_young || blob_young)
+    })
+    .await
+    .unwrap_or((0, true));
+    if orphan_removed > 0 {
+        made_progress = true;
+    }
+    if has_young_orphans {
+        needs_followup = true;
+    }
+
+    // 3. Single-pass prune of unreferenced/stale thumbnails (including newly orphaned images),
+    //    thumb cap enforcement, expired drag exports, and link-preview caches (skipping prune_caches
+    //    when no link records remain so clear_all_caches_async wipes the directory in one pass).
+    let app_for_cache = app.clone();
+    let stale_outcome = tauri::async_runtime::spawn_blocking(move || {
+        crate::media::prune_stale_caches(
+            &app_for_cache,
+            &referenced,
+            AUTO_CACHE_DRAG_MAX_AGE,
+            has_links,
+        )
     })
     .await
     .unwrap_or_default();
-    if !orphan_paths.is_empty() {
-        crate::media::remove_thumbs_for_image_paths(app, &orphan_paths);
+    if stale_outcome.removed > 0 {
+        made_progress = true;
+    }
+    if stale_outcome.has_remaining_drag_exports {
+        needs_followup = true;
+    }
+    if !has_links && crate::link_preview::clear_all_caches_async(app, false).await > 0 {
+        made_progress = true;
     }
 
-    // 3. Prune unreferenced thumbnails and expired drag exports (>30 min) without touching hot thumbs.
-    let app_for_cache = app.clone();
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        crate::media::prune_stale_caches(&app_for_cache, &referenced, AUTO_CACHE_DRAG_MAX_AGE)
-    })
-    .await;
-
-    // 4. Reclaim unreferenced source_apps icon rows, truncate WAL, and compact SQLite above debounce floor.
-    let (removed_sources, _) = database(app, |db| {
+    // 4. Incrementally compact SQLite freelist first, then reclaim unreferenced source_apps rows
+    //    and truncate WAL so newly compacted pages are checkpointed out of the WAL file.
+    let (removed_sources, compacted, has_more_freelist) = database(app, |db| {
+        let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::BACKGROUND)?;
         let (sources, _) = db.reclaim_unreferenced_source_apps()?;
-        let compacted = db.compact_if_needed(nami::database::SqliteCompactPolicy::DEBOUNCED)?;
-        Ok((sources, compacted))
+        let remaining_freelist = db.sqlite_freelist_bytes()?;
+        Ok((
+            sources,
+            compacted,
+            compacted > 0
+                && remaining_freelist
+                    >= nami::database::SqliteCompactPolicy::BACKGROUND.min_reclaimable_bytes,
+        ))
     })
     .await
-    .unwrap_or((0, 0));
+    .unwrap_or((0, 0, true));
     if removed_sources > 0 {
         crate::media::clear_source_icon_cache();
+        made_progress = true;
+    }
+    if compacted > 0 {
+        made_progress = true;
+    }
+    if has_more_freelist {
+        needs_followup = true;
     }
 
     state
         .cache_cleanup_revision
         .store(current_rev, Ordering::SeqCst);
+    if !needs_followup {
+        state
+            .cache_cleanup_followup_streak
+            .store(0, Ordering::SeqCst);
+    } else if made_progress {
+        state
+            .cache_cleanup_followup_streak
+            .store(0, Ordering::SeqCst);
+        state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+    } else {
+        let streak = state
+            .cache_cleanup_followup_streak
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
+        if streak < MAX_AUTO_CACHE_FOLLOWUP_STREAK {
+            state.cache_cleanup_dirty.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 pub(crate) fn run_quit_history_cleanup(
@@ -2620,12 +2719,7 @@ async fn finish_deleted_records_locked(
             removed_files,
         );
         if removed > 0 && (removed_links_overflowed || !removed_links.is_empty()) {
-            crate::link_preview::purge_deleted_link_caches(
-                app,
-                removed_links,
-                removed_links_overflowed,
-            )
-            .await;
+            purge_or_clear_link_caches_locked(app, removed_links, removed_links_overflowed).await;
         }
         if removed_files {
             crate::media::remove_file_thumbs_async(app).await;
@@ -2973,14 +3067,6 @@ async fn run_deferred_delete_cleanup_batch(app: &AppHandle, batch: DeferredDelet
     if batch.sync_tray {
         crate::tray_menu::sync_recent_copy_title_on_clipboard_change(app);
     }
-    if batch.links_overflowed || !batch.removed_links.is_empty() {
-        crate::link_preview::purge_deleted_link_caches(
-            app,
-            batch.removed_links,
-            batch.links_overflowed,
-        )
-        .await;
-    }
     if batch.clear_all_file_thumbs {
         crate::media::remove_file_thumbs_async(app).await;
     } else if !batch.file_paths.is_empty() {
@@ -2995,9 +3081,14 @@ async fn run_deferred_delete_cleanup_batch(app: &AppHandle, batch: DeferredDelet
             .cache_cleanup_dirty
             .store(true, Ordering::SeqCst);
     }
-    if !batch.blobs.is_empty() || batch.retry_image_deletions {
+    let has_link_work = batch.links_overflowed || !batch.removed_links.is_empty();
+    if has_link_work || !batch.blobs.is_empty() || batch.retry_image_deletions {
         let state = app.state::<AppState>();
         let _write = state.clipboard_writes.lock().await;
+        if has_link_work {
+            purge_or_clear_link_caches_locked(app, batch.removed_links, batch.links_overflowed)
+                .await;
+        }
         if !batch.blobs.is_empty() {
             let candidates: Vec<String> = batch.blobs.into_iter().collect();
             if let Ok(still_unreferenced) =

@@ -41,7 +41,10 @@ const MAX_META_MEMORY_CACHE_ENTRIES: usize = 64;
 const MAX_META_MEMORY_CACHE_BYTES: usize = 256 * 1024;
 const MAX_FAVICON_MEMORY_CACHE_ENTRIES: usize = 128;
 const MAX_FAVICON_MEMORY_CACHE_BYTES: usize = 512 * 1024;
+const MEMORY_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const META_MEMORY_ENTRY_OVERHEAD: usize = 192;
+const META_DISK_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const FAVICON_DISK_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 struct GenerationalSieveCache<K, V> {
     inner: Mutex<SieveCache<K, V>>,
@@ -89,8 +92,12 @@ where
             if self.generation.load(Ordering::Acquire) != expected_gen {
                 return false;
             }
-            cache.insert(key, build(), bytes, None)
+            cache.insert(key, build(), bytes, Some(MEMORY_CACHE_TTL))
         })
+    }
+
+    fn prune_expired(&self) -> usize {
+        with_global_cache_state_guard(|| nami::lock_or_recover(&self.inner).prune_expired())
     }
 
     fn remove<Q>(&self, key: &Q) -> u64
@@ -177,6 +184,10 @@ fn estimate_favicon_bytes(path: &Path, bytes: &[u8]) -> usize {
 pub(super) fn clear_memory_caches() {
     meta_memory_cache().clear();
     favicon_memory_cache().clear();
+}
+
+pub(super) fn prune_expired_memory_caches() -> usize {
+    meta_memory_cache().prune_expired() + favicon_memory_cache().prune_expired()
 }
 
 pub(super) fn clear_memory_caches_under(root: &Path) {
@@ -827,9 +838,7 @@ pub(super) fn read_favicon_bytes_in(root: &Path, host: &str) -> Option<Vec<u8>> 
 }
 
 pub(super) fn touch_file_mtime(path: &Path) {
-    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
-        let _ = file.set_modified(SystemTime::now());
-    }
+    crate::media::touch_file_mtime(path);
 }
 
 pub(super) fn touch_file_mtime_if_stale(path: &Path, min_age: Duration) {
@@ -1099,6 +1108,31 @@ impl CacheBucket {
         });
     }
 
+    fn evict_memory_cache_for_path(path: &Path) {
+        if path.extension().is_some_and(|ext| ext == "json") {
+            meta_memory_cache().remove(path);
+        } else if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(FAVICON_CACHE_SUFFIX))
+        {
+            favicon_memory_cache().remove(path);
+        }
+    }
+
+    fn prune_expired(&mut self, now: SystemTime, max_age: Duration) {
+        self.files.retain(|(modified, size, path)| {
+            if is_older_than(now, *modified, max_age) && std::fs::remove_file(path).is_ok() {
+                Self::evict_memory_cache_for_path(path);
+                self.removed += 1;
+                self.removed_bytes = self.removed_bytes.saturating_add(*size);
+                self.bytes = self.bytes.saturating_sub(*size);
+                return false;
+            }
+            true
+        });
+    }
+
     fn trim(mut self, max_files: usize, max_bytes: u64) -> (usize, u64) {
         let mut remaining_files = self.files.len();
         if remaining_files > max_files || self.bytes > max_bytes {
@@ -1109,15 +1143,7 @@ impl CacheBucket {
                     break;
                 }
                 if std::fs::remove_file(&path).is_ok() {
-                    if path.extension().is_some_and(|ext| ext == "json") {
-                        meta_memory_cache().remove(&path);
-                    } else if path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.ends_with(FAVICON_CACHE_SUFFIX))
-                    {
-                        favicon_memory_cache().remove(&path);
-                    }
+                    Self::evict_memory_cache_for_path(&path);
                     self.removed += 1;
                     self.removed_bytes = self.removed_bytes.saturating_add(size);
                     remaining_files -= 1;
@@ -1129,6 +1155,27 @@ impl CacheBucket {
     }
 }
 
+pub(super) fn prune_bucket_with_max_age(
+    directory: &Path,
+    max_files: usize,
+    max_bytes: u64,
+    min_tmp_age: Duration,
+    referenced_stems: Option<&HashSet<String>>,
+    min_orphan_age: Duration,
+    max_file_age: Option<Duration>,
+) -> (usize, u64) {
+    let now = SystemTime::now();
+    let mut bucket = CacheBucket::scan(directory, now, min_tmp_age);
+    if let Some(max_age) = max_file_age {
+        bucket.prune_expired(now, max_age);
+    }
+    if let Some(referenced) = referenced_stems {
+        bucket.prune_orphans(referenced, now, min_orphan_age);
+    }
+    bucket.trim(max_files, max_bytes)
+}
+
+#[cfg(test)]
 pub(super) fn prune_bucket(
     directory: &Path,
     max_files: usize,
@@ -1137,12 +1184,15 @@ pub(super) fn prune_bucket(
     referenced_stems: Option<&HashSet<String>>,
     min_orphan_age: Duration,
 ) -> (usize, u64) {
-    let now = SystemTime::now();
-    let mut bucket = CacheBucket::scan(directory, now, min_tmp_age);
-    if let Some(referenced) = referenced_stems {
-        bucket.prune_orphans(referenced, now, min_orphan_age);
-    }
-    bucket.trim(max_files, max_bytes)
+    prune_bucket_with_max_age(
+        directory,
+        max_files,
+        max_bytes,
+        min_tmp_age,
+        referenced_stems,
+        min_orphan_age,
+        None,
+    )
 }
 
 fn collect_referenced_image_hashes(meta_dir: &Path) -> std::io::Result<HashSet<String>> {
@@ -1185,23 +1235,25 @@ pub(super) fn prune_caches_in_with_ages(
     force_orphan_scan: bool,
 ) -> (usize, u64) {
     let meta_dir = root.join("meta");
-    let (m_count, m_bytes) = prune_bucket(
+    let (m_count, m_bytes) = prune_bucket_with_max_age(
         &meta_dir,
         MAX_META_CACHE_FILES,
         MAX_META_CACHE_BYTES,
         min_tmp_age,
         None,
         min_orphan_age,
+        Some(META_DISK_MAX_AGE),
     );
     let favicons_dir = root.join("favicons");
     let (legacy_f_count, legacy_f_bytes) = prune_legacy_favicon_files(&favicons_dir);
-    let (f_count, f_bytes) = prune_bucket(
+    let (f_count, f_bytes) = prune_bucket_with_max_age(
         &favicons_dir,
         MAX_FAVICON_CACHE_FILES,
         MAX_FAVICON_CACHE_BYTES,
         min_tmp_age,
         None,
         min_orphan_age,
+        Some(FAVICON_DISK_MAX_AGE),
     );
     let f_count = f_count + legacy_f_count;
     let f_bytes = f_bytes.saturating_add(legacy_f_bytes);
@@ -1542,5 +1594,78 @@ mod tests {
             .unwrap();
         worker.join().unwrap();
         assert!(meta_memory_cache().generation() > gen_after_local_drop);
+    }
+
+    #[test]
+    fn prune_caches_expires_stale_meta_favicons_and_cascades_orphan_images() {
+        let _global_state_guard = lock_global_cache_state_exclusive();
+        let root = TempRoot::new();
+        let meta_dir = root.0.join("meta");
+        let images_dir = root.0.join("images");
+        let favicons_dir = root.0.join("favicons");
+
+        let stale_img = "c".repeat(64);
+        let fresh_img = "d".repeat(64);
+        let stale_meta_hash = "1".repeat(64);
+        let fresh_meta_hash = "2".repeat(64);
+
+        let stale_meta = CachedMeta {
+            version: META_CACHE_VERSION,
+            image_hash: Some(stale_img.clone()),
+            ..CachedMeta::default()
+        };
+        let fresh_meta = CachedMeta {
+            version: META_CACHE_VERSION,
+            image_hash: Some(fresh_img.clone()),
+            ..CachedMeta::default()
+        };
+        write_cached_meta(&root.0, &stale_meta_hash, &stale_meta);
+        write_cached_meta(&root.0, &fresh_meta_hash, &fresh_meta);
+        write_atomic_file(&images_dir, &format!("{stale_img}.img"), b"stale-cover").unwrap();
+        write_atomic_file(&images_dir, &format!("{fresh_img}.img"), b"fresh-cover").unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
+        let stale_fav_host = "expired-fav.example.com";
+        let fresh_fav_host = "fresh-fav.example.com";
+        let stale_fav_name = favicon_cache_filename(&favicon_hash(stale_fav_host).unwrap());
+        let fresh_fav_name = favicon_cache_filename(&favicon_hash(fresh_fav_host).unwrap());
+        write_atomic_file(&favicons_dir, &stale_fav_name, png).unwrap();
+        write_atomic_file(&favicons_dir, &fresh_fav_name, png).unwrap();
+        assert!(read_cached_favicon_in(&root.0, stale_fav_host).is_some());
+
+        // Backdate stale meta past META_DISK_MAX_AGE and stale favicon past FAVICON_DISK_MAX_AGE.
+        let expired_meta_time = SystemTime::now() - META_DISK_MAX_AGE - Duration::from_secs(60);
+        let expired_fav_time = SystemTime::now() - FAVICON_DISK_MAX_AGE - Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(meta_dir.join(format!("{stale_meta_hash}.json")))
+            .unwrap()
+            .set_modified(expired_meta_time)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(favicons_dir.join(&stale_fav_name))
+            .unwrap()
+            .set_modified(expired_fav_time)
+            .unwrap();
+
+        let (removed, _) =
+            prune_caches_in_with_ages(&root.0, Duration::ZERO, Duration::ZERO, false);
+        // Stale meta + cascaded orphan stale cover image + stale favicon = 3 removed.
+        assert_eq!(removed, 3);
+        assert!(!meta_dir.join(format!("{stale_meta_hash}.json")).exists());
+        assert!(meta_memory_cache()
+            .get_cloned(&meta_dir.join(format!("{stale_meta_hash}.json")))
+            .is_none());
+        assert!(!preview_image_file_exists(&root.0, &stale_img));
+        assert!(!favicons_dir.join(&stale_fav_name).exists());
+        assert!(favicon_memory_cache()
+            .get_cloned(&favicons_dir.join(&stale_fav_name))
+            .is_none());
+
+        // Fresh entries stay intact.
+        assert!(meta_dir.join(format!("{fresh_meta_hash}.json")).exists());
+        assert!(preview_image_file_exists(&root.0, &fresh_img));
+        assert!(favicons_dir.join(&fresh_fav_name).exists());
     }
 }

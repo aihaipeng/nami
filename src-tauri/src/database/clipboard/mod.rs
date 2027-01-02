@@ -1269,19 +1269,29 @@ pub fn unlink_orphan_clipboard_blobs(
     referenced: &std::collections::HashSet<String>,
     min_age: std::time::Duration,
 ) -> (usize, u64) {
+    let (removed, bytes, _) = unlink_orphan_clipboard_blobs_with_status(root, referenced, min_age);
+    (removed, bytes)
+}
+
+pub fn unlink_orphan_clipboard_blobs_with_status(
+    root: &std::path::Path,
+    referenced: &std::collections::HashSet<String>,
+    min_age: std::time::Duration,
+) -> (usize, u64, bool) {
     use std::fs::{read_dir, remove_dir, remove_file, symlink_metadata};
     use std::time::SystemTime;
     let Ok(root_meta) = symlink_metadata(root) else {
-        return (0, 0);
+        return (0, 0, false);
     };
     if !root_meta.is_dir() {
-        return (0, 0);
+        return (0, 0, false);
     }
     let now = SystemTime::now();
     let mut removed_files = 0usize;
     let mut reclaimed_bytes = 0u64;
+    let mut skipped_young_orphan = false;
     let Ok(buckets) = read_dir(root) else {
-        return (0, 0);
+        return (0, 0, false);
     };
     for bucket in buckets.flatten() {
         let bucket_path = bucket.path();
@@ -1305,16 +1315,6 @@ pub fn unlink_orphan_clipboard_blobs(
             };
             if !meta.is_file() {
                 continue;
-            }
-            if !min_age.is_zero() {
-                let old_enough = meta
-                    .modified()
-                    .ok()
-                    .and_then(|modified| now.duration_since(modified).ok())
-                    .is_some_and(|age| age >= min_age);
-                if !old_enough {
-                    continue;
-                }
             }
             let file_name = entry.file_name();
             let Some(file_name) = file_name.to_str() else {
@@ -1324,10 +1324,23 @@ pub fn unlink_orphan_clipboard_blobs(
             if referenced.contains(&relative) {
                 continue;
             }
+            if !min_age.is_zero() {
+                let old_enough = meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age >= min_age);
+                if !old_enough {
+                    skipped_young_orphan = true;
+                    continue;
+                }
+            }
             let len = meta.len();
             if remove_file(&path).is_ok() {
                 removed_files += 1;
                 reclaimed_bytes = reclaimed_bytes.saturating_add(len);
+            } else {
+                skipped_young_orphan = true;
             }
         }
         let _ = remove_dir(&bucket_path);
@@ -1335,7 +1348,7 @@ pub fn unlink_orphan_clipboard_blobs(
     if removed_files > 0 {
         crate::clipboard::mark_storage_disk_changed();
     }
-    (removed_files, reclaimed_bytes)
+    (removed_files, reclaimed_bytes, skipped_young_orphan)
 }
 
 pub fn unlink_orphan_clipboard_images(
@@ -1343,21 +1356,32 @@ pub fn unlink_orphan_clipboard_images(
     referenced: &std::collections::HashSet<String>,
     min_age: std::time::Duration,
 ) -> (usize, u64, Vec<String>) {
+    let (removed, bytes, paths, _) =
+        unlink_orphan_clipboard_images_with_status(root, referenced, min_age);
+    (removed, bytes, paths)
+}
+
+pub fn unlink_orphan_clipboard_images_with_status(
+    root: &std::path::Path,
+    referenced: &std::collections::HashSet<String>,
+    min_age: std::time::Duration,
+) -> (usize, u64, Vec<String>, bool) {
     use std::fs::{read_dir, remove_dir, remove_file, symlink_metadata};
     use std::time::SystemTime;
     let origin = root.join("origin");
     let Ok(origin_meta) = symlink_metadata(&origin) else {
-        return (0, 0, Vec::new());
+        return (0, 0, Vec::new(), false);
     };
     if !origin_meta.is_dir() {
-        return (0, 0, Vec::new());
+        return (0, 0, Vec::new(), false);
     }
     let now = SystemTime::now();
     let mut removed_files = 0usize;
     let mut reclaimed_bytes = 0u64;
     let mut removed_paths = Vec::new();
+    let mut skipped_young_orphan = false;
     let Ok(buckets) = read_dir(&origin) else {
-        return (0, 0, Vec::new());
+        return (0, 0, Vec::new(), false);
     };
     for bucket in buckets.flatten() {
         let bucket_path = bucket.path();
@@ -1382,16 +1406,6 @@ pub fn unlink_orphan_clipboard_images(
             if !meta.is_file() {
                 continue;
             }
-            if !min_age.is_zero() {
-                let old_enough = meta
-                    .modified()
-                    .ok()
-                    .and_then(|modified| now.duration_since(modified).ok())
-                    .is_some_and(|age| age >= min_age);
-                if !old_enough {
-                    continue;
-                }
-            }
             let file_name = entry.file_name();
             let Some(file_name) = file_name.to_str() else {
                 continue;
@@ -1400,11 +1414,24 @@ pub fn unlink_orphan_clipboard_images(
             if referenced.contains(&relative) {
                 continue;
             }
+            if !min_age.is_zero() {
+                let old_enough = meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age >= min_age);
+                if !old_enough {
+                    skipped_young_orphan = true;
+                    continue;
+                }
+            }
             let len = meta.len();
             if remove_file(&path).is_ok() {
                 removed_files += 1;
                 reclaimed_bytes = reclaimed_bytes.saturating_add(len);
                 removed_paths.push(relative);
+            } else {
+                skipped_young_orphan = true;
             }
         }
         if read_dir(&bucket_path)
@@ -1417,7 +1444,12 @@ pub fn unlink_orphan_clipboard_images(
     if removed_files > 0 {
         crate::clipboard::mark_storage_disk_changed();
     }
-    (removed_files, reclaimed_bytes, removed_paths)
+    (
+        removed_files,
+        reclaimed_bytes,
+        removed_paths,
+        skipped_young_orphan,
+    )
 }
 
 pub(super) fn ensure_image_filter_indexes(connection: &rusqlite::Connection) -> Result<(), String> {
