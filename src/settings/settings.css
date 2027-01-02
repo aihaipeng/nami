@@ -777,9 +777,10 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
 
 .settings-about-page {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  padding-bottom: 2px;
+  padding-bottom: 0;
 }
 
 .settings-sections,
@@ -1158,13 +1159,13 @@ html[data-platform=windows] .settings-content::-webkit-scrollbar {
  * Controls: Buttons, PopUp Dropdowns, Inputs (Compact macOS Desktop Scale)
  * ========================================================================== */
 
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-text-input, .settings-recorder, .settings-shortcut-delete, .storage-usage-delete) {
+.settings-shell :is(.settings-action, .settings-dropdown, .settings-text-input, .settings-recorder, .settings-shortcut-delete) {
   border: 0;
   color: var(--s-text-primary);
   font: inherit;
 }
 
-.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete, .storage-usage-delete) {
+.settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1302,7 +1303,7 @@ html:root[data-window="settings"] *:focus-visible {
   color: var(--s-text-tertiary);
 }
 
-:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-toolbar-action-btn, .storage-usage-delete):not(:disabled):not([aria-disabled=true]):focus-visible,
+:where(:root:not([data-focus-modality=pointer])) .settings-shell :is(.settings-action, .settings-dropdown, .settings-recorder, .settings-shortcut-delete, .settings-sv-group-toggle, .settings-segmented-btn, .settings-toolbar-action-btn):not(:disabled):not([aria-disabled=true]):focus-visible,
 :where(:root:not([data-focus-modality=pointer])) .settings-dialog .settings-action:not(:disabled):not([aria-disabled=true]):focus-visible {
   background: var(--s-control-bg-active);
 }
@@ -1318,7 +1319,8 @@ html:root[data-window="settings"] *:focus-visible {
 }
 
 :where(:root:not([data-focus-modality=pointer])) .settings-shell .settings-about-link:not(:disabled):focus-visible {
-  background: var(--s-selection-5);
+  background: var(--s-control-bg-active);
+  color: var(--s-text-primary);
   box-shadow: none;
 }
 
@@ -2234,6 +2236,10 @@ html[data-appearance="dark"] .wallpaper-dropzone-empty {
   font-variant-numeric: tabular-nums;
 }
 
+.settings-sv-sublist-collapse[data-closing=true] {
+  pointer-events: none;
+}
+
 .settings-sv-sublist {
   padding: 2px 12px 10px 12px;
 }
@@ -2544,31 +2550,6 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   box-sizing: border-box;
 }
 
-.settings-rule-row + .settings-rule-row::before,
-.settings-rule-composer + .settings-rule-list > .settings-rule-row:first-child::before {
-  content: '';
-  position: absolute;
-  top: calc(var(--hairline) * -1);
-  inset-inline: 8px;
-  height: var(--hairline);
-  background: var(--s-divider);
-  pointer-events: none;
-  z-index: 1;
-}
-
-.settings-rule-list-apps > .settings-rule-row + .settings-rule-row::before {
-  display: none;
-}
-
-.settings-rule-row[data-selected="true"]::before,
-.settings-rule-row[data-selected="true"] + .settings-rule-row::before,
-.settings-rule-row:has(> .settings-rule-row-btn[data-hovered="true"])::before,
-.settings-rule-row:has(> .settings-rule-row-btn[data-hovered="true"]) + .settings-rule-row::before,
-:where(:root:not([data-focus-modality=pointer])) .settings-rule-row:has(> .settings-rule-row-btn:not(:disabled, [aria-disabled="true"]):focus-visible)::before,
-:where(:root:not([data-focus-modality=pointer])) .settings-rule-row:has(> .settings-rule-row-btn:not(:disabled, [aria-disabled="true"]):focus-visible) + .settings-rule-row::before {
-  opacity: 0;
-}
-
 .settings-shell .settings-rule-input {
   flex: 1;
   height: 24px;
@@ -2577,32 +2558,24 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   border-radius: 6px;
   text-align: start;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .settings-rule-list {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.settings-rule-list-apps {
-  gap: 2px;
 }
 
 .settings-rule-row {
   position: relative;
   display: flex;
   align-items: stretch;
-  min-height: 28px;
-  padding: 0;
-}
-
-.settings-rule-list-apps > .settings-rule-row {
   min-height: 30px;
+  padding: 0;
 }
 
 .settings-rule-row.settings-rule-row-editing {
@@ -2611,7 +2584,7 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
 }
 
 .settings-rule-composer {
-  margin-bottom: 1px;
+  margin-bottom: 2px;
 }
 
 .settings-rule-row-btn {
@@ -2619,11 +2592,11 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
-  min-height: 28px;
+  min-height: 30px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2633,11 +2606,6 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
-}
-
-.settings-rule-list-apps .settings-rule-row-btn {
-  min-height: 30px;
-  padding: 5px 8px;
 }
 
 .settings-shell .settings-rule-row-btn[data-hovered="true"]:not([data-selected="true"]):not(:disabled, [aria-disabled="true"]) {
@@ -2696,7 +2664,7 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   line-height: 18px;
   color: var(--s-text-primary);
@@ -3060,54 +3028,116 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
  * Storage & About Sections
  * ========================================================================== */
 
-.storage-usage-overview {
-  padding: 7px 0;
+.storage-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 2px 10px;
 }
 
 .storage-usage-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  min-height: 24px;
 }
 
-.storage-usage-label {
+.storage-usage-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.storage-usage-mode-toggle {
+  appearance: none;
   flex: none;
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--s-control-bg);
+  color: var(--s-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.storage-usage-mode-toggle[data-hovered="true"]:not(:disabled) {
+  background: var(--s-control-bg-hover);
+  color: var(--s-text-primary);
+}
+
+.storage-usage-mode-toggle:not(:disabled):active {
+  background: var(--s-control-bg-active);
+  color: var(--s-text-primary);
+}
+
+:where(:root:not([data-focus-modality=pointer])) .storage-usage-mode-toggle:not(:disabled):focus-visible {
+  background: var(--s-control-bg-active);
+  color: var(--s-text-primary);
+}
+
+.storage-usage-mode-toggle:disabled {
+  opacity: .35;
+}
+
+.storage-usage-total {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -.01em;
+  font-variant-numeric: tabular-nums;
+  color: var(--s-text-primary);
+  white-space: nowrap;
+}
+
+.storage-usage-total[data-state=unavailable] {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--s-text-secondary);
+}
+
+.storage-usage-unit {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--s-text-secondary);
   white-space: nowrap;
 }
 
 .storage-usage-bar {
   display: flex;
-  flex: 1;
-  min-width: 80px;
-  height: 12px;
-  border-radius: 6px;
+  width: 100%;
+  height: 11px;
+  gap: 2px;
+  border-radius: 999px;
   overflow: hidden;
   background: var(--s-recessed-bg);
 }
 
 .storage-usage-segment {
-  min-width: 2px;
+  flex: 0 1 0%;
+  min-width: 6px;
   height: 100%;
+  border-radius: 2px;
 }
 
-.storage-usage-total {
-  flex: none;
-  min-width: 60px;
-  text-align: end;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+.storage-usage-segment:first-child {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
 }
 
-.storage-usage-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
+.storage-usage-segment:last-child {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
 }
 
 .storage-usage-segment[data-kind=text],
@@ -3125,98 +3155,93 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   background: var(--s-yellow);
 }
 
-.storage-usage-segment[data-kind=cache],
-.storage-usage-dot[data-kind=cache] {
-  background: var(--s-text-tertiary);
+.storage-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .storage-usage-row {
-  gap: 9px;
-}
-
-.storage-usage-meta {
   display: flex;
-  flex: none;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  font-variant-numeric: tabular-nums;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--s-recessed-bg);
 }
 
-.storage-usage-size {
-  min-width: 60px;
-  text-align: end;
-  color: var(--s-text-secondary);
-  font-size: 11.5px;
+.storage-usage-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.storage-usage-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.storage-usage-kind-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--s-text-primary);
+  font-size: 12px;
   white-space: nowrap;
 }
 
-.settings-shell .storage-usage-delete {
+.storage-usage-count {
   flex: none;
-  width: 23px;
-  height: 23px;
-  min-height: 23px;
-  padding: 0;
-  margin-inline-end: -4px;
-  border-radius: 6px;
-  background: transparent;
+  color: var(--s-text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.storage-usage-count[data-zero=true] {
   color: var(--s-text-tertiary);
+  font-weight: 400;
 }
 
-.settings-shell .storage-usage-delete[data-hovered="true"]:not(:disabled, [aria-disabled=true]) {
-  color: var(--s-red);
-  background: var(--s-red-bg);
-}
-
-.settings-shell .storage-usage-delete:active:not(:disabled, [aria-disabled=true]) {
-  color: var(--s-red);
-  background: var(--s-red-bg);
-  opacity: .85;
-}
-
-.settings-shell .storage-usage-delete:disabled {
-  opacity: .3;
-  cursor: default;
-}
-
-.storage-usage-delete svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* About Page — quiet identity + icon dock */
+/* About Page — tide whitespace (borderless canvas + subtle wave lines + inline link bar) */
 .settings-about-canvas {
+  position: relative;
   flex: 1;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 8px 4px 0;
+  overflow: hidden;
+}
+
+.settings-about-tide {
+  position: absolute;
+  left: -16px;
+  bottom: -6px;
+  width: calc(100% + 32px);
+  height: 112px;
+  pointer-events: none;
 }
 
 .settings-about-hero {
   position: relative;
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
-}
-
-.settings-about-glow {
-  position: absolute;
-  top: -32px;
-  left: 50%;
-  width: 200px;
-  height: 116px;
-  transform: translateX(-50%);
-  border-radius: 999px;
-  background: radial-gradient(closest-side, var(--s-accent-bg), transparent 74%);
-  pointer-events: none;
+  justify-content: center;
+  gap: 0;
+  text-align: center;
 }
 
 .settings-about-logo {
-  position: relative;
   display: block;
-  width: 104px;
+  width: 160px;
   height: auto;
   color: var(--s-text-primary);
   pointer-events: none;
@@ -3225,81 +3250,75 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
 }
 
 .settings-about-ver-line {
-  position: relative;
-  margin: 0;
+  margin: 10px 0 0;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
+  gap: 6px;
+  font-size: 11px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
-  color: var(--s-text-tertiary);
+  color: var(--s-text-secondary);
 }
 
-.settings-about-main {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding-top: 2px;
+.settings-about-ver-badge {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--s-control-bg);
+  color: var(--s-text-primary);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
 }
 
 .settings-about-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   gap: 4px;
-  width: 100%;
-  max-width: 240px;
+  padding: 2px 0 10px;
 }
 
 .settings-about-link {
   appearance: none;
-  display: flex;
-  flex-direction: column;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  width: 100%;
-  min-height: 54px;
-  padding: 8px 4px 7px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 7px;
   background: transparent;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.1;
+  line-height: 1;
   color: var(--s-text-secondary);
-  text-align: center;
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
 }
 
 .settings-about-link > svg {
   flex-shrink: 0;
-  color: var(--s-text-primary);
-  opacity: 0.82;
+  color: currentColor;
 }
 
 .settings-about-link > span {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.settings-shell .settings-about-link[data-hovered="true"]:not(:disabled, [aria-disabled="true"]),
-.settings-shell .settings-about-link:not(:disabled, [aria-disabled="true"]):active {
-  background: var(--s-selection-5);
+.settings-shell .settings-about-link[data-hovered="true"]:not(:disabled, [aria-disabled="true"]) {
+  background: var(--s-popup-hover-bg);
   color: var(--s-text-primary);
 }
 
-.settings-shell .settings-about-link[data-hovered="true"]:not(:disabled, [aria-disabled="true"]) > svg,
-.settings-shell .settings-about-link:not(:disabled, [aria-disabled="true"]):active > svg {
-  color: var(--s-accent);
-  opacity: 1;
+.settings-shell .settings-about-link:not(:disabled, [aria-disabled="true"]):active {
+  background: var(--s-popup-active-bg);
+  color: var(--s-text-primary);
 }
 
 .settings-about-link:disabled,
@@ -3312,14 +3331,16 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 25px;
+  min-height: 26px;
+  margin-top: 8px;
 }
 
 .settings-about-update-banner {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 3px 3px 10px;
+  min-height: 26px;
+  padding: 2px 2px 2px 11px;
   border-radius: 8px;
   border: var(--hairline) solid var(--s-accent-border);
   background: var(--s-accent-bg);
@@ -3331,14 +3352,16 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   line-height: 1.25;
   color: var(--s-text-primary);
   min-width: 0;
+  white-space: nowrap;
 }
 
 .settings-about-copyright {
-  margin: auto 0 0;
-  padding-top: 6px;
-  font-size: 11px;
+  position: relative;
+  margin: 0;
+  font-size: 10.5px;
   line-height: 1.3;
   color: var(--s-text-tertiary);
+  white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -3456,19 +3479,6 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   color: var(--s-text-secondary);
 }
 
-.settings-cleanup-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  margin-top: 10px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: hsl(var(--foreground));
-  cursor: pointer;
-  user-select: none;
-}
-
 .settings-popover,
 .settings-popover.floating-panel {
   border: 0;
@@ -3562,7 +3572,7 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
     animation: ignore-app-picker-in 140ms ease-out;
   }
   .storage-usage-segment {
-    transition: width 180ms ease-out;
+    transition: flex-grow 180ms ease-out;
   }
 }
 
@@ -3602,16 +3612,16 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
-  min-height: 25px;
-  height: 25px;
+  min-height: 26px;
+  height: 26px;
   padding: 0 10px;
-  border-radius: 6px;
-  border: var(--hairline) solid var(--s-control-border);
+  border-radius: 7px;
+  border: 0;
   background: transparent;
   box-shadow: none;
-  color: var(--s-text-primary);
+  color: var(--s-accent-soft);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1;
@@ -3620,34 +3630,37 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
 
 .settings-shell .settings-action.settings-about-update-btn[data-state="uptodate"] {
   color: var(--s-green);
-  border-color: var(--s-green-border);
+  background: transparent;
 }
 
 .settings-shell .settings-action.settings-about-update-btn[data-state="error"] {
   color: var(--s-red);
-  border-color: transparent;
   background: var(--s-red-bg);
 }
 
 .settings-shell .settings-action.settings-about-update-btn[data-hovered="true"]:not(:disabled) {
-  background: var(--s-selection-5);
+  background: var(--s-popup-hover-bg);
   box-shadow: none;
 }
 
 .settings-shell .settings-action.settings-about-update-btn:not(:disabled):active {
-  background: var(--s-selection-10);
+  background: var(--s-popup-active-bg);
   box-shadow: none;
 }
 
 .settings-shell .settings-action.settings-about-update-btn[data-state="uptodate"][data-hovered="true"]:not(:disabled),
 .settings-shell .settings-action.settings-about-update-btn[data-state="uptodate"]:not(:disabled):active {
-  background: var(--s-green-bg);
+  background: transparent;
   box-shadow: none;
 }
 
-.settings-shell .settings-action.settings-about-update-btn[data-state="error"][data-hovered="true"]:not(:disabled),
+.settings-shell .settings-action.settings-about-update-btn[data-state="error"][data-hovered="true"]:not(:disabled) {
+  background: var(--s-red-bg-hover);
+  box-shadow: none;
+}
+
 .settings-shell .settings-action.settings-about-update-btn[data-state="error"]:not(:disabled):active {
-  background: var(--s-red-bg);
+  background: var(--s-red-bg-active);
   box-shadow: none;
 }
 
@@ -3656,10 +3669,10 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  min-height: 25px;
-  height: 25px;
-  padding: 0 11px;
-  border-radius: 6px;
+  min-height: 22px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 7px;
   background: var(--s-accent);
   border: 0;
   color: #fff;
@@ -3683,14 +3696,4 @@ html[data-platform=windows] .settings-ignore-scroll::-webkit-scrollbar {
   background: var(--s-accent);
   color: #fff;
   filter: brightness(1.06);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .settings-spin {
-    animation: settings-spin 900ms linear infinite;
-  }
-}
-
-@keyframes settings-spin {
-  to { transform: rotate(360deg); }
 }

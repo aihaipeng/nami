@@ -812,9 +812,9 @@ fn settings_initial_height_matches_all_pages_and_aliases() {
     assert_eq!(settings_initial_height_for_page(Some("unknown")), 510.0);
     assert_eq!(settings_initial_height_for_page(Some("appearance")), 741.0);
     assert_eq!(settings_initial_height_for_page(Some("smartViews")), 741.0);
-    assert_eq!(settings_initial_height_for_page(Some("clipboard")), 729.0);
-    assert_eq!(settings_initial_height_for_page(Some("capture")), 729.0);
-    assert_eq!(settings_initial_height_for_page(Some("interaction")), 729.0);
+    assert_eq!(settings_initial_height_for_page(Some("clipboard")), 692.0);
+    assert_eq!(settings_initial_height_for_page(Some("capture")), 692.0);
+    assert_eq!(settings_initial_height_for_page(Some("interaction")), 692.0);
     assert_eq!(settings_initial_height_for_page(Some("ignore")), 504.0);
     assert_eq!(settings_initial_height_for_page(Some("privacy")), 504.0);
     assert_eq!(
@@ -830,8 +830,8 @@ fn settings_initial_height_matches_all_pages_and_aliases() {
         settings_initial_height_for_page(Some("translationPage")),
         513.0
     );
-    assert_eq!(settings_initial_height_for_page(Some("data")), 460.0);
-    assert_eq!(settings_initial_height_for_page(Some("storage")), 460.0);
+    assert_eq!(settings_initial_height_for_page(Some("data")), 372.0);
+    assert_eq!(settings_initial_height_for_page(Some("storage")), 372.0);
     assert_eq!(settings_initial_height_for_page(Some("about")), 360.0);
 }
 

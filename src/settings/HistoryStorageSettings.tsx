@@ -23,54 +23,30 @@ type Policy = {
   maxAgeDays?: number;
 };
 type CategoryUsage = { bytes: number; count: number };
-type StatusStorageBreakdown = {
-  ordinary: CategoryUsage;
-  bookmarked: CategoryUsage;
-  pinned: CategoryUsage;
-  pinnedBookmarked?: CategoryUsage;
-};
 type StorageBreakdown = {
   text: CategoryUsage;
   image: CategoryUsage;
   files: CategoryUsage;
-  status?: StatusStorageBreakdown;
 };
 type StorageUpdate = { bytes: number; breakdown?: StorageBreakdown; cacheBytes?: number };
 type Storage = Policy & StorageUpdate;
 type StorageUpdatePayload = number | StorageUpdate;
 type Preview = { count: number; token: string };
 type StorageRowKind = 'text' | 'image' | 'files';
-type StorageCleanupTarget = 'text' | 'image' | 'files' | 'ordinary';
-type StorageCleanupPreview = {
-  token: string;
+type CleanupDialogState = {
   count: number;
-  bytes: number;
-  protectedCount: number;
-  protectedBytes: number;
+  token: string;
+  policy: Policy;
 };
-type CleanupDialogState =
-  | { mode: 'policy'; count: number; token: string; policy: Policy }
-  | { mode: 'cache'; cacheBytes: number }
-  | {
-    mode: 'target';
-    target: StorageCleanupTarget;
-    label: string;
-    preview: StorageCleanupPreview;
-    fromTotal?: boolean;
-    includeProtected: boolean;
-  };
+type StorageMetricMode = 'count' | 'size';
 type StorageDisplayRow = {
   kind: StorageRowKind;
   labelKey: MessageKey;
-  target: StorageCleanupTarget;
   count: number | null;
   bytes: number | null;
-  barBytes: number | null;
 };
 type CleanupApplyResult = {
   removed: number;
-  reclaimedBytes?: number;
-  cacheCleared?: boolean;
   mediaCleanupFailed: boolean;
 };
 
@@ -83,122 +59,64 @@ function mergeStorageUpdate(base: Storage, update: StorageUpdate): Storage {
   };
 }
 
-function formatManualCleanupMessage(
+function formatCleanupMessage(
   result: CleanupApplyResult,
-  locale: string,
   number: Intl.NumberFormat,
   t: Translate,
 ): string | null {
-  const bytes = result.reclaimedBytes ?? 0;
-  const reclaimed = storageSize(bytes, locale);
-  if (result.removed > 0 && result.cacheCleared) {
-    const key = result.removed === 1 ? 'storageManualCleanedOneWithCache' : 'storageManualCleanedWithCache';
-    return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
-  }
-  if (result.removed > 0) {
-    if (bytes <= 0) {
-      const key = result.removed === 1 ? 'storageManualCleanedOneNoBytes' : 'storageManualCleanedNoBytes';
-      return t(key).replace('{count}', number.format(result.removed));
-    }
-    const key = result.removed === 1 ? 'storageManualCleanedOne' : 'storageManualCleaned';
-    return t(key).replace('{count}', number.format(result.removed)).replace('{size}', reclaimed);
-  }
-  if (result.cacheCleared) {
-    return t('storageManualCleanedCache').replace('{size}', reclaimed);
-  }
-  return null;
+  if (result.removed <= 0) return null;
+  const key = result.removed === 1 ? 'storageManualCleanedOneNoBytes' : 'storageManualCleanedNoBytes';
+  return t(key).replace('{count}', number.format(result.removed));
 }
 
 const RETENTION_LIMIT_PRESETS = [0, 100, 500, 1000, 5000, 10000] as const;
 const RETENTION_AGE_PRESETS = [0, 1, 7, 30, 90, 365] as const;
 const STORAGE_AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
-function buildStorageRows(storage: Storage | undefined): StorageDisplayRow[] {
-  const breakdown = storage?.breakdown;
-  return [
-    { kind: 'text', labelKey: 'text', target: 'text', count: breakdown?.text.count ?? null, bytes: breakdown?.text.bytes ?? null, barBytes: breakdown?.text.bytes ?? null },
-    { kind: 'image', labelKey: 'clipboardImages', target: 'image', count: breakdown?.image.count ?? null, bytes: breakdown?.image.bytes ?? null, barBytes: breakdown?.image.bytes ?? null },
-    { kind: 'files', labelKey: 'clipboardFiles', target: 'files', count: breakdown?.files.count ?? null, bytes: breakdown?.files.bytes ?? null, barBytes: breakdown?.files.bytes ?? null },
-  ];
-}
-
-function storageSize(bytes: number, locale: string) {
-  if (bytes < 1000) return `${bytes} B`;
+function storageSizeParts(bytes: number, locale: string): { value: string; unit: string } {
+  if (bytes < 1000) return { value: String(bytes), unit: 'B' };
   let value = bytes;
   const formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
   for (const unit of ['KB', 'MB', 'GB', 'TB'] as const) {
     value /= 1000;
-    if (value < 1000 || unit === 'TB') return `${formatter.format(value)} ${unit}`;
+    if (value < 1000 || unit === 'TB') return { value: formatter.format(value), unit };
   }
-  return `${bytes} B`;
+  return { value: String(bytes), unit: 'B' };
+}
+
+function storageSize(bytes: number, locale: string): string {
+  const parts = storageSizeParts(bytes, locale);
+  return `${parts.value} ${parts.unit}`;
+}
+
+function buildStorageRows(storage: Storage | undefined): StorageDisplayRow[] {
+  const breakdown = storage?.breakdown;
+  return [
+    { kind: 'text', labelKey: 'text', count: breakdown?.text.count ?? null, bytes: breakdown?.text.bytes ?? null },
+    { kind: 'image', labelKey: 'clipboardImages', count: breakdown?.image.count ?? null, bytes: breakdown?.image.bytes ?? null },
+    { kind: 'files', labelKey: 'clipboardFiles', count: breakdown?.files.count ?? null, bytes: breakdown?.files.bytes ?? null },
+  ];
 }
 
 type CleanupDialogMeta = {
   title: string;
-  description?: string;
+  description: string;
   confirmLabel: string;
-  destructive: boolean;
-  empty: boolean;
 };
-
-function cleanupEffectiveCount(preview: StorageCleanupPreview, includeProtected: boolean): number {
-  return includeProtected ? preview.count + preview.protectedCount : preview.count;
-}
 
 function describeCleanupDialog(
   cleanup: CleanupDialogState,
-  locale: string,
   number: Intl.NumberFormat,
   t: Translate,
 ): CleanupDialogMeta {
-  if (cleanup.mode === 'policy') {
-    const countText = number.format(cleanup.count);
-    const title = t('clipboardHistoryPolicyHeading');
-    const description = t(
+  const countText = number.format(cleanup.count);
+  return {
+    title: t('clipboardHistoryPolicyHeading'),
+    description: t(
       cleanup.count === 1 ? 'clipboardCleanupMessageOne' : 'clipboardCleanupMessage',
-    ).replace('{count}', countText);
-    return {
-      title,
-      description,
-      confirmLabel: t('clipboardCleanupApply'),
-      destructive: true,
-      empty: false,
-    };
-  }
-  if (cleanup.mode === 'cache') {
-    return {
-      title: t('storageClearCacheHeading'),
-      description: t('storageClearCacheDescription').replace('{size}', storageSize(cleanup.cacheBytes, locale)),
-      confirmLabel: t('storageClearCacheConfirm'),
-      destructive: false,
-      empty: false,
-    };
-  }
-  const { label, preview, fromTotal, includeProtected } = cleanup;
-  const hasProtected = preview.protectedCount > 0;
-  const effectiveCount = cleanupEffectiveCount(preview, includeProtected);
-  const effectiveBytes = includeProtected ? preview.bytes + preview.protectedBytes : preview.bytes;
-  const empty = preview.count === 0 && !hasProtected;
-  const confirmLabel = t('clipboardCleanupClear');
-  const formatCountAndSize = (count: number, bytes: number, oneKey: MessageKey, manyKey: MessageKey) => (
-    t(count === 1 ? oneKey : manyKey)
-      .replace('{count}', number.format(count))
-      .replace('{size}', storageSize(bytes, locale))
-  );
-  const title = fromTotal
-    ? t('storageClearAllHistoryHeading')
-    : t('storageClearTargetHeading').replace('{label}', label);
-  let description: string;
-  if (effectiveCount === 0 && hasProtected) {
-    description = t('storageClearTargetProtectedOnlyDescription');
-  } else if (effectiveCount === 0) {
-    description = t('storageClearTargetEmpty');
-  } else if (!includeProtected && hasProtected) {
-    description = formatCountAndSize(effectiveCount, effectiveBytes, 'storageClearTargetDescriptionOrdinaryOnlyOne', 'storageClearTargetDescriptionOrdinaryOnly');
-  } else {
-    description = formatCountAndSize(effectiveCount, effectiveBytes, 'storageClearTargetDescriptionOne', 'storageClearTargetDescription');
-  }
-  return { title, description, confirmLabel, destructive: true, empty };
+    ).replace('{count}', countText),
+    confirmLabel: t('clipboardCleanupApply'),
+  };
 }
 
 export type HistoryStorageSettingsProps = {
@@ -228,6 +146,7 @@ export function HistoryStorageSettings({
   const [storageError, setStorageError] = useState(false);
   const [openMenu, setOpenMenu] = useState<'limit' | 'age' | null>(null);
   const [storageVersion, setStorageVersion] = useState(0);
+  const [metricMode, setMetricMode] = useState<StorageMetricMode>('count');
   const [cleanup, setCleanup] = useState<CleanupDialogState>();
   const pending = useRef(false);
   const mounted = useRef(false);
@@ -250,10 +169,10 @@ export function HistoryStorageSettings({
     : null;
   const historyTotalBytes = breakdown
     ? breakdown.text.bytes + breakdown.image.bytes + breakdown.files.bytes
-    : (storage ? storage.bytes : null);
-  const cacheBytes = storage ? (storage.cacheBytes ?? 0) : null;
-  const combinedTotalBytes = historyTotalBytes !== null ? historyTotalBytes + (cacheBytes ?? 0) : null;
-  const barTotal = displayRows.reduce((sum, row) => sum + (row.barBytes ?? 0), 0) + (cacheBytes ?? 0);
+    : null;
+  const barSegments = displayRows
+    .map((row) => ({ kind: row.kind, weight: metricMode === 'size' ? (row.bytes ?? 0) : (row.count ?? 0) }))
+    .filter((segment) => segment.weight > 0);
 
   const limitItems = useMemo(() => {
     const defaultTag = t('settingsDefaultTag');
@@ -407,53 +326,24 @@ export function HistoryStorageSettings({
     });
   }
 
-  function notifyCleanupResult(result: CleanupApplyResult | undefined, isPolicy: boolean) {
+  function notifyCleanupResult(result: CleanupApplyResult | undefined) {
     if (result?.mediaCleanupFailed) {
       toast.error(t('clipboardCleanupMediaFailed'));
     }
-    if (!result) return;
-    if (!isPolicy) {
-      const noticeText = formatManualCleanupMessage(result, locale, number, t);
-      if (noticeText) toast.success(noticeText);
-    } else if (result.removed > 0) {
-      const noticeText = formatManualCleanupMessage(result, locale, number, t);
-      toast.success(noticeText ?? t('clipboardRetentionUpdated'));
-    }
+    if (!result || result.removed <= 0) return;
+    const noticeText = formatCleanupMessage(result, number, t);
+    toast.success(noticeText ?? t('clipboardRetentionUpdated'));
   }
 
-  async function applyPolicyCleanup(
-    dialog: Extract<CleanupDialogState, { mode: 'policy' }>,
-  ) {
+  async function applyPolicyCleanup(dialog: CleanupDialogState) {
     const result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
       policy: dialog.policy,
       token: dialog.token,
     });
-    notifyCleanupResult(result, true);
+    notifyCleanupResult(result);
     if (!mounted.current) return;
     applyPolicyToStorage(dialog.policy);
     reload();
-  }
-
-  async function applyCacheCleanup() {
-    const result = await invoke<CleanupApplyResult>('records_cleanup_apply', {
-      policy: null,
-      clearCache: true,
-      token: '',
-    });
-    notifyCleanupResult(result, false);
-    if (mounted.current) reload();
-  }
-
-  async function applyTargetCleanup(
-    dialog: Extract<CleanupDialogState, { mode: 'target' }>,
-  ) {
-    const result = await invoke<CleanupApplyResult>('records_storage_cleanup_apply', {
-      target: dialog.target,
-      ...(dialog.includeProtected ? { includeProtected: true } : {}),
-      token: dialog.preview.token,
-    });
-    notifyCleanupResult(result, false);
-    if (mounted.current) reload();
   }
 
   function previewPolicy(policy: Policy): Promise<'ok' | 'blocked'> {
@@ -462,8 +352,7 @@ export function HistoryStorageSettings({
     let outcome: 'ok' | 'blocked' = 'ok';
     const task = perform('preview-policy', async () => {
       const result = await invoke<Preview>('records_cleanup_preview', { policy });
-      const candidate: Extract<CleanupDialogState, { mode: 'policy' }> = {
-        mode: 'policy',
+      const candidate: CleanupDialogState = {
         count: result.count,
         token: result.token,
         policy,
@@ -483,57 +372,16 @@ export function HistoryStorageSettings({
     return task;
   }
 
-  function openCacheCleanup() {
-    if (!available || !storage || cleanup || pending.current || storageTasks.hasHeavyTask()) return;
-    const bytes = storage.cacheBytes ?? 0;
-    if (bytes <= 0) return;
-    setCleanupDialog({ mode: 'cache', cacheBytes: bytes });
-  }
-
-  function openTargetCleanup(target: StorageCleanupTarget, label: string, fromTotal = false) {
-    if (!available || cleanup || pending.current || storageTasks.hasHeavyTask()) return;
-    void perform('preview-manual', async () => {
-      const result = await invoke<StorageCleanupPreview>('records_storage_cleanup_preview', { target });
-      if (!mounted.current) return;
-      setCleanupDialog({
-        mode: 'target',
-        target,
-        label,
-        preview: result,
-        fromTotal,
-        includeProtected: false,
-      });
-    });
-  }
-
-  function openRowCleanup(row: StorageDisplayRow) {
-    openTargetCleanup(row.target, t(row.labelKey), false);
-  }
-
-  function openTotalCleanup() {
-    if ((historyTotalCount ?? 0) <= 0) return;
-    openTargetCleanup('ordinary', t('storageHistoryHeading'), true);
-  }
-
   function close() {
     if (pending.current) return;
     setCleanupDialog(undefined);
   }
 
-  const canConfirmCleanup = (() => {
-    if (!cleanup) return false;
-    if (cleanup.mode === 'policy') return true;
-    if (cleanup.mode === 'cache') return cleanup.cacheBytes > 0;
-    return cleanupEffectiveCount(cleanup.preview, cleanup.includeProtected) > 0;
-  })();
-
   function confirm() {
-    if (!cleanup || !canConfirmCleanup) return;
+    if (!cleanup) return;
     void perform('apply', async () => {
       try {
-        if (cleanup.mode === 'policy') await applyPolicyCleanup(cleanup);
-        else if (cleanup.mode === 'cache') await applyCacheCleanup();
-        else await applyTargetCleanup(cleanup);
+        await applyPolicyCleanup(cleanup);
       } finally {
         if (mounted.current) {
           setCleanupDialog(undefined);
@@ -542,31 +390,33 @@ export function HistoryStorageSettings({
     });
   }
 
-  const cleanupDialog = cleanup ? describeCleanupDialog(cleanup, locale, number, t) : null;
+  const cleanupDialog = cleanup ? describeCleanupDialog(cleanup, number, t) : null;
+  const usageUnavailable = storageUnavailable || storageError;
+  const sizeTotalParts = !usageUnavailable && historyTotalBytes !== null
+    ? storageSizeParts(historyTotalBytes, locale)
+    : null;
   const totalDisplayText = (() => {
-    if (storageUnavailable || storageError) return t('clipboardStorageUnavailable');
-    if (combinedTotalBytes !== null) return storageSize(combinedTotalBytes, locale);
+    if (usageUnavailable) return t('clipboardStorageUnavailable');
+    if (metricMode === 'size') {
+      return sizeTotalParts ? sizeTotalParts.value : '—';
+    }
+    if (historyTotalCount !== null) return number.format(historyTotalCount);
     return '—';
   })();
+  const totalUnitText = (() => {
+    if (usageUnavailable) return null;
+    if (metricMode === 'size') return sizeTotalParts ? sizeTotalParts.unit : null;
+    if (historyTotalCount !== null) {
+      return t(historyTotalCount === 1 ? 'storageItemUnitOne' : 'storageItemUnit');
+    }
+    return null;
+  })();
+  const toggleModeLabel = t(metricMode === 'count' ? 'storageSwitchToSize' : 'storageSwitchToCount');
 
   function formatCount(count: number) {
     return count === 1 ? t('storageItemCountOne') : t('storageItemCount').replace('{count}', number.format(count));
   }
 
-  function renderCleanupTrigger(actionLabel: string, disabled: boolean, onTrigger: () => void) {
-    return <button
-      type="button"
-      className="storage-usage-delete"
-      aria-label={actionLabel}
-      aria-haspopup="dialog"
-      disabled={disabled}
-      onClick={onTrigger}
-    >
-      <Trash2 aria-hidden="true" />
-    </button>;
-  }
-
-  const totalEmpty = (historyTotalCount ?? 0) <= 0;
   const retentionReady = available && Boolean(storage);
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
 
@@ -580,62 +430,58 @@ export function HistoryStorageSettings({
       </div>
       <div className="settings-group">
         <div className="settings-search-row" data-setting-key="storage.usage">
-          <div className="storage-usage-overview">
+          <div className="storage-usage-card" data-metric-mode={metricMode}>
             <div className="storage-usage-header">
-              <span className="storage-usage-label">{t('storageHistoryTotal')}</span>
-              <div className="storage-usage-bar" aria-hidden="true">
-                {barTotal > 0 && displayRows.map((row) => {
-                  const bytes = row.barBytes ?? 0;
-                  if (!bytes) return null;
-                  return <span key={row.kind} className="storage-usage-segment" data-kind={row.kind} style={{ width: `${(bytes / barTotal) * 100}%` }} />;
-                })}
-                {barTotal > 0 && (cacheBytes ?? 0) > 0 && (
-                  <span key="cache" className="storage-usage-segment" data-kind="cache" style={{ width: `${((cacheBytes ?? 0) / barTotal) * 100}%` }} />
-                )}
+              <div className="storage-usage-summary">
+                <span
+                  className="storage-usage-total"
+                  data-state={usageUnavailable ? 'unavailable' : undefined}
+                  aria-live="polite"
+                >
+                  {totalDisplayText}
+                </span>
+                {totalUnitText && <span className="storage-usage-unit">{totalUnitText}</span>}
               </div>
-              <div className="storage-usage-meta">
-                <span className="storage-usage-total" aria-live="polite">{totalDisplayText}</span>
-                {renderCleanupTrigger(
-                  t('storageCleanOrdinaryAction'),
-                  !available || !storage || totalEmpty || heavyBusy || busy,
-                  openTotalCleanup,
-                )}
-              </div>
+              <button
+                type="button"
+                className="storage-usage-mode-toggle"
+                disabled={usageUnavailable || !breakdown}
+                aria-pressed={metricMode === 'size'}
+                onClick={() => setMetricMode((current) => (current === 'count' ? 'size' : 'count'))}
+              >
+                {toggleModeLabel}
+              </button>
             </div>
-          </div>
-        </div>
-        {displayRows.map((row) => {
-          const rowLabel = t(row.labelKey);
-          const rowEmpty = (row.count ?? 0) <= 0;
-          const deleteLabel = t('storageRowCleanupAction').replace('{label}', rowLabel);
-          return <div className="settings-field storage-usage-row" key={row.kind} data-storage-kind={row.kind}>
-            <span className="storage-usage-dot" data-kind={row.kind} aria-hidden="true" />
-            <div className="settings-field-main">
-              <span className="settings-field-content">{rowLabel}</span>
+            <div className="storage-usage-bar" aria-hidden="true">
+              {barSegments.map((segment) => (
+                <span
+                  key={segment.kind}
+                  className="storage-usage-segment"
+                  data-kind={segment.kind}
+                  style={{ flexGrow: segment.weight }}
+                />
+              ))}
             </div>
-            <div className="storage-usage-meta">
-              <span className="storage-usage-size">{row.bytes !== null ? storageSize(row.bytes, locale) : '—'}</span>
-              {renderCleanupTrigger(
-                deleteLabel,
-                !available || !storage || rowEmpty || heavyBusy || busy,
-                () => openRowCleanup(row),
-              )}
-            </div>
-          </div>;
-        })}
-        <div className="settings-search-row" data-setting-key="storage.cache">
-          <div className="settings-field storage-usage-row" data-storage-kind="cache">
-            <span className="storage-usage-dot" data-kind="cache" aria-hidden="true" />
-            <div className="settings-field-main">
-              <span className="settings-field-content">{t('storageCacheRowLabel')}</span>
-            </div>
-            <div className="storage-usage-meta">
-              <span className="storage-usage-size">{cacheBytes !== null ? storageSize(cacheBytes, locale) : '—'}</span>
-              {renderCleanupTrigger(
-                t('storageClearCacheConfirm'),
-                !available || !storage || (cacheBytes ?? 0) <= 0 || heavyBusy || busy,
-                openCacheCleanup,
-              )}
+            <div className="storage-usage-grid">
+              {displayRows.map((row) => {
+                const rowLabel = t(row.labelKey);
+                const metricValue = metricMode === 'size' ? row.bytes : row.count;
+                const isZero = metricValue === 0;
+                const formattedValue = metricValue === null
+                  ? '—'
+                  : metricMode === 'size'
+                    ? storageSize(metricValue, locale)
+                    : number.format(metricValue);
+                return <div className="storage-usage-row" key={row.kind} data-storage-kind={row.kind}>
+                  <span className="storage-usage-kind">
+                    <span className="storage-usage-dot" data-kind={row.kind} aria-hidden="true" />
+                    <span className="storage-usage-kind-label">{rowLabel}</span>
+                  </span>
+                  <span className="storage-usage-count" data-zero={isZero ? 'true' : undefined}>
+                    {formattedValue}
+                  </span>
+                </div>;
+              })}
             </div>
           </div>
         </div>
@@ -717,39 +563,22 @@ export function HistoryStorageSettings({
       </div>
     </section>
 
-    {cleanup && cleanupDialog && <SettingsDialog role={cleanupDialog.destructive ? 'alertdialog' : 'dialog'} destructive={cleanupDialog.destructive} className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
+    {cleanup && cleanupDialog && <SettingsDialog role="alertdialog" destructive className="settings-cleanup-dialog" loading={busy} loadingLabel={t('working')}
       title={cleanupDialog.title} icon={<Trash2 aria-hidden="true" />} description={cleanupDialog.description}
       onClose={close}>
-      {cleanup.mode === 'target' && cleanup.preview.protectedCount > 0 && (
-        <label className="settings-cleanup-option" htmlFor={`${id}-include-protected`}>
-          <input
-            id={`${id}-include-protected`}
-            type="checkbox"
-            className="settings-sv-check"
-            checked={cleanup.includeProtected}
-            disabled={busy}
-            onChange={(event) => {
-              const checked = event.target.checked;
-              setCleanup((previous) => (previous && previous.mode === 'target' ? { ...previous, includeProtected: checked } : previous));
-            }}
-          />
-          <span>{t('storageIncludeProtectedOption')}</span>
-        </label>
-      )}
       <div className="settings-dialog-actions">
         <button type="button" data-dialog-action="cancel" data-initial-focus className="settings-action" aria-disabled={busy || undefined} onClick={close}>
           {t('clipboardCancel')}
         </button>
-        {!cleanupDialog.empty && <button
+        <button
           type="button"
           data-dialog-action="confirm"
-          className={cleanupDialog.destructive ? 'settings-action clipboard-confirm-action' : 'settings-action'}
-          disabled={!canConfirmCleanup}
+          className="settings-action clipboard-confirm-action"
           aria-disabled={busy || undefined}
           onClick={confirm}
         >
           {cleanupDialog.confirmLabel}
-        </button>}
+        </button>
       </div>
     </SettingsDialog>}
   </>;

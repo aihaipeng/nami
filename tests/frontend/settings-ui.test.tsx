@@ -64,14 +64,14 @@ describe('Settings', () => {
       }
     }
 
-    // Storage tab groups Disk Usage (first) and Retention Rules (without Backup & Data Folder).
+    // Storage tab groups History (first) and Retention Rules (without Backup & Data Folder).
     fireEvent.click(within(nav).getByRole('button', { name: 'Storage' }));
     const storageHeadings = Array.from(document.querySelectorAll<HTMLElement>('.settings-content section[aria-labelledby]')).map((sec) => sec.getAttribute('aria-labelledby'));
     expect(storageHeadings).toEqual([
       'clipboard-storage-usage-heading',
       'clipboard-storage-heading',
     ]);
-    expect(screen.getByRole('region', { name: 'Disk Usage' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'History' })).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Retention Rules' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Backup & Data Folder' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Logs' })).toBeNull();
@@ -426,29 +426,47 @@ describe('Settings', () => {
     expect(within(svSection).getByRole('button', { name: 'Automatically identifies content types to provide structured previews and actions' })).toBeTruthy();
     expect(within(svSection).queryByText(/enabled/i)).toBeNull();
 
-    // Expand all 4 groups and verify 18 items each have icon, description, checkbox, and NO help button.
+    // Exclusive accordion: expanding a group automatically collapses the previous one,
+    // and all 18 items across the 4 groups each have icon, description, checkbox, and NO help button.
     const toggles = Array.from(svSection.querySelectorAll<HTMLButtonElement>('.settings-sv-group-toggle'));
     expect(toggles).toHaveLength(4);
-    for (const toggle of toggles) {
+    const expectedCounts = [4, 2, 5, 7];
+    let totalVerifiedRows = 0;
+    toggles.forEach((toggle, idx) => {
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
       fireEvent.click(toggle);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    }
-    const subRows = Array.from(svSection.querySelectorAll<HTMLElement>('.settings-sv-subrow'));
-    expect(subRows).toHaveLength(18);
-    for (const row of subRows) {
-      expect(row.querySelector<HTMLElement>('.settings-sv-subrow-icon > svg')).not.toBeNull();
-      expect(row.querySelector<HTMLElement>('.settings-sv-subrow-desc')?.textContent?.trim()).toBeTruthy();
-      expect(row.querySelector<HTMLInputElement>('input.settings-sv-check[type="checkbox"]')).not.toBeNull();
-      expect(row.querySelector<HTMLButtonElement>('.settings-help-trigger')).toBeNull();
-    }
-    expect(within(svSection).getByText('Online')).toBeTruthy();
+      toggles.forEach((other, otherIdx) => {
+        expect(other.getAttribute('aria-expanded')).toBe(otherIdx === idx ? 'true' : 'false');
+      });
+      const subRows = Array.from(svSection.querySelectorAll<HTMLElement>('.settings-sv-subrow'));
+      expect(subRows).toHaveLength(expectedCounts[idx]);
+      totalVerifiedRows += subRows.length;
+      for (const row of subRows) {
+        expect(row.querySelector<HTMLElement>('.settings-sv-subrow-icon > svg')).not.toBeNull();
+        expect(row.querySelector<HTMLElement>('.settings-sv-subrow-desc')?.textContent?.trim()).toBeTruthy();
+        expect(row.querySelector<HTMLInputElement>('input.settings-sv-check[type="checkbox"]')).not.toBeNull();
+        expect(row.querySelector<HTMLButtonElement>('.settings-help-trigger')).toBeNull();
+      }
+      if (idx === 1) {
+        expect(within(svSection).getByText('Online')).toBeTruthy();
+      }
+    });
+    expect(totalVerifiedRows).toBe(18);
 
-    // Toggling a Smart View item calls clipboard_smart_views_set.
+    // Re-expand Documents & Utilities and verify toggling a Smart View item calls clipboard_smart_views_set.
+    fireEvent.click(toggles[0]);
+    expect(toggles[0].getAttribute('aria-expanded')).toBe('true');
+    expect(toggles[3].getAttribute('aria-expanded')).toBe('false');
     const markdownCheck = within(svSection).getByRole<HTMLInputElement>('checkbox', { name: 'Markdown Preview' });
     expect(markdownCheck.checked).toBe(true);
     fireEvent.click(markdownCheck);
     await waitFor(() => expect(calls('clipboard_smart_views_set').at(-1)?.[1]).toEqual({ patch: { markdown: false } }));
+
+    // Clicking the expanded group header collapses it cleanly.
+    fireEvent.click(toggles[0]);
+    expect(toggles[0].getAttribute('aria-expanded')).toBe('false');
+    expect(svSection.querySelectorAll('.settings-sv-subrow')).toHaveLength(0);
 
     await emit('locale_changed', 'zh-CN');
     const zhAppearanceGroup = screen.getByRole('radiogroup', { name: '外观' });
@@ -539,18 +557,18 @@ describe('Settings', () => {
           },
         };
       }
-      if (name === 'records_storage_cleanup_preview') {
-        return { token: 'a'.repeat(64), count: 2, bytes: 4000, protectedCount: 0, protectedBytes: 0 };
+      if (name === 'records_cleanup_preview') {
+        return { token: 'a'.repeat(64), count: 2 };
       }
       return baseInvoke(name, args);
     });
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    const cleanTextBtn = await screen.findByRole<HTMLButtonElement>('button', { name: 'Clean Up Text' });
-    await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
-    fireEvent.click(cleanTextBtn);
-    const cleanupAlert = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+    const countBtn = await screen.findByRole<HTMLButtonElement>('button', { name: /^Count: 500 items$/ });
+    fireEvent.click(countBtn);
+    fireEvent.click(screen.getByRole('option', { name: '100 items' }));
+    const cleanupAlert = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
     expect(cleanupAlert.getAttribute('role')).toBe('alertdialog');
     fireEvent.click(within(cleanupAlert).getByRole('button', { name: /Cancel/ }));
     expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -568,27 +586,13 @@ describe('Settings', () => {
             text: { bytes: 4000, count: 2 },
             image: { bytes: 0, count: 0 },
             files: { bytes: 0, count: 0 },
-            status: {
-              ordinary: { bytes: 0, count: 0 },
-              bookmarked: { bytes: 4000, count: 2 },
-              pinned: { bytes: 0, count: 0 },
-            },
           },
         };
       }
-      if (name === 'records_storage_cleanup_preview') {
-        return {
-          token: 'b'.repeat(64),
-          count: 2,
-          bytes: 4000,
-          protectedCount: 0,
-          protectedBytes: 0,
-          bookmarks: [
-            { id: 'bm-work', name: 'Work', color: 'azure', count: 2, bytes: 4000, pinnedCount: 0, pinnedBytes: 0 },
-          ],
-        };
+      if (name === 'records_cleanup_preview') {
+        return { token: 'b'.repeat(64), count: 2 };
       }
-      if (name === 'records_storage_cleanup_apply') {
+      if (name === 'records_cleanup_apply') {
         return { removed: 2, reclaimedBytes: 2048, mediaCleanupFailed: false };
       }
       return baseInvoke(name, args);
@@ -596,29 +600,31 @@ describe('Settings', () => {
 
     await mount('settings');
     fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('4 KB'));
+    await waitFor(() => expect(document.querySelector('.storage-usage-total')?.textContent).toBe('2'));
 
     // Cleanup alertdialog renders zero keycaps, focuses Cancel so Enter won't trigger destructive delete, closes on Escape, and submits on click.
-    fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
-    const textDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
-    expect(textDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-    const cancelBtn = within(textDialog).getByRole('button', { name: 'Cancel' });
-    const cleanupSubmit = within(textDialog).getByRole('button', { name: 'Clean Up' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Count: 500 items$/ }));
+    fireEvent.click(screen.getByRole('option', { name: '100 items' }));
+    const policyDialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
+    expect(policyDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
+    const cancelBtn = within(policyDialog).getByRole('button', { name: 'Cancel' });
+    const cleanupSubmit = within(policyDialog).getByRole('button', { name: 'Apply & Remove' });
     expect(cancelBtn.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(cleanupSubmit.getAttribute('aria-keyshortcuts')).toBeNull();
     expect(document.activeElement).toBe(cancelBtn);
-    textDialog.focus();
+    policyDialog.focus();
     fireEvent.keyDown(window, { key: 'Enter' });
-    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
-    expect(screen.queryByRole('alertdialog')).toBe(textDialog);
+    expect(calls('records_cleanup_apply')).toHaveLength(0);
+    expect(screen.queryByRole('alertdialog')).toBe(policyDialog);
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-    expect(calls('records_storage_cleanup_apply')).toHaveLength(0);
+    expect(calls('records_cleanup_apply')).toHaveLength(0);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Clean Up Text' }));
-    const confirmDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Clean Up' }));
-    await waitFor(() => expect(calls('records_storage_cleanup_apply')).toHaveLength(1));
+    fireEvent.click(await screen.findByRole('button', { name: /^Count: 500 items$/ }));
+    fireEvent.click(screen.getByRole('option', { name: '100 items' }));
+    const confirmDialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Apply & Remove' }));
+    await waitFor(() => expect(calls('records_cleanup_apply')).toHaveLength(1));
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -643,7 +649,6 @@ describe('Settings', () => {
     expect(within(aboutSection).getByRole('button', { name: 'Check for Updates' })).toBeTruthy();
     expect(within(aboutSection).queryByRole('checkbox', { name: 'Automatic Updates' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Log Folder' })).toBeNull();
-    expect(within(aboutSection).queryByRole('button', { name: 'Privacy Policy' })).toBeNull();
     expect(within(aboutSection).queryByRole('button', { name: 'Open Source Licenses' })).toBeNull();
     expect(within(aboutSection).getByText('Copyright © 2026 aihaipeng')).toBeTruthy();
 
@@ -675,8 +680,9 @@ describe('Settings', () => {
 
     const websiteBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Website' });
     const githubBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'GitHub' });
+    const privacyBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Privacy' });
     const supportBtn = within(aboutSection).getByRole<HTMLButtonElement>('button', { name: 'Support' });
-    for (const btn of [websiteBtn, githubBtn, supportBtn]) {
+    for (const btn of [websiteBtn, githubBtn, privacyBtn, supportBtn]) {
       expect(btn.disabled).toBe(false);
       expect(btn.getAttribute('title')).toBeNull();
     }
@@ -684,6 +690,8 @@ describe('Settings', () => {
     await waitFor(() => expect(calls('settings_open_website')).toHaveLength(1));
     fireEvent.click(githubBtn);
     await waitFor(() => expect(calls('settings_open_github')).toHaveLength(1));
+    fireEvent.click(privacyBtn);
+    await waitFor(() => expect(calls('settings_open_privacy')).toHaveLength(1));
     fireEvent.click(supportBtn);
     await waitFor(() => expect(calls('settings_open_support_email')).toHaveLength(1));
 
@@ -705,8 +713,8 @@ describe('Settings', () => {
     const zhAbout = screen.getByRole('region', { name: '关于 Nami' });
     expect(within(zhAbout).getByRole('button', { name: '官网' })).toBeTruthy();
     expect(within(zhAbout).getByRole('button', { name: 'GitHub' })).toBeTruthy();
+    expect(within(zhAbout).getByRole('button', { name: '隐私' })).toBeTruthy();
     expect(within(zhAbout).getByRole('button', { name: '支持' })).toBeTruthy();
-    expect(within(zhAbout).queryByRole('button', { name: '隐私政策' })).toBeNull();
     expect(within(zhAbout).queryByRole('button', { name: '开源许可' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '通用' }));
     const zhPerms = screen.getByRole('region', { name: '系统权限' });
@@ -976,9 +984,11 @@ describe('Settings', () => {
       expect(aboutPage.dataset.page).toBe('about');
       expect(aboutPage.dataset.entering).toBe('true');
       expect(getComputedStyle(aboutPage).display).toBe('flex');
-      const aboutMain = document.querySelector<HTMLElement>('.settings-about-main')!;
-      expect(getComputedStyle(aboutMain).display).toBe('flex');
-      expect(getComputedStyle(aboutMain).rowGap).toBe('10px');
+      const aboutCanvas = document.querySelector<HTMLElement>('.settings-about-canvas')!;
+      expect(getComputedStyle(aboutCanvas).display).toBe('flex');
+      expect(getComputedStyle(aboutCanvas).overflow).toBe('hidden');
+      const aboutHero = document.querySelector<HTMLElement>('.settings-about-hero')!;
+      expect(getComputedStyle(aboutHero).display).toBe('flex');
       expect(getComputedStyle(aboutPage).animationName).toBe('settings-page-enter');
       const aboutContent = document.querySelector<HTMLElement>('.settings-content')!;
       expect(aboutContent.dataset.resizing).toBe('true');
@@ -1004,7 +1014,7 @@ describe('Settings', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(4));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 729 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 692 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(5));
@@ -1012,7 +1022,7 @@ describe('Settings', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       await waitFor(() => expect(calls('settings_resize_height')).toHaveLength(6));
-      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]);
+      expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 372 }]);
 
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       await act(async () => { await flushFrames(); await flushFrames(); });
@@ -1108,6 +1118,17 @@ describe('Settings', () => {
             ignoredPasteboardTypes: ['com.agilebits.onepassword'],
             ignoredRegexps: [],
             pasteAsPlainText: false,
+          });
+        }
+        if (name === 'records_storage_info') {
+          return Promise.resolve({
+            bytes: 3_707_100,
+            limit: 500,
+            breakdown: {
+              text: { bytes: 7_100, count: 17 },
+              image: { bytes: 3_700_000, count: 12 },
+              files: { bytes: 0, count: 0 },
+            },
           });
         }
         return baseInvoke(name, args);
@@ -1399,13 +1420,17 @@ describe('Settings', () => {
       expect(resetFooterBtn.querySelector('svg')).toBeNull();
 
       expect(typesCard.querySelectorAll('.settings-rule-remove')).toHaveLength(0);
+      const typesList = typesCard.querySelector<HTMLElement>('.settings-rule-list')!;
+      expect(getComputedStyle(typesList).gap).toBe('2px');
+      expect(SETTINGS_CSS).not.toContain('.settings-rule-row + .settings-rule-row::before');
       const ruleRowBtn = typesCard.querySelector<HTMLButtonElement>('.settings-rule-row-btn[data-rule-value="com.agilebits.onepassword"]')!;
       expect(getComputedStyle(ruleRowBtn).flexGrow).toBe('1');
       expect(getComputedStyle(ruleRowBtn).width).toBe('100%');
-      expect(getComputedStyle(ruleRowBtn).minHeight).toBe('28px');
+      expect(getComputedStyle(ruleRowBtn).minHeight).toBe('30px');
+      expect(getComputedStyle(ruleRowBtn).paddingTop).toBe('5px');
       expect(getComputedStyle(ruleRowBtn).borderRadius).toBe('6px');
       const ruleCode = ruleRowBtn.querySelector<HTMLElement>('.settings-rule-code')!;
-      expect(getComputedStyle(ruleCode).fontSize).toBe('12.5px');
+      expect(getComputedStyle(ruleCode).fontSize).toBe('13px');
       const unselectedRuleWeight = getComputedStyle(ruleCode).fontWeight;
       expect(unselectedRuleWeight).toBe('400');
 
@@ -1459,49 +1484,113 @@ describe('Settings', () => {
       expect(ignoreScroll.scrollTop).toBe(0);
       fireEvent.keyDown(within(typesCard).getByRole('textbox', { name: 'Pasteboard Types' }), { key: 'Escape' });
 
-      // Storage Disk Usage bar height (12px), pre-line help tooltip, and 3-column location rows.
+      // Storage History segmented bar + 3-column stat tile card (static, divider-free, no delete buttons) and pre-line help tooltip.
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
       expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-content')!).paddingBottom).toBe('18px');
+      const usageCard = document.querySelector<HTMLElement>('.storage-usage-card')!;
+      expect(getComputedStyle(usageCard).display).toBe('flex');
+      expect(getComputedStyle(usageCard).flexDirection).toBe('column');
+      const usageHeader = usageCard.querySelector<HTMLElement>('.storage-usage-header')!;
+      expect(getComputedStyle(usageHeader).display).toBe('flex');
+      expect(getComputedStyle(usageHeader).justifyContent).toBe('space-between');
+      const metricToggleBtn = usageHeader.querySelector<HTMLButtonElement>('.storage-usage-mode-toggle')!;
+      await waitFor(() => expect(metricToggleBtn.disabled).toBe(false));
+      expect(getComputedStyle(metricToggleBtn).height).toBe('30px');
+      expect(getComputedStyle(metricToggleBtn).fontSize).toBe('12.5px');
+      expect(getComputedStyle(metricToggleBtn).borderRadius).toBe('8px');
+      expect(getComputedStyle(metricToggleBtn).borderTopWidth).toBe('0px');
+      expect(SETTINGS_CSS).toMatch(/\.storage-usage-mode-toggle\s*\{[^}]*background:\s*var\(--s-control-bg\)/);
+      expect(SETTINGS_CSS).toMatch(/\.storage-usage-mode-toggle\[data-hovered="true"\]:not\(:disabled\)\s*\{[^}]*background:\s*var\(--s-control-bg-hover\)/);
+      expect(SETTINGS_CSS).toMatch(/\.storage-usage-mode-toggle:not\(:disabled\):focus-visible\s*\{[^}]*background:\s*var\(--s-control-bg-active\)/);
+      expect(metricToggleBtn.querySelector('svg')).toBeNull();
+      expect(metricToggleBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(metricToggleBtn.textContent).toBe('By Size');
+      fireEvent.click(metricToggleBtn);
+      expect(metricToggleBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(metricToggleBtn.textContent).toBe('By Count');
+      expect(usageCard.dataset.metricMode).toBe('size');
+      fireEvent.click(metricToggleBtn);
+      expect(usageCard.dataset.metricMode).toBe('count');
       const usageBar = document.querySelector<HTMLElement>('.storage-usage-bar')!;
-      expect(getComputedStyle(usageBar).height).toBe('12px');
-      const usageTipBtn = within(screen.getByRole('region', { name: 'Disk Usage' })).getByRole('button', { name: /Text: plain\/rich text/ });
-      fireEvent.mouseEnter(usageTipBtn);
-      const usageTooltip = await screen.findByRole('tooltip');
-      expect(getComputedStyle(usageTooltip).whiteSpace).toBe('pre-line');
-      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(getComputedStyle(usageBar).height).toBe('11px');
+      const usageGrid = document.querySelector<HTMLElement>('.storage-usage-grid')!;
+      expect(getComputedStyle(usageGrid).display).toBe('grid');
+      expect(getComputedStyle(usageGrid).gap).toBe('8px');
+      expect(document.querySelectorAll('.storage-usage-delete')).toHaveLength(0);
+      const usageRows = Array.from(document.querySelectorAll<HTMLElement>('.storage-usage-row'));
+      expect(usageRows).toHaveLength(3);
+      expect(getComputedStyle(usageRows[0]).display).toBe('flex');
+      expect(getComputedStyle(usageRows[0]).borderRadius).toBe('8px');
+      expect(getComputedStyle(usageRows[1]).borderTopStyle).toBe('none');
+      const usageTipBtn = within(screen.getByRole('region', { name: 'History' })).getByRole('button', { name: /Text: plain\/rich text/ });
+      const titlebarEl = document.querySelector<HTMLElement>('.settings-titlebar')!;
+      const viewportEl = document.querySelector<HTMLElement>('.settings-content-viewport')!;
+      const titlebarRectSpy = vi.spyOn(titlebarEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 38));
+      const viewportRectSpy = vi.spyOn(viewportEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 99, 500, 361));
+      const tipTriggerRectSpy = vi.spyOn(usageTipBtn, 'getBoundingClientRect').mockReturnValue(new DOMRect(92, 104, 16, 16));
+      const protoRectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('settings-help-tooltip')) return new DOMRect(0, 0, 280, 84);
+        return new DOMRect(0, 0, 0, 0);
+      });
+      try {
+        fireEvent.mouseEnter(usageTipBtn);
+        const usageTooltip = await screen.findByRole('tooltip');
+        expect(getComputedStyle(usageTooltip).whiteSpace).toBe('pre-line');
+        // Flips below the trigger instead of intruding into the tabbar / macOS traffic-light titlebar.
+        expect(parseFloat(usageTooltip.style.top)).toBe(126);
+        fireEvent.keyDown(document, { key: 'Escape' });
+      } finally {
+        titlebarRectSpy.mockRestore();
+        viewportRectSpy.mockRestore();
+        tipTriggerRectSpy.mockRestore();
+        protoRectSpy.mockRestore();
+      }
 
-      // About mermaid wordmark logo, bright version text, borderless pill button, no-highlight links, and bottom copyright under real CSS.
+      // About tide-whitespace layout: wave lines without glow, larger mermaid wordmark, version chip, text-only accent update button, 4 borderless inline links, and bottom copyright under real CSS.
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
+      expect(document.querySelector('.settings-about-card')).toBeNull();
+      expect(document.querySelector('.settings-about-glow')).toBeNull();
+      expect(document.querySelectorAll('.settings-about-tide path')).toHaveLength(3);
       const aboutLogo = document.querySelector<SVGElement>('.settings-about-logo')!;
       expect(getComputedStyle(aboutLogo).display).toBe('block');
-      expect(getComputedStyle(aboutLogo).width).toBe('104px');
+      expect(getComputedStyle(aboutLogo).width).toBe('160px');
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(240, 240, 242)');
-      expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-about-glow')!).backgroundImage).toContain('radial-gradient');
       document.documentElement.dataset.appearance = 'light';
       expect(getComputedStyle(aboutLogo).color).toBe('rgb(22, 23, 26)');
       document.documentElement.dataset.appearance = 'dark';
       const aboutVersion = document.querySelector<HTMLElement>('.settings-about-ver-line')!;
-      expect(getComputedStyle(aboutVersion).color).toBe('rgb(110, 110, 117)');
+      expect(getComputedStyle(aboutVersion).color).toBe('rgb(152, 152, 159)');
+      const aboutVersionBadge = document.querySelector<HTMLElement>('.settings-about-ver-badge')!;
+      expect(getComputedStyle(aboutVersionBadge).borderRadius).toBe('6px');
+      expect(getComputedStyle(aboutVersionBadge).backgroundColor).toBe('rgba(255, 255, 255, 0.08)');
       const aboutActions = document.querySelector<HTMLElement>('.settings-about-actions')!;
-      expect(getComputedStyle(aboutActions).display).toBe('grid');
-      expect(getComputedStyle(aboutActions).gridTemplateColumns).toBe('repeat(3, minmax(0px, 1fr))');
-      expect(document.querySelectorAll('.settings-about-link')).toHaveLength(3);
+      expect(getComputedStyle(aboutActions).display).toBe('flex');
+      expect(getComputedStyle(aboutActions).gap).toBe('4px');
+      expect(document.querySelectorAll('.settings-about-link')).toHaveLength(4);
+      expect(document.querySelectorAll('.settings-about-sep')).toHaveLength(0);
       const aboutLink = document.querySelector<HTMLButtonElement>('.settings-about-link')!;
-      expect(getComputedStyle(aboutLink).flexDirection).toBe('column');
       expect(getComputedStyle(aboutLink).color).toBe('rgb(152, 152, 159)');
-      expect(getComputedStyle(aboutLink).minHeight).toBe('54px');
+      expect(getComputedStyle(aboutLink).height).toBe('26px');
+      expect(getComputedStyle(aboutLink).borderRadius).toBe('7px');
       expect(getComputedStyle(aboutLink).textDecorationLine).toBe('none');
       aboutLink.setAttribute('data-hovered', 'true');
-      expect(getComputedStyle(aboutLink).backgroundColor).toBe('rgba(255, 255, 255, 0.055)');
+      expect(getComputedStyle(aboutLink).backgroundColor).toBe('rgba(255, 255, 255, 0.08)');
+      expect(getComputedStyle(aboutLink).color).toBe('rgb(240, 240, 242)');
       aboutLink.removeAttribute('data-hovered');
       expect(getComputedStyle(document.querySelector<HTMLElement>('.settings-about-update-area')!).display).toBe('flex');
       const updateBtn = document.querySelector<HTMLButtonElement>('.settings-about-update-btn')!;
-      expect(getComputedStyle(updateBtn).height).toBe('25px');
+      expect(updateBtn.querySelector('svg')).toBeNull();
+      expect(getComputedStyle(updateBtn).height).toBe('26px');
+      expect(getComputedStyle(updateBtn).borderRadius).toBe('7px');
       expect(getComputedStyle(updateBtn).backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(getComputedStyle(updateBtn).color).toBe('rgb(76, 162, 255)');
+      updateBtn.setAttribute('data-hovered', 'true');
+      expect(getComputedStyle(updateBtn).backgroundColor).toBe('rgba(255, 255, 255, 0.08)');
+      updateBtn.removeAttribute('data-hovered');
       const copyrightEl = document.querySelector<HTMLElement>('.settings-about-copyright')!;
-      expect(getComputedStyle(copyrightEl).marginTop).toBe('auto');
+      expect(getComputedStyle(copyrightEl).fontSize).toBe('10.5px');
 
-      // Cleanup option checkbox & dialog layout under real CSS when protected items exist (matches nami-ui-standards).
+      // Retention cleanup dialog layout under real CSS (matches nami-ui-standards).
       bridge.invoke.mockImplementation((name: string, args?: unknown) => {
         if (name === 'records_storage_info') {
           return Promise.resolve({
@@ -1511,20 +1600,19 @@ describe('Settings', () => {
               text: { bytes: 1300, count: 3 },
               image: { bytes: 0, count: 0 },
               files: { bytes: 0, count: 0 },
-              status: { ordinary: { bytes: 500, count: 1 }, bookmarked: { bytes: 800, count: 2 }, pinned: { bytes: 0, count: 0 } },
             },
           });
         }
-        if (name === 'records_storage_cleanup_preview') {
-          return Promise.resolve({ token: 'c'.repeat(64), count: 1, bytes: 500, protectedCount: 2, protectedBytes: 800 });
+        if (name === 'records_cleanup_preview') {
+          return Promise.resolve({ token: 'c'.repeat(64), count: 1 });
         }
         return baseInvoke(name, args);
       });
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-      const cleanTextBtn = await within(screen.getByRole('region', { name: 'Disk Usage' })).findByRole<HTMLButtonElement>('button', { name: 'Clean Up Text' });
-      await waitFor(() => expect(cleanTextBtn.disabled).toBe(false));
-      fireEvent.click(cleanTextBtn);
-      const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Clean Up Text?' });
+      const countBtn = await screen.findByRole<HTMLButtonElement>('button', { name: /^Count: 500 items$/ });
+      fireEvent.click(countBtn);
+      fireEvent.click(screen.getByRole('option', { name: '100 items' }));
+      const cleanupDialog = await screen.findByRole('alertdialog', { name: 'Change History Retention?' });
       expect(getComputedStyle(cleanupDialog).padding).toBe('14px 16px');
       expect(getComputedStyle(cleanupDialog).borderTopWidth).toBe('0px');
       const heading = cleanupDialog.querySelector('h3')!;
@@ -1532,17 +1620,6 @@ describe('Settings', () => {
       expect(getComputedStyle(heading).alignItems).toBe('center');
       expect(getComputedStyle(heading).gap).toBe('7px');
       expect(cleanupDialog.querySelectorAll('kbd, .keycaps')).toHaveLength(0);
-      const optionRow = cleanupDialog.querySelector<HTMLElement>('.settings-cleanup-option')!;
-      const optionCheck = cleanupDialog.querySelector<HTMLInputElement>('.settings-cleanup-option input')!;
-      expect(optionRow).not.toBeNull();
-      expect(getComputedStyle(optionRow).display).toBe('flex');
-      expect(getComputedStyle(optionRow).width).toBe('fit-content');
-      expect(getComputedStyle(optionRow).alignItems).toBe('center');
-      expect(getComputedStyle(optionRow).columnGap || getComputedStyle(optionRow).gap).toBe('8px');
-      expect(getComputedStyle(optionRow).fontSize).toBe('12px');
-      expect(getComputedStyle(optionCheck).display).toBe('block');
-      expect(getComputedStyle(optionCheck).width).toBe('16px');
-      expect(getComputedStyle(optionCheck).height).toBe('16px');
 
       view.unmount();
     } finally {
@@ -2106,5 +2183,276 @@ describe('Settings', () => {
     bridge.snapshot.storageError = null;
     await emit('storage_error', null);
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
+  it('auto-scrolls Smart Views into view on expand, enforces single-group accordion, and retracts scroll on collapse', async () => {
+    const view = await mount('settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+
+    const container = document.querySelector<HTMLElement>('.settings-content')!;
+    const svSection = screen.getByRole('region', { name: 'Smart Views' });
+    const groupHeights: Record<string, number> = {
+      docsUtilities: 236,
+      urls: 124,
+      imagesColors: 286,
+      devDebugging: 396,
+    };
+    const groupIds = ['docsUtilities', 'urls', 'imagesColors', 'devDebugging'] as const;
+    const baseHeight = 642;
+    const headingHeight = 23;
+    const rowHeight = 36;
+    const padBottom = 18;
+    // Collapsed Appearance page fits flush inside 642px (457 + 23 + 4*36 + 18 = 642).
+    const sectionTopDoc = baseHeight - padBottom - headingHeight - groupIds.length * rowHeight;
+    let viewportHeight = 642;
+    let scrollTopValue = 0;
+
+    const activeExtraHeight = () => {
+      let extra = 0;
+      for (const id of groupIds) {
+        const card = svSection.querySelector<HTMLElement>(`[data-group-card="${id}"]`);
+        const collapse = card?.querySelector<HTMLElement>('.settings-sv-sublist-collapse');
+        if (collapse && collapse.style.display !== 'none') {
+          extra += groupHeights[id];
+        }
+      }
+      return extra;
+    };
+
+    const computeGroupBoundsDoc = (targetId: string) => {
+      let cursor = sectionTopDoc + headingHeight;
+      for (const id of groupIds) {
+        const card = svSection.querySelector<HTMLElement>(`[data-group-card="${id}"]`);
+        const collapse = card?.querySelector<HTMLElement>('.settings-sv-sublist-collapse');
+        const expandedH = collapse && collapse.style.display !== 'none' ? groupHeights[id] : 0;
+        const height = rowHeight + expandedH;
+        if (id === targetId) return { top: cursor, bottom: cursor + height, height };
+        cursor += height;
+      }
+      return { top: cursor, bottom: cursor, height: 0 };
+    };
+
+    Object.defineProperty(container, 'clientHeight', {
+      configurable: true,
+      get: () => viewportHeight,
+    });
+    Object.defineProperty(container, 'scrollHeight', {
+      configurable: true,
+      get: () => baseHeight + activeExtraHeight(),
+    });
+    Object.defineProperty(container, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTopValue,
+      set: (next: number) => {
+        const max = Math.max(0, (baseHeight + activeExtraHeight()) - viewportHeight);
+        scrollTopValue = Math.max(0, Math.min(max, next));
+      },
+    });
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 99, 500, viewportHeight),
+    );
+    vi.spyOn(svSection, 'getBoundingClientRect').mockImplementation(() => {
+      const height = headingHeight + groupIds.length * rowHeight + activeExtraHeight();
+      return new DOMRect(16, 99 + sectionTopDoc - scrollTopValue, 468, height);
+    });
+    for (const id of groupIds) {
+      const card = svSection.querySelector<HTMLElement>(`[data-group-card="${id}"]`)!;
+      vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+        const bounds = computeGroupBoundsDoc(id);
+        return new DOMRect(16, 99 + bounds.top - scrollTopValue, 468, bounds.height);
+      });
+    }
+
+    const devToggle = within(svSection).getByRole('button', { name: 'Developer & Debugging' });
+    const urlsToggle = within(svSection).getByRole('button', { name: 'URLs' });
+
+    // 1. Expanding Developer & Debugging auto-scrolls down so all 7 items fit inside the viewport.
+    expect(container.scrollTop).toBe(0);
+    fireEvent.click(devToggle);
+    expect(devToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.scrollTop).toBe(396);
+    const devRect = svSection.querySelector<HTMLElement>('[data-group-card="devDebugging"]')!.getBoundingClientRect();
+    expect(devRect.top).toBeGreaterThanOrEqual(99);
+    expect(devRect.bottom + padBottom).toBeLessThanOrEqual(99 + viewportHeight);
+
+    // 2. Clicking URLs automatically collapses Developer & Debugging and adjusts scroll to keep URLs fully visible.
+    fireEvent.click(urlsToggle);
+    expect(devToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(urlsToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.scrollTop).toBe(124);
+    const urlsRect = svSection.querySelector<HTMLElement>('[data-group-card="urls"]')!.getBoundingClientRect();
+    expect(urlsRect.top).toBeGreaterThanOrEqual(99);
+    expect(urlsRect.bottom + padBottom).toBeLessThanOrEqual(99 + viewportHeight);
+
+    // 3. Collapsing URLs retracts scrollTop smoothly back to the pre-expand baseline (0).
+    fireEvent.click(urlsToggle);
+    expect(urlsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container.scrollTop).toBe(0);
+
+    // 4. On a shorter viewport where the full Smart Views section exceeds viewH,
+    //    expanding Developer & Debugging still frames its header and all expanded items cleanly.
+    viewportHeight = 520;
+    scrollTopValue = 0;
+    fireEvent.click(devToggle);
+    const shortDevRect = svSection.querySelector<HTMLElement>('[data-group-card="devDebugging"]')!.getBoundingClientRect();
+    expect(shortDevRect.top).toBeGreaterThanOrEqual(99);
+    expect(shortDevRect.bottom + padBottom).toBeLessThanOrEqual(99 + viewportHeight);
+
+    view.unmount();
+  });
+
+  it('animates Smart Views accordion height/scroll via rAF, handles mid-flight switch, and respects wheel interruption', async () => {
+    const invoke = bridge.invoke.getMockImplementation()!;
+    bridge.invoke.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === 'clipboard_options_get') {
+        return { excludedApps: [], pasteAsPlainText: false, linkPreviewEnabled: true };
+      }
+      return invoke(name, args);
+    });
+
+    let nowMs = 1000;
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafQueue.delete(id);
+    });
+    const stepFrame = (advanceMs: number) => {
+      nowMs += advanceMs;
+      const pending = Array.from(rafQueue.entries());
+      rafQueue.clear();
+      for (const [, cb] of pending) cb(nowMs);
+    };
+
+    try {
+      const view = await mount('settings');
+      fireEvent.click(screen.getByRole('button', { name: 'Appearance' }));
+      const svSection = await screen.findByRole('region', { name: 'Smart Views' });
+      const container = document.querySelector<HTMLElement>('.settings-content')!;
+
+      const viewportHeight = 642;
+      const baseHeight = 642;
+      const headingHeight = 23;
+      const rowHeight = 36;
+      const padBottom = 18;
+      const groupExtraHeights: Record<string, number> = {
+        docsUtilities: 236,
+        urls: 124,
+        imagesColors: 286,
+        devDebugging: 396,
+      };
+      const groupIds = ['docsUtilities', 'urls', 'imagesColors', 'devDebugging'] as const;
+      const sectionTopDoc = baseHeight - padBottom - headingHeight - groupIds.length * rowHeight;
+      let scrollTopValue = 0;
+
+      const collapseTargetHeight = (id: string) => groupExtraHeights[id] ?? 0;
+      const activeExtraHeight = () => {
+        let extra = 0;
+        for (const id of groupIds) {
+          const el = svSection.querySelector<HTMLElement>(`[data-group-card="${id}"] .settings-sv-sublist-collapse`);
+          if (el && el.style.display !== 'none') extra += collapseTargetHeight(id);
+        }
+        return extra;
+      };
+      Object.defineProperty(container, 'clientHeight', { configurable: true, get: () => viewportHeight });
+      Object.defineProperty(container, 'scrollHeight', {
+        configurable: true,
+        get: () => baseHeight + activeExtraHeight(),
+      });
+      Object.defineProperty(container, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTopValue,
+        set: (next: number) => {
+          const max = Math.max(0, (baseHeight + activeExtraHeight()) - viewportHeight);
+          scrollTopValue = Math.max(0, Math.min(max, next));
+        },
+      });
+      vi.spyOn(container, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, 99, 500, viewportHeight),
+      );
+      vi.spyOn(svSection, 'getBoundingClientRect').mockImplementation(() => {
+        const height = headingHeight + groupIds.length * rowHeight + activeExtraHeight();
+        return new DOMRect(16, 99 + sectionTopDoc - scrollTopValue, 468, height);
+      });
+      for (const id of groupIds) {
+        const card = svSection.querySelector<HTMLElement>(`[data-group-card="${id}"]`)!;
+        vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() => {
+          let top = sectionTopDoc + headingHeight;
+          for (const g of groupIds) {
+            const el = svSection.querySelector<HTMLElement>(`[data-group-card="${g}"] .settings-sv-sublist-collapse`);
+            const h = rowHeight + (el && el.style.display !== 'none' ? collapseTargetHeight(g) : 0);
+            if (g === id) return new DOMRect(16, 99 + top - scrollTopValue, 468, h);
+            top += h;
+          }
+          return new DOMRect(16, 99, 468, rowHeight);
+        });
+      }
+      const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (this === container) {
+          return baseHeight + activeExtraHeight();
+        }
+        if (this.classList.contains('settings-sv-sublist-collapse')) {
+          const groupKey = this.closest<HTMLElement>('[data-group-card]')?.dataset.groupCard ?? '';
+          return collapseTargetHeight(groupKey);
+        }
+        return 0;
+      });
+      const protoRectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains('settings-sv-sublist-collapse')) {
+          const parsed = Number.parseFloat(this.style.height);
+          const h = Number.isFinite(parsed) ? parsed : collapseTargetHeight(this.closest<HTMLElement>('[data-group-card]')?.dataset.groupCard ?? '');
+          return new DOMRect(0, 0, 468, h);
+        }
+        return new DOMRect(0, 0, 0, 0);
+      });
+
+      try {
+        // Flush any mount/tab-switch rAF callbacks (e.g., tabbar thumb/height sync) before starting accordion test.
+        act(() => {
+          stepFrame(16);
+          stepFrame(16);
+        });
+        const devToggle = within(svSection).getByRole('button', { name: 'Developer & Debugging' });
+        const urlsToggle = within(svSection).getByRole('button', { name: 'URLs' });
+
+        // 1. Expand starts a rAF animation; mid-frame progresses height and scrollTop smoothly.
+        fireEvent.click(devToggle);
+        expect(rafQueue.size).toBe(1);
+        act(() => stepFrame(100));
+        expect(scrollTopValue).toBeGreaterThan(0);
+        expect(scrollTopValue).toBeLessThan(396);
+        expect(rafQueue.size).toBe(1);
+
+        // 2. Switching to URLs mid-animation cancels the previous rAF and keeps closingGroup mounted until completion.
+        fireEvent.click(urlsToggle);
+        expect(svSection.querySelector('[data-group-card="devDebugging"] .settings-sv-sublist-collapse')).toBeTruthy();
+        expect(svSection.querySelector('[data-group-card="urls"] .settings-sv-sublist-collapse')).toBeTruthy();
+        act(() => stepFrame(220));
+        expect(svSection.querySelector('[data-group-card="devDebugging"] .settings-sv-sublist-collapse')).toBeNull();
+        expect(scrollTopValue).toBe(124);
+
+        // 3. Wheel event during collapse animation interrupts auto-scroll while still finishing collapse cleanup.
+        fireEvent.click(urlsToggle);
+        expect(rafQueue.size).toBe(1);
+        scrollTopValue = 90;
+        fireEvent.wheel(container, { deltaY: -20 });
+        act(() => stepFrame(220));
+        expect(scrollTopValue).toBe(90);
+        expect(svSection.querySelector('[data-group-card="urls"] .settings-sv-sublist-collapse')).toBeNull();
+      } finally {
+        scrollHeightSpy.mockRestore();
+        protoRectSpy.mockRestore();
+        view.unmount();
+      }
+    } finally {
+      perfSpy.mockRestore();
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
   });
 });

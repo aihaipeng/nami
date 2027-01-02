@@ -35,7 +35,7 @@ Official release binaries are built directly from this public repository via Git
 
 ## 4. Data Control & Deletion
 
-You own all local data. You can delete individual items, clear categories in **Settings → Storage**, or remove the local application data directory at any time:
+You own all local data. You can delete individual items, clear all history or the current group from the Clipboard window (pinned items are always kept), configure automatic retention limits in **Settings → Storage**, or remove the local application data directory at any time:
 
 - **macOS:** `~/Library/Application Support/com.namipaste.nami/` and `~/Library/Caches/com.namipaste.nami/` (thumbnails, link preview cache, and temporary drag exports)
 - **Windows:** `%APPDATA%\com.namipaste.nami\` and `%LOCALAPPDATA%\com.namipaste.nami\`

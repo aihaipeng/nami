@@ -454,13 +454,13 @@ describe('shared clipboard host and platform capabilities', () => {
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 667 }]));
 
       fireEvent.click(screen.getByRole('button', { name: 'Clipboard' }));
-      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 691 }]));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 654 }]));
 
       fireEvent.click(screen.getByRole('button', { name: 'Translation' }));
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 475 }]));
 
       fireEvent.click(screen.getByRole('button', { name: 'Storage' }));
-      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 460 }]));
+      await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 334 }]));
 
       fireEvent.click(screen.getByRole('button', { name: 'About' }));
       await waitFor(() => expect(calls('settings_resize_height').at(-1)).toEqual(['settings_resize_height', { height: 322 }]));

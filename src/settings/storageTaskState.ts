@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from 'react';
 
-export type CleanupBusyKind = 'preview-policy' | 'preview-manual' | 'apply';
+export type CleanupBusyKind = 'preview-policy' | 'apply';
 
 export interface StorageTaskSnapshot {
   cleanupBusy: CleanupBusyKind | null;
@@ -36,7 +36,7 @@ export class StorageTaskStore {
 
   hasBlockingCloseTask(allowMountedPreviewFlush = false): boolean {
     const { cleanupBusy } = this.snapshot;
-    if (cleanupBusy === 'apply' || cleanupBusy === 'preview-manual') return true;
+    if (cleanupBusy === 'apply') return true;
     if (cleanupBusy === 'preview-policy' && !allowMountedPreviewFlush) return true;
     return false;
   }

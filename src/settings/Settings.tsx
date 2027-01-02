@@ -6,7 +6,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   AlertTriangle,
   Ban,
-  Check,
   ClipboardList,
   Download,
   Globe,
@@ -14,8 +13,8 @@ import {
   Languages,
   Mail,
   Palette,
-  RefreshCw,
   Settings as SettingsIcon,
+  Shield,
 } from 'lucide-react';
 import type { ViewProps } from '../App';
 import type { AppUpdateCheckResult, Locale } from '../shared/contracts';
@@ -54,6 +53,7 @@ function GithubMark({ size = 16 }: { size?: number }) {
 
 const PROJECT_WEBSITE_URL = 'https://namipaste.com';
 const PROJECT_GITHUB_URL = 'https://github.com/atheboron/nami';
+const PROJECT_PRIVACY_URL = 'https://github.com/atheboron/nami/blob/main/docs/PRIVACY.md';
 const PROJECT_SUPPORT_EMAIL = 'support@namipaste.com';
 const PROJECT_RELEASES_URL = 'https://github.com/atheboron/nami/releases/latest';
 const PERMISSION_POLL_INTERVAL_MS = 2000;
@@ -79,10 +79,10 @@ export type SettingsPage =
 export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   general: 510,
   appearance: 741,
-  clipboard: 729,
+  clipboard: 692,
   ignore: 504,
   translation: 513,
-  data: 460,
+  data: 372,
   about: 360,
 };
 
@@ -93,10 +93,10 @@ export const SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
 export const WINDOWS_SETTINGS_PAGE_HEIGHTS: Record<SettingsPage, number> = {
   general: 460,
   appearance: 667,
-  clipboard: 691,
+  clipboard: 654,
   ignore: 466,
   translation: 475,
-  data: 460,
+  data: 334,
   about: 322,
 };
 
@@ -517,7 +517,7 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
 
   async function openFixedLink(
     key: string,
-    commandName: 'settings_open_website' | 'settings_open_releases',
+    commandName: 'settings_open_website' | 'settings_open_privacy' | 'settings_open_releases',
     fallbackUrl: string,
   ) {
     if (openingLink === key) return;
@@ -764,49 +764,26 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
         {page === 'about' && <div className="settings-sections settings-about-page">
           <section className="settings-about-canvas" aria-labelledby="settings-about-links-heading">
             <h2 id="settings-about-links-heading" className="sr-only">{t('settingsAboutNamiHeading')}</h2>
+            <svg
+              className="settings-about-tide"
+              viewBox="0 0 500 112"
+              preserveAspectRatio="none"
+              fill="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M-10 66 C 90 36 150 92 250 68 S 410 34 510 62" stroke="var(--s-accent-soft)" strokeOpacity="0.24" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+              <path d="M-10 82 C 100 54 170 104 260 80 S 420 52 510 76" stroke="var(--s-accent-soft)" strokeOpacity="0.14" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+              <path d="M-10 98 C 110 74 180 112 270 96 S 430 72 510 92" stroke="var(--s-accent-soft)" strokeOpacity="0.07" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+            </svg>
+
             <div className="settings-about-hero">
-              <span className="settings-about-glow" aria-hidden="true" />
               <AboutBrandLogo className="settings-about-logo" />
               <h2 className="sr-only">Nami</h2>
               <p className="settings-about-ver-line">
                 <span>{t('settingsVersionLabel')}</span>
-                <span>{appVersion}</span>
+                <b className="settings-about-ver-badge">{appVersion}</b>
               </p>
-            </div>
-
-            <div className="settings-about-main">
-              <div className="settings-about-actions">
-                <button
-                  type="button"
-                  className="settings-about-link"
-                  disabled={native && !snapshot.capabilities.clipboardOpenTarget}
-                  aria-disabled={openingLink === 'website' || undefined}
-                  onClick={() => void openFixedLink('website', 'settings_open_website', PROJECT_WEBSITE_URL)}
-                >
-                  <Globe size={17} strokeWidth={1.7} aria-hidden="true" />
-                  <span>{t('settingsWebsite')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="settings-about-link"
-                  disabled={native && !snapshot.capabilities.clipboardOpenTarget}
-                  aria-disabled={openingGithub || undefined}
-                  onClick={() => void openGithub()}
-                >
-                  <GithubMark size={16} />
-                  <span>{t('settingsGithub')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="settings-about-link"
-                  disabled={native && !snapshot.capabilities.clipboardOpenTarget}
-                  aria-disabled={openingEmail || undefined}
-                  onClick={() => void openSupportEmail()}
-                >
-                  <Mail size={17} strokeWidth={1.7} aria-hidden="true" />
-                  <span>{t('settingsSupportContact')}</span>
-                </button>
-              </div>
 
               {(native || updateResult?.status === 'available') && (
                 <div className="settings-about-update-area">
@@ -845,28 +822,62 @@ function SettingsInner({ t, snapshot, command, native, activity, suppressActivit
                       disabled={checkingUpdate || installingUpdate}
                       onClick={() => void checkForUpdates()}
                     >
-                      {checkingUpdate ? (
-                        <>
-                          <RefreshCw size={12} strokeWidth={1.9} className="settings-spin" aria-hidden="true" />
-                          <span>{t('settingsCheckingUpdates')}</span>
-                        </>
-                      ) : updateResult?.status === 'upToDate' ? (
-                        <>
-                          <Check size={12} strokeWidth={2.2} aria-hidden="true" />
-                          <span>{t('settingsUpToDate')}</span>
-                        </>
-                      ) : updateCheckFailed ? (
-                        <span>{t('settingsUpdateCheckFailedShort')}</span>
-                      ) : (
-                        <>
-                          <RefreshCw size={12} strokeWidth={1.9} aria-hidden="true" />
-                          <span>{t('settingsCheckUpdates')}</span>
-                        </>
-                      )}
+                      <span>
+                        {checkingUpdate
+                          ? t('settingsCheckingUpdates')
+                          : updateResult?.status === 'upToDate'
+                            ? t('settingsUpToDate')
+                            : updateCheckFailed
+                              ? t('settingsUpdateCheckFailedShort')
+                              : t('settingsCheckUpdates')}
+                      </span>
                     </button>
                   )}
                 </div>
               )}
+            </div>
+
+            <div className="settings-about-actions">
+              <button
+                type="button"
+                className="settings-about-link"
+                disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                aria-disabled={openingLink === 'website' || undefined}
+                onClick={() => void openFixedLink('website', 'settings_open_website', PROJECT_WEBSITE_URL)}
+              >
+                <Globe size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{t('settingsWebsite')}</span>
+              </button>
+              <button
+                type="button"
+                className="settings-about-link"
+                disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                aria-disabled={openingGithub || undefined}
+                onClick={() => void openGithub()}
+              >
+                <GithubMark size={12} />
+                <span>{t('settingsGithub')}</span>
+              </button>
+              <button
+                type="button"
+                className="settings-about-link"
+                disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                aria-disabled={openingLink === 'privacy' || undefined}
+                onClick={() => void openFixedLink('privacy', 'settings_open_privacy', PROJECT_PRIVACY_URL)}
+              >
+                <Shield size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{t('settingsPrivacy')}</span>
+              </button>
+              <button
+                type="button"
+                className="settings-about-link"
+                disabled={native && !snapshot.capabilities.clipboardOpenTarget}
+                aria-disabled={openingEmail || undefined}
+                onClick={() => void openSupportEmail()}
+              >
+                <Mail size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span>{t('settingsSupportContact')}</span>
+              </button>
             </div>
 
             <p className="settings-about-copyright">Copyright © 2026 aihaipeng</p>
