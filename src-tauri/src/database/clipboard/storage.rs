@@ -8,6 +8,29 @@ pub struct StorageCategoryUsage {
     pub count: u64,
 }
 
+pub fn validate_clipboard_clear_group(
+    kind: Option<&str>,
+    bookmark_id: Option<&str>,
+) -> Result<(), String> {
+    if kind.is_some() && bookmark_id.is_some() {
+        return Err("invalid_argument".into());
+    }
+    if let Some(value) = kind {
+        if !matches!(
+            value,
+            "text" | "image" | "files" | "link" | "email" | "color"
+        ) {
+            return Err("invalid_argument".into());
+        }
+    }
+    if let Some(id) = bookmark_id {
+        if id.is_empty() || id.len() > 160 || id.contains('\0') {
+            return Err("invalid_argument".into());
+        }
+    }
+    Ok(())
+}
+
 impl StorageCategoryUsage {
     pub fn add(&mut self, count: u64, bytes: u64) {
         self.count = self.count.saturating_add(count);
@@ -279,6 +302,104 @@ impl HistoryDatabase {
         image_root: Option<&std::path::Path>,
     ) -> Result<ClipboardCleanupOutcome, String> {
         self.clipboard_cleanup_internal(policy, categories, expected, image_root, None)
+    }
+
+    pub fn clipboard_clear_group(
+        &mut self,
+        kind: Option<&str>,
+        bookmark_id: Option<&str>,
+    ) -> Result<ClipboardCleanupOutcome, String> {
+        validate_clipboard_clear_group(kind, bookmark_id)?;
+        let schema = self.schema_flags()?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let collect = |sql: &str, param: Option<&str>| -> Result<Vec<i64>, String> {
+            let mut stmt = transaction.prepare_cached(sql).map_err(storage_error)?;
+            match param {
+                Some(p) => stmt
+                    .query_map([p], |row| row.get::<_, i64>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error),
+                None => stmt
+                    .query_map([], |row| row.get::<_, i64>(0))
+                    .map_err(storage_error)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(storage_error),
+            }
+        };
+        let sequences: Vec<i64> = if let Some(bid) = bookmark_id {
+            if schema.has_bookmark_groups && schema.has_record_bookmarks {
+                // Drive from `clipboard_record_bookmarks` so SQLite deterministically uses
+                // `clipboard_record_bookmarks_by_group_order` (`O(K_group)`) instead of scanning
+                // all unpinned rows in `clipboard_records` (`O(N_unpinned)`).
+                collect(
+                    "SELECT r.sequence
+                     FROM clipboard_record_bookmarks bm
+                     CROSS JOIN clipboard_records r ON r.sequence = bm.record_sequence
+                     WHERE bm.bookmark_id = ?1 AND r.is_pinned = 0",
+                    Some(bid),
+                )?
+            } else if schema.has_bookmark_groups {
+                collect(
+                    "SELECT sequence FROM clipboard_records WHERE is_pinned = 0 AND bookmark_id = ?1",
+                    Some(bid),
+                )?
+            } else {
+                Vec::new()
+            }
+        } else {
+            match kind {
+                None => collect(
+                    "SELECT sequence FROM clipboard_records WHERE is_pinned = 0",
+                    None,
+                )?,
+                Some("image") => collect(
+                    if schema.has_is_image_file {
+                        "SELECT sequence FROM clipboard_records WHERE is_pinned = 0 AND (kind = 'image' OR (kind = 'files' AND is_image_file = 1))"
+                    } else {
+                        "SELECT sequence FROM clipboard_records WHERE is_pinned = 0 AND kind = 'image'"
+                    },
+                    None,
+                )?,
+                Some(subtype @ ("link" | "email" | "color")) => {
+                    if schema.has_text_subtype {
+                        collect(
+                            "SELECT sequence FROM clipboard_records WHERE is_pinned = 0 AND kind = 'text' AND text_subtype = ?1",
+                            Some(subtype),
+                        )?
+                    } else {
+                        Vec::new()
+                    }
+                }
+                Some(exact_kind) => collect(
+                    "SELECT sequence FROM clipboard_records WHERE is_pinned = 0 AND kind = ?1",
+                    Some(exact_kind),
+                )?,
+            }
+        };
+        if sequences.is_empty() {
+            return Ok(ClipboardCleanupOutcome {
+                removed: 0,
+                unreferenced_images: Vec::new(),
+                removed_files: false,
+                unreferenced_blobs: Vec::new(),
+                removed_links: Vec::new(),
+                removed_links_overflowed: false,
+            });
+        }
+        let outcome = delete_sequences_in_tx(
+            &transaction,
+            &sequences,
+            schema.has_external_blobs,
+            schema.has_text_subtype,
+        )?;
+        transaction.commit().map_err(storage_error)?;
+        self.clipboard_total_records = self.clipboard_total_records.saturating_sub(outcome.removed);
+        self.invalidate_count_cache();
+        Ok(outcome)
     }
 
     pub fn clipboard_record_blobs(&self, id: &str) -> Result<Vec<String>, String> {

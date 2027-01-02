@@ -11,27 +11,17 @@ import { HistoryIcon } from '../translation/HistoryIcon';
 
 const clearDialogOutsideSwallower = createOutsideInteractionSwallower();
 
-export interface ClipboardClearPreview {
-  total: number;
-  ordinary: number;
-  protectedCount: number;
-  token: string;
-}
-
-export function clearHistoryDescription(t: Translate, preview: ClipboardClearPreview) {
-  if (preview.ordinary <= 0) return t('clipboardClearEmpty');
-  return t('clipboardClearDescription');
-}
-
 export function ClipboardClearDialog({
-  preview,
+  title,
+  description,
   busy = false,
   native = false,
   t,
   onCancel,
   onConfirm,
 }: {
-  preview: ClipboardClearPreview;
+  title: string;
+  description: string;
   busy?: boolean;
   native?: boolean;
   t: Translate;
@@ -43,14 +33,10 @@ export function ClipboardClearDialog({
   const descriptionId = useId();
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  const previewRef = useRef(preview);
-  previewRef.current = preview;
   const cancelRef = useRef(onCancel);
   const confirmRef = useRef(onConfirm);
   cancelRef.current = onCancel;
   confirmRef.current = onConfirm;
-
-  const canClear = !busy && preview.ordinary > 0;
 
   useEffect(() => {
     if (!native) return;
@@ -90,11 +76,7 @@ export function ClipboardClearDialog({
           cancelRef.current();
           return;
         }
-        if (previewRef.current.ordinary > 0) {
-          confirmRef.current();
-        } else {
-          cancelRef.current();
-        }
+        confirmRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -136,13 +118,12 @@ export function ClipboardClearDialog({
         <span className="bookmark-dialog-title-icon clipboard-dialog-title-danger" data-symbol="trash" aria-hidden="true">
           <HistoryIcon name="trash" />
         </span>
-        <span>{t('clipboardClearHistoryTitle')}</span>
+        <span>{title}</span>
       </strong>
-      <p id={descriptionId}>{clearHistoryDescription(t, preview)}</p>
+      <p id={descriptionId}>{description}</p>
       <div className="clipboard-delete-confirm-actions">
         <button
           type="button"
-          data-initial-focus={!canClear ? '' : undefined}
           data-clear-action="cancel"
           disabled={busy}
           aria-keyshortcuts="Escape"
@@ -153,15 +134,15 @@ export function ClipboardClearDialog({
         </button>
         <button
           type="button"
-          data-initial-focus={canClear ? '' : undefined}
+          data-initial-focus
           data-clear-action="confirm"
-          disabled={!canClear}
+          disabled={busy}
           className="clipboard-delete-confirm-action"
-          aria-keyshortcuts={canClear ? 'Enter' : undefined}
+          aria-keyshortcuts="Enter"
           onClick={onConfirm}
         >
           {t('clipboardClearConfirm')}
-          {canClear && <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>}
+          <span className="keycaps" aria-hidden="true"><kbd data-single="true">↵</kbd></span>
         </button>
       </div>
     </dialog>,

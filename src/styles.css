@@ -661,6 +661,7 @@ html[data-platform=windows][data-window=clipboard]:not([data-native-history=true
   to { opacity: 1; }
 }
 .bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }
+.bookmark-dialog-title > span:not(.bookmark-dialog-title-icon) { min-width: 0; overflow-wrap: anywhere; }
 .bookmark-dialog-title-icon { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; flex-shrink: 0; color: currentColor; }
 .bookmark-dialog-title-icon > svg { width: 15px; height: 15px; stroke-width: 1.65; display: block; }
 .clipboard-dialog-title-danger { color: var(--history-red, hsl(var(--destructive-text))); }

@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { initialSnapshot, type AppSnapshot, type SettingsSectionResetParams, type SmartViewsPatch, type TranslationOutput, type TranslationPreferences, type TranslationScope, type WindowState } from '../../src/shared/contracts';
 import { resolveSmartViews } from '../../src/shared/smartViews';
 import { defaultClipboardSearch } from '../../src/shared/clipboardSearch';
-import { clipboardOnlyActions, customizableClipboardRecordActions, defaultClipboardShortcuts, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, normalizeDeleteConfirmPolicy, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction, type DeleteConfirmPolicy } from '../../src/shared/clipboardShortcuts';
+import { clipboardOnlyActions, customizableClipboardRecordActions, defaultClipboardShortcuts, normalizeClipboardLeftClickAction, normalizeClipboardMiddleClickAction, sameClipboardBinding, sharedRecordActions, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type ClipboardRecordAction } from '../../src/shared/clipboardShortcuts';
 import { defaultClipboardBinding, defaultTranslationShortcuts, generalShortcutActions, globalTranslationActions, normalizeBinding, recordWindowActions, shortcutError, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from '../../src/shared/shortcuts';
 import { resetWindowMoveGuard } from '../../src/shared/windowMoveGuard';
 import { clearDetailLinkPreviewCache, resetFaviconSessionCache } from '../../src/clipboard/linkPreview';
@@ -510,7 +510,6 @@ beforeEach(() => {
         hoverPreviewDelayMs,
         leftClickAction,
         middleClickAction,
-        deleteConfirmPolicy,
         keepSearchOnHide,
         keepFilterOnHide,
         showInvisibleCharacters,
@@ -519,7 +518,6 @@ beforeEach(() => {
         hoverPreviewDelayMs?: number;
         leftClickAction?: ClipboardLeftClickAction;
         middleClickAction?: ClipboardMiddleClickAction;
-        deleteConfirmPolicy?: DeleteConfirmPolicy;
         keepSearchOnHide?: boolean;
         keepFilterOnHide?: boolean;
         showInvisibleCharacters?: boolean;
@@ -534,15 +532,19 @@ beforeEach(() => {
         changed = true;
       }
       if (leftClickAction !== undefined) {
-        bridge.snapshot.clipboardControls.leftClickAction = normalizeClipboardLeftClickAction(leftClickAction);
+        const normalized = normalizeClipboardLeftClickAction(leftClickAction);
+        bridge.snapshot.clipboardControls.leftClickAction = normalized;
+        if (normalized === 'toggleDetail') {
+          bridge.snapshot.clipboardControls.hoverPreviewEnabled = false;
+        }
         changed = true;
       }
       if (middleClickAction !== undefined) {
-        bridge.snapshot.clipboardControls.middleClickAction = normalizeClipboardMiddleClickAction(middleClickAction);
-        changed = true;
-      }
-      if (deleteConfirmPolicy !== undefined) {
-        bridge.snapshot.clipboardControls.deleteConfirmPolicy = normalizeDeleteConfirmPolicy(deleteConfirmPolicy);
+        const normalized = normalizeClipboardMiddleClickAction(middleClickAction);
+        bridge.snapshot.clipboardControls.middleClickAction = normalized;
+        if (normalized === 'toggleDetail') {
+          bridge.snapshot.clipboardControls.hoverPreviewEnabled = false;
+        }
         changed = true;
       }
       if (keepSearchOnHide !== undefined) {
@@ -623,7 +625,6 @@ beforeEach(() => {
           leftClickAction: 'clickPaste',
           middleClickAction: 'none',
           promoteOnPaste: true,
-          deleteConfirmPolicy: 'marked',
         };
         deliver('clipboard_controls_changed', structuredClone(bridge.snapshot.clipboardControls));
         return;
@@ -665,6 +666,7 @@ beforeEach(() => {
     if (
       name === 'settings_open_website'
       || name === 'settings_open_github'
+      || name === 'settings_open_privacy'
       || name === 'settings_open_releases'
       || name === 'settings_open_support_email'
     ) {

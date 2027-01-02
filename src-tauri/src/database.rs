@@ -7,11 +7,12 @@ mod storage_shadow;
 
 pub use clipboard::{
     orphan_clipboard_blob_bytes, prepare_external_blobs, unlink_orphan_clipboard_blobs,
-    unlink_orphan_clipboard_images, unlink_pending_clipboard_images, BookmarkStorageBucket,
-    ClipboardBatchDeleteOutcome, ClipboardEditOutcome, ClipboardPreviewSource, ClipboardRecordMeta,
-    ClipboardStorageBreakdown, DetailedTextBreakdown, PreparedExternalBlobs, SourceAppMetaHooks,
-    StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview, StorageCleanupTarget,
-    StorageStatusBucket, MAX_DELETED_FILE_PATHS, MAX_DELETED_LINKS, MAX_DELETED_LINK_BYTES,
+    unlink_orphan_clipboard_images, unlink_pending_clipboard_images,
+    validate_clipboard_clear_group, BookmarkStorageBucket, ClipboardBatchDeleteOutcome,
+    ClipboardEditOutcome, ClipboardPreviewSource, ClipboardRecordMeta, ClipboardStorageBreakdown,
+    DetailedTextBreakdown, PreparedExternalBlobs, SourceAppMetaHooks, StatusStorageBreakdown,
+    StorageCategoryUsage, StorageCleanupPreview, StorageCleanupTarget, StorageStatusBucket,
+    MAX_DELETED_FILE_PATHS, MAX_DELETED_LINKS, MAX_DELETED_LINK_BYTES,
 };
 
 use crate::sieve_cache::SieveCache;

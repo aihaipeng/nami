@@ -13,9 +13,7 @@ const deleteConfirmOutsideSwallower = createOutsideInteractionSwallower();
 
 export function markedDeleteDescription(t: Translate, record: { isFavorite: boolean; isPinned: boolean }) {
   if (record.isPinned && record.isFavorite) return t('clipboardDeletePinnedFavorite');
-  if (record.isPinned) return t('clipboardDeletePinned');
-  if (record.isFavorite) return t('clipboardDeleteFavorite');
-  return t('clipboardDeleteUnmarked');
+  return t('clipboardDeletePinned');
 }
 
 export function ClipboardDeleteConfirm({ t, description, onCancel, onConfirm, native = false, portalTarget }: {

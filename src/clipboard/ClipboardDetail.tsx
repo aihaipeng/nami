@@ -1159,8 +1159,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
   }
   function requestDelete() {
     if (!current || loading || processing.current) return;
-    const bookmarkMarked = resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0;
-    if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, current.isPinned, bookmarkMarked)) setConfirmDelete(true);
+    if (shouldConfirmRecordDelete(current.isPinned)) setConfirmDelete(true);
     else void action('delete');
   }
   async function setRecordBookmarks(targetBookmarkIds: string[], skipGroupFilter = false): Promise<boolean> {
@@ -2192,11 +2191,7 @@ export const ClipboardDetail = memo(function ClipboardDetail({ snapshot, native,
         && resolveRecordBookmarkIds(current, snapshot.bookmarkGroups).length > 0,
       );
       const editingConfirmDelete = current?.id === editing.id
-        ? shouldConfirmRecordDelete(
-          snapshot.clipboardControls.deleteConfirmPolicy,
-          current.isPinned,
-          editingBookmarkMarked,
-        )
+        ? shouldConfirmRecordDelete(current.isPinned)
         : false;
       const editingDeleteDescription = current?.id === editing.id
         ? markedDeleteDescription(t, {

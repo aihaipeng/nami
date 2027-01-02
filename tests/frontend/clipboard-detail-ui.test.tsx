@@ -538,12 +538,11 @@ describe('clipboard details', () => {
 
   it('asks before deleting a pinned detail record, focuses Delete for direct Enter, and respects Tab to Cancel or Escape', async () => {
     const user = (await import('@testing-library/user-event')).default.setup();
-    first().isFavorite = true;
-    first().bookmarkId = 'bm-1';
+    first().isPinned = true;
     direct();
     fireEvent.click(await within(pane()).findByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-    expect(dialog.textContent).toContain('This record is tagged and cannot be recovered once deleted.');
+    expect(dialog.textContent).toContain('This record is pinned and cannot be recovered once deleted.');
     const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
     const deleteBtn = within(dialog).getByRole('button', { name: 'Delete' });
     expect(document.activeElement).toBe(deleteBtn);
@@ -2314,9 +2313,8 @@ it('keeps locked detail shortcuts bound to the displayed record and opens detail
   fireEvent.keyDown(noteDialog, { key: 'Escape', code: 'Escape' });
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Note' })).toBeNull());
 
-  // ⌘⌫ in Detail for a marked record opens the Delete confirmation inside Detail.
-  first().isFavorite = true;
-  first().bookmarkId = 'bm-1';
+  // ⌘⌫ in Detail for a pinned record opens the Delete confirmation inside Detail.
+  first().isPinned = true;
   await emit('clipboard_changed', 2);
   act(() => detail.focus());
   expect(fireEvent.keyDown(detail, { key: 'Backspace', code: 'Backspace', metaKey: true })).toBe(false);
@@ -3926,6 +3924,8 @@ it('gates link preview cover fade-in on image decode, labels the detail scrollba
     await waitFor(() => expect(scrollbar.getAttribute('aria-label')).toBe('Scroll clipboard preview'));
 
     // Scoped delete confirm scrim dismisses on pointerdown AND swallows trailing mouseup/click on underlying detail buttons.
+    fireEvent.click(within(detail).getByRole('button', { name: 'Pin' }));
+    await waitFor(() => expect(within(detail).getByRole('button', { name: 'Unpin' })).toBeTruthy());
     const favoriteBtn = within(detail).getByRole('button', { name: 'Tag', pressed: true });
     fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
@@ -4653,8 +4653,9 @@ it('supports Image/Text tablist arrow/Home/End navigation, keyboard image enlarg
   fireEvent.keyDown(document.body, { key: 'ArrowDown', code: 'ArrowDown', altKey: true });
   expect(scroller.scrollTop).toBe(204);
 
-  // Opening delete confirm (role="alertdialog" portal) blocks Alt+Arrow / PageDown from scrolling detail behind the dialog.
-  await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, deleteConfirmPolicy: 'always' });
+  // Opening delete confirm on a pinned record (role="alertdialog" portal) blocks Alt+Arrow / PageDown from scrolling detail behind the dialog.
+  fireEvent.click(within(detail).getByRole('button', { name: 'Pin' }));
+  await waitFor(() => expect(within(detail).getByRole('button', { name: 'Unpin' })).toBeTruthy());
   fireEvent.click(within(detail).getByRole('button', { name: 'Delete' }));
   const confirmDialog = await screen.findByRole('alertdialog');
   const cancelBtn = within(confirmDialog).getByRole('button', { name: 'Cancel' });
@@ -4969,34 +4970,42 @@ it('pins detail Copy directly left of Note for all record types, supports Comman
   expect(imgCopyBtn.classList.contains('record-copied')).toBe(false);
 });
 
-it('applies deleteConfirmPolicy marked, always, and never consistently in ClipboardDetail', async () => {
-  // 1) Under 'always', deleting a regular unmarked record shows confirmation with unmarked description.
-  bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
+it('confirms deletion only for pinned records in ClipboardDetail', async () => {
+  // 1) Regular unmarked record deletes immediately without confirmation.
   const view = direct();
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe(first().text));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
-  const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-  expect(alwaysDialog.textContent).toContain('This record cannot be recovered once deleted.');
-  expect(calls('clipboard_record_update')).toHaveLength(0);
-  fireEvent.click(within(alwaysDialog).getByRole('button', { name: 'Cancel' }));
-  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
-
-  // Confirming deletes the record.
-  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
-  const confirmAlways = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-  fireEvent.click(within(confirmAlways).getByRole('button', { name: 'Delete' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'first', action: 'delete' }));
 
-  // 2) Under 'never', deleting a pinned + bookmarked record deletes immediately without confirmation.
+  // 2) Tagged-only (unpinned) record also deletes immediately without confirmation.
+  records = [
+    { id: 'tagged-only', kind: 'text', title: '', text: 'Tagged only', date: '2026-11-16T10:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false, width: null, height: null, size: null, characterCount: 11, files: [] },
+  ];
+  bridge.snapshot.window.clipboardDetailId = 'tagged-only';
+  view.rerender(<ClipboardDetail snapshot={structuredClone(bridge.snapshot)} native t={translator('en')} command={async (name, args) => { await bridge.invoke(name, args); }} activity={vi.fn()} />);
+  await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Tagged only'));
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'tagged-only', action: 'delete' }));
+
+  // 3) Pinned record requires confirmation before deletion.
   records = [
     { id: 'pinned-bm', kind: 'text', title: '', text: 'Protected', date: '2026-11-16T10:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true, width: null, height: null, size: null, characterCount: 9, files: [] },
   ];
-  bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
   bridge.snapshot.window.clipboardDetailId = 'pinned-bm';
   view.rerender(<ClipboardDetail snapshot={structuredClone(bridge.snapshot)} native t={translator('en')} command={async (name, args) => { await bridge.invoke(name, args); }} activity={vi.fn()} />);
   await waitFor(() => expect(pane().querySelector('.clipboard-detail-text')?.textContent).toBe('Protected'));
   fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
-  expect(screen.queryByRole('alertdialog')).toBeNull();
+  const pinnedDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
+  expect(pinnedDialog.textContent).toContain('This record is pinned and tagged, and cannot be recovered once deleted.');
+  fireEvent.click(within(pinnedDialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'tagged-only', action: 'delete' });
+
+  fireEvent.click(within(pane()).getByRole('button', { name: 'Delete' }));
+  const confirmPinned = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
+  fireEvent.click(within(confirmPinned).getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(calls('clipboard_record_update').at(-1)?.[1]).toEqual({ recordId: 'pinned-bm', action: 'delete' }));
 });
 
@@ -7570,7 +7579,7 @@ it('unifies detail monospace code styling, preview radii/tables, translate metad
   expect(stylesCss).toMatch(/\.translation-detail-toolbar\s*\{[^}]*padding:\s*10px 10px 0 10px;/);
   expect(stylesCss).toMatch(/\.history-row\s*\{\s*position:\s*relative;/);
   expect(stylesCss).not.toContain("'Segoe UI'");
-  expect(settingsCss).toMatch(/\.storage-usage-bar\s*\{[^}]*height:\s*12px;[^}]*border-radius:\s*6px;/);
+  expect(settingsCss).toMatch(/\.storage-usage-bar\s*\{[^}]*height:\s*11px;[^}]*border-radius:\s*999px;/);
 
   expect(clipboardCss).toContain('.clipboard-dialog-title-danger');
   expect(clipboardCss).toMatch(/\.clipboard-delete-confirm\s*\{[^}]*width:\s*min\(312px,/);

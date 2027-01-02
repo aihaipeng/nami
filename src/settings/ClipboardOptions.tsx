@@ -11,11 +11,9 @@ import {
   DEFAULT_MAX_TEXT_CAPTURE_MB,
   normalizeClipboardLeftClickAction,
   normalizeClipboardMiddleClickAction,
-  normalizeDeleteConfirmPolicy,
   type ClipboardControls,
   type ClipboardLeftClickAction,
   type ClipboardMiddleClickAction,
-  type DeleteConfirmPolicy,
   type RecordsOpenFocus,
 } from '../shared/clipboardShortcuts';
 
@@ -39,7 +37,6 @@ export type ClipboardOptionsData = {
   linkPreviewEnabled?: boolean;
   smartViews?: SmartViewsOptions;
   autoImageOcr?: boolean;
-  deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
   showInvisibleCharacters?: boolean;
@@ -87,7 +84,6 @@ function controlsOptionsPatch(controls: ClipboardControls): Partial<ClipboardOpt
     ...(controls.linkPreviewEnabled !== undefined ? { linkPreviewEnabled: controls.linkPreviewEnabled } : {}),
     ...(controls.smartViews !== undefined ? { smartViews: controls.smartViews } : {}),
     ...(controls.autoImageOcr !== undefined ? { autoImageOcr: controls.autoImageOcr } : {}),
-    ...(controls.deleteConfirmPolicy !== undefined ? { deleteConfirmPolicy: controls.deleteConfirmPolicy } : {}),
     ...(controls.keepSearchOnHide !== undefined ? { keepSearchOnHide: controls.keepSearchOnHide } : {}),
     ...(controls.keepFilterOnHide !== undefined ? { keepFilterOnHide: controls.keepFilterOnHide } : {}),
     ...(controls.showInvisibleCharacters !== undefined ? { showInvisibleCharacters: controls.showInvisibleCharacters } : {}),
@@ -346,15 +342,14 @@ export function InteractionBehaviorSettings({
   afterWindowSection?: ReactNode;
 }) {
   const toast = useSettingsToast();
-  const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | 'previewDelay' | null>(null);
-  const [savingField, setSavingField] = useState<'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'previewDelay' | 'deleteConfirm' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'windowPosition' | 'focus' | 'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'previewDelay' | null>(null);
+  const [savingField, setSavingField] = useState<'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'previewDelay' | null>(null);
   const behaviorPending = useRef(false);
   const id = useId();
   const options = state.options;
   const canConfigurePreview = available ?? platformAvailable;
   const leftClickAction = normalizeClipboardLeftClickAction(options?.leftClickAction);
   const middleClickAction = normalizeClipboardMiddleClickAction(options?.middleClickAction);
-  const deleteConfirmPolicy = normalizeDeleteConfirmPolicy(options?.deleteConfirmPolicy);
   const keepSearchOnHide = options?.keepSearchOnHide !== false;
   const keepFilterOnHide = options?.keepFilterOnHide !== false;
   const rememberMode = toRememberMode(keepSearchOnHide, keepFilterOnHide);
@@ -375,7 +370,7 @@ export function InteractionBehaviorSettings({
   }, [t]);
 
   async function changeBehavior(
-    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'previewDelay' | 'deleteConfirm',
+    field: 'pasteFormat' | 'leftClick' | 'middleClick' | 'autoPreview' | 'previewDelay',
     next: ClipboardBehaviorSetParams,
   ) {
     if (!options || behaviorPending.current) return;
@@ -384,12 +379,17 @@ export function InteractionBehaviorSettings({
     if ('middleClickAction' in next && next.middleClickAction === middleClickAction) return;
     if ('hoverPreviewEnabled' in next && next.hoverPreviewEnabled === hoverPreviewEnabled) return;
     if ('hoverPreviewDelayMs' in next && next.hoverPreviewDelayMs === savedDelay) return;
-    if ('deleteConfirmPolicy' in next && next.deleteConfirmPolicy === deleteConfirmPolicy) return;
     behaviorPending.current = true;
     setSavingField(field);
+    const disablesHoverPreview =
+      ('leftClickAction' in next && next.leftClickAction === 'toggleDetail')
+      || ('middleClickAction' in next && next.middleClickAction === 'toggleDetail');
+    const statePatch: Partial<ClipboardOptionsData> = disablesHoverPreview
+      ? { ...next, hoverPreviewEnabled: false }
+      : next;
     try {
       await invoke('clipboard_behavior_set', next);
-      state.setOptions((previous) => previous && { ...previous, ...next });
+      state.setOptions((previous) => previous && { ...previous, ...statePatch });
     } catch { toast.error(t('clipboardSettingsSaveFailed')); }
     finally { behaviorPending.current = false; setSavingField(null); }
   }
@@ -428,6 +428,7 @@ export function InteractionBehaviorSettings({
     { code: 'doubleClickPaste', name: t('clipboardLeftDoubleClickPaste') },
     { code: 'clickCopy', name: t('clipboardLeftClickCopy') },
     { code: 'doubleClickCopy', name: t('clipboardLeftDoubleClickCopy') },
+    { code: 'toggleDetail', name: t('clipboardMouseActionToggleDetail') },
     { code: 'none', name: t('clipboardMouseActionNone') },
   ];
   const middleClickActionItems: { code: ClipboardMiddleClickAction; name: string }[] = [
@@ -436,16 +437,11 @@ export function InteractionBehaviorSettings({
     { code: 'copy', name: t('clipboardMouseActionCopy') },
     { code: 'toggleDetail', name: t('clipboardMouseActionToggleDetail') },
   ];
-  const deleteConfirmPolicyItems: { code: DeleteConfirmPolicy; name: string }[] = [
-    { code: 'marked', name: t('clipboardDeleteConfirmMarked') },
-    { code: 'always', name: t('clipboardDeleteConfirmAlways') },
-    { code: 'never', name: t('clipboardDeleteConfirmNever') },
-  ];
 
   const unavailableLabel = t(storageUnavailable ? 'storageUnavailable' : 'platformUnavailable');
   const unavailable = <span className="settings-badge">{platformAvailable ? '—' : unavailableLabel}</span>;
   const previewUnavailable = <span className="settings-badge">{canConfigurePreview ? '—' : unavailableLabel}</span>;
-  const toggleBehaviorMenu = (menu: 'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'deleteConfirm' | 'previewDelay') => (next: boolean) => {
+  const toggleBehaviorMenu = (menu: 'remember' | 'pasteFormat' | 'leftClick' | 'middleClick' | 'previewDelay') => (next: boolean) => {
     if (!next || !behaviorPending.current) setOpenMenu(next ? menu : null);
   };
 
@@ -621,28 +617,6 @@ export function InteractionBehaviorSettings({
             disabled={!native}
             onAuthorize={() => void command('permission_request', { permission: 'accessibility' })}
           />}
-        </div>
-
-        <div className="settings-search-row" data-setting-key="clipboard.deleteConfirmPolicy">
-          <SettingsField label={t('clipboardDeleteConfirmPolicy')} className="clipboard-option-row">
-            {canConfigurePreview && options ? <div className="clipboard-picker" data-pending={savingField === 'deleteConfirm' || undefined}>
-              <SearchableDropdown
-                id={`${id}-delete-confirm`}
-                value={deleteConfirmPolicy}
-                label={t('clipboardDeleteConfirmPolicy')}
-                items={deleteConfirmPolicyItems}
-                t={t}
-                settings
-                searchable={false}
-                side="bottom"
-                align="end"
-                menuWidth={210}
-                open={openMenu === 'deleteConfirm'}
-                onOpenChange={toggleBehaviorMenu('deleteConfirm')}
-                onChange={(value) => void changeBehavior('deleteConfirm', { deleteConfirmPolicy: value as DeleteConfirmPolicy })}
-              />
-            </div> : previewUnavailable}
-          </SettingsField>
         </div>
       </div>
     </section>

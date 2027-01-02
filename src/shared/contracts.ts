@@ -1,12 +1,12 @@
 import type { CatalogLanguage, TranslationEngine } from './languages';
-import { defaultClipboardShortcuts, type ClipboardControls, type ClipboardLeftClickAction, type ClipboardMiddleClickAction, type DeleteConfirmPolicy } from './clipboardShortcuts';
+import { defaultClipboardShortcuts, type ClipboardControls, type ClipboardLeftClickAction, type ClipboardMiddleClickAction } from './clipboardShortcuts';
 import type { BookmarkGroup } from './bookmarks';
 import { DEFAULT_SMART_VIEWS, type SmartViewsOptions, type SmartViewsPatch } from './smartViews';
 import { defaultClipboardBinding, defaultTranslationShortcuts, type KeyBinding, type ShortcutAction, type TranslationShortcuts } from './shortcuts';
 import { DEFAULT_THEME_ID } from 'virtual:nami-themes';
 import type { ThemeId } from '../themes/schema';
 
-export type { ThemeId, DeleteConfirmPolicy, SmartViewsOptions, SmartViewsPatch };
+export type { ThemeId, SmartViewsOptions, SmartViewsPatch };
 export type Locale = 'zh-CN' | 'en';
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type MenuBarIcon = 'hidden' | 'default';
@@ -294,7 +294,6 @@ export type ClipboardBehaviorSetParams =
   | { hoverPreviewDelayMs: number }
   | { leftClickAction: ClipboardLeftClickAction }
   | { middleClickAction: ClipboardMiddleClickAction }
-  | { deleteConfirmPolicy: DeleteConfirmPolicy }
   | { keepSearchOnHide: boolean }
   | { keepFilterOnHide: boolean }
   | { showInvisibleCharacters: boolean };
@@ -381,7 +380,6 @@ export const initialSnapshot: AppSnapshot = {
     linkPreviewEnabled: true,
     smartViews: { ...DEFAULT_SMART_VIEWS },
     promoteOnPaste: true,
-    deleteConfirmPolicy: 'marked',
     keepSearchOnHide: true,
     keepFilterOnHide: true,
     clearOnQuit: false,

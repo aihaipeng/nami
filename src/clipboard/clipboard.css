@@ -185,6 +185,7 @@
 .bookmark-group-dialog { width: min(312px, calc(100vw - 32px)); padding: 14px 16px; }
 .clipboard-delete-confirm-layer > .bookmark-group-dialog { width: min(312px, 100%); }
 .clipboard-delete-confirm strong.bookmark-dialog-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; line-height: 1.35; color: hsl(var(--foreground)); }
+.clipboard-delete-confirm strong.bookmark-dialog-title > span:not(.bookmark-dialog-title-icon) { min-width: 0; overflow-wrap: anywhere; }
 .clipboard-delete-confirm .clipboard-dialog-title-danger { color: var(--history-red, hsl(var(--destructive-text))); }
 .bookmark-dialog-fields { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 12px; margin-top: 12px; align-items: start; }
 .bookmark-dialog-label { font-size: 12px; font-weight: 500; color: hsl(var(--foreground) / .78); line-height: 30px; white-space: nowrap; }

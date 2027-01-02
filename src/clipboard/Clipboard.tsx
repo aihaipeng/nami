@@ -35,7 +35,7 @@ import { hasAtLeastUnicodeScalars } from './previewText';
 import { applyFaviconUpdate, clearDetailLinkPreviewCache, resetFaviconSessionCache } from './linkPreview';
 import { clearDetailPaletteCache } from './useDetailRecordCaches';
 import { ClipboardDeleteConfirm, markedDeleteDescription } from './ClipboardDeleteConfirm';
-import { ClipboardClearDialog, type ClipboardClearPreview } from './ClipboardClearDialog';
+import { ClipboardClearDialog } from './ClipboardClearDialog';
 import { BookmarkGroupDialog } from './BookmarkGroupDialog';
 import { BookmarkDeleteDialog } from './BookmarkDeleteDialog';
 import { BookmarkPickerDialog } from './BookmarkPickerDialog';
@@ -128,6 +128,15 @@ interface DeleteRepeatSession {
   epoch: number;
 }
 
+const CLEAR_KIND_LABEL_KEYS: Record<ClipboardKind, 'text' | 'clipboardImages' | 'clipboardFiles' | 'clipboardLinks' | 'clipboardEmails' | 'clipboardColors'> = {
+  text: 'text',
+  image: 'clipboardImages',
+  files: 'clipboardFiles',
+  link: 'clipboardLinks',
+  email: 'clipboardEmails',
+  color: 'clipboardColors',
+};
+
 function matchesDeleteRepeatEvent(session: DeleteRepeatSession, event: KeyboardEvent): boolean {
   const code = event.code || event.key;
   return session.code === code
@@ -179,7 +188,14 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   const [pendingDelete, setPendingDelete] = useState<{ record: ClipboardRecord; source: HTMLElement | null; returnToSearch: boolean } | null>(null);
   const [groupDialog, setGroupDialog] = useState<{ mode: 'create'; assignRecordId?: string; baseBookmarkIds?: string[]; returnToSearch?: boolean } | { mode: 'edit'; group: BookmarkGroup } | null>(null);
   const [deleteGroupDialog, setDeleteGroupDialog] = useState<{ group: BookmarkGroup; count: number; busy?: boolean; error?: string | null } | null>(null);
-  const [clearDialog, setClearDialog] = useState<{ preview: ClipboardClearPreview; busy: boolean; returnToSearch: boolean } | null>(null);
+  const [clearDialog, setClearDialog] = useState<{
+    kind: ClipboardKind | null;
+    bookmarkId: string | null;
+    title: string;
+    description: string;
+    busy: boolean;
+    returnToSearch: boolean;
+  } | null>(null);
   const [pickerTarget, setPickerTarget] = useState<{ record: ClipboardRecord; returnToSearch: boolean } | null>(null);
   const [feedback, setFeedback] = useState<ClipboardFeedbackNotice | null>(null);
   const deletingGroupRef = useRef<string | null>(null);
@@ -432,11 +448,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     ? resolveRecordBookmarkIds(editingRecord, snapshot.bookmarkGroups).length > 0
     : false;
   const editingConfirmDelete = editingRecord
-    ? shouldConfirmRecordDelete(
-      snapshot.clipboardControls.deleteConfirmPolicy,
-      editingRecord.isPinned,
-      editingBookmarkMarked,
-    )
+    ? shouldConfirmRecordDelete(editingRecord.isPinned)
     : false;
   const editingDeleteDescription = editingRecord
     ? markedDeleteDescription(t, {
@@ -1292,38 +1304,35 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     }
   }
 
-  async function openClearHistoryDialog(returnToSearch: boolean) {
+  function openClearHistoryDialog(returnToSearch: boolean) {
     if (!canClearHistory || clearRequestBusyRef.current) return;
     closeMenu();
     setFilterDismiss((value) => value + 1);
-    clearRequestBusyRef.current = true;
-    const seq = ++clearDialogSeqRef.current;
-    const op = operation.current;
     const epoch = feedbackEpoch.current;
-    try {
-      const result = await invoke<{ count: number; token: string; categories?: [number, number, number] }>('clipboard_clear_preview');
-      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
-      const ordinaryCount = result.categories?.[0] ?? result.count;
-      if (result.count <= 0 || ordinaryCount <= 0) {
-        showFeedback('clearEmpty', epoch);
-        return;
-      }
-      setClearDialog({
-        preview: {
-          total: result.count,
-          ordinary: ordinaryCount,
-          protectedCount: Math.max(0, result.count - ordinaryCount),
-          token: result.token,
-        },
-        busy: false,
-        returnToSearch,
-      });
-    } catch {
-      if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
-      showFeedback('clearFailed', epoch);
-    } finally {
-      clearRequestBusyRef.current = false;
+    if (!query.trim() && clipboard.displayReady && !clipboard.page.hasMore && ordinary.length === 0) {
+      showFeedback('clearEmpty', epoch);
+      return;
     }
+    ++clearDialogSeqRef.current;
+    const groupName = activeBookmarkGroup
+      ? activeBookmarkGroup.name
+      : kindFilter
+        ? t(CLEAR_KIND_LABEL_KEYS[kindFilter])
+        : null;
+    const title = groupName
+      ? t('clipboardClearGroupTitle').replace('{group}', groupName)
+      : t('clipboardClearHistoryTitle');
+    const description = groupName
+      ? t('clipboardClearGroupDescription')
+      : t('clipboardClearDescription');
+    setClearDialog({
+      kind: kindFilter,
+      bookmarkId,
+      title,
+      description,
+      busy: false,
+      returnToSearch,
+    });
   }
 
   function clearDialogReturnTarget(returnToSearch: boolean) {
@@ -1332,28 +1341,34 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
   }
 
   async function confirmClearHistory() {
-    if (!clearDialog || clearRequestBusyRef.current || clearDialog.preview.ordinary <= 0) return;
+    if (!clearDialog || clearRequestBusyRef.current) return;
     clearRequestBusyRef.current = true;
     const seq = clearDialogSeqRef.current;
     const op = operation.current;
     const epoch = feedbackEpoch.current;
-    const token = clearDialog.preview.token;
+    const targetKind = clearDialog.kind;
+    const targetBookmarkId = clearDialog.bookmarkId;
+    const isScopedGroup = Boolean(targetBookmarkId || targetKind);
     const returnTarget = clearDialogReturnTarget(clearDialog.returnToSearch);
     setClearDialog((current) => (current ? { ...current, busy: true } : current));
     try {
-      const result = await invoke<{ removed: number; mediaCleanupFailed?: boolean }>('clipboard_clear_apply', { scope: 'ordinary', token });
+      const result = await invoke<{ removed: number; mediaCleanupFailed?: boolean }>('clipboard_clear_apply', {
+        kind: targetKind,
+        bookmarkId: targetBookmarkId,
+      });
       if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
       setClearDialog(null);
       editorReturn.current = returnTarget;
       if (result.removed > 0) {
-        showFeedback('clearedOrdinary', epoch);
+        showFeedback(isScopedGroup ? 'clearedGroup' : 'clearedAll', epoch);
+      } else {
+        showFeedback('clearEmpty', epoch);
       }
-    } catch (error) {
+    } catch {
       if (!mounted.current || operation.current !== op || clearDialogSeqRef.current !== seq) return;
-      const code = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
       setClearDialog(null);
       editorReturn.current = returnTarget;
-      showFeedback(code.includes('clipboard_cleanup_changed') ? 'clearChanged' : 'clearFailed', epoch);
+      showFeedback('clearFailed', epoch);
     } finally {
       clearRequestBusyRef.current = false;
     }
@@ -1772,10 +1787,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       return;
     }
 
-    const nextBookmarkMarked = resolveRecordBookmarkIds(nextRecord, snapshot.bookmarkGroups).length > 0;
     const hitsBoundary = nextRecord.isPinned !== session.startedPinned
       || processing === nextRecord.id
-      || shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, nextRecord.isPinned, nextBookmarkMarked);
+      || shouldConfirmRecordDelete(nextRecord.isPinned);
     if (hitsBoundary) {
       // Stop cleanly on protected/section boundary without popping a confirmation dialog mid-hold.
       session.stopped = true;
@@ -1845,8 +1859,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       const origin = source === undefined
         ? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
         : source;
-      const bookmarkMarked = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups).length > 0;
-      if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, record.isPinned, bookmarkMarked)) {
+      if (shouldConfirmRecordDelete(record.isPinned)) {
         setPendingDelete({ record, source: origin, returnToSearch });
         return false;
       }
@@ -1972,7 +1985,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
 
     if (!snapshot.shortcutsDisabled && !action && isClipboardClearHistoryKey(key, snapshot.capabilities.primaryModifier)) {
       key.preventDefault();
-      if (!key.repeat && canClearHistory) void openClearHistoryDialog(fromSearch);
+      if (!key.repeat && canClearHistory) openClearHistoryDialog(fromSearch);
       return;
     }
 
@@ -2169,9 +2182,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         const now = performance.now();
         endDeleteRepeatSession();
         if (processing === record.id) return;
-        const bookmarkMarked = resolveRecordBookmarkIds(record, snapshot.bookmarkGroups).length > 0;
         const origin = !fromSearch ? (target instanceof HTMLButtonElement ? target : rowButton ?? null) : null;
-        if (shouldConfirmRecordDelete(snapshot.clipboardControls.deleteConfirmPolicy, record.isPinned, bookmarkMarked)) {
+        if (shouldConfirmRecordDelete(record.isPinned)) {
           setPendingDelete({ record, source: origin, returnToSearch: fromSearch });
           return;
         }
@@ -2446,7 +2458,10 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
           setNoteReveal((current) => (current?.mode === 'pointer' && current.id === record.id ? current : null));
         }
       }
-      if (suppressFocusPreview.current === record.id) return;
+      if (suppressFocusPreview.current === record.id) {
+        suppressFocusPreview.current = null;
+        return;
+      }
       cancelRepeatSelect();
       previewRecord(record.id);
     },
@@ -2468,6 +2483,9 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
         middlePressId.current = id;
       } else {
         middlePressId.current = null;
+        if (event.button === 0 && leftClickAction === 'toggleDetail') {
+          suppressFocusPreview.current = id;
+        }
       }
     },
     onMouseUpRow: (event, id) => {
@@ -2509,6 +2527,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     onPointerLeaveRow: pointerLeftRow,
     onMouseLeaveRow: (id) => {
       if (middlePressId.current === id) middlePressId.current = null;
+      if (suppressFocusPreview.current === id) suppressFocusPreview.current = null;
       if (hoverPreviewTarget.current === id) cancelHoverPreview();
       if (hoveredRow.current === id) hoveredRow.current = null;
       setNoteReveal((current) => (current?.mode === 'pointer' && current.id === id ? null : current));
@@ -2552,12 +2571,15 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       reorder.handlePointerDown(event, record);
     },
     onClickRow: (id) => {
+      if (suppressFocusPreview.current === id) suppressFocusPreview.current = null;
       if (reorder.consumeSuppressedClick()) return;
       clearTranslateHoverLock(false);
       if (leftClickAction === 'clickPaste') {
         executeMouseAction(id, 'paste');
       } else if (leftClickAction === 'clickCopy') {
         executeMouseAction(id, 'copy');
+      } else if (leftClickAction === 'toggleDetail') {
+        executeMouseAction(id, 'toggleDetail');
       } else {
         setSelected(id);
         previewRecord(id, true);
@@ -2680,8 +2702,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     [pinnedSource, renderRow, keyboardId],
   );
   const clipboardErrorMessageKey = resolveClipboardErrorKey(clipboard);
-  const isUnfilteredEmpty = !query.trim() && !bookmarkId && !kindFilter && clipboard.displayReady && clipboard.page.totalRecords === 0;
-  const canClearHistory = native && !snapshot.storageError && !clipboard.writeError && !isUnfilteredEmpty;
+  const isCurrentGroupEmpty = !query.trim() && clipboard.displayReady && clipboard.page.totalRecords === 0;
+  const canClearHistory = native && !snapshot.storageError && !clipboard.writeError && !isCurrentGroupEmpty;
   const showErrorRetry = !clipboard.searchError || clipboard.searchError === 'timeout';
   const panelStyle = useMemo(() => ({ '--clipboard-image-height': `${imageHeight}px` } as CSSProperties), [imageHeight]);
   const ordinaryTabStopId = pinned.some(({ id }) => id === keyboardId) ? undefined : keyboardId;
@@ -2728,7 +2750,7 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
     void chromeCallbacksRef.current.requestDeleteBookmarkGroup(group);
   }, []);
   const handleClearHistory = useCallback(() => {
-    void chromeCallbacksRef.current.openClearHistoryDialog(document.activeElement === search.current);
+    chromeCallbacksRef.current.openClearHistoryDialog(document.activeElement === search.current);
   }, []);
   const handleShortcutsOpen = useCallback(() => {
     setFilterDismiss((value) => value + 1);
@@ -2920,7 +2942,8 @@ export function Clipboard({ t, snapshot, command, native, active = true }: ViewP
       onConfirm={() => { void confirmDeleteBookmarkGroup(deleteGroupDialog.group); }}
     />}
     {clearDialog && <ClipboardClearDialog
-      preview={clearDialog.preview}
+      title={clearDialog.title}
+      description={clearDialog.description}
       busy={clearDialog.busy}
       native={native}
       t={t}

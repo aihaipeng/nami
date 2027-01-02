@@ -2783,7 +2783,6 @@ describe('database clipboard history', () => {
 
   it.each([
     ['pinned', { isPinned: true, isFavorite: false, bookmarkId: null }, 'This record is pinned and cannot be recovered once deleted.'],
-    ['favorite', { isPinned: false, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is tagged and cannot be recovered once deleted.'],
     ['both', { isPinned: true, isFavorite: true, bookmarkId: 'bm-1' }, 'This record is pinned and tagged, and cannot be recovered once deleted.'],
   ] as const)('asks before deleting a %s record and accepts Esc or Enter', async (id, marks, text) => {
     records = [{ ...records[0], id, ...marks }];
@@ -4978,13 +4977,13 @@ describe('clipboard open target', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Tag' }));
     await waitFor(() => expect(document.activeElement).toBe(within(row('first-text')).getByRole('button', { name: 'Clipboard: First entry' })));
 
-    // Context-menu delete activation focuses Delete for immediate Enter and restores focus cleanly to the neighboring record.
-    clickRowMenu('first-text', 'Delete');
+    // Context-menu delete activation on a pinned record focuses Delete for immediate Enter and restores focus cleanly to the neighboring record.
+    clickRowMenu('pinned-file', 'Delete');
     const deleteConfirmDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
     expect(document.activeElement).toBe(within(deleteConfirmDialog).getByRole('button', { name: 'Delete' }));
     await user.keyboard('{Enter}');
     await waitFor(() => expect(listRows()).toHaveLength(2));
-    expect(document.activeElement).toBe(within(row('second-text')).getByRole('button', { name: 'Clipboard: Second entry' }));
+    expect(document.activeElement).toBe(within(row('first-text')).getByRole('button', { name: 'Clipboard: First entry' }));
   });
 
   it('initiates native drag-out on dragstart, surfaces missing-file errors, and respects platform capability', async () => {
@@ -6670,7 +6669,7 @@ describe('clipboard open target', () => {
         date: '2026-12-02T12:00:00Z',
         isFavorite: true,
         bookmarkId: 'bm-1',
-        isPinned: false,
+        isPinned: true,
       },
     ];
     await mount('clipboard');
@@ -6947,7 +6946,7 @@ describe('clipboard open target', () => {
 
   it('traps Tab focus inside non-scoped delete confirm dialog and swallows trailing scrim click-through', async () => {
     records = [
-      { id: 'fav-1', kind: 'text', text: 'Protected row', date: '2026-12-02T12:01:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'fav-1', kind: 'text', text: 'Protected row', date: '2026-12-02T12:01:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true },
       { id: 'plain-2', kind: 'text', text: 'Underlying row', date: '2026-12-02T12:00:00Z', isFavorite: false, isPinned: false },
     ];
     await mount('clipboard');
@@ -7599,6 +7598,30 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(calls('clipboard_record_use')).toHaveLength(3));
     expect(calls('clipboard_record_use')[2]?.[1]).toEqual({ recordId: 'second', action: 'activate' });
 
+    // Left click = toggleDetail -> single left click toggles preview detail without pasting/copying,
+    // and mousedown-focus on a different row while detail is open does NOT prematurely call clipboard_details_select.
+    const togglesBeforeLeftToggle = calls('records_details_toggle').length;
+    await emit('clipboard_controls_changed', {
+      ...bridge.snapshot.clipboardControls,
+      leftClickAction: 'toggleDetail',
+      middleClickAction: 'none',
+    });
+    await emit('window_changed', {
+      ...bridge.snapshot.window,
+      clipboardDetailVisible: true,
+      clipboardDetailId: 'first',
+      recordsBrowsing: true,
+    });
+    const selectsBeforeLeftToggle = calls('clipboard_details_select').length;
+    fireEvent.mouseDown(secondButton(), { button: 0 });
+    fireEvent.focus(secondButton());
+    fireEvent.click(secondButton(), { detail: 1 });
+    await waitFor(() => expect(calls('records_details_toggle')).toHaveLength(togglesBeforeLeftToggle + 1));
+    expect(calls('clipboard_details_select')).toHaveLength(selectsBeforeLeftToggle);
+    expect(calls('records_details_toggle').at(-1)?.[1]).toEqual({ recordId: 'second' });
+    expect(calls('clipboard_record_use')).toHaveLength(3);
+    expect(calls('clipboard_record_copy')).toHaveLength(2);
+
     // Left click = none -> neither single nor double click pastes or copies.
     await emit('clipboard_controls_changed', {
       ...bridge.snapshot.clipboardControls,
@@ -7723,7 +7746,7 @@ describe('clipboard open target', () => {
     await waitFor(() => expect(order()).toEqual(['pin-1', 'ord-2', 'ord-1']));
   });
 
-  it('applies deleteConfirmPolicy marked, always, and never in Clipboard while keeping BookmarkDeleteDialog independent', async () => {
+  it('confirms deletion only for pinned records in Clipboard while keeping BookmarkDeleteDialog independent', async () => {
     records = [
       { id: 'regular', kind: 'text', text: 'Regular item', date: '2026-11-16T12:00:00Z', isFavorite: false, bookmarkId: null, isPinned: false },
       { id: 'pinned-item', kind: 'text', text: 'Pinned item', date: '2026-11-16T11:00:00Z', isFavorite: false, bookmarkId: null, isPinned: true },
@@ -7735,24 +7758,20 @@ describe('clipboard open target', () => {
       if (name === 'bookmark_group_delete') return undefined;
       return baseInvoke(name, args);
     });
-    bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'always';
     await mount('clipboard');
     await waitFor(() => expect(listRows()).toHaveLength(3));
 
-    // Under 'always', regular unmarked record opens confirmation with unmarked description.
+    // Regular unmarked record deletes immediately without confirmation.
     clickRowMenu('regular', 'Delete');
-    const alwaysDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
-    expect(alwaysDialog.textContent).toContain('This record cannot be recovered once deleted.');
-    fireEvent.click(within(alwaysDialog).getByRole('button', { name: 'Delete' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     await waitFor(() => expect(document.querySelector('[data-record-id="regular"]')).toBeNull());
 
-    // Under 'never', pinned and bookmarked records delete immediately without confirmation.
-    await emit('clipboard_controls_changed', { ...bridge.snapshot.clipboardControls, deleteConfirmPolicy: 'never' });
-    clickRowMenu('pinned-item', 'Delete');
+    // Tagged-only (unpinned) record deletes immediately without confirmation.
+    clickRowMenu('bookmarked-item', 'Delete');
     expect(screen.queryByRole('alertdialog')).toBeNull();
-    await waitFor(() => expect(document.querySelector('[data-record-id="pinned-item"]')).toBeNull());
+    await waitFor(() => expect(document.querySelector('[data-record-id="bookmarked-item"]')).toBeNull());
 
-    // BookmarkDeleteDialog remains completely independent even when deleteConfirmPolicy === 'never'.
+    // BookmarkDeleteDialog remains independent when deleting a bookmark group.
     fireEvent.click(filterTrigger());
     const editBm = document.querySelector<HTMLButtonElement>('[data-filter-option="bookmark:bm-1"]')!;
     fireEvent.keyDown(editBm, { key: 'Backspace', code: 'Backspace' });
@@ -7761,9 +7780,12 @@ describe('clipboard open target', () => {
     fireEvent.click(within(groupDeleteDialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
-    clickRowMenu('bookmarked-item', 'Delete');
-    expect(screen.queryByRole('alertdialog')).toBeNull();
-    await waitFor(() => expect(document.querySelector('[data-record-id="bookmarked-item"]')).toBeNull());
+    // Pinned record requires confirmation before deletion.
+    clickRowMenu('pinned-item', 'Delete');
+    const pinnedDialog = await screen.findByRole('alertdialog', { name: 'Delete This Record?' });
+    expect(pinnedDialog.textContent).toContain('This record is pinned and cannot be recovered once deleted.');
+    fireEvent.click(within(pinnedDialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(document.querySelector('[data-record-id="pinned-item"]')).toBeNull());
   });
 
   it('supports independent keepSearchOnHide and keepFilterOnHide toggles while always clearing transient overlays', async () => {
@@ -8791,30 +8813,28 @@ describe('note title clear button, detail-only PageUp/PageDown scrolling, and gl
 });
 
 describe('clipboard clear history dialog and shortcut', () => {
-  it('opens the confirm dialog from toolbar button and Option+Command+Backspace, applies ordinary scope, and reports errors via top feedback toast', async () => {
-    const token1 = '1'.repeat(64);
-    const token2 = '2'.repeat(64);
-    const token3 = '3'.repeat(64);
-    const token4 = '4'.repeat(64);
-    let previewCalls = 0;
-    let rejectStaleOnce = true;
+  it('opens the confirm dialog from toolbar button and Option+Command+Backspace, applies group scope, and reports errors via top feedback toast', async () => {
+    records = [
+      { id: 'rec-plain', kind: 'text', text: 'Plain item', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: false },
+      { id: 'rec-bm', kind: 'text', text: 'Tagged item', date: '2026-11-16T11:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
+      { id: 'rec-pin', kind: 'text', text: 'Pinned item', date: '2026-11-16T10:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true },
+    ];
+    let applyCall = 0;
 
     const original = bridge.invoke.getMockImplementation()!;
     bridge.invoke.mockImplementation(async (name, args) => {
-      if (name === 'clipboard_clear_preview') {
-        previewCalls += 1;
-        if (previewCalls === 1) return { count: 4, token: token1, categories: [2, 1, 1] };
-        if (previewCalls === 2) return { count: 2, token: token2, categories: [0, 1, 1] };
-        if (previewCalls === 3) return { count: 4, token: token3, categories: [2, 1, 1] };
-        if (previewCalls === 4) return { count: 4, token: token4, categories: [2, 1, 1] };
-        throw 'preview_failed';
-      }
       if (name === 'clipboard_clear_apply') {
-        if (rejectStaleOnce) {
-          rejectStaleOnce = false;
-          throw 'clipboard_cleanup_changed';
+        applyCall += 1;
+        if (applyCall === 1) {
+          return { removed: 2, reclaimedBytes: 128, cacheCleared: false, mediaCleanupFailed: false, deletedGroups: 0 };
         }
-        return { removed: 2, reclaimedBytes: 128, cacheCleared: false, mediaCleanupFailed: false, deletedGroups: 0 };
+        if (applyCall === 2) {
+          return { removed: 1, reclaimedBytes: 64, cacheCleared: false, mediaCleanupFailed: false, deletedGroups: 0 };
+        }
+        if (applyCall === 3) {
+          return { removed: 1, reclaimedBytes: 64, cacheCleared: false, mediaCleanupFailed: false, deletedGroups: 0 };
+        }
+        throw 'clear_failed';
       }
       return original(name, args);
     });
@@ -8823,48 +8843,93 @@ describe('clipboard clear history dialog and shortcut', () => {
     const clearButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Clear History' });
     expect(clearButton.disabled).toBe(false);
 
-    // 1. Click toolbar clear button -> stale snapshot closes dialog and shows top toast.
+    // 1. In "All" group, clicking clear opens a simple 2-button confirmation (no pinned-deletion option);
+    // Cancel dismisses without invoking apply, and Clear invokes apply with { kind: null, bookmarkId: null }.
     fireEvent.click(clearButton);
-    const dialog1 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    expect([...within(dialog1).getByRole('button', { name: 'Cancel' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['Esc']);
-    expect([...within(dialog1).getByRole('button', { name: 'Clear' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
-    fireEvent.click(within(dialog1).getByRole('button', { name: 'Clear' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
-    expect(calls('clipboard_clear_apply')).toEqual([['clipboard_clear_apply', { scope: 'ordinary', token: token1 }]]);
-    expect(screen.getByText('History changed. Try again')).toBeTruthy();
+    const dialogCancel = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
+    expect(dialogCancel.textContent).toContain('Cleared records cannot be recovered. Pinned items will be kept.');
+    expect(within(dialogCancel).getAllByRole('button').map((btn) => btn.childNodes[0]?.textContent)).toEqual(['Cancel', 'Clear']);
+    expect([...within(dialogCancel).getByRole('button', { name: 'Cancel' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['Esc']);
+    expect([...within(dialogCancel).getByRole('button', { name: 'Clear' }).querySelectorAll('kbd')].map((el) => el.textContent)).toEqual(['↵']);
+    fireEvent.click(within(dialogCancel).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('clipboard_clear_apply')).toHaveLength(0);
 
-    // 2. Press Option+Command+Backspace when only pinned/tagged items remain -> no dialog, top toast.
+    fireEvent.click(clearButton);
+    const dialogAll = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
+    fireEvent.click(within(dialogAll).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
+    expect(calls('clipboard_clear_apply')).toEqual([
+      ['clipboard_clear_apply', { kind: null, bookmarkId: null }],
+    ]);
+    await waitFor(() => expect(screen.getByText('History cleared')).toBeTruthy());
+
+    // 2. Switch to "Text" type group and trigger via Option+Command+Backspace -> opens group-scoped dialog, Enter applies.
+    fireEvent.click(filterTrigger());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-filter-option="text"]')!);
+    await waitFor(() => expect(filterTrigger().dataset.filter).toBe('text'));
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
-    await waitFor(() => expect(screen.getByText('No history to clear')).toBeTruthy());
-    expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
-
-    // 3. Re-trigger shortcut with clearable ordinary records -> Enter applies ordinary cleanup.
-    searchInput.focus();
-    fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
-    await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
+    const dialogText = await screen.findByRole('alertdialog', { name: 'Clear “Text”?' });
+    expect(dialogText.textContent).toContain('Cleared records in this group cannot be recovered. Pinned items will be kept.');
     fireEvent.keyDown(window, { key: 'Enter' });
-    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Clipboard' }).hasAttribute('inert')).toBe(false));
-    expect(calls('clipboard_clear_apply').at(-1)).toEqual(['clipboard_clear_apply', { scope: 'ordinary', token: token3 }]);
-    expect(screen.getByText('Ordinary records cleared')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('clipboard_clear_apply').at(-1)).toEqual([
+      'clipboard_clear_apply',
+      { kind: 'text', bookmarkId: null },
+    ]);
+    await waitFor(() => expect(screen.getByText('Group cleared')).toBeTruthy());
 
-    // 4. Fresh dialog -> Cancel dismisses without invoking apply.
+    // 3. Switch to a bookmark group and click clear -> opens dialog scoped to that bookmark group.
+    fireEvent.click(filterTrigger());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('[data-filter-option="bookmark:bm-1"]')!);
+    await waitFor(() => expect(filterTrigger().dataset.filter).toBe('bookmark:bm-1'));
     fireEvent.click(clearButton);
-    const dialog4 = await screen.findByRole('alertdialog', { name: 'Clear Clipboard History?' });
-    fireEvent.click(within(dialog4).getByRole('button', { name: 'Cancel' }));
-    await waitFor(() => expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull());
-    expect(calls('clipboard_clear_apply')).toHaveLength(2);
+    const dialogBm = await screen.findByRole('alertdialog', { name: 'Clear “Tag 1”?' });
+    fireEvent.click(within(dialogBm).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(calls('clipboard_clear_apply').at(-1)).toEqual([
+      'clipboard_clear_apply',
+      { kind: null, bookmarkId: 'bm-1' },
+    ]);
+    await waitFor(() => expect(screen.getByText('Group cleared')).toBeTruthy());
 
-    // 5. Preview failure does not open an empty dialog; shows top toast instead.
+    // 4. Backend error closes dialog and shows failure toast.
     fireEvent.click(clearButton);
+    const dialogErr = await screen.findByRole('alertdialog', { name: 'Clear “Tag 1”?' });
+    fireEvent.click(within(dialogErr).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     await waitFor(() => expect(screen.getByText('Couldn’t clear history')).toBeTruthy());
-    expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
+
+    // 5. When only pinned items remain in the current group -> shows empty toast without opening dialog.
+    records = [
+      { id: 'only-pin', kind: 'text', text: 'Pinned only', date: '2026-11-16T12:00:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: true },
+    ];
+    await emit('clipboard_changed', 100);
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    fireEvent.click(clearButton);
+    await waitFor(() => expect(screen.getByText('No records to clear')).toBeTruthy());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // 6. While a search query is active, confirming clear when backend reports removed: 0 shows empty toast.
+    bridge.invoke.mockImplementation(async (name, args) => {
+      if (name === 'clipboard_clear_apply') {
+        return { removed: 0, reclaimedBytes: 0, cacheCleared: false, mediaCleanupFailed: false, deletedGroups: 0 };
+      }
+      return original(name, args);
+    });
+    fireEvent.change(searchInput, { target: { value: 'Pinned' } });
+    await waitFor(() => expect(listRows()).toHaveLength(1));
+    fireEvent.click(clearButton);
+    const dialogSearch = await screen.findByRole('alertdialog', { name: 'Clear “Tag 1”?' });
+    fireEvent.click(within(dialogSearch).getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await waitFor(() => expect(screen.getByText('No records to clear')).toBeTruthy());
   });
 
-  it('disables the clear button and ignores Option+Command+Backspace when unfiltered history is empty', async () => {
+  it('disables the clear button and ignores Option+Command+Backspace when the current group is empty', async () => {
     records = [];
     await mount('clipboard');
     const clearButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Clear History' });
@@ -8873,8 +8938,8 @@ describe('clipboard clear history dialog and shortcut', () => {
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Backspace', code: 'Backspace', metaKey: true, altKey: true });
-    expect(screen.queryByRole('alertdialog', { name: 'Clear Clipboard History?' })).toBeNull();
-    expect(calls('clipboard_clear_preview')).toHaveLength(0);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(calls('clipboard_clear_apply')).toHaveLength(0);
   });
 });
 
@@ -9007,21 +9072,11 @@ describe('paced continuous hold-delete and boundaries', () => {
     const pendingBatch = { release: null as (() => void) | null };
 
     try {
-      const totalItems = 55;
       records = [
         { id: 'pin-1', kind: 'text', text: 'Pinned 1', date: '2026-11-16T12:00:00Z', isFavorite: false, isPinned: true },
         { id: 'ord-1', kind: 'text', text: 'Ordinary 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
         { id: 'ord-2', kind: 'text', text: 'Ordinary 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
-        { id: 'ord-3', kind: 'text', text: 'Ordinary 3', date: '2026-11-16T11:57:00Z', isFavorite: false, isPinned: false },
-        { id: 'ord-protected', kind: 'text', text: 'Tagged item', date: '2026-11-16T11:56:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
-        ...Array.from({ length: totalItems - 5 }, (_, i) => ({
-          id: `ord-tail-${i + 1}`,
-          kind: 'text' as const,
-          text: `Tail ${i + 1}`,
-          date: `2026-11-16T10:${String(50 - i).padStart(2, '0')}:00Z`,
-          isFavorite: false,
-          isPinned: false,
-        })),
+        { id: 'ord-3', kind: 'text', text: 'Tagged item', date: '2026-11-16T11:57:00Z', isFavorite: true, bookmarkId: 'bm-1', isPinned: false },
       ];
       bridge.snapshot.bookmarkGroups = [{ id: 'bm-1', name: 'Saved', color: 'amber', position: 0, createdAt: 1 }];
       bridge.snapshot.window.clipboardDetailVisible = true;
@@ -9090,29 +9145,22 @@ describe('paced continuous hold-delete and boundaries', () => {
       expect(calls('clipboard_query')).toHaveLength(queriesBefore);
 
       // Step 3: next OS repeat after 75ms (< 80ms batch window!) arms step timer for remaining 5ms,
-      // then advancing 10ms triggers Step 3 BEFORE ord-2 flushes so ord-2 & ord-3 coalesce into ONE batch IPC!
+      // then advancing 10ms triggers Step 3 BEFORE ord-2 flushes so ord-2 & ord-3 (tagged but unpinned) coalesce into ONE batch IPC!
+      // Because ord-3 is the last ordinary record, hold stops cleanly on the pinned boundary (pin-1) WITHOUT opening alertdialog,
+      // flushes the queued batch, restores quick-paste badges, focuses pin-1, and syncs detail ONCE.
       await stepTime(75);
       await act(async () => {
         fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
       });
       await stepTime(10);
       expect(document.querySelector('[data-record-id="ord-3"]')).toBeNull();
-      expect(calls('clipboard_query')).toHaveLength(queriesBefore);
-      expect(calls('clipboard_details_select')).toHaveLength(detailSelectsAfterStep1);
-      expect(document.querySelector('.clipboard-feedback-toast')).toBe(initialToast);
-
-      // Step 4: next repeat hits ord-protected (bookmarked under 'marked' policy) -> brakes cleanly WITHOUT opening alertdialog,
-      // flushes the queued batch, restores quick-paste badges, focuses ord-protected, and syncs detail ONCE.
-      await stepTime(85);
-      await act(async () => {
-        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
-      });
       expect(screen.queryByRole('alertdialog')).toBeNull();
-      expect(row('ord-protected')).toBeTruthy();
-      expect(document.activeElement).toBe(row('ord-protected').querySelector('.history-row-select'));
+      expect(row('pin-1')).toBeTruthy();
+      expect(document.activeElement).toBe(row('pin-1').querySelector('.history-row-select'));
       expect(document.querySelectorAll('[data-quick-hint]').length).toBeGreaterThan(0);
       expect(calls('clipboard_details_select')).toHaveLength(detailSelectsAfterStep1 + 1);
-      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'ord-protected' });
+      expect(calls('clipboard_details_select').at(-1)?.[1]).toEqual({ recordId: 'pin-1' });
+      expect(document.querySelector('.clipboard-feedback-toast')).toBe(initialToast);
 
       expect(allDeletedIdsSent()).toEqual(['ord-1', 'ord-2', 'ord-3']);
       expect(calls('clipboard_records_delete_batch')).toHaveLength(1);
@@ -9149,7 +9197,6 @@ describe('paced continuous hold-delete and boundaries', () => {
 
   it('accelerates smoothly from 80ms to 25ms under default 90ms macOS repeat cadence, coalesces into batch IPCs, and caps overshoot on swallowed keyup', async () => {
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = Array.from({ length: 40 }, (_, i) => ({
         id: `acc-${i + 1}`,
         kind: 'text' as const,
@@ -9203,7 +9250,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('prevents ghost record resurrection via tombstones when switching categories while optimistic deletes are in-flight', async () => {
     const releaseBatch = { fn: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = [
         { id: 'ghost-1', kind: 'text', text: 'First text', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
         { id: 'ghost-2', kind: 'text', text: 'Second text', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
@@ -9248,7 +9294,6 @@ describe('paced continuous hold-delete and boundaries', () => {
 
   it('settles mid-list via idle timeout when Backspace keyup is omitted on macOS, stays armed across slow >550ms initial delays, and stops at both bottom and pinned-section boundaries', async () => {
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       bridge.snapshot.window.clipboardDetailVisible = true;
       bridge.snapshot.window.clipboardDetailId = 'pin-1';
       records = [
@@ -9264,37 +9309,29 @@ describe('paced continuous hold-delete and boundaries', () => {
       await waitFor(() => expect(row('pin-1')).toBeTruthy());
       vi.useFakeTimers();
 
-      // 1) Pinned section boundary + slow OS initial delay (800ms > 550ms pre-refill timer):
-      // deletes pin-1 -> pin-2 and stops without spilling into ord-1.
+      // 1) Pinned records always require confirmation and never enter hold-delete.
       const pin1Btn = row('pin-1').querySelector<HTMLButtonElement>('.history-row-select')!;
       act(() => pin1Btn.focus());
       await act(async () => {
         fireEvent.keyDown(pin1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
         await Promise.resolve();
       });
-      await stepTime(800);
-      await act(async () => {
-        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
-        await Promise.resolve();
-      });
-      await stepTime(180);
-      await act(async () => {
-        fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
-        await Promise.resolve();
-      });
-      expect(allDeletedIdsSent()).toEqual(['pin-1', 'pin-2']);
-      expect(row('ord-1')).toBeTruthy();
-      fireEvent.keyUp(window, { key: 'Meta', code: 'MetaLeft', metaKey: false });
+      const pinConfirm = screen.getByRole('alertdialog', { name: 'Delete This Record?' });
+      fireEvent.click(within(pinConfirm).getByRole('button', { name: 'Cancel' }));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(allDeletedIdsSent()).toEqual([]);
+      expect(row('pin-1')).toBeTruthy();
+      expect(row('pin-2')).toBeTruthy();
 
-      // 2) Mid-list idle-timeout settle (without Backspace keyup, nextTargetId !== null):
-      // Delete ord-1 (initial) -> ord-2 (repeat), then stop sending repeats without keyup.
+      // 2) Slow OS initial delay (800ms > 550ms pre-refill timer) + mid-list idle-timeout settle
+      // (without Backspace keyup, nextTargetId !== null): delete ord-1 (initial) -> ord-2 (repeat).
       const ord1Btn = row('ord-1').querySelector<HTMLButtonElement>('.history-row-select')!;
       act(() => ord1Btn.focus());
       await act(async () => {
         fireEvent.keyDown(ord1Btn, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: false });
         await Promise.resolve();
       });
-      await stepTime(280);
+      await stepTime(800);
       const selectsBeforeMidRepeat = calls('clipboard_details_select').length;
       await act(async () => {
         fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
@@ -9303,7 +9340,7 @@ describe('paced continuous hold-delete and boundaries', () => {
       // Optimistically removed immediately; backend flushes after 95ms batch window.
       expect(document.querySelector('[data-record-id="ord-2"]')).toBeNull();
       await stepTime(100);
-      expect(allDeletedIdsSent()).toEqual(['pin-1', 'pin-2', 'ord-1', 'ord-2']);
+      expect(allDeletedIdsSent()).toEqual(['ord-1', 'ord-2']);
       // Before 300ms idle settle, detail pane has NOT synced yet.
       await stepTime(100);
       expect(calls('clipboard_details_select')).toHaveLength(selectsBeforeMidRepeat);
@@ -9324,7 +9361,7 @@ describe('paced continuous hold-delete and boundaries', () => {
         fireEvent.keyDown(document.activeElement!, { key: 'Backspace', code: 'Backspace', metaKey: true, repeat: true });
         await Promise.resolve();
       });
-      expect(allDeletedIdsSent()).toEqual(['pin-1', 'pin-2', 'ord-1', 'ord-2', 'ord-4']);
+      expect(allDeletedIdsSent()).toEqual(['ord-1', 'ord-2', 'ord-4']);
       expect(row('ord-3')).toBeTruthy();
       expect(document.activeElement).toBe(row('ord-3').querySelector('.history-row-select'));
     } finally {
@@ -9504,7 +9541,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('continues deleting onto Page 2 after emptying Page 1 (null survivingId) and stops immediately when loadMore fails', async () => {
     const page2 = { release: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = Array.from({ length: 6 }, (_, i) => ({
         id: `pg-${i + 1}`,
         kind: 'text' as const,
@@ -9588,7 +9624,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('rolls back multi-item batch + aborted queue failure to the first failed item (selection, detail, and DOM focus), supports last-item rollback, and recovers on subsequent deletes', async () => {
     const batchGate = { release: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       bridge.snapshot.window.clipboardDetailVisible = true;
       bridge.snapshot.window.clipboardDetailId = 'rb-1';
       records = [
@@ -9694,7 +9729,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('reconciles external clipboard_changed arriving during an in-flight single delete and suppresses matching batch echoes', async () => {
     const deleteGate = { release: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = [
         { id: 'ext-1', kind: 'text', text: 'First', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
         { id: 'ext-2', kind: 'text', text: 'Second', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
@@ -9756,7 +9790,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('reloads a failed single delete when the panel was hidden mid-request and reopened before hibernation', async () => {
     const deleteGate = { release: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = [
         { id: 'hid-1', kind: 'text', text: 'Hidden fail 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
         { id: 'hid-2', kind: 'text', text: 'Hidden fail 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },
@@ -9799,7 +9832,6 @@ describe('paced continuous hold-delete and boundaries', () => {
 
   it('continues hold-delete seamlessly when detail pane is locked (recordsBrowsing=false), refreshes toast across >1.3s holds, and ignores hover mousemove mid-burst', async () => {
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       bridge.snapshot.window.clipboardDetailVisible = true;
       bridge.snapshot.window.clipboardDetailId = 'lk-1';
       bridge.snapshot.window.recordsBrowsing = false;
@@ -9861,7 +9893,6 @@ describe('paced continuous hold-delete and boundaries', () => {
 
   it('flushes queued batch deletes immediately on panel hide and chunks >24 queued deletes into bounded batches', async () => {
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = Array.from({ length: 35 }, (_, i) => ({
         id: `fl-${i + 1}`,
         kind: 'text' as const,
@@ -9928,7 +9959,6 @@ describe('paced continuous hold-delete and boundaries', () => {
   it('reconciles a tombstone-emptied filtered page (hasMore=true) once an in-flight hold-delete batch completes', async () => {
     const deleteGate = { release: null as (() => void) | null };
     try {
-      bridge.snapshot.clipboardControls.deleteConfirmPolicy = 'never';
       records = [
         { id: 'cat-1', kind: 'text', text: 'Alpha 1', date: '2026-11-16T11:59:00Z', isFavorite: false, isPinned: false },
         { id: 'cat-2', kind: 'text', text: 'Alpha 2', date: '2026-11-16T11:58:00Z', isFavorite: false, isPinned: false },

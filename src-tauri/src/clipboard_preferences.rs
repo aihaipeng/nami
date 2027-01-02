@@ -6,8 +6,9 @@ use crate::{
 use nami::{
     clipboard::{CleanupPreview, ClipboardSearchOptions, HistoryPolicy},
     database::{
-        ClipboardStorageBreakdown, HistoryDatabase, StorageCleanupPreview, StorageCleanupTarget,
-        StorageStatusBucket, MAX_DELETED_FILE_PATHS, MAX_DELETED_LINKS, MAX_DELETED_LINK_BYTES,
+        validate_clipboard_clear_group, ClipboardStorageBreakdown, HistoryDatabase,
+        StorageCleanupPreview, StorageCleanupTarget, StorageStatusBucket, MAX_DELETED_FILE_PATHS,
+        MAX_DELETED_LINKS, MAX_DELETED_LINK_BYTES,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,7 @@ pub enum ClipboardLeftClickAction {
     DoubleClickPaste,
     ClickCopy,
     DoubleClickCopy,
+    ToggleDetail,
     None,
 }
 
@@ -71,6 +73,7 @@ impl ClipboardLeftClickAction {
             Self::DoubleClickPaste => "doubleClickPaste",
             Self::ClickCopy => "clickCopy",
             Self::DoubleClickCopy => "doubleClickCopy",
+            Self::ToggleDetail => "toggleDetail",
             Self::None => "none",
         }
     }
@@ -81,6 +84,7 @@ impl ClipboardLeftClickAction {
             "doubleClickPaste" => Some(Self::DoubleClickPaste),
             "clickCopy" | "copy" => Some(Self::ClickCopy),
             "doubleClickCopy" => Some(Self::DoubleClickCopy),
+            "toggleDetail" => Some(Self::ToggleDetail),
             "none" => Some(Self::None),
             _ => None,
         }
@@ -113,34 +117,6 @@ impl ClipboardMiddleClickAction {
             "copy" => Some(Self::Copy),
             "toggleDetail" => Some(Self::ToggleDetail),
             "none" => Some(Self::None),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum DeleteConfirmPolicy {
-    #[default]
-    Marked,
-    Always,
-    Never,
-}
-
-impl DeleteConfirmPolicy {
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Marked => "marked",
-            Self::Always => "always",
-            Self::Never => "never",
-        }
-    }
-
-    pub(crate) fn parse(value: &str) -> Option<Self> {
-        match value {
-            "marked" => Some(Self::Marked),
-            "always" => Some(Self::Always),
-            "never" => Some(Self::Never),
             _ => None,
         }
     }
@@ -362,7 +338,6 @@ pub(crate) struct ClipboardOptions {
     pub link_preview_enabled: bool,
     pub smart_views: SmartViewsOptions,
     pub promote_on_paste: bool,
-    pub delete_confirm_policy: DeleteConfirmPolicy,
     pub keep_search_on_hide: bool,
     pub keep_filter_on_hide: bool,
     pub clear_on_quit: bool,
@@ -412,7 +387,6 @@ impl Default for ClipboardOptions {
             link_preview_enabled: true,
             smart_views: SmartViewsOptions::default(),
             promote_on_paste: true,
-            delete_confirm_policy: DeleteConfirmPolicy::Marked,
             keep_search_on_hide: true,
             keep_filter_on_hide: true,
             clear_on_quit: false,
@@ -486,9 +460,6 @@ impl ClipboardOptions {
             .and_then(|value| serde_json::from_str::<SmartViewsOptions>(value).ok())
             .unwrap_or_default();
         options.promote_on_paste = true;
-        options.delete_confirm_policy = get("clipboard_delete_confirm_policy")
-            .and_then(DeleteConfirmPolicy::parse)
-            .unwrap_or(DeleteConfirmPolicy::Marked);
         options.keep_search_on_hide = get("clipboard_keep_search_on_hide") != Some("false");
         options.keep_filter_on_hide = get("clipboard_keep_filter_on_hide") != Some("false");
         options.clear_on_quit = false;
@@ -563,7 +534,6 @@ impl ClipboardOptions {
         self.left_click_action = ClipboardLeftClickAction::ClickPaste;
         self.middle_click_action = ClipboardMiddleClickAction::None;
         self.promote_on_paste = true;
-        self.delete_confirm_policy = DeleteConfirmPolicy::Marked;
     }
 
     pub(crate) fn effective_link_preview_enabled(&self) -> bool {
@@ -613,10 +583,6 @@ pub(crate) fn paste_actions_reset_entries(clipboard_write: bool) -> Vec<(&'stati
             ClipboardMiddleClickAction::None.as_str().to_owned(),
         ),
         ("clipboard_promote_on_paste", "true".into()),
-        (
-            "clipboard_delete_confirm_policy",
-            DeleteConfirmPolicy::Marked.as_str().to_owned(),
-        ),
     ];
     if clipboard_write {
         entries.push(("clipboard_paste_as_plain_text", "false".into()));
@@ -1331,7 +1297,6 @@ pub(crate) struct ClipboardControls {
     smart_views: SmartViewsOptions,
     auto_image_ocr: bool,
     promote_on_paste: bool,
-    delete_confirm_policy: DeleteConfirmPolicy,
     keep_search_on_hide: bool,
     keep_filter_on_hide: bool,
     clear_on_quit: bool,
@@ -1354,7 +1319,6 @@ impl ClipboardOptions {
             smart_views: self.smart_views,
             auto_image_ocr: self.auto_image_ocr,
             promote_on_paste: self.promote_on_paste,
-            delete_confirm_policy: self.delete_confirm_policy,
             keep_search_on_hide: self.keep_search_on_hide,
             keep_filter_on_hide: self.keep_filter_on_hide,
             clear_on_quit: self.clear_on_quit,
@@ -1391,7 +1355,6 @@ enum BehaviorUpdate {
     HoverPreviewDelayMs(u32),
     LeftClickAction(ClipboardLeftClickAction),
     MiddleClickAction(ClipboardMiddleClickAction),
-    DeleteConfirmPolicy(DeleteConfirmPolicy),
     KeepSearchOnHide(bool),
     KeepFilterOnHide(bool),
     ShowInvisibleCharacters(bool),
@@ -1404,7 +1367,6 @@ fn resolve_behavior_update(
     hover_preview_delay_ms: Option<u32>,
     left_click_action: Option<ClipboardLeftClickAction>,
     middle_click_action: Option<ClipboardMiddleClickAction>,
-    delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     show_invisible_characters: Option<bool>,
@@ -1461,14 +1423,6 @@ fn resolve_behavior_update(
             BehaviorUpdate::MiddleClickAction(action),
         ))?;
     }
-    if let Some(policy) = delete_confirm_policy {
-        push((
-            "clipboard_delete_confirm_policy",
-            policy.as_str().to_owned(),
-            true,
-            BehaviorUpdate::DeleteConfirmPolicy(policy),
-        ))?;
-    }
     if let Some(keep_search) = keep_search_on_hide {
         push((
             "clipboard_keep_search_on_hide",
@@ -1497,6 +1451,14 @@ fn resolve_behavior_update(
     selected.ok_or_else(|| "invalid_argument".into())
 }
 
+fn behavior_update_disables_hover_preview(update: &BehaviorUpdate) -> bool {
+    matches!(
+        update,
+        BehaviorUpdate::LeftClickAction(ClipboardLeftClickAction::ToggleDetail)
+            | BehaviorUpdate::MiddleClickAction(ClipboardMiddleClickAction::ToggleDetail)
+    )
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn clipboard_behavior_set(
@@ -1507,7 +1469,6 @@ pub async fn clipboard_behavior_set(
     hover_preview_delay_ms: Option<u32>,
     left_click_action: Option<ClipboardLeftClickAction>,
     middle_click_action: Option<ClipboardMiddleClickAction>,
-    delete_confirm_policy: Option<DeleteConfirmPolicy>,
     keep_search_on_hide: Option<bool>,
     keep_filter_on_hide: Option<bool>,
     show_invisible_characters: Option<bool>,
@@ -1523,14 +1484,24 @@ pub async fn clipboard_behavior_set(
         hover_preview_delay_ms,
         left_click_action,
         middle_click_action,
-        delete_confirm_policy,
         keep_search_on_hide,
         keep_filter_on_hide,
         show_invisible_characters,
     )?;
+    let disable_hover_preview = behavior_update_disables_hover_preview(&update);
     let state = app.state::<AppState>();
     let _write = state.shortcut_writes.lock().await;
-    database(&app, move |db| db.preference_set(key, &value)).await?;
+    if disable_hover_preview {
+        database(&app, move |db| {
+            db.preferences_set_batch(&[
+                (key, value),
+                ("clipboard_hover_preview_enabled", "false".into()),
+            ])
+        })
+        .await?;
+    } else {
+        database(&app, move |db| db.preference_set(key, &value)).await?;
+    }
     {
         let mut options = nami::lock_or_recover(&state.clipboard_options);
         match update {
@@ -1541,7 +1512,6 @@ pub async fn clipboard_behavior_set(
             }
             BehaviorUpdate::LeftClickAction(action) => options.left_click_action = action,
             BehaviorUpdate::MiddleClickAction(action) => options.middle_click_action = action,
-            BehaviorUpdate::DeleteConfirmPolicy(policy) => options.delete_confirm_policy = policy,
             BehaviorUpdate::KeepSearchOnHide(keep_search) => {
                 options.keep_search_on_hide = keep_search
             }
@@ -1551,6 +1521,9 @@ pub async fn clipboard_behavior_set(
             BehaviorUpdate::ShowInvisibleCharacters(show_invis) => {
                 options.show_invisible_characters = show_invis
             }
+        }
+        if disable_hover_preview {
+            options.hover_preview_enabled = false;
         }
     }
     if broadcast {
@@ -2076,43 +2049,39 @@ pub(crate) struct CleanupResult {
     deleted_groups: usize,
 }
 
-fn clipboard_clear_categories(scope: &str) -> Result<u8, String> {
-    match scope {
-        "ordinary" => Ok(1),
-        "all" => Ok(7),
-        _ => Err("invalid_argument".into()),
-    }
-}
-
-#[tauri::command]
-pub async fn clipboard_clear_preview(
-    window: Webview,
-    app: AppHandle,
-) -> Result<CleanupPreview, String> {
-    authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    let _task_guard = crate::StorageTaskGuard::new(&app);
-    database_read(&app, move |db| {
-        db.records_cleanup_preview_with_media(None, None)
-    })
-    .await
-}
-
 #[tauri::command]
 pub async fn clipboard_clear_apply(
     window: Webview,
     app: AppHandle,
-    scope: String,
-    token: String,
+    kind: Option<String>,
+    bookmark_id: Option<String>,
 ) -> Result<CleanupResult, String> {
     authorize(&window, crate::CLIPBOARD_WEBVIEWS)?;
-    let categories = clipboard_clear_categories(&scope)?;
-    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("invalid_argument".into());
-    }
+    validate_clipboard_clear_group(kind.as_deref(), bookmark_id.as_deref())?;
     let _task_guard = crate::StorageTaskGuard::new(&app);
     let state = app.state::<AppState>();
     let _write = state.clipboard_writes.lock().await;
-    cleanup_locked(&app, None, categories, false, Some(token), true).await
+    let root = image_root(&app)?;
+    let outcome = database(&app, move |db| {
+        db.clipboard_clear_group(kind.as_deref(), bookmark_id.as_deref())
+    })
+    .await?;
+    finish_deleted_records_locked(
+        &app,
+        root,
+        DeletedRecordsBatch {
+            removed: outcome.removed,
+            images: outcome.unreferenced_images,
+            removed_files: outcome.removed_files,
+            unreferenced_blobs: outcome.unreferenced_blobs,
+            removed_links: outcome.removed_links,
+            removed_links_overflowed: outcome.removed_links_overflowed,
+        },
+        false,
+        true,
+        None,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3916,11 +3885,23 @@ mod tests {
 
         db.preference_set("clipboard_left_click_action", "toggleDetail")
             .unwrap();
-        let legacy_toggle = ClipboardOptions::load(&db).unwrap();
+        let left_toggle = ClipboardOptions::load(&db).unwrap();
         assert_eq!(
-            legacy_toggle.left_click_action,
-            ClipboardLeftClickAction::ClickPaste
+            left_toggle.left_click_action,
+            ClipboardLeftClickAction::ToggleDetail
         );
+        assert!(super::behavior_update_disables_hover_preview(
+            &BehaviorUpdate::LeftClickAction(ClipboardLeftClickAction::ToggleDetail)
+        ));
+        assert!(super::behavior_update_disables_hover_preview(
+            &BehaviorUpdate::MiddleClickAction(ClipboardMiddleClickAction::ToggleDetail)
+        ));
+        assert!(!super::behavior_update_disables_hover_preview(
+            &BehaviorUpdate::LeftClickAction(ClipboardLeftClickAction::ClickPaste)
+        ));
+        assert!(!super::behavior_update_disables_hover_preview(
+            &BehaviorUpdate::MiddleClickAction(ClipboardMiddleClickAction::Copy)
+        ));
 
         db.preference_set("clipboard_left_click_action", "doubleClickPaste")
             .unwrap();
@@ -3946,13 +3927,12 @@ mod tests {
             crate::database::HistoryDatabase::open(std::path::Path::new(":memory:")).unwrap();
         let fresh = ClipboardOptions::load(&db).unwrap();
         assert!(fresh.promote_on_paste);
-        assert_eq!(fresh.delete_confirm_policy, DeleteConfirmPolicy::Marked);
         assert!(fresh.keep_search_on_hide);
         assert!(fresh.keep_filter_on_hide);
 
         let controls = serde_json::to_value(fresh.controls()).unwrap();
         assert_eq!(controls["promoteOnPaste"], true);
-        assert_eq!(controls["deleteConfirmPolicy"], "marked");
+        assert!(controls.get("deleteConfirmPolicy").is_none());
         assert_eq!(controls["keepSearchOnHide"], true);
         assert_eq!(controls["keepFilterOnHide"], true);
 
@@ -3967,14 +3947,11 @@ mod tests {
             .unwrap();
         let fallback = ClipboardOptions::load(&db).unwrap();
         assert!(fallback.promote_on_paste);
-        assert_eq!(fallback.delete_confirm_policy, DeleteConfirmPolicy::Marked);
         assert!(fallback.keep_search_on_hide);
         assert!(fallback.keep_filter_on_hide);
 
         // Valid configured values persist and serialize into controls.
         db.preference_set("clipboard_promote_on_paste", "false")
-            .unwrap();
-        db.preference_set("clipboard_delete_confirm_policy", "always")
             .unwrap();
         db.preference_set("clipboard_keep_search_on_hide", "false")
             .unwrap();
@@ -3983,25 +3960,13 @@ mod tests {
         let configured = ClipboardOptions::load(&db).unwrap();
         // promote_on_paste is fixed true regardless of legacy DB overrides.
         assert!(configured.promote_on_paste);
-        assert_eq!(
-            configured.delete_confirm_policy,
-            DeleteConfirmPolicy::Always
-        );
         assert!(!configured.keep_search_on_hide);
         assert!(!configured.keep_filter_on_hide);
         let controls = serde_json::to_value(configured.controls()).unwrap();
         assert_eq!(controls["promoteOnPaste"], true);
-        assert_eq!(controls["deleteConfirmPolicy"], "always");
+        assert!(controls.get("deleteConfirmPolicy").is_none());
         assert_eq!(controls["keepSearchOnHide"], false);
         assert_eq!(controls["keepFilterOnHide"], false);
-
-        db.preference_set("clipboard_delete_confirm_policy", "never")
-            .unwrap();
-        let configured_never = ClipboardOptions::load(&db).unwrap();
-        assert_eq!(
-            configured_never.delete_confirm_policy,
-            DeleteConfirmPolicy::Never
-        );
     }
 
     #[test]
@@ -4060,37 +4025,27 @@ mod tests {
     fn behavior_update_validates_single_field() {
         // 0 fields -> invalid_argument
         assert_eq!(
-            resolve_behavior_update(None, None, None, None, None, None, None, None, None),
+            resolve_behavior_update(None, None, None, None, None, None, None, None),
             Err("invalid_argument".into())
         );
 
         // >1 fields -> invalid_argument
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                Some(true),
-                None,
-                None,
-                None,
-                None,
-                Some(true),
-                None,
-                None
-            ),
+            resolve_behavior_update(None, Some(true), None, None, None, Some(true), None, None),
             Err("invalid_argument".into())
         );
         assert_eq!(
-            resolve_behavior_update(None, None, Some(250), None, None, None, None, None, None),
+            resolve_behavior_update(None, None, Some(250), None, None, None, None, None),
             Err("invalid_argument".into())
         );
         assert_eq!(
-            resolve_behavior_update(None, None, Some(3100), None, None, None, None, None, None),
+            resolve_behavior_update(None, None, Some(3100), None, None, None, None, None),
             Err("invalid_argument".into())
         );
 
         // Valid updates resolve to exact DB keys, values, and broadcast=true
         assert_eq!(
-            resolve_behavior_update(None, None, Some(200), None, None, None, None, None, None),
+            resolve_behavior_update(None, None, Some(200), None, None, None, None, None),
             Ok((
                 "clipboard_hover_preview_delay_ms",
                 "200".into(),
@@ -4099,26 +4054,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve_behavior_update(
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(DeleteConfirmPolicy::Never),
-                None,
-                None,
-                None
-            ),
-            Ok((
-                "clipboard_delete_confirm_policy",
-                "never".into(),
-                true,
-                BehaviorUpdate::DeleteConfirmPolicy(DeleteConfirmPolicy::Never)
-            ))
-        );
-        assert_eq!(
-            resolve_behavior_update(None, None, None, None, None, None, Some(true), None, None),
+            resolve_behavior_update(None, None, None, None, None, Some(true), None, None),
             Ok((
                 "clipboard_keep_search_on_hide",
                 "true".into(),
@@ -4127,7 +4063,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve_behavior_update(None, None, None, None, None, None, None, Some(true), None),
+            resolve_behavior_update(None, None, None, None, None, None, Some(true), None),
             Ok((
                 "clipboard_keep_filter_on_hide",
                 "true".into(),
@@ -4136,7 +4072,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve_behavior_update(None, None, None, None, None, None, None, None, Some(true)),
+            resolve_behavior_update(None, None, None, None, None, None, None, Some(true)),
             Ok((
                 "clipboard_show_invisible_characters",
                 "true".into(),
@@ -4428,7 +4364,6 @@ mod tests {
             ClipboardMiddleClickAction::None
         );
         assert!(reloaded.promote_on_paste);
-        assert_eq!(reloaded.delete_confirm_policy, DeleteConfirmPolicy::Marked);
         // Display & Preview and Window & Search remain untouched.
         assert_ne!(reloaded.image_height, DEFAULT_IMAGE_HEIGHT);
         assert!(reloaded.show_invisible_characters);
@@ -4597,68 +4532,336 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_clear_categories_accepts_only_ordinary_and_all() {
-        assert_eq!(super::clipboard_clear_categories("ordinary").unwrap(), 1);
-        assert_eq!(super::clipboard_clear_categories("all").unwrap(), 7);
-        for invalid in ["", "pinned", "bookmarks", "1", "7", "ALL"] {
+    fn clipboard_clear_group_validates_arguments() {
+        assert!(super::validate_clipboard_clear_group(None, None).is_ok());
+        for kind in ["text", "image", "files", "link", "email", "color"] {
+            assert!(super::validate_clipboard_clear_group(Some(kind), None).is_ok());
+        }
+        assert!(super::validate_clipboard_clear_group(None, Some("bm-1")).is_ok());
+        assert_eq!(
+            super::validate_clipboard_clear_group(Some("text"), Some("bm-1")).unwrap_err(),
+            "invalid_argument"
+        );
+        for invalid_kind in ["", "all", "pinned", "bookmarks", "TEXT"] {
             assert_eq!(
-                super::clipboard_clear_categories(invalid).unwrap_err(),
+                super::validate_clipboard_clear_group(Some(invalid_kind), None).unwrap_err(),
                 "invalid_argument"
             );
         }
+        assert_eq!(
+            super::validate_clipboard_clear_group(None, Some("")).unwrap_err(),
+            "invalid_argument"
+        );
+        assert_eq!(
+            super::validate_clipboard_clear_group(None, Some("bad\0id")).unwrap_err(),
+            "invalid_argument"
+        );
+        let overlong = "x".repeat(161);
+        assert_eq!(
+            super::validate_clipboard_clear_group(None, Some(&overlong)).unwrap_err(),
+            "invalid_argument"
+        );
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        assert_eq!(
+            db.clipboard_clear_group(Some("text"), Some("bm-1"))
+                .err()
+                .as_deref(),
+            Some("invalid_argument")
+        );
+        assert_eq!(
+            db.clipboard_clear_group(None, Some(&overlong))
+                .err()
+                .as_deref(),
+            Some("invalid_argument")
+        );
     }
 
     #[test]
-    fn clipboard_clear_scopes_preserve_bookmark_groups() {
+    fn clipboard_clear_group_covers_all_kinds_multitag_media_refs_and_bookmark_index() {
         let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
-        let group = db.bookmark_group_create("Work", "azure").unwrap();
-        let _ordinary_1 = db.clipboard_insert_text_copy("ordinary-1".into()).unwrap();
-        let _ordinary_2 = db.clipboard_insert_text_copy("ordinary-2".into()).unwrap();
-        let bookmarked = db
-            .clipboard_insert_text_copy("bookmarked-1".into())
-            .unwrap();
-        db.clipboard_set_bookmark(&bookmarked.id, Some(&group.id))
-            .unwrap();
-        let pinned = db.clipboard_insert_text_copy("pinned-1".into()).unwrap();
-        db.clipboard_update(&pinned.id, "pin").unwrap();
-        let both = db.clipboard_insert_text_copy("both-1".into()).unwrap();
-        db.clipboard_set_bookmark(&both.id, Some(&group.id))
-            .unwrap();
-        db.clipboard_update(&both.id, "pin").unwrap();
+        let group_a = db.bookmark_group_create("Work", "azure").unwrap();
+        let group_b = db.bookmark_group_create("Personal", "amber").unwrap();
 
-        let preview = db.records_cleanup_preview(None).unwrap();
-        assert_eq!(preview.count, 5);
-        assert_eq!(preview.categories, Some([2, 2, 2]));
-
-        // Keep bookmarked & pinned: removes only the 2 ordinary records.
-        let ordinary_removed = db
-            .clipboard_cleanup_with_media_blobs_and_links(
-                None,
-                super::clipboard_clear_categories("ordinary").unwrap(),
-                Some(&preview.token),
-                None,
-            )
+        let text_ord = db.clipboard_insert_text_copy("plain note".into()).unwrap();
+        let email_ord = db
+            .clipboard_insert_text_copy("hello@namipaste.com".into())
             .unwrap();
-        assert_eq!(ordinary_removed.removed, 2);
-        let after_ordinary = db.records_cleanup_preview(None).unwrap();
-        assert_eq!(after_ordinary.count, 3);
-        assert_eq!(after_ordinary.categories, Some([0, 2, 2]));
-        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
-
-        // Clear all: removes remaining bookmarked & pinned records, keeping custom bookmark groups.
-        let all_removed = db
-            .clipboard_cleanup_with_media_blobs_and_links(
-                None,
-                super::clipboard_clear_categories("all").unwrap(),
-                Some(&after_ordinary.token),
-                None,
-            )
+        let color_ord = db.clipboard_insert_text_copy("#2988F5".into()).unwrap();
+        let link_ord = db
+            .clipboard_insert_text_copy("https://namipaste.com/docs".into())
             .unwrap();
-        assert_eq!(all_removed.removed, 3);
-        let after_all = db.records_cleanup_preview(None).unwrap();
-        assert_eq!(after_all.count, 0);
-        assert_eq!(after_all.categories, Some([0, 0, 0]));
-        assert_eq!(db.bookmark_groups().unwrap().len(), 1);
+        let multi_tag = db
+            .clipboard_insert_text_copy("shared across tags".into())
+            .unwrap();
+        db.clipboard_set_bookmarks(&multi_tag.id, &[group_a.id.clone(), group_b.id.clone()])
+            .unwrap();
+
+        let img_name = format!("{}.png", "b".repeat(64));
+        let img_record = nami::clipboard::ClipboardRecord {
+            id: "img-ref-check".into(),
+            kind: "image".into(),
+            text: "img".into(),
+            date: "2026-12-06T12:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(img_name.clone()),
+            fingerprint: nami::clipboard::fingerprint("image", b"img-ref-check"),
+        };
+        db.clipboard_insert(&img_record).unwrap();
+
+        let doc_path = std::env::temp_dir()
+            .join("nami-clear-files-only.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let doc_json = serde_json::to_string(&[doc_path]).unwrap();
+        let doc_record = nami::clipboard::ClipboardRecord {
+            id: "files-only-ord".into(),
+            kind: "files".into(),
+            text: doc_json.clone(),
+            date: "2026-12-06T12:02:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: nami::clipboard::fingerprint("files", doc_json.as_bytes()),
+        };
+        db.clipboard_insert(&doc_record).unwrap();
+
+        // Verify exact subtype/kind clears and outcome metadata.
+        let email_out = db.clipboard_clear_group(Some("email"), None).unwrap();
+        assert_eq!(email_out.removed, 1);
+        assert!(db.clipboard_record(&email_ord.id).is_err());
+
+        let color_out = db.clipboard_clear_group(Some("color"), None).unwrap();
+        assert_eq!(color_out.removed, 1);
+        assert!(db.clipboard_record(&color_ord.id).is_err());
+
+        let link_out = db.clipboard_clear_group(Some("link"), None).unwrap();
+        assert_eq!(link_out.removed, 1);
+        assert_eq!(link_out.removed_links, vec!["https://namipaste.com/docs"]);
+        assert!(db.clipboard_record(&link_ord.id).is_err());
+
+        let img_out = db.clipboard_clear_group(Some("image"), None).unwrap();
+        assert_eq!(img_out.removed, 1);
+        assert_eq!(img_out.unreferenced_images, vec![img_name]);
+
+        let files_out = db.clipboard_clear_group(Some("files"), None).unwrap();
+        assert_eq!(files_out.removed, 1);
+        assert!(files_out.removed_files);
+        assert!(db.clipboard_record(&doc_record.id).is_err());
+
+        // Multi-tagged record cleared via group A is removed cleanly without leaving group B stale.
+        let bm_a_out = db.clipboard_clear_group(None, Some(&group_a.id)).unwrap();
+        assert_eq!(bm_a_out.removed, 1);
+        assert!(db.clipboard_record(&multi_tag.id).is_err());
+        assert_eq!(
+            db.clipboard_clear_group(None, Some(&group_b.id))
+                .unwrap()
+                .removed,
+            0
+        );
+
+        // Clear remaining text records and confirm total count reaches 0.
+        let text_out = db.clipboard_clear_group(Some("text"), None).unwrap();
+        assert_eq!(text_out.removed, 1);
+        assert!(db.clipboard_record(&text_ord.id).is_err());
+        assert_eq!(
+            db.clipboard_page("", false, None, 20)
+                .unwrap()
+                .total_records,
+            0
+        );
+    }
+
+    #[test]
+    fn toggle_detail_behavior_persists_hover_preview_disabled_and_allows_reenable() {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        assert!(ClipboardOptions::load(&db).unwrap().hover_preview_enabled);
+
+        // Setting left click to toggleDetail atomically persists hover_preview_enabled = false.
+        let (key, value, _, update) = resolve_behavior_update(
+            None,
+            None,
+            None,
+            Some(ClipboardLeftClickAction::ToggleDetail),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(behavior_update_disables_hover_preview(&update));
+        db.preferences_set_batch(&[
+            (key, value),
+            ("clipboard_hover_preview_enabled", "false".into()),
+        ])
+        .unwrap();
+        let loaded = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            loaded.left_click_action,
+            ClipboardLeftClickAction::ToggleDetail
+        );
+        assert!(!loaded.hover_preview_enabled);
+
+        // User can manually re-enable hover preview afterwards.
+        let (hp_key, hp_value, _, hp_update) =
+            resolve_behavior_update(None, Some(true), None, None, None, None, None, None).unwrap();
+        assert!(!behavior_update_disables_hover_preview(&hp_update));
+        db.preference_set(hp_key, &hp_value).unwrap();
+        let reloaded = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            reloaded.left_click_action,
+            ClipboardLeftClickAction::ToggleDetail
+        );
+        assert!(reloaded.hover_preview_enabled);
+
+        // Setting middle click to toggleDetail also persists hover_preview_enabled = false.
+        let (mk, mv, _, m_update) = resolve_behavior_update(
+            None,
+            None,
+            None,
+            None,
+            Some(ClipboardMiddleClickAction::ToggleDetail),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(behavior_update_disables_hover_preview(&m_update));
+        db.preferences_set_batch(&[
+            (mk, mv),
+            ("clipboard_hover_preview_enabled", "false".into()),
+        ])
+        .unwrap();
+        let final_loaded = ClipboardOptions::load(&db).unwrap();
+        assert_eq!(
+            final_loaded.middle_click_action,
+            ClipboardMiddleClickAction::ToggleDetail
+        );
+        assert!(!final_loaded.hover_preview_enabled);
+    }
+
+    #[test]
+    fn clipboard_clear_group_deletes_only_unpinned_in_target_group_and_preserves_pins_and_bookmark_groups(
+    ) {
+        let mut db = HistoryDatabase::open(Path::new(":memory:")).unwrap();
+        let group_a = db.bookmark_group_create("Work", "azure").unwrap();
+        let group_b = db.bookmark_group_create("Personal", "amber").unwrap();
+
+        let text_ord = db.clipboard_insert_text_copy("plain text".into()).unwrap();
+        let text_pin = db.clipboard_insert_text_copy("pinned text".into()).unwrap();
+        db.clipboard_update(&text_pin.id, "pin").unwrap();
+
+        let link_ord = db
+            .clipboard_insert_text_copy("https://namipaste.com".into())
+            .unwrap();
+        let link_pin = db
+            .clipboard_insert_text_copy("https://github.com/atheboron/nami".into())
+            .unwrap();
+        db.clipboard_update(&link_pin.id, "pin").unwrap();
+
+        let bm_a_ord = db.clipboard_insert_text_copy("work note".into()).unwrap();
+        db.clipboard_set_bookmark(&bm_a_ord.id, Some(&group_a.id))
+            .unwrap();
+        let bm_a_pin = db
+            .clipboard_insert_text_copy("pinned work note".into())
+            .unwrap();
+        db.clipboard_set_bookmark(&bm_a_pin.id, Some(&group_a.id))
+            .unwrap();
+        db.clipboard_update(&bm_a_pin.id, "pin").unwrap();
+
+        let bm_b_ord = db
+            .clipboard_insert_text_copy("personal note".into())
+            .unwrap();
+        db.clipboard_set_bookmark(&bm_b_ord.id, Some(&group_b.id))
+            .unwrap();
+
+        let img_record = nami::clipboard::ClipboardRecord {
+            id: "img-ord".into(),
+            kind: "image".into(),
+            text: "screenshot".into(),
+            date: "2026-12-06T12:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: Some(format!("{}.png", "a".repeat(64))),
+            fingerprint: nami::clipboard::fingerprint("image", b"img-ord"),
+        };
+        db.clipboard_insert(&img_record).unwrap();
+
+        let img_file_path = std::env::temp_dir()
+            .join("nami-clear-group-photo.png")
+            .to_string_lossy()
+            .into_owned();
+        let img_file_json = serde_json::to_string(&[img_file_path]).unwrap();
+        let img_file_record = nami::clipboard::ClipboardRecord {
+            id: "img-file-ord".into(),
+            kind: "files".into(),
+            text: img_file_json.clone(),
+            date: "2026-12-06T12:01:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: nami::clipboard::fingerprint("files", img_file_json.as_bytes()),
+        };
+        db.clipboard_insert(&img_file_record).unwrap();
+
+        let doc_file_path = std::env::temp_dir()
+            .join("nami-clear-group-report.pdf")
+            .to_string_lossy()
+            .into_owned();
+        let doc_file_json = serde_json::to_string(&[doc_file_path]).unwrap();
+        let doc_file_record = nami::clipboard::ClipboardRecord {
+            id: "doc-file-ord".into(),
+            kind: "files".into(),
+            text: doc_file_json.clone(),
+            date: "2026-12-06T12:02:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: None,
+            image_path: None,
+            fingerprint: nami::clipboard::fingerprint("files", doc_file_json.as_bytes()),
+        };
+        db.clipboard_insert(&doc_file_record).unwrap();
+
+        // 1. Clear Link group -> removes only unpinned link, preserves pinned link and other kinds.
+        let link_out = db.clipboard_clear_group(Some("link"), None).unwrap();
+        assert_eq!(link_out.removed, 1);
+        assert!(db.clipboard_record(&link_ord.id).is_err());
+        assert!(db.clipboard_record(&link_pin.id).is_ok());
+        assert!(db.clipboard_record(&text_ord.id).is_ok());
+
+        // 2. Clear Image group -> removes both image record and image-file record, keeps non-image file.
+        let img_out = db.clipboard_clear_group(Some("image"), None).unwrap();
+        assert_eq!(img_out.removed, 2);
+        assert!(db.clipboard_record(&img_record.id).is_err());
+        assert!(db.clipboard_record(&img_file_record.id).is_err());
+        assert!(db.clipboard_record(&doc_file_record.id).is_ok());
+
+        // 3. Clear Bookmark group A -> removes unpinned record in group A, keeps pinned in group A, group B, and bookmark_groups.
+        let bm_out = db.clipboard_clear_group(None, Some(&group_a.id)).unwrap();
+        assert_eq!(bm_out.removed, 1);
+        assert!(db.clipboard_record(&bm_a_ord.id).is_err());
+        assert!(db.clipboard_record(&bm_a_pin.id).is_ok());
+        assert!(db.clipboard_record(&bm_b_ord.id).is_ok());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 2);
+
+        // 4. Clear All -> removes all remaining unpinned records (including unpinned bookmarked in group B and files), preserves all pinned records and bookmark groups.
+        let all_out = db.clipboard_clear_group(None, None).unwrap();
+        assert_eq!(all_out.removed, 3); // text_ord, bm_b_ord, doc_file_record
+        assert!(db.clipboard_record(&text_ord.id).is_err());
+        assert!(db.clipboard_record(&bm_b_ord.id).is_err());
+        assert!(db.clipboard_record(&doc_file_record.id).is_err());
+        assert!(db.clipboard_record(&text_pin.id).is_ok());
+        assert!(db.clipboard_record(&link_pin.id).is_ok());
+        assert!(db.clipboard_record(&bm_a_pin.id).is_ok());
+        assert_eq!(db.bookmark_groups().unwrap().len(), 2);
+
+        // 5. Clear All again when only pinned remain -> removes 0.
+        let empty_out = db.clipboard_clear_group(None, None).unwrap();
+        assert_eq!(empty_out.removed, 0);
     }
 
     #[test]

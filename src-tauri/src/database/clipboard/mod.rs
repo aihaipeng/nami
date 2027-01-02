@@ -1626,9 +1626,9 @@ use search::{AdvancedSearchBudget, ClipboardPageScope};
 pub(crate) use storage::ensure_translation_preferences;
 use storage::load_record_bookmark_ids;
 pub use storage::{
-    BookmarkStorageBucket, ClipboardStorageBreakdown, DetailedTextBreakdown,
-    StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview, StorageCleanupTarget,
-    StorageStatusBucket,
+    validate_clipboard_clear_group, BookmarkStorageBucket, ClipboardStorageBreakdown,
+    DetailedTextBreakdown, StatusStorageBreakdown, StorageCategoryUsage, StorageCleanupPreview,
+    StorageCleanupTarget, StorageStatusBucket,
 };
 
 #[cfg(test)]

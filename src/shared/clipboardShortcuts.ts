@@ -13,7 +13,7 @@ export type ClipboardRecordAction = typeof clipboardRecordActions[number];
 export type CustomizableClipboardRecordAction = typeof customizableClipboardRecordActions[number];
 type RecordShortcut = { binding: KeyBinding | null; enabled: boolean };
 export type RecordsOpenFocus = 'search' | 'list';
-export const clipboardLeftClickActions = ['clickPaste', 'doubleClickPaste', 'clickCopy', 'doubleClickCopy', 'none'] as const;
+export const clipboardLeftClickActions = ['clickPaste', 'doubleClickPaste', 'clickCopy', 'doubleClickCopy', 'toggleDetail', 'none'] as const;
 export type ClipboardLeftClickAction = typeof clipboardLeftClickActions[number];
 export const DEFAULT_LEFT_CLICK_ACTION: ClipboardLeftClickAction = 'clickPaste';
 export const clipboardMiddleClickActions = ['paste', 'copy', 'toggleDetail', 'none'] as const;
@@ -54,24 +54,8 @@ export function normalizeClipboardImageHeight(value?: number) {
     ? value
     : DEFAULT_CLIPBOARD_IMAGE_HEIGHT;
 }
-export const deleteConfirmPolicies = ['marked', 'always', 'never'] as const;
-export type DeleteConfirmPolicy = typeof deleteConfirmPolicies[number];
-export const DEFAULT_DELETE_CONFIRM_POLICY: DeleteConfirmPolicy = 'marked';
-
-export function normalizeDeleteConfirmPolicy(value: unknown): DeleteConfirmPolicy {
-  return typeof value === 'string' && (deleteConfirmPolicies as readonly string[]).includes(value)
-    ? (value as DeleteConfirmPolicy)
-    : DEFAULT_DELETE_CONFIRM_POLICY;
-}
-
-export function shouldConfirmRecordDelete(
-  policy: DeleteConfirmPolicy | undefined,
-  isPinned: boolean,
-  isBookmarked: boolean,
-): boolean {
-  if (policy === 'never') return false;
-  if (policy === 'always') return true;
-  return isPinned || isBookmarked;
+export function shouldConfirmRecordDelete(isPinned: boolean): boolean {
+  return isPinned;
 }
 
 export const QUICK_PASTE_DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
@@ -89,7 +73,6 @@ export type ClipboardControls = {
   smartViews?: SmartViewsOptions;
   autoImageOcr?: boolean;
   promoteOnPaste?: boolean;
-  deleteConfirmPolicy?: DeleteConfirmPolicy;
   keepSearchOnHide?: boolean;
   keepFilterOnHide?: boolean;
   clearOnQuit?: boolean;

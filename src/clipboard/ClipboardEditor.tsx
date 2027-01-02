@@ -272,7 +272,7 @@ export function ClipboardEditor({
       .replace(/^This record /, 'this record ')
     : undefined;
   const confirmMessage = confirmMode === 'delete'
-    ? (deleteDescription ?? t('clipboardDeleteUnmarked'))
+    ? (deleteDescription ?? t('clipboardDeletePinned'))
     : willDelete
       ? (confirmDelete && dedupedDeleteDescription
         ? t('editorEmptyDeleteWithDetail').replace('{detail}', dedupedDeleteDescription)

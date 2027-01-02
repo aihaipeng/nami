@@ -1189,7 +1189,6 @@ fn main() {
             clipboard_preferences::records_image_height_set,
             clipboard_preferences::clipboard_record_shortcut_set,
             clipboard_preferences::records_storage_info,
-            clipboard_preferences::clipboard_clear_preview,
             clipboard_preferences::clipboard_clear_apply,
             clipboard_preferences::records_cleanup_preview,
             clipboard_preferences::records_cleanup_apply,
@@ -1218,6 +1217,7 @@ fn main() {
             commands::settings_section_reset,
             commands::settings_open_website,
             commands::settings_open_github,
+            commands::settings_open_privacy,
             commands::settings_open_releases,
             commands::settings_open_support_email,
             commands::app_update_check,
@@ -2313,7 +2313,6 @@ mod shortcut_tests {
             "clipboard_file_text_paste",
             "clipboard_data_image_copy",
             "clipboard_data_image_paste",
-            "clipboard_clear_preview",
             "clipboard_clear_apply",
             "clipboard_records_delete_batch",
         ] {
@@ -2333,7 +2332,6 @@ mod shortcut_tests {
             "clipboard_records_delete_batch",
             "clipboard_translation_take",
             "bookmark_group_delete",
-            "clipboard_clear_preview",
             "clipboard_clear_apply",
         ] {
             assert!(

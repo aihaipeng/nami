@@ -890,6 +890,7 @@ pub fn permission_request(window: Webview, permission: Option<String>) -> Result
 
 const PROJECT_WEBSITE_URL: &str = "https://namipaste.com";
 const PROJECT_GITHUB_URL: &str = "https://github.com/atheboron/nami";
+const PROJECT_PRIVACY_URL: &str = "https://github.com/atheboron/nami/blob/main/docs/PRIVACY.md";
 const PROJECT_SUPPORT_EMAIL_URL: &str = "mailto:support@namipaste.com";
 const PROJECT_RELEASES_URL: &str = "https://github.com/atheboron/nami/releases/latest";
 
@@ -920,6 +921,12 @@ pub async fn settings_open_website(window: Webview, app: AppHandle) -> Result<()
 pub async fn settings_open_github(window: Webview, app: AppHandle) -> Result<(), String> {
     authorize(&window, &["settings"])?;
     open_fixed_settings_link(&window, &app, PROJECT_GITHUB_URL).await
+}
+
+#[tauri::command]
+pub async fn settings_open_privacy(window: Webview, app: AppHandle) -> Result<(), String> {
+    authorize(&window, &["settings"])?;
+    open_fixed_settings_link(&window, &app, PROJECT_PRIVACY_URL).await
 }
 
 #[tauri::command]
