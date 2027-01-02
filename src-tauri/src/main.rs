@@ -2200,34 +2200,34 @@ mod shortcut_tests {
             "build.rs AppManifest::commands must match main.rs generate_handler! 1:1"
         );
 
-        let p0_toml = include_str!("../permissions/p0.toml");
+        let app_permissions_toml = include_str!("../permissions/app.toml");
         let mut perm_set = BTreeSet::new();
-        let mut cursor = p0_toml;
+        let mut cursor = app_permissions_toml;
         while let Some(pos) = cursor.find("commands.allow = [") {
             let after = &cursor[pos + "commands.allow = [".len()..];
-            let close = after.find(']').expect("closing bracket in p0.toml");
+            let close = after.find(']').expect("closing bracket in app.toml");
             let list = extract_quoted_items(&after[..close]);
             let unique_list: BTreeSet<String> = list.iter().cloned().collect();
             assert_eq!(
                 list.len(),
                 unique_list.len(),
-                "duplicate command within a p0.toml permission block"
+                "duplicate command within an app.toml permission block"
             );
             perm_set.extend(unique_list);
             cursor = &after[close + 1..];
         }
         assert_eq!(
             perm_set, handler_set,
-            "permissions/p0.toml allowed commands must match main.rs generate_handler! 1:1"
+            "permissions/app.toml allowed commands must match main.rs generate_handler! 1:1"
         );
 
         let mut perm_blocks: std::collections::BTreeMap<String, BTreeSet<String>> =
             std::collections::BTreeMap::new();
-        for section in p0_toml.split("[[permission]]").skip(1) {
+        for section in app_permissions_toml.split("[[permission]]").skip(1) {
             let id_marker = "identifier = \"";
             let id_start = section
                 .find(id_marker)
-                .expect("permission identifier in p0.toml")
+                .expect("permission identifier in app.toml")
                 + id_marker.len();
             let id_end = section[id_start..]
                 .find('"')
@@ -2235,7 +2235,10 @@ mod shortcut_tests {
             let id = section[id_start..id_start + id_end].to_owned();
             let body = extract_bracket_body(section, "commands.allow = [");
             let cmds: BTreeSet<String> = extract_quoted_items(body).into_iter().collect();
-            perm_blocks.insert(id, cmds);
+            assert!(
+                perm_blocks.insert(id.clone(), cmds).is_none(),
+                "duplicate permission identifier {id:?} in permissions/app.toml"
+            );
         }
 
         let capability_files = [
@@ -2272,7 +2275,7 @@ mod shortcut_tests {
         for (webview, window) in webview_windows {
             let mut matched_any = false;
             let mut allowed = BTreeSet::new();
-            for (_, cap) in &capabilities {
+            for (cap_name, cap) in &capabilities {
                 let matched = if let Some(webviews) = cap.get("webviews").and_then(|v| v.as_array())
                 {
                     webviews.iter().any(|item| item.as_str() == Some(webview))
@@ -2287,6 +2290,10 @@ mod shortcut_tests {
                         for perm in perms.iter().filter_map(|v| v.as_str()) {
                             if let Some(cmds) = perm_blocks.get(perm) {
                                 allowed.extend(cmds.iter().cloned());
+                            } else if !perm.starts_with("core:") {
+                                panic!(
+                                    "capability {cap_name} references unknown permission {perm:?} missing from permissions/app.toml"
+                                );
                             }
                         }
                     }

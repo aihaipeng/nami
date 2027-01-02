@@ -275,9 +275,9 @@ describe('repository invariants', () => {
     expect(manifestMatch).not.toBeNull();
     const manifestCmds = new Set([...manifestMatch![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
 
-    const p0Toml = fs.readFileSync(path.join(ROOT, 'src-tauri/permissions/p0.toml'), 'utf8');
+    const appPermissionsToml = fs.readFileSync(path.join(ROOT, 'src-tauri/permissions/app.toml'), 'utf8');
     const allowedCmds = new Set<string>();
-    for (const block of p0Toml.matchAll(/commands\.allow\s*=\s*\[([\s\S]*?)\]/g)) {
+    for (const block of appPermissionsToml.matchAll(/commands\.allow\s*=\s*\[([\s\S]*?)\]/g)) {
       for (const cmd of block[1].matchAll(/"([^"]+)"/g)) {
         allowedCmds.add(cmd[1]);
       }
@@ -292,7 +292,7 @@ describe('repository invariants', () => {
           unknown.push(`${path.relative(ROOT, file)} invokes unregistered command '${cmd}'`);
         }
         if (!allowedCmds.has(cmd)) {
-          unknown.push(`${path.relative(ROOT, file)} invokes command '${cmd}' missing from src-tauri/permissions/p0.toml`);
+          unknown.push(`${path.relative(ROOT, file)} invokes command '${cmd}' missing from src-tauri/permissions/app.toml`);
         }
       }
     }
@@ -300,10 +300,12 @@ describe('repository invariants', () => {
   });
 
   it('webview capabilities match Rust authorizations', () => {
-    const p0Toml = fs.readFileSync(path.join(ROOT, 'src-tauri/permissions/p0.toml'), 'utf8');
+    const appPermissionsToml = fs.readFileSync(path.join(ROOT, 'src-tauri/permissions/app.toml'), 'utf8');
     const permBlocks = new Map<string, Set<string>>();
-    for (const match of p0Toml.matchAll(/identifier\s*=\s*"([^"]+)"[\s\S]*?commands\.allow\s*=\s*\[([\s\S]*?)\]/g)) {
-      permBlocks.set(match[1], new Set([...match[2].matchAll(/"([^"]+)"/g)].map((m) => m[1])));
+    for (const match of appPermissionsToml.matchAll(/identifier\s*=\s*"([^"]+)"[\s\S]*?commands\.allow\s*=\s*\[([\s\S]*?)\]/g)) {
+      const id = match[1];
+      expect(permBlocks.has(id), `Duplicate permission identifier '${id}' in src-tauri/permissions/app.toml`).toBe(false);
+      permBlocks.set(id, new Set([...match[2].matchAll(/"([^"]+)"/g)].map((m) => m[1])));
     }
 
     const capabilities = fs
@@ -318,6 +320,33 @@ describe('repository invariants', () => {
           permissions?: string[];
         },
       }));
+
+    for (const { name, cap } of capabilities) {
+      for (const perm of cap.permissions ?? []) {
+        if (!perm.startsWith('core:')) {
+          expect(
+            permBlocks.has(perm),
+            `src-tauri/capabilities/${name} references unknown permission '${perm}' missing from src-tauri/permissions/app.toml`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    const portableConf = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'tests/native/tauri.portable-tests.conf.json'), 'utf8'),
+    ) as {
+      app?: { security?: { capabilities?: Array<{ identifier?: string; permissions?: string[] }> } };
+    };
+    for (const cap of portableConf.app?.security?.capabilities ?? []) {
+      for (const perm of cap.permissions ?? []) {
+        if (!perm.startsWith('core:')) {
+          expect(
+            permBlocks.has(perm),
+            `tests/native/tauri.portable-tests.conf.json (${cap.identifier ?? 'unnamed'}) references unknown permission '${perm}' missing from src-tauri/permissions/app.toml`,
+          ).toBe(true);
+        }
+      }
+    }
 
     const webviewWindows: Record<string, string> = {
       translation: 'translation',

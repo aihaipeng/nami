@@ -5,7 +5,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-close",
-    "allow-p0-common",
-    "allow-p0-settings"
+    "allow-app-common",
+    "allow-app-settings"
   ]
 }

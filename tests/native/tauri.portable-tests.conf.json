@@ -17,8 +17,8 @@
             "core:event:allow-unlisten",
             "core:event:allow-emit",
             "core:window:allow-start-dragging",
-            "allow-p0-common",
-            "allow-p0-translation"
+            "allow-app-common",
+            "allow-app-translation"
           ]
         },
         {
@@ -34,8 +34,8 @@
             "core:event:allow-unlisten",
             "core:event:allow-emit",
             "core:window:allow-start-dragging",
-            "allow-p0-common",
-            "allow-p0-clipboard"
+            "allow-app-common",
+            "allow-app-clipboard"
           ]
         }
       ]

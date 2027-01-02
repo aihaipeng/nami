@@ -32,7 +32,7 @@ Nami/
 
 - **OS 调用收口**：原生系统调用严格收敛于 `platform/macos/` 与 `platform/windows/`，经 `platform/mod.rs` 暴露统一契约，禁止业务层直接依赖 OS API。
 - **能力驱动与兼容保护**：前端与共享业务层一律依据 `app_snapshot.capabilities` 判定运行时能力，禁止仅靠 `isTauri()` 或平台猜测分支；共享层的跨平台分支、能力守卫与 `html[data-platform=...]` 规则须保留 `// Cross-platform:` 注释，清理或重构时不得误删。
-- **跨层契约一致**：新增或变更 IPC 命令须同步更新 `commands/`、`src-tauri/build.rs`、`permissions/p0.toml` 与 `capabilities/*.json`；修改浮动窗口显示、隐藏或回收逻辑须同步核对 `windows/`（macOS）与 `portable_windows.rs`（Windows）。
+- **跨层契约一致**：新增或变更 IPC 命令须同步更新 `commands/`、`src-tauri/build.rs`、`permissions/app.toml` 与 `capabilities/*.json`；修改浮动窗口显示、隐藏或回收逻辑须同步核对 `windows/`（macOS）与 `portable_windows.rs`（Windows）。
 
 ## 2. 产品与工程红线
 

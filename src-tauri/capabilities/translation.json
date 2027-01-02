@@ -9,7 +9,7 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "allow-p0-common",
-    "allow-p0-translation"
+    "allow-app-common",
+    "allow-app-translation"
   ]
 }
